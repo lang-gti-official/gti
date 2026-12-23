@@ -4528,8 +4528,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       return false;
     if (loan->kind == MirLoanKind::Stored && loan->entry) {
       const auto *source = body.findPlace(loan->source);
+      // Text a parameter carries is a call-site fact: each construction
+      // keeps the text's owner borrowed itself (GTI-S2030).
       return source != nullptr && source->root == MirPlaceRootKind::Binding &&
-             !tiedFormal(source->binding);
+             !mirTextOnlyType(source->type) && !tiedFormal(source->binding);
     }
     const auto derived = [&](MirLoanId parent) {
       return parent != 0 && parent < loan->id && self(self, parent, depth - 1);

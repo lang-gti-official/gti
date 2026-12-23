@@ -6778,11 +6778,21 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   recordRawResult(stmt.value());
   if (containsBorrowedState(currentReturnType)) {
     validateStoredBorrowReturn(currentReturnType, valueType, stmt.value());
+    // The receiver check and the region-flow check can both see a carrier
+    // made from the receiver's own storage; report it once.
+    const auto receiverRegionErrors = [&] {
+      return std::count_if(diagnostics.begin(), diagnostics.end(),
+                           [](const auto &diagnostic) {
+                             return diagnostic.code == "GTI-S2127";
+                           });
+    };
+    const auto receiverRegionErrorsBefore = receiverRegionErrors();
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
         currentClass)
       validateReturnedReceiverRegion(*currentFunctionDeclaration, *currentClass,
                                      stmt.value());
-    if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && !infer)
+    if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && !infer &&
+        receiverRegionErrors() == receiverRegionErrorsBefore)
       validateConstructedRegions(*currentFunctionDeclaration, stmt.value(),
                                  currentFunctionDeclaration->returnType(),
                                  false);

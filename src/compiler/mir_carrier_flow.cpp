@@ -2274,6 +2274,44 @@ const MirFunctionInstance *overrideCall(AnalysisContext &context,
   return declared;
 }
 
+// RFC 0003 M6: whether an object of `type` may hold a `mut` reference, in a
+// field, a by-value member's field, a base or a type argument, through which
+// a borrow can be stored. A store "into the object" through such a reference
+// lands in what the reference names, outside the object.
+bool holdsMutableBorrowReach(AnalysisContext &context,
+                             const SemanticType &type) {
+  if (!context.program)
+    return true;
+  std::vector<const SemanticType *> pending{&type};
+  std::set<HirClassInstanceId> visited;
+  for (std::size_t steps = 0; !pending.empty(); ++steps) {
+    if (steps > 4096)
+      return true; // Too large to walk: fail closed.
+    const SemanticType *current = pending.back();
+    pending.pop_back();
+    if (current->kind == SemanticType::Reference) {
+      if (current->referenceAccess == AccessMode::Mutable &&
+          (current->arguments.size() != 1 ||
+           mayStoreBorrow(context, current->arguments.front(), true)))
+        return true;
+      continue;
+    }
+    for (const auto &argument : current->arguments)
+      pending.push_back(&argument);
+    if (current->kind != SemanticType::Class)
+      continue;
+    const auto *record = findMirClassByType(*context.program, *current,
+                                            MirClassTypeMatch::First);
+    if (!record || !visited.insert(record->id).second)
+      continue;
+    for (const auto &field : record->declaredFields)
+      pending.push_back(&field.type);
+    for (const auto &base : record->bases)
+      pending.push_back(&base.type);
+  }
+  return false;
+}
+
 using OuterTargets = AnalysisContext::OuterTargets;
 OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
   const auto flow =
@@ -3036,6 +3074,21 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           FlowEffects wanted) {
   const auto *program = context.program;
   MirCarrierFlow result;
+  // RFC 0003 M6: whether this constructor's new object may hold a `mut`
+  // reference through which a store leaves the object (`mut Bin& y`).
+  std::optional<bool> reachesOut;
+  const auto objectReachesOut = [&] {
+    if (!reachesOut) {
+      reachesOut = false;
+      if (body.kind == MirBodyKind::Constructor && program)
+        for (const auto &place : body.places)
+          if (place.root == MirPlaceRootKind::This && place.projections.empty())
+            reachesOut = *reachesOut ||
+                         holdsMutableBorrowReach(context,
+                                                 withoutReference(place.type));
+    }
+    return *reachesOut;
+  };
   // The symbolic summary consumes effects and returned contents. Concrete
   // verification additionally observes individual loan uses and reports
   // where loans were read or already unavailable.
@@ -4406,6 +4459,34 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             // loan is not part of the object's contents.
             if (effect.source.kind == MirPlaceRootKind::This &&
                 effect.source == effect.destination) {
+              // RFC 0003 M6: but a constructor's new object that holds a
+              // `mut` reference (`this.go()` doing `this.y.flush()`) may
+              // keep what it holds where that reference reaches: the
+              // caller's storage.
+              const auto *receiver = actual(effect.source);
+              const auto storage =
+                  receiver && objectReachesOut()
+                      ? operandStorage(body, state, *receiver)
+                      : std::nullopt;
+              const Root object{MirPlaceRootKind::This, 0};
+              if (storage && std::find(storage->roots.begin(),
+                                       storage->roots.end(),
+                                       object) != storage->roots.end()) {
+                const auto held = state.roots.find(object);
+                const auto expired = state.expiredRoots.find(object);
+                if (held != state.roots.end() && held->second &&
+                    !held->second->empty()) {
+                  writes.emplace_back(
+                      Storage{{callerReach}, false}, held->second,
+                      expired != state.expiredRoots.end() ? expired->second
+                                                          : Fact{});
+                  continue;
+                }
+                // What the object holds is not known here (its reference
+                // fields publish through the initializer schedule): the
+                // constructor's stores stay unknown.
+                incompleteEffects();
+              }
               ++keptEffects;
               continue;
             }
@@ -4607,6 +4688,26 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           };
           return true;
         };
+        // RFC 0003 M6: a source callee whose stores stay unknown here, as a
+        // recursive one whose summary is still being derived, a constructor's
+        // or a lambda's whose own stores are unknown, stores nothing known. That is not "no stores":
+        // given `mut` access to an input, it may keep what any input holds
+        // wherever any input reaches.
+        const auto unknownStores = [&](const auto &callee,
+                                       bool receiverMutable)
+            -> OuterTargets {
+          const bool lent =
+              (receiverMutable && instruction.receiver) ||
+              std::any_of(callee.parameterTypes.begin(),
+                          callee.parameterTypes.end(),
+                          [](const SemanticType &type) {
+                            return type.kind == SemanticType::Reference &&
+                                   type.referenceAccess == AccessMode::Mutable;
+                          });
+          if (!lent)
+            return std::nullopt;
+          return std::vector<Root>{callerReach};
+        };
         // RFC 0003 M6: each input keeps its own contents within its own
         // reach, as a virtual call given objects by `mut` reference does.
         // Nullopt when some input's writes cannot be placed. `ownReach`
@@ -4737,8 +4838,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto id = *instruction.functionTarget;
           const auto *callee = program->findFunctionInstance(id);
           if (!program->checkedPackageDefinition(id) && call(callee) &&
-              callee->definitionKind == MirDefinitionKind::Source)
+              callee->definitionKind == MirDefinitionKind::Source) {
             targets = functionCallTargets(callee, id, context);
+            // A recursive call, while its group's targets are still being
+            // derived, has not settled: it is unknown, not empty. Other
+            // functions' targets that stay unknown keep their earlier
+            // treatment (see the PR's remaining issues).
+            if (!targets && context.activeStores.contains(id))
+              targets = unknownStores(
+                  *callee, receiverAllowsMutation(callee->receiverMutability));
+          }
           // RFC 0003 M6: a callee that stores in its caller only through
           // override calls passes on what its inputs' referents hold.
           if (targets && targets->size() == 1 &&
@@ -4769,9 +4878,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto *callee = program->findConstructorInstance(id);
           if (call(callee) &&
               callee->definitionKind == MirDefinitionKind::Source &&
-              callee->body.kind == MirBodyKind::Constructor)
+              callee->body.kind == MirBodyKind::Constructor) {
             targets = cachedTargets(callee, id, context.activeConstructorStores,
                                     context.constructorTargets, context);
+            if (!targets)
+              targets = unknownStores(*callee, false);
+          }
           if (targets) {
             // RFC 0003 M6: one that stores in its caller only through
             // override calls passes on what its inputs' referents hold.
@@ -4858,6 +4970,36 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           if (call(callee)) {
             targets = cachedTargets(callee, id, context.activeLambdaStores,
                                     context.lambdaTargets, context);
+            // A recursive closure call, while its targets are still being
+            // derived, is unknown. Its receiver holds its captures: it lends
+            // `mut` access through one that is a `mut` reference or holds
+            // one.
+            if (!targets && context.activeLambdaStores.contains(id))
+              targets = unknownStores(
+                  *callee,
+                  std::any_of(callee->body.places.begin(),
+                              callee->body.places.end(),
+                              [&](const MirPlace &place) {
+                                return place.capture &&
+                                       ((place.type.kind ==
+                                             SemanticType::Reference &&
+                                         place.type.referenceAccess ==
+                                             AccessMode::Mutable) ||
+                                        holdsMutableBorrowReach(
+                                            context,
+                                            withoutReference(place.type)));
+                              }));
+            // RFC 0003 M6: one that stores only through override calls
+            // passes on what its inputs' referents hold; either reach is
+            // the caller's here.
+            if (targets) {
+              if (targets->size() == 1 && targets->front() == overrideReach)
+                contentsOnly = true;
+              std::replace(targets->begin(), targets->end(), overrideReach,
+                           callerReach);
+              std::replace(targets->begin(), targets->end(), inputReach,
+                           callerReach);
+            }
             for (const auto &place : callee->body.places)
               if (place.capture && place.root == MirPlaceRootKind::Symbol &&
                   place.symbol != 0)
@@ -4946,6 +5088,28 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         const bool writable =
             !overridden ||
             receiverAllowsMutation(overridden->receiverMutability);
+        // RFC 0003 M6: a constructor passing its new object on, where the
+        // object holds a `mut` reference whose contents this flow does not
+        // see (its reference fields publish through the initializer
+        // schedule), may store through that reference: what it stores there
+        // is unknown.
+        if (targets && !targets->empty() && objectReachesOut()) {
+          const Root object{MirPlaceRootKind::This, 0};
+          const auto held = state.roots.find(object);
+          const bool unseen = held == state.roots.end() || !held->second ||
+                              held->second->empty();
+          if (unseen && std::any_of(inputs.begin(), inputs.end(),
+                                    [&](const MirOperand &input) {
+                                      const auto storage =
+                                          operandStorage(body, state, input);
+                                      return !storage ||
+                                             std::find(storage->roots.begin(),
+                                                       storage->roots.end(),
+                                                       object) !=
+                                                 storage->roots.end();
+                                    }))
+            incompleteEffects();
+        }
         if (const auto writes =
                 objectWrites ? objectWrites
                 : targets    ? assumedWrites(context, body, state, *targets,
@@ -6885,6 +7049,48 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   }
   result.complete = result.complete && solved.converged();
   result.effectsComplete = result.effectsComplete && solved.converged();
+  // RFC 0003 M6: in a constructor, a call that stores into the new object,
+  // or a store through a dereference of its storage, may store through a
+  // `mut` reference field such as one holding a parameter (`this.y.flush()`,
+  // or a method that does it). That lands in the caller's storage, not the
+  // object. Fail closed: such a store also reaches the caller.
+  if (body.kind == MirBodyKind::Constructor && program) {
+    const Root object{MirPlaceRootKind::This, 0};
+    const auto throughObject = [&](MirInstructionId site) {
+      for (const auto &block : body.blocks)
+        for (const auto &instruction : block.instructions) {
+          if (instruction.id != site)
+            continue;
+          if (instruction.kind == MirInstructionKind::Call)
+            return true;
+          const auto *destination =
+              instruction.destination ? body.findPlace(*instruction.destination)
+                                      : nullptr;
+          return destination == nullptr ||
+                 std::any_of(destination->projections.begin(),
+                             destination->projections.end(),
+                             [](const MirPlaceProjection &projection) {
+                               return projection.kind ==
+                                          MirProjectionKind::Dereference ||
+                                      projection.kind ==
+                                          MirProjectionKind::RawDereference;
+                             });
+        }
+      return false;
+    };
+    for (auto *facts : {&result.storeInputsByTarget, &result.retainingInputs})
+      for (auto &[site, writes] : *facts) {
+        const auto own = writes.find(object);
+        if (own == writes.end() || !throughObject(site) || !objectReachesOut())
+          continue;
+        const Fact held = own->second;
+        record(writes, callerReach, held);
+        auto &targets = result.storeTargets[site];
+        if (std::find(targets.begin(), targets.end(), callerReach) ==
+            targets.end())
+          targets.push_back(callerReach);
+      }
+  }
   for (auto *facts :
        {&result.reads, &result.receiverReads, &result.argumentReads,
         &result.resultSourceContents, &result.stores, &result.storeInputs,
@@ -7303,6 +7509,17 @@ deriveSourceEffects(const MirBody &input,
   };
   for (const auto &[instruction, writes] : flow.storeInputsByTarget) {
     for (const auto &[target, input] : writes) {
+      // RFC 0003 M6: a store somewhere the caller reaches, but not into one
+      // named input (a closure or override storing through a `mut`
+      // parameter), has no effect a caller can map. It is not "no store":
+      // callers fall back to the body's store targets.
+      if (target == callerReach || target == overrideReach ||
+          target == inputReach) {
+        if (input && input->empty())
+          continue;
+        completeEffects = storesKnown = false;
+        continue;
+      }
       if (!boundary(target) && !global(target))
         continue;
       if (target.kind == MirPlaceRootKind::Binding) {
