@@ -1,0 +1,2 @@
+// No record of an interpreter build answers for the native engine.
+$ python3 check.py "$GTI" records interpreter

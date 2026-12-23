@@ -510,9 +510,10 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portablePart(token.lexeme);
       }
     }
-    const bool allowReplay = reuseConstantEvaluations &&
-                             !proceduralExecutor() &&
-                             !std::getenv("GTI_MACRO_DISABLE_REPLAY");
+    // Either engine's results are kept and reused alike. Whatever outlives
+    // the process is keyed on the engine that made it (proceduralEngine).
+    const bool allowReplay =
+        reuseConstantEvaluations && !std::getenv("GTI_MACRO_DISABLE_REPLAY");
     auto local = std::find_if(
         proceduralExpansions.begin(), proceduralExpansions.end(),
         [&](const auto &entry) {
@@ -866,7 +867,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           .retainedBytes = retainedBytes,
           .nativeObjectLayout = context.proceduralNativeLayout,
           .hasWarnings = diagnostics.size() != warningsBefore};
-      if (allowReplay && produced->hasWarnings &&
+      if (allowReplay && diagnostics.size() > warningsBefore &&
           fitsLocally(retainedBytes))
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
                                        diagnostics.end());
