@@ -2278,6 +2278,8 @@ GTI_UNIT_TEST(procedural_body_workers) {
              calls +
              "return std::syntax::parse(std::syntax::slice(input, uint64_t(1), "
              "n - uint64_t(1)));\n}";
+  // Each pass must stage and run the macro, not find the last pass's record.
+  setenv("GTI_MACRO_DISABLE_CACHE", "1", 1);
   gti_test::TemporaryDirectory project;
   for (unsigned jobs : {1u, 4u}) {
     lang::FrontendWorkMetrics metrics;

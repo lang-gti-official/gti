@@ -796,8 +796,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
           } else if (result) {
-            auto text = proceduralFailureText(definition.name().lexeme,
-                                              result->failure, result->detail);
+            auto text =
+                proceduralFailureText(definition.name().lexeme, result->failure,
+                                      result->detail, context.nativeFailure);
             reject(std::move(text.message));
             if (!text.hint.empty())
               diagnostics.back().hints.push_back(std::move(text.hint));

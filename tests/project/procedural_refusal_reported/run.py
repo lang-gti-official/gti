@@ -34,7 +34,8 @@ BROKEN = "int broken() { return missing; }\n"
 UNDEFINED = "[GTI-S2001]: Undefined name 'missing'."
 ASSERTION = "[GTI-S2079]: Static assertion failed. elsewhere"
 PROFILE = "[GTI-S2124]: This constexpr call requires the verified MIR execution profile. "
-REFUSAL = PROFILE + "Forced AOT macro execution failed: procedural host: unsupported text producer"
+REFUSAL = ("[GTI-S2124]: The native macro engine does not support procedural macro 'choose': "
+           "procedural host: unsupported text producer")
 # The interpreter alone adds this after some errors in the macro's source.
 OUTSIDE = PROFILE + "This operation is outside the procedural constant-execution profile."
 

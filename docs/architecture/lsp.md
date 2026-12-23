@@ -1618,6 +1618,24 @@ crash may still leave the server unhealthy even though the worker survives.
 Process isolation remains the stronger option if that guarantee is ever
 required.
 
+### Procedural macros in the editor
+
+`gti_lsp` selects its macro engine as `gti` does, native by default, and is the
+executable its workers are started from, so a worker invocation is answered
+before any server option. [Native procedural macro worker](backend.md#native-procedural-macro-worker)
+describes the engine and `GTI_MACRO_ENGINE`.
+
+A macro the native engine does not support, or could not run, is an ordinary
+diagnostic of that document version. The server goes on and the next analysis
+runs the macro again. The compiler's cancellation reaches the engine: a newer
+edit ends a wait for another request's library or worker, and ends a running
+request by killing its worker. Nothing a cancelled request made is published to
+the client or saved. Saved libraries, producer proofs and expansions are keyed
+on the executable, so the server and `gti` each keep their own.
+
+Workers belong to the server. They end when it exits, and a killed server's
+end by themselves.
+
 ## Protocol Boundary
 
 The Neovim plugin honors explicit `GTI_PATH`, `GTI_LSP_PATH` and

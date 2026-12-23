@@ -2454,6 +2454,8 @@ private:
     // The native host refused a unit whose own source already has a reported
     // error, which explains the refusal.
     bool refusalExplained = false;
+    // Why the native engine has no result for the macro, if it has none.
+    NativeMacroFailure nativeFailure = NativeMacroFailure::None;
     // Why the latest staged evaluation could not prepare its closure, when
     // staging knows. Staging still returns no result, so a context with a
     // compatibility evaluator keeps falling back to it; a context without

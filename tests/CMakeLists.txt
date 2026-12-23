@@ -111,7 +111,7 @@ add_test(NAME procedural_execution_example
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/constexpr_text_runtime_test.py"
     $<TARGET_FILE:gti> "${PROJECT_SOURCE_DIR}/examples/procedural-macros.gti")
 add_executable(gti_procedural_html_tests procedural_html_tests.cpp)
-target_link_libraries(gti_procedural_html_tests PRIVATE gti_llvm_backend)
+target_link_libraries(gti_procedural_html_tests PRIVATE gti_driver)
 add_test(NAME procedural_html_semantics COMMAND gti_procedural_html_tests)
 add_test(NAME procedural_html_example
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/constexpr_text_runtime_test.py"
@@ -131,6 +131,9 @@ if(TARGET gti_lsp)
   add_test(NAME procedural_html_lsp
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/procedural_html_lsp_test.py"
       $<TARGET_FILE:gti_lsp> $<TARGET_FILE:gti>)
+  add_test(NAME native_macro_lsp
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/native_macro_lsp_test.py"
+      $<TARGET_FILE:gti_lsp>)
 endif()
 find_program(GTI_MACRO_SYNTAX_NEOVIM_EXECUTABLE nvim)
 if(GTI_MACRO_SYNTAX_NEOVIM_EXECUTABLE)
@@ -3358,6 +3361,14 @@ include("${PROJECT_SOURCE_DIR}/tests/TestThroughput.cmake")
 get_property(gti_validation_tests DIRECTORY PROPERTY TESTS)
 set_property(TEST ${gti_validation_tests} APPEND PROPERTY ENVIRONMENT
   "GTI_COMPILER_VALIDATION=1")
+
+# Saved native macro records belong to the account. One CTest run gets one
+# namespace for everything it starts, and removes it at the end, so no test
+# reads or writes the developer's "default" one.
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+  "${PROJECT_SOURCE_DIR}/tests/macro_store_namespace.cmake")
+file(WRITE "${PROJECT_BINARY_DIR}/CTestCustom.cmake"
+  "set(CTEST_CUSTOM_POST_TEST \"\\\"${Python3_EXECUTABLE}\\\" \\\"${PROJECT_SOURCE_DIR}/tests/remove_macro_store_namespace.py\\\"\")\n")
 
 # Release binaries intentionally contain no source-tree resource fallback.
 # Every build-tree test runs before staging, including newly registered CLI/LSP

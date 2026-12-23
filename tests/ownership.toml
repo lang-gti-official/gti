@@ -306,11 +306,13 @@ paths = [
   "src/compiler/mir_constant_evaluator.cpp",
   "src/driver/procedural_worker.cpp",
   "src/driver/procedural_worker.h",
+  "tests/native_macro_lsp_test.py",
   "tests/procedural_html_tests.cpp",
 ]
 owners = [
   "procedural_execution_example",
   "procedural_html_semantics",
+  "native_macro_lsp",
   "gti_unit_tests",
 ]
 consumers = [

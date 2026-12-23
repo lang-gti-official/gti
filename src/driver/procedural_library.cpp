@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <source_location>
 #include <stdexcept>
@@ -839,6 +841,35 @@ const std::optional<ProceduralLinker> &proceduralLinker() {
   }();
   return found;
 }
+std::string privateMacroDirectory() {
+#if defined(__APPLE__) || defined(__linux__)
+  std::error_code error;
+  const auto temporary = std::filesystem::temp_directory_path(error);
+  if (error) {
+    const char *named = std::getenv("TMPDIR");
+    throw ProceduralHostUnavailable(
+        "there is no temporary directory" +
+        (named ? " at TMPDIR=" + std::string(named) : std::string()));
+  }
+  auto path =
+      (std::filesystem::absolute(temporary) / "gti-macro-XXXXXX").string();
+  if (!::mkdtemp(path.data())) {
+    const std::string reason = std::strerror(errno);
+    throw ProceduralHostUnavailable("cannot create a directory in " +
+                                    temporary.string() + ": " + reason);
+  }
+  return path;
+#else
+  throw ProceduralHostUnavailable("unsupported procedural host");
+#endif
+}
+#if defined(__APPLE__)
+constexpr const char *missingLinker =
+    "no linker or macOS SDK was found; install the command line tools with "
+    "xcode-select --install";
+#elif defined(__linux__)
+constexpr const char *missingLinker = "no linker was found at /usr/bin/ld";
+#endif
 void linkProcedural(const ProceduralObject &object,
                     ProceduralLibrary::Inspection *inspection,
                     const LinkedConsumer &consume) {
@@ -848,23 +879,18 @@ void linkProcedural(const ProceduralObject &object,
 #if defined(__APPLE__) || defined(__linux__)
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
-  auto path =
-      (std::filesystem::absolute(std::filesystem::temp_directory_path()) /
-       "gti-macro-XXXXXX")
-          .string();
-  if (!::mkdtemp(path.data()))
-    throw std::runtime_error("cannot create private procedural directory");
-  const std::filesystem::path directory(path);
+  const std::filesystem::path directory(privateMacroDirectory());
   TemporaryArtifact clean(directory, true);
   const auto input = directory / "helper.o";
   TemporaryArtifact cleanInput(input, true);
   if (writeArtifact(input, object.bytes()) != ArtifactWriteStatus::Success)
-    throw std::runtime_error("cannot stage procedural object");
+    throw ProceduralHostUnavailable("cannot write to the temporary directory " +
+                                    directory.string());
   // The verified object has one external definition and zero imports.
   // No application startup, runtime, user flags or extra link operands.
   const auto &linker = proceduralLinker();
   if (!linker)
-    throw ProceduralHostUnavailable("no host linker for native macros");
+    throw ProceduralHostUnavailable(missingLinker);
   auto command = linker->command;
 #if defined(__APPLE__)
   const auto library = directory / "helper.dylib";

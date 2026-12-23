@@ -71,14 +71,19 @@ choice enters a compilation request, manifest, executable or cache key.
   facts, manifest/dependency/registry services and native argument policy. It
   links the compiler and small runtime transport support, without LLVM codegen,
   the C++ emitter or bindgen. The driver and LSP consume this same implementation.
+- `gti_macro_host` owns the [native macro engine](backend.md#native-procedural-macro-worker):
+  emission and linking of macro libraries, the worker process and saved records.
+  It links the LLVM backend, not the build driver or bindgen. The driver and
+  LSP choose the engine through its one entry point.
 - `gti_driver` in `include/gti/driver/` and `src/driver/` owns immutable
   compilation/build requests, resources, manifests, project plans, artifacts,
   native command construction, and process execution.
 - `src/cli/` owns argument routing, diagnostics/output presentation, and exit
   status. It constructs driver requests rather than reimplementing compilation.
 - `gti_lsp` is built whenever `GTI_BUILD_LSP` is enabled. It links `gti_project_services`
-  for canonical read-only manifest discovery and selected configuration, but
-  does not construct compilation, backend, or native-process requests. Its
+  for canonical read-only manifest discovery and selected configuration and
+  `gti_macro_host` to run procedural macros, but does not construct compilation,
+  backend, or native-process requests of its own. Its
   private JSON protocol machinery reuses the mandatory LLVM support dependency,
   so LSP availability no longer depends on discovering or bundling a separate
   json-c library.
@@ -387,7 +392,7 @@ for editor behavior and compatibility with earlier installations.
 The source remains in this repository. `gti_lsp` and its snapshot-state library
 can be rebuilt against an installed, full-CI-validated SDK using
 `GTI_REUSE_TOOLCHAIN=<prefix>` and `GTI_REBUILD_LSP=ON`. The SDK exports
-`GTI::project_services`, the compiler libraries and pinned LLVM support headers;
+`GTI::project_services`, `GTI::macro_host`, the compiler libraries and pinned LLVM support headers;
 this build does not compile the compiler, native runtime, bindgen or backends.
 
 Every new toolchain contains `share/gti/LSP_COMPATIBILITY.json`. Its identity

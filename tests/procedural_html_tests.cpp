@@ -1,3 +1,4 @@
+#include "../src/driver/procedural_worker.h"
 #include "gti/frontend.h"
 #include "gti/frontend_cache.h"
 #include "gti/language_queries.h"
@@ -150,7 +151,9 @@ int main() {
           "the ordinary move checker rejects repeated child consumption");
 }
 } // namespace
-int main() {
+int main(int argc, char **argv) {
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   try {
     run();
     std::cout << "procedural HTML semantics and source queries passed\n";

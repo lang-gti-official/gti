@@ -972,6 +972,27 @@ if(APPLE)
     "-framework Security" "-framework Foundation" "-framework LocalAuthentication")
 endif()
 
+# The native macro engine, shared by the CLI and the LSP: emission, linking,
+# the worker process and saved records. It needs the LLVM backend but neither
+# bindgen nor the build driver.
+add_library(gti_macro_host STATIC
+  "src/driver/procedural_library.cpp"
+  "src/driver/procedural_protocol.cpp"
+  "src/driver/procedural_worker.cpp"
+  "src/driver/procedural_image.cpp"
+  "src/driver/project_records.cpp"
+  "src/driver/build_memo.cpp"
+  "src/driver/file_digest.cpp"
+)
+target_include_directories(gti_macro_host PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_include_directories(gti_macro_host SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
+target_compile_features(gti_macro_host PUBLIC cxx_std_20)
+target_link_libraries(gti_macro_host
+  PUBLIC gti_project_services
+  PRIVATE gti_llvm_backend ${CMAKE_DL_LIBS})
+
 file(GLOB GTI_STDLIB_FACADES CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stdlib-bundles/facades/*.gti")
 set(GTI_STDLIB_REGISTRY "${CMAKE_CURRENT_BINARY_DIR}/generated/gti/installed_stdlib_modules.inc")
@@ -989,21 +1010,14 @@ add_library(
   "src/driver/compiled_module_archive.cpp"
   "src/driver/compiled_scalar_library.cpp"
   "src/driver/embedding_library.cpp"
-  "src/driver/procedural_library.cpp"
-  "src/driver/procedural_protocol.cpp"
-  "src/driver/procedural_worker.cpp"
-  "src/driver/procedural_image.cpp"
   "src/driver/bindgen_import.cpp"
   "src/driver/build_script.cpp"
   "src/driver/build.cpp"
   "src/driver/application_records.cpp"
-  "src/driver/project_records.cpp"
   "src/driver/edit_comparison.cpp"
   "src/driver/checked_library.cpp"
   "src/driver/source_changes.cpp"
   "src/driver/verified_units.cpp"
-  "src/driver/build_memo.cpp"
-  "src/driver/file_digest.cpp"
   "src/driver/native_dependency_fingerprints.cpp"
   "src/driver/build_report.cpp"
   "src/driver/borrow_dependencies.cpp"
@@ -1032,7 +1046,7 @@ target_include_directories("gti_driver" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/run
 target_compile_features("gti_driver" PUBLIC cxx_std_20)
 target_link_libraries(
   "gti_driver"
-  PUBLIC gti_project_services
+  PUBLIC gti_project_services gti_macro_host
   PRIVATE gti_llvm_backend gti_bindgen gti_runtime ${CMAKE_DL_LIBS}
 )
 if(GTI_ENABLE_CPP_BACKEND)
@@ -1133,7 +1147,7 @@ if(GTI_BUILD_LSP)
   add_executable("gti_lsp" "src/lsp/main.cpp")
   target_include_directories("gti_lsp" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
   target_link_libraries(
-    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
+    "gti_lsp" PRIVATE gti_macro_host gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
   )
   target_compile_definitions(
     "gti_lsp"
@@ -1176,10 +1190,11 @@ set_target_properties(gti_compiler PROPERTIES EXPORT_NAME compiler)
 set_target_properties(gti_llvm_backend PROPERTIES EXPORT_NAME llvm_backend)
 set_target_properties(gti_driver PROPERTIES EXPORT_NAME driver)
 set_target_properties(gti_project_services PROPERTIES EXPORT_NAME project_services)
+set_target_properties(gti_macro_host PROPERTIES EXPORT_NAME macro_host)
 set_target_properties(gti_bindgen PROPERTIES EXPORT_NAME bindgen)
 set_target_properties(gti_runtime PROPERTIES EXPORT_NAME runtime)
 set(gti_installed_libraries
-  gti_compiler gti_llvm_backend gti_driver gti_project_services gti_bindgen gti_runtime)
+  gti_compiler gti_llvm_backend gti_driver gti_macro_host gti_project_services gti_bindgen gti_runtime)
 if(GTI_ENABLE_CPP_BACKEND)
   set_target_properties(gti_cpp_backend PROPERTIES EXPORT_NAME cpp_backend)
   list(APPEND gti_installed_libraries gti_cpp_backend)

@@ -40,7 +40,7 @@ def compare(code, calls):
                              timeout=60, env=env).stderr
         rows = re.findall(r"^macro-execution engine=\w+ (.*)$", log, re.M)
         notes = [line for line in log.splitlines() if re.match(r"\S+:\d+:\d+: ", line)]
-        assert len(rows) == calls and "Forced AOT" not in log, (engine, log[-3000:])
+        assert len(rows) == calls and "The native macro engine" not in log, (engine, log[-3000:])
         assert engine != "aot" or log.count("macro-native ") == calls, log[-3000:]
         seen.append((rows, notes))
     for n in range(calls):

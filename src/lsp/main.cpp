@@ -1,3 +1,4 @@
+#include "../driver/procedural_worker.h"
 #include "gti/driver/compilation.h"
 #include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
@@ -2275,6 +2276,7 @@ public:
     if (stopAuditWorker()) {
       std::exit(code);
     }
+    lang::driver::worker::endWorkers();
     std::cout.flush();
     std::cerr.flush();
     std::_Exit(code);
@@ -7026,6 +7028,9 @@ private:
 } // namespace
 
 int main(int argc, char *argv[]) {
+  // A macro worker is this executable started again, so this comes first.
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti_lsp");
   if (argc == 2 && std::string_view(argv[1]) == "--version") {
     std::cout << "gti_lsp " << GTI_VERSION << '\n';

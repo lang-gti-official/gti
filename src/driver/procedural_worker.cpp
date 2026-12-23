@@ -35,6 +35,15 @@
 #endif
 namespace lang::driver::worker {
 namespace {
+// The hosts with the native macro worker. Elsewhere macros run in the
+// interpreter and asking for the native engine is an error. A Linux host needs
+// glibc 2.34 to start a worker that inherits no other descriptor.
+#if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__) &&         \
+                           (__GLIBC__ * 100 + __GLIBC_MINOR__) >= 234)
+constexpr bool nativeEngine = true;
+#else
+constexpr bool nativeEngine = false;
+#endif
 bool cacheEnabled = true;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -628,16 +637,8 @@ struct ImageFile {
   std::string directory, path;
 };
 ImageFile writeImageFile(std::string_view bytes) {
-  std::error_code error;
-  const auto temporary = std::filesystem::temp_directory_path(error);
-  if (error)
-    throw ProceduralHostUnavailable("no temporary directory for native macros");
   ImageFile file;
-  file.directory =
-      (std::filesystem::absolute(temporary) / "gti-macro-XXXXXX").string();
-  if (!::mkdtemp(file.directory.data()))
-    throw ProceduralHostUnavailable(
-        "cannot create private procedural directory");
+  file.directory = privateMacroDirectory();
 #ifdef __APPLE__
   file.path = file.directory + "/helper.dylib";
 #else
@@ -700,6 +701,9 @@ struct ResidentWorker {
       removeImageFile(load.file);
   }
 };
+// How long a request waits for another one's compilation. A link alone is
+// stopped after 30 seconds.
+constexpr auto producerLimit = 120s;
 // The compiler process's resident state: the image table (one compilation in
 // flight per key) and its own workers. Nothing is shared with another
 // process; it starts empty in every process and its workers end with it.
@@ -898,6 +902,20 @@ public:
         ++residentTotals.produced;
         return image;
       }
+      // The producer may be another document's analysis. A cancelled request
+      // leaves; and if the producer never finishes (its thread crashed in an
+      // editor), this one reports that instead of hanging.
+      const auto limit = Clock::now() + producerLimit;
+      while (future.wait_for(20ms) != std::future_status::ready) {
+        const bool stopped = cancelled && cancelled();
+        if (!stopped && Clock::now() < limit)
+          continue;
+        let(key, holding);
+        if (stopped)
+          throw SyntaxError("Syntax request cancelled.");
+        throw ProceduralHostUnavailable(
+            "timed out waiting for another request to compile the macro");
+      }
       try {
         return future.get();
       } catch (const SyntaxError &) {
@@ -930,7 +948,9 @@ public:
       table.erase(it);
     }
   }
-  ResidentWorker *acquire(const std::string &image, Word id, bool trace) {
+  ResidentWorker *acquire(const std::string &image,
+                          const std::function<bool()> &cancelled, Word id,
+                          bool trace) {
     std::unique_lock lock(mutex);
     for (;;) {
       // An idle worker that ended (killed from outside) is dropped here,
@@ -973,7 +993,9 @@ public:
         best->busy = true;
         return best;
       }
-      freed.wait(lock);
+      freed.wait_for(lock, 20ms);
+      if (cancelled && cancelled())
+        throw SyntaxError("Syntax request cancelled.");
     }
   }
   // The kill hook between requests: an idle worker ends, and the next
@@ -1446,7 +1468,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         throw std::runtime_error(
             "resident response differs from a fresh worker's");
     };
-    auto *worker = host.acquire(image->digest, q.id, trace);
+    auto *worker = host.acquire(image->digest, r.cancelled, q.id, trace);
     bool served = false, injected = false;
     const auto execution = host.count();
     const auto workerSerial = worker->serial;
@@ -1553,6 +1575,12 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                    "gti: resident macro defect: request %llu succeeded on a "
                    "fresh worker after: %s\n",
                    static_cast<unsigned long long>(q.id), reason.c_str());
+    } catch (...) {
+      // Whatever ends a request, its worker is never left busy.
+      onQuery = nullptr;
+      if (worker)
+        host.release(worker, false, "stopped", q.id, trace);
+      throw;
     }
     if (worker) {
       host.release(worker, true, nullptr, q.id, trace);
@@ -1670,10 +1698,10 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   return result;
 }
 #endif
-MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
-                               MirProceduralRequest &r, size_t steps,
-                               size_t depth, uint64_t requestId,
-                               bool *replayed) {
+MirProceduralEvaluation
+evaluateNative(std::shared_ptr<const VerifiedMacroUnit> unit,
+               MirProceduralRequest &r, size_t steps, size_t depth,
+               uint64_t requestId, bool *replayed) {
   const std::string macro(unit->functionName(unit->entry()));
   try {
 #if defined(__APPLE__) || defined(__linux__)
@@ -1692,8 +1720,7 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     MirProceduralEvaluation result;
     result.hostUnavailable = e.what();
     result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
-    result.execution.detail =
-        std::string("native macro host unavailable: ") + e.what();
+    result.execution.detail = e.what();
     return result;
   } catch (const ProceduralImageDefect &e) {
     std::fprintf(stderr, "%s\n",
@@ -1703,11 +1730,53 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     MirProceduralEvaluation result;
     result.unsupportedProgram =
         dynamic_cast<const BackendUnsupportedError *>(&e) != nullptr;
+    result.hostFailed = !result.unsupportedProgram;
     result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
-    result.execution.detail =
-        std::string("Forced AOT macro execution failed: ") + e.what();
+    result.execution.detail = e.what();
     return result;
   }
+}
+// The analyzer's cancellation check may throw its own type to end the
+// analysis. Inside the engine a check only answers: the engine then stops as
+// for any failure, giving back its worker, table entry and files, and another
+// request that waited for this one's compilation never sees the exception.
+// What the check threw continues once the engine is done.
+class CancellationScope {
+  MirProceduralRequest &request;
+  std::function<bool()> check;
+  std::exception_ptr thrown;
+
+public:
+  explicit CancellationScope(MirProceduralRequest &r)
+      : request(r), check(r.cancelled) {
+    if (check)
+      request.cancelled = [this] {
+        if (thrown)
+          return true;
+        try {
+          return check();
+        } catch (...) {
+          thrown = std::current_exception();
+          return true;
+        }
+      };
+  }
+  CancellationScope(const CancellationScope &) = delete;
+  ~CancellationScope() { request.cancelled = check; }
+  void rethrow() const {
+    if (thrown)
+      std::rethrow_exception(thrown);
+  }
+};
+MirProceduralEvaluation runNative(std::shared_ptr<const VerifiedMacroUnit> unit,
+                                  MirProceduralRequest &r, size_t steps,
+                                  size_t depth, uint64_t requestId,
+                                  bool *replayed) {
+  const CancellationScope cancellation(r);
+  auto result =
+      evaluateNative(std::move(unit), r, steps, depth, requestId, replayed);
+  cancellation.rethrow();
+  return result;
 }
 } // namespace
 #if defined(__APPLE__) || defined(__linux__)
@@ -1829,6 +1898,11 @@ void delayResidentCompilationForTest(unsigned milliseconds) {
 }
 #endif
 void disableLibraryCache() { cacheEnabled = false; }
+void endWorkers() {
+#if defined(__APPLE__) || defined(__linux__)
+  residentHost().shutdown();
+#endif
+}
 namespace {
 // Reads GTI_MACRO_RESIDENT and its limits once, before analysis threads.
 std::optional<int> configureResident() {
@@ -1953,21 +2027,34 @@ std::optional<int> configure(int argc, char **argv) {
                    removed);
       return 1;
     }
-  if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
-    if (std::string_view(engine) == "aot") {
-      // Resident settings are read only by the worker engine.
-      if (auto status = configureResident())
-        return status;
-#if defined(__APPLE__) || defined(__linux__)
-      installProceduralExecutor(forced, &proofAccess);
-#else
-      installProceduralExecutor(forced);
-#endif
-    } else if (std::string_view(engine) != "interpreter") {
-      std::fprintf(stderr, "gti: invalid GTI_MACRO_ENGINE\n");
-      return 1;
-    }
+  // The one place that chooses the engine. Native is the default wherever the
+  // worker exists, and nothing falls back from it to the interpreter later.
+  const char *selected = std::getenv("GTI_MACRO_ENGINE");
+  const std::string_view engine =
+      selected ? selected : (nativeEngine ? "aot" : "interpreter");
+  if (engine == "interpreter")
+    return std::nullopt;
+  if (engine != "aot") {
+    std::fprintf(stderr,
+                 "gti: invalid GTI_MACRO_ENGINE '%s': use aot (native, the "
+                 "default) or interpreter\n",
+                 selected);
+    return 1;
   }
+  if (!nativeEngine) {
+    std::fprintf(stderr,
+                 "gti: GTI_MACRO_ENGINE=aot is not available: this compiler "
+                 "was built for a platform without the native macro worker\n");
+    return 1;
+  }
+  // Resident settings are read only by the worker engine.
+  if (auto status = configureResident())
+    return status;
+#if defined(__APPLE__) || defined(__linux__)
+  installProceduralExecutor(runNative, &proofAccess);
+#else
+  installProceduralExecutor(runNative);
+#endif
   return std::nullopt;
 }
 } // namespace lang::driver::worker
