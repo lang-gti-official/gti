@@ -1,0 +1,7 @@
+// Ownerlessness does not grant mutable access to a temporary descriptor.
+import std.string_view;
+int replace(mut std::string_view& value) { value = "changed"; return 0; }
+int selected(bool choose) {
+  return replace((choose ? "hello" : "world").substr(0, 2)); //~ ERROR GTI-S2017
+}
+int main() { return selected(true); }
