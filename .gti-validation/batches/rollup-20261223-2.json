@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "base": "ae9ed09820dc804853d28f291ee17ee3e52890a0",
+  "members": [
+    {
+      "pr": 1254,
+      "head": "cc7da45f037152dfab61760b5e57324eeae52428",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1254: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "reference_parameter_pack_mir",
+          "protocol_requirements_runtime",
+          "unsafe_function_contract",
+          "feature_interaction_smoke"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1254; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "reference_parameter_pack_mir",
+          "protocol_requirements_runtime",
+          "unsafe_function_contract",
+          "feature_interaction_smoke"
+        ]
+      }
+    },
+    {
+      "pr": 1256,
+      "head": "bef7920fd88906fbfc64f19933597cda6ccb54b0",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1256: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "feature_interaction_smoke"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1256; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "feature_interaction_smoke"
+        ]
+      }
+    }
+  ]
+}
