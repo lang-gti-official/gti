@@ -1440,7 +1440,8 @@ is held during compilation or execution.
 
 The records of a namespace's three stores together take at most
 `GTI_MACRO_CACHE_BYTES`: 2 GiB by default, and 0 is no bound. A bad value stops
-the compilation with a diagnostic, like the resident settings below. In real
+the compilation with a diagnostic, like the resident settings below. Neither
+is read when the interpreter is selected. In real
 projects a proof takes 20 to 40 MB and a library 11 to 13 MB, and one project
 uses about 200 MB, so the default holds about ten projects or some 50 edits of
 a large macro. A record counts as its size rounded up to 4 KiB. One larger than

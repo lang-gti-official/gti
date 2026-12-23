@@ -174,8 +174,9 @@ def default_engine(root, namespace):
         server.stop()
     assert records(namespace), "the server saved nothing"
     # The options every host refuses, by name.
-    for name, value in (("GTI_MACRO_ENGINE", "jit"), ("GTI_NATIVE_MACROS", "force")):
-        done = subprocess.run([LSP, "--version"], env=dict(os.environ, **{name: value}), capture_output=True, text=True)
+    plain = {k: v for k, v in os.environ.items() if k != "GTI_MACRO_ENGINE"}
+    for name, value in (("GTI_MACRO_ENGINE", "jit"), ("GTI_NATIVE_MACROS", "force"), ("GTI_MACRO_CACHE_BYTES", "12x")):
+        done = subprocess.run([LSP, "--version"], env=dict(plain, **{name: value}), capture_output=True, text=True)
         assert done.returncode == 1 and name in done.stderr, done
 
 

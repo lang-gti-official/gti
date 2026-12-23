@@ -60,6 +60,15 @@ for engine in ("", "jit", "AOT"):
     code, shown, engines, text = run(COMPILE, accepted, engine)
     assert code == 1 and f"gti: invalid GTI_MACRO_ENGINE '{engine}'" in shown and not engines, (engine, text)
 
+# The engine's own settings are read with it: a bad one stops the default build
+# as it stops an explicit one, and means nothing to the interpreter.
+for name in ("GTI_MACRO_CACHE_BYTES", "GTI_MACRO_RESIDENT_WORKERS"):
+    for engine in (None, "aot"):
+        code, shown, engines, text = run(COMPILE, accepted, engine, **{name: "12x"})
+        assert code == 1 and f"{name} must be a whole number" in shown and not engines, (engine, code, text)
+    code, shown, engines, text = run(COMPILE, accepted, "interpreter", **{name: "12x"})
+    assert code == 0 and engines == {"interpreter"}, text
+
 # A macro the native engine has no form for. The text is the same however
 # workers are used, and again on a second build: nothing was saved.
 texts = set()
