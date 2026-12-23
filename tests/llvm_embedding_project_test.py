@@ -48,6 +48,7 @@ symbol = "scalar_echo"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
+    parser.add_argument("--data-only", action="store_true")
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--output-dir", required=True, type=Path)
@@ -58,7 +59,9 @@ def main():
     project = Path(tempfile.mkdtemp(prefix="project-", dir=output))
     shutil.copytree(root / "examples/infallible-embedding", project, dirs_exist_ok=True)
     compiler = args.compiler.resolve()
-    data_only_module(compiler, output)
+    if args.data_only:
+        data_only_module(compiler, output)
+        return
     report = {"head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
               "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root)),
               "compiler_sha256": sha256(compiler.read_bytes()).hexdigest(), "project": str(project), "steps": []}
