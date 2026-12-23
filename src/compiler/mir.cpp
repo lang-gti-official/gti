@@ -18332,6 +18332,18 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       if (instruction.kind == MirInstructionKind::Borrow) {
         const MirLoan &produced = body.loans[*instruction.loan - 1];
         const MirOperand &source = instruction.operands.front();
+        if (const auto alias =
+                mir_detail::byValueFormalStoredFieldAlias(body, produced)) {
+          const bool exactField =
+              produced.parent == 0 || produced.parent == alias->entry->id;
+          if (source.value != 0 ||
+              (exactField
+                   ? source.place != alias->referent
+                   : source.place != 0 && source.place != produced.source))
+            return failure(body, owner,
+                           "stored field alias changes its referent address",
+                           block.id, instruction.id);
+        }
         if (produced.kind == MirLoanKind::Return &&
             source.kind == MirOperandKind::Loan &&
             body.loans[source.loan - 1].storedDependency !=
@@ -18649,6 +18661,10 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               instruction.hirValue != produced.producedBy)
             return false;
           const MirLoan *retained = body.findLoan(source.loan);
+          const auto storedFieldAlias =
+              retained == nullptr
+                  ? std::nullopt
+                  : mir_detail::byValueFormalStoredFieldAlias(body, *retained);
           // Local reference aliases and accessor results retain their
           // caller-owned entry ancestry. Each local selection/borrow keeps
           // its own activation proof until this exact publication boundary.
@@ -18690,11 +18706,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           if (retained == nullptr || retained->id == produced.id ||
               retained->kind != MirLoanKind::Local ||
               (!retained->referenceSelection && !parameterChild &&
-               !receiverChild) ||
+               !storedFieldAlias && !receiverChild) ||
               retained->entry || retained->escapes ||
               retained->producedBy == 0 ||
               retained->producedBy != instruction.hirValue ||
-              publicationSource != produced.source ||
+              (storedFieldAlias ? storedFieldAlias->referent
+                                : publicationSource) != produced.source ||
               retained->storedDependency != produced.storedDependency ||
               retained->additionalDependencies !=
                   produced.additionalDependencies ||
