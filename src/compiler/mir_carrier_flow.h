@@ -360,6 +360,16 @@ noBorrowAnswers(const MirProgram &program,
 contextCleanupTypes(const MirProgram &program,
                     const std::vector<SemanticType> &types);
 } // namespace mir_detail
+namespace mir_detail {
+struct MirOpaqueBorrowMemo;
+}
+// RFC 0003 M6: `compute`'s answer for whether a by-value result of `type`
+// holds opaque borrows, remembered by the analysis that holds `program`
+// immutable on this thread, if any. `compute` walks with the answers kept
+// for the nominal types it reaches: the analysis's, or its own.
+bool mirRememberedOpaqueResult(
+    const MirProgram &program, const SemanticType &type,
+    const std::function<bool(mir_detail::MirOpaqueBorrowMemo &)> &compute);
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
@@ -412,6 +422,9 @@ private:
                                                     const SemanticType &,
                                                     MirClassTypeMatch);
   friend std::uint64_t activeMirCarrierSession(const MirProgram &program);
+  friend bool mirRememberedOpaqueResult(
+      const MirProgram &program, const SemanticType &type,
+      const std::function<bool(mir_detail::MirOpaqueBorrowMemo &)> &compute);
   friend MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
                                              const MirProgram *program,
                                              bool includeBlockEntries);

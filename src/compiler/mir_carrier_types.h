@@ -21,6 +21,32 @@ struct MirNominalParts {
   std::vector<SemanticType> owned;
 };
 
+struct MirTypeHash {
+  std::size_t operator()(const SemanticType &type) const {
+    std::size_t hash = static_cast<std::size_t>(type.kind);
+    const auto mix = [&](std::size_t value) {
+      hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+    };
+    mix(type.classId);
+    mix(type.enumId);
+    mix(type.lambdaId);
+    mix(type.functionId);
+    mix(type.arguments.size());
+    for (const auto &argument : type.arguments)
+      mix((*this)(argument));
+    return hash;
+  }
+};
+
+// mirHoldsOpaqueBorrows answers for the nominal types a walk reaches, so that
+// walks from several types share what they have in common. A negative answer
+// is kept only when nothing the walk reached was cut short at a type already
+// being walked, whose answer the enclosing walk supplies.
+struct MirOpaqueBorrowMemo {
+  std::unordered_map<SemanticType, bool, MirTypeHash> answers;
+  std::size_t cuts = 0;
+};
+
 // RFC 0003 M6. Whether a value of this type may hold a borrow that no
 // stored-reference field path describes: in storage of a type argument (the
 // elements a source-defined container keeps behind a raw pointer), a payload,
@@ -32,11 +58,19 @@ struct MirNominalParts {
 // interface, a compile-time descriptor or an empty tag keeps no value of its
 // type arguments.
 template <typename Parts>
-[[nodiscard]] bool mirHoldsOpaqueBorrows(const SemanticType &type,
-                                         const Parts &parts,
-                                         std::vector<SemanticType> &visiting) {
-  if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
+[[nodiscard]] bool
+mirHoldsOpaqueBorrows(const SemanticType &type, const Parts &parts,
+                      std::vector<SemanticType> &visiting,
+                      MirOpaqueBorrowMemo *memo = nullptr) {
+  if (memo != nullptr)
+    if (const auto found = memo->answers.find(type);
+        found != memo->answers.end())
+      return found->second;
+  if (std::find(visiting.begin(), visiting.end(), type) != visiting.end()) {
+    if (memo != nullptr)
+      ++memo->cuts;
     return false;
+  }
   // A type argument holds a borrow when it is borrowed state itself (a
   // reference, a carrier, a closure capturing one) or holds one opaquely.
   const std::function<bool(const SemanticType &)> borrowed =
@@ -57,10 +91,10 @@ template <typename Parts>
     case SemanticType::Class:
     case SemanticType::Enum: {
       // A storageless argument holds nothing, whatever its traits say.
-      const MirNominalParts nominal = parts(element);
+      const MirNominalParts &nominal = parts(element);
       return !nominal.storageless &&
              (nominal.borrowed ||
-              mirHoldsOpaqueBorrows(element, parts, visiting));
+              mirHoldsOpaqueBorrows(element, parts, visiting, memo));
     }
     default:
       return false;
@@ -69,12 +103,14 @@ template <typename Parts>
   switch (type.kind) {
   case SemanticType::Array:
     return type.arguments.size() == 1 &&
-           mirHoldsOpaqueBorrows(type.arguments.front(), parts, visiting);
+           mirHoldsOpaqueBorrows(type.arguments.front(), parts, visiting,
+                                 memo);
   case SemanticType::Class:
   case SemanticType::Enum: {
-    const MirNominalParts nominal = parts(type);
+    const MirNominalParts &nominal = parts(type);
     if (nominal.storageless)
       return false;
+    const std::size_t cuts = memo != nullptr ? memo->cuts : 0;
     visiting.push_back(type);
     bool result =
         std::any_of(type.arguments.begin(), type.arguments.end(), borrowed);
@@ -84,10 +120,13 @@ template <typename Parts>
                       [&](const SemanticType &owned) {
                         return owned.kind != SemanticType::Reference &&
                                owned.kind != SemanticType::RawPointer &&
-                               mirHoldsOpaqueBorrows(owned, parts, visiting);
+                               mirHoldsOpaqueBorrows(owned, parts, visiting,
+                                                     memo);
                       });
     }
     visiting.pop_back();
+    if (memo != nullptr && (result || memo->cuts == cuts))
+      memo->answers.emplace(type, result);
     return result;
   }
   default:
@@ -132,17 +171,43 @@ public:
       return found->second;
     std::vector<SemanticType> visiting;
     const bool answer = mirHoldsOpaqueBorrows(
-        type, [&](const SemanticType &nominal) { return parts(nominal); },
-        visiting);
+        type,
+        [&](const SemanticType &nominal) -> const MirNominalParts & {
+          return parts(nominal);
+        },
+        visiting, &opaqueWalks);
     opaque.emplace(type, answer);
     return answer;
   }
 
 private:
-  [[nodiscard]] MirNominalParts parts(const SemanticType &type) const {
+  // A body asks for the parts of the same few types many times, and a scan of
+  // every instance for each made the opaque-borrow walk dominate lowering.
+  // Instances are indexed by declaration on first use, and answers kept.
+  [[nodiscard]] const MirNominalParts &parts(const SemanticType &type) {
+    if (const auto found = nominalParts.find(type);
+        found != nominalParts.end())
+      return found->second;
+    if (!indexed) {
+      indexed = true;
+      for (const auto &owner : program.classInstances())
+        classesById[owner.type.classId].push_back(&owner);
+      for (const auto &owner : program.enumDeclarations())
+        enumsById[owner.type.enumId].push_back(&owner);
+    }
+    return nominalParts.emplace(type, computeParts(type)).first->second;
+  }
+
+  [[nodiscard]] MirNominalParts computeParts(const SemanticType &type) const {
+    static const std::vector<const HirClassInstance *> noClasses;
+    static const std::vector<const HirEnum *> noEnums;
+    const auto classes = classesById.find(type.classId);
+    const auto enums = enumsById.find(type.enumId);
     MirNominalParts result;
     if (type.kind == SemanticType::Class) {
-      for (const auto &owner : program.classInstances()) {
+      for (const HirClassInstance *instance :
+           classes == classesById.end() ? noClasses : classes->second) {
+        const auto &owner = *instance;
         if (owner.type != type)
           continue;
         result.found = true;
@@ -158,7 +223,9 @@ private:
         break;
       }
     } else if (type.kind == SemanticType::Enum) {
-      for (const auto &owner : program.enumDeclarations()) {
+      for (const HirEnum *declaration :
+           enums == enumsById.end() ? noEnums : enums->second) {
+        const auto &owner = *declaration;
         if (owner.type != type)
           continue;
         result.found = true;
@@ -174,22 +241,7 @@ private:
     return result;
   }
 
-  struct TypeHash {
-    std::size_t operator()(const SemanticType &type) const {
-      std::size_t hash = static_cast<std::size_t>(type.kind);
-      const auto mix = [&](std::size_t value) {
-        hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
-      };
-      mix(type.classId);
-      mix(type.enumId);
-      mix(type.lambdaId);
-      mix(type.functionId);
-      mix(type.arguments.size());
-      for (const auto &argument : type.arguments)
-        mix((*this)(argument));
-      return hash;
-    }
-  };
+  using TypeHash = MirTypeHash;
 
   [[nodiscard]] bool computeLifecycleBound(const SemanticType &type) {
     for (const auto &owner : program.classInstances())
@@ -257,6 +309,12 @@ private:
   std::unordered_map<SemanticType, bool, TypeHash> bound;
   std::unordered_map<SemanticType, bool, TypeHash> observes;
   std::unordered_map<SemanticType, bool, TypeHash> opaque;
+  MirOpaqueBorrowMemo opaqueWalks;
+  bool indexed = false;
+  std::unordered_map<ClassId, std::vector<const HirClassInstance *>>
+      classesById;
+  std::unordered_map<EnumId, std::vector<const HirEnum *>> enumsById;
+  std::unordered_map<SemanticType, MirNominalParts, TypeHash> nominalParts;
 };
 
 } // namespace lang::mir_detail

@@ -1,4 +1,5 @@
 #include "mir_carrier_flow.h"
+#include "mir_carrier_types.h"
 
 #include "gti/application_functions.h"
 #include "gti/instance_identities.h"
@@ -7655,6 +7656,11 @@ struct MirCarrierAnalysis::Impl {
   std::map<std::pair<const MirBody *, bool>, MirCarrierFlow> flows;
   // Flows of the same bodies analysed without program context.
   std::map<std::pair<const MirBody *, bool>, MirCarrierFlow> programlessFlows;
+  // mirRememberedOpaqueResult answers: each walks the type's whole owned
+  // graph, and program verification asks about every call's result.
+  std::unordered_map<SemanticType, bool, AnalysisContext::StoreBorrowKeyHash>
+      opaqueResults;
+  mir_detail::MirOpaqueBorrowMemo opaqueWalks;
   std::uint64_t session = 0;
   explicit Impl(const MirProgram &program) : context{.program = &program} {}
 };
@@ -7688,6 +7694,22 @@ MirCarrierAnalysis *activeMirCarrierAnalysis(const MirProgram &program) {
   return activeCarrierAnalysis && &activeCarrierAnalysis->program() == &program
              ? activeCarrierAnalysis
              : nullptr;
+}
+
+bool mirRememberedOpaqueResult(
+    const MirProgram &program, const SemanticType &type,
+    const std::function<bool(mir_detail::MirOpaqueBorrowMemo &)> &compute) {
+  auto *analysis = activeMirCarrierAnalysis(program);
+  if (analysis == nullptr || !analysis->implementation->memoize) {
+    mir_detail::MirOpaqueBorrowMemo walks;
+    return compute(walks);
+  }
+  auto &answers = analysis->implementation->opaqueResults;
+  if (const auto found = answers.find(type); found != answers.end())
+    return found->second;
+  const bool answer = compute(analysis->implementation->opaqueWalks);
+  answers.emplace(type, answer);
+  return answer;
 }
 
 const MirClassInstance *findMirClassByType(const MirProgram &program,

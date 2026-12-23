@@ -1692,14 +1692,18 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
                                       const SemanticType &type) {
   if (type.kind == SemanticType::Reference)
     return false;
-  const auto traits = concreteMirTypeTraits(program, type);
-  if (!traits || traits->containsBorrowedState)
-    return false;
-  const auto parts = [&](const SemanticType &nominal) {
-    return mirNominalParts(program, nominal);
-  };
-  std::vector<SemanticType> visiting;
-  return mir_detail::mirHoldsOpaqueBorrows(type, parts, visiting);
+  return mirRememberedOpaqueResult(
+      program, type, [&](mir_detail::MirOpaqueBorrowMemo &walks) {
+        const auto traits = concreteMirTypeTraits(program, type);
+        if (!traits || traits->containsBorrowedState)
+          return false;
+        const auto parts = [&](const SemanticType &nominal) {
+          return mirNominalParts(program, nominal);
+        };
+        std::vector<SemanticType> visiting;
+        return mir_detail::mirHoldsOpaqueBorrows(type, parts, visiting,
+                                                 &walks);
+      });
 }
 
 // RFC 0003 M6: a class that stores a reference and also owns a field or base
