@@ -34,6 +34,8 @@ struct MirStorageSummary {
   // An effectful invocation can be skipped when a thread-local slot is
   // already initialized. The flat access list does not describe that guard.
   bool conditionalEffects = false;
+  // Consumer callback targets must be known to verify an internal loan.
+  bool requiresSourceForCallbackStorage = false;
 };
 
 // Summaries by instance position within each kind of body. With `wanted`,
@@ -50,6 +52,9 @@ struct MirStorageSummaries {
 [[nodiscard]] MirStorageSummaries
 packageStorageSummaries(const MirProgram &program,
                         const std::vector<MirBodyAddress> *wanted = nullptr);
+// Native entries survive into programs with a different callback inventory.
+[[nodiscard]] MirStorageSummaries
+nativePackageStorageSummaries(const MirProgram &program);
 [[nodiscard]] std::vector<MirStorageSummary>
 functionStorageSummaries(const MirProgram &program);
 
