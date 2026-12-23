@@ -113,6 +113,14 @@ void holdResidentForTest(std::function<bool(int)> hold);
 // Tests: called once by the next request that finds its image ready, between
 // its lookup and taking the image.
 void holdResidentLookupForTest(std::function<void()> hold);
+// Tests: called once by the next request that prepares a macro unit's plan,
+// while it has the turn and others may wait for it.
+void holdPreparationForTest(std::function<void()> hold);
+// Plans prepared by this process, and the units it keeps one for.
+struct PreparationCounters {
+  std::uint64_t made, kept;
+};
+PreparationCounters preparationCounters();
 // Tests: hold every resident compilation (after configureResidentForTest).
 void delayResidentCompilationForTest(unsigned milliseconds);
 // Tests: empty the resident host (no request may be running) and select a

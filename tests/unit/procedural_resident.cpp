@@ -3,6 +3,7 @@
 // concurrent callers, eviction and compare mode.
 #include "../../src/driver/procedural_protocol.h"
 #include "../../src/driver/procedural_worker.h"
+#include "gti/backend.h"
 #include "gti/frontend.h"
 #include "gti/lexer.h"
 #include "gti/support.h"
@@ -574,6 +575,171 @@ GTI_UNIT_TEST(procedural_resident_waiters) {
             next.get() == expected);
   }
   configureResidentForTest(1, 1, 64);
+  return 0;
+}
+
+// One program with this many macros, each a unit of its own that nothing has
+// prepared, as the analysis runs them in the interpreter. Native code has no
+// form for the comma in a refused macro's helper and refuses the macro while
+// its plan is made.
+std::vector<std::shared_ptr<const VerifiedMacroUnit>>
+newMacros(const std::filesystem::path &root, unsigned count, bool refused) {
+  const auto directory = std::filesystem::temp_directory_path() /
+                         ("gti-new-macros-" + std::to_string(::getpid()));
+  std::filesystem::create_directories(directory);
+  {
+    std::ofstream library(directory / "library.gti");
+    library << "export module library;\nimport std.string_view;\n"
+               "import std.syntax;\nconstexpr int helper() { "
+            << (refused ? "mut int k = 0; if (k == 5) { std::string_view b = "
+                          "(k = 1, \"abc\"); return int(b.size()); } "
+                        : "")
+            << "return 3; }\n";
+    std::ofstream main(directory / "main.gti");
+    main << "import \"library.gti\";\nint main() {\n  mut int n = 0;\n";
+    for (unsigned i = 0; i < count; ++i) {
+      library << "export #macro(proc) std::syntax::expr m" << i
+              << "(std::syntax::tokens input) { if (helper() == 3) return "
+                 "std::syntax::parse(std::syntax::slice(input, 1u64, 2u64)); "
+                 "return std::syntax::fail(std::syntax::location(input, 0u64, "
+                 "1u64), \"wrong\"); }\n";
+      main << "  n = n + m" << i << "!({1});\n";
+    }
+    main << "  return n;\n}\n";
+  }
+  const auto stdlib = root / "stdlib";
+  std::vector<std::shared_ptr<const VerifiedMacroUnit>> units;
+  FrontendOptions options;
+  options.stopAfter = FrontendPhase::Semantics;
+  options.onMacroUnit = [&](auto verified) {
+    if (std::ranges::find(units, verified) == units.end())
+      units.push_back(std::move(verified));
+  };
+  const auto result =
+      Frontend(options).analyze(directory / "main.gti", std::nullopt,
+                                {stdlib / "prelude.gti"}, {}, {stdlib});
+  std::error_code none;
+  std::filesystem::remove_all(directory, none);
+  require(result.semanticValid && units.size() == count);
+  return units;
+}
+
+// A unit is prepared once, by its first request. Others wait for that one as
+// long as it lives, and are released however it ends; a cancelled one leaves.
+GTI_UNIT_TEST_OWN_ENGINE(procedural_prepared_waiters) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  installCrashHandlers("gti_unit_tests");
+  configureResidentForTest(1, 1, 64);
+  auto units = newMacros(root, 5, false);
+  const auto expected = run(units.back(), "{a}");
+  require(expected.text == "a");
+
+  enum class End { Made, Cancelled, Foreign, Crash };
+  for (const auto end : {End::Made, End::Cancelled, End::Foreign, End::Crash}) {
+    units.pop_back();
+    const auto macro = units.back();
+    const auto base = preparationCounters().made;
+    std::promise<void> entered, released;
+    auto resume = released.get_future();
+    holdPreparationForTest([&] {
+      entered.set_value();
+      resume.wait();
+      if (end == End::Cancelled)
+        throw SyntaxError("Syntax request cancelled.");
+      if (end == End::Foreign)
+        throw 7;
+      if (end == End::Crash)
+        ::raise(SIGSEGV);
+    });
+    std::atomic<bool> foreign{false}, recovered{true};
+    Outcome first;
+    std::thread maker([&] {
+      recovered = runGuarded([&] {
+        try {
+          first = run(macro, "{a}");
+        } catch (const SyntaxError &) {
+        } catch (int) {
+          foreign = true;
+        }
+      });
+    });
+    entered.get_future().wait();
+    std::atomic<bool> done{false};
+    auto waiter = std::async(std::launch::async, [&] {
+      const auto outcome = run(macro, "{a}");
+      done = true;
+      return outcome;
+    });
+    // A request that is cancelled while it waits leaves at once.
+    auto leaver = std::async(std::launch::async, [&] {
+      Caller caller("{a}");
+      unsigned checks = 0;
+      caller.request.cancelled = [&] { return ++checks > 3; };
+      try {
+        runProcedural(macro, caller.request, 1000, 2);
+      } catch (const SyntaxError &) {
+        return true;
+      }
+      return false;
+    });
+    require(leaver.wait_for(60s) == std::future_status::ready && leaver.get());
+    std::this_thread::sleep_for(200ms);
+    require(!done && preparationCounters().made - base == 1);
+    released.set_value();
+    maker.join();
+    require(recovered == (end != End::Crash) &&
+            foreign == (end == End::Foreign));
+    require(waiter.wait_for(60s) == std::future_status::ready &&
+            waiter.get() == expected);
+    require((first == expected) == (end == End::Made));
+    // The waiter prepared the unit itself if the maker left nothing.
+    const auto made = end == End::Made ? 1u : 2u;
+    require(preparationCounters().made - base == made);
+    require(run(macro, "{a}") == expected &&
+            preparationCounters().made - base == made);
+  }
+  configureResidentForTest(1, 1, 64);
+  return 0;
+}
+
+// Preparations of units that are gone go once there are many; those of live
+// units stay. A refusal is kept and is the same each time.
+GTI_UNIT_TEST_OWN_ENGINE(procedural_prepared_units) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  configureResidentForTest(1, 1, 64);
+  const auto refused = [](const auto &unit) {
+    Caller caller("{a}");
+    try {
+      runProcedural(unit, caller.request, 1000, 2);
+    } catch (const BackendUnsupportedError &e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  const auto base = preparationCounters();
+  const auto made = [&] { return preparationCounters().made - base.made; };
+  auto units = newMacros(root, 200, true);
+  const auto detail = refused(units.front());
+  require(detail == "procedural host: unsupported text producer");
+  for (const auto &unit : units)
+    require(refused(unit) == detail);
+  // More than 64 live units: none is dropped, none is prepared again.
+  require(made() == 200 && preparationCounters().kept >= 200);
+  for (const auto &unit : units)
+    require(refused(unit) == detail);
+  require(made() == 200);
+
+  // All but three end. The kept ones drop to the live ones as new units come.
+  units.resize(3);
+  const auto more = newMacros(root, 200, true);
+  for (const auto &unit : more)
+    require(refused(unit) == detail);
+  require(made() == 400 && preparationCounters().kept < 300);
+  for (const auto &unit : units)
+    require(refused(unit) == detail);
+  require(made() == 400);
   return 0;
 }
 

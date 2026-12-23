@@ -1647,6 +1647,14 @@ persistent store or compiles; concurrent requests for that key wait for it
 (single flight). A compiled image is published to the store after the first
 request it served completed and validated.
 
+Before that lookup a request needs its unit's plan and identities. They are
+made once for each `VerifiedMacroUnit` in a process (`PreparedMacro`), and each
+request uses its own copy of the plan. A refusal is kept and given again
+unchanged. Concurrent requests for a unit wait for the first. If that one ends
+without a result, also by a crash an editor recovers from, a waiter prepares
+the unit itself, and a cancelled waiter leaves (`Once`). Preparations of units
+that are gone are dropped once there are 64 or more.
+
 A worker serves one request at a time through three frames: load an image
 from a path, execute a request on a loaded image, and unload. The compiler
 writes each load to its own `gti-macro-XXXXXX/helper.*` directory in the
@@ -1700,7 +1708,9 @@ even when no library key was computed), and prints `macro-resident worker`,
 `active=0` always), `macro-resident retry`, `macro-resident compare` (compare
 mode's one-shot run) and, after
 each eviction and at exit, `macro-resident summary`. With
-`GTI_MACRO_RESIDENT=off` every line is as before.
+`GTI_MACRO_RESIDENT=off` every line is as before. In every mode a
+completed request that was not replayed prints `macro-phases`: its time outside
+the worker, emission and link, and whether it prepared its unit.
 
 Test hooks, read only under `GTI_COMPILER_VALIDATION`:
 `GTI_TEST_PROCEDURAL_RESIDENT_KILL=<n>[:reply|query|between]` kills the worker

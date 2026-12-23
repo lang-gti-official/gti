@@ -722,24 +722,76 @@ struct Claims {
   Claims(const Claims &) = delete;
   ~Claims();
 };
-// An exception of any type runs this destructor. A crash that an editor
-// recovers from (runGuarded) abandons the stack without unwinding it, so the
-// claims are on the heap and the recovery context deletes them instead.
-class ClaimsOwner {
-  Claims *claims;
+// Owns what a request must give back. An exception of any type runs this
+// destructor. A crash that an editor recovers from (runGuarded) abandons the
+// stack without unwinding it, so the object is on the heap and the recovery
+// context deletes it instead.
+template <class T> class Owned {
+  T *object;
   llvm::CrashRecoveryContextCleanupRegistrar<
-      Claims, llvm::CrashRecoveryContextDeleteCleanup<Claims>>
+      T, llvm::CrashRecoveryContextDeleteCleanup<T>>
       recovery;
 
 public:
-  explicit ClaimsOwner(Claims *owned) : claims(owned), recovery(owned) {}
-  ClaimsOwner(const ClaimsOwner &) = delete;
-  ~ClaimsOwner() {
+  explicit Owned(T *owned) : object(owned), recovery(owned) {}
+  Owned(const Owned &) = delete;
+  ~Owned() {
     recovery.unregister();
-    delete claims;
+    delete object;
   }
-  Claims *operator->() const { return claims; }
-  Claims &operator*() const { return *claims; }
+  T *operator->() const { return object; }
+  T &operator*() const { return *object; }
+};
+using ClaimsOwner = Owned<Claims>;
+// A value the first caller makes and later ones share. Callers that come while
+// it is made wait for it, for as long as its maker lives or until they are
+// cancelled. A maker that ends in any way without a value, also in a crash
+// the thread recovers from, gives its turn back, and a waiter makes the value
+// itself. No lock is held while the value is made or a caller is asked whether
+// it is cancelled.
+template <class T> class Once {
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::shared_ptr<const T> value;
+  bool making = false;
+  struct Turn {
+    std::shared_ptr<Once> once;
+    bool mine = false;
+    ~Turn() {
+      if (!mine)
+        return;
+      {
+        const std::lock_guard lock(once->mutex);
+        once->making = false;
+      }
+      once->changed.notify_all();
+    }
+  };
+
+public:
+  static std::shared_ptr<const T> get(const std::shared_ptr<Once> &once,
+                                      const std::function<bool()> &cancelled,
+                                      const std::function<T()> &make) {
+    const Owned<Turn> turn(new Turn{once});
+    for (;;) {
+      {
+        std::unique_lock lock(once->mutex);
+        if (once->making)
+          once->changed.wait_for(lock, 20ms);
+        if (once->value)
+          return once->value;
+        if (!once->making) {
+          once->making = turn->mine = true;
+          break;
+        }
+      }
+      if (cancelled && cancelled())
+        throw SyntaxError("Syntax request cancelled.");
+    }
+    auto made = std::make_shared<const T>(make());
+    const std::lock_guard lock(once->mutex);
+    return once->value = std::move(made);
+  }
 };
 // The compiler process's resident state: the image table (one compilation in
 // flight per key) and its own workers. Nothing is shared with another
@@ -1212,90 +1264,111 @@ ResidentHost &residentHost() {
   }();
   return *host;
 }
+// Tests: run once by the next request that prepares a unit, in its turn.
+std::mutex preparationHoldMutex;
+std::function<void()> preparationHold;
+std::function<void()> takePreparationHold() {
+  const std::lock_guard lock(preparationHoldMutex);
+  return std::exchange(preparationHold, nullptr);
+}
+std::atomic<std::uint64_t> preparations{0};
 // What a request needs from its unit before it runs: the plan and the
 // identities made from it. A unit is immutable, so they are made once for each
 // unit in this process, by its first request; concurrent requests for the
-// unit wait for that one. A refusal is the plan's own outcome and is given
-// again, the same, to every later request. Nothing here is stored outside
-// the process.
+// unit wait for that one (Once). A refusal is the plan's own outcome and is
+// given again, the same, to every later request. Any other failure is not:
+// the next request tries again. Nothing here is stored outside the process.
 class PreparedMacro {
 public:
   // The plan for one request. Every request gets its own copy of a plan that
   // nothing has used, because using a plan numbers the types it meets.
   ProceduralLowering plan(std::shared_ptr<const VerifiedMacroUnit> unit) const {
-    return pristine_->attached(std::move(unit));
+    return pristine_.attached(std::move(unit));
   }
   const std::string &resident() const { return resident_; }
   // Made on first use, because it reads the compiler executable.
   std::optional<std::string>
-  library(const std::shared_ptr<const VerifiedMacroUnit> &unit) {
-    std::call_once(libraryOnce_,
-                   [&] { library_ = libraryIdentity(plan(unit)); });
-    return library_;
+  library(const std::shared_ptr<const VerifiedMacroUnit> &unit,
+          const std::function<bool()> &cancelled) const {
+    return *Once<std::optional<std::string>>::get(
+        library_, cancelled, [&] { return libraryIdentity(plan(unit)); });
   }
   // `made`: whether this call made the plan; `wait`: microseconds spent
   // waiting for or making it.
-  static std::shared_ptr<PreparedMacro>
-  of(const std::shared_ptr<const VerifiedMacroUnit> &unit, bool &made,
-     long long &wait);
+  static std::shared_ptr<const PreparedMacro>
+  of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
+     const std::function<bool()> &cancelled, bool &made, long long &wait);
+  // The units whose preparation is kept, for tests.
+  static size_t kept();
 
 private:
-  std::optional<ProceduralLowering> pristine_;
-  std::string resident_;
-  std::once_flag libraryOnce_;
-  std::optional<std::string> library_;
-};
-std::shared_ptr<PreparedMacro>
-PreparedMacro::of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
-                  bool &made, long long &wait) {
-  struct Slot {
-    std::weak_ptr<const VerifiedMacroUnit> unit;
-    std::mutex mutex;
-    bool done = false;
-    std::shared_ptr<PreparedMacro> prepared;
+  struct Outcome {
+    std::shared_ptr<const PreparedMacro> macro;
     std::exception_ptr refusal;
   };
-  static std::mutex mutex;
-  static std::map<const VerifiedMacroUnit *, std::shared_ptr<Slot>> slots;
-  static size_t pruneAt = 64;
+  struct Slot {
+    std::weak_ptr<const VerifiedMacroUnit> unit;
+    std::shared_ptr<Once<Outcome>> outcome = std::make_shared<Once<Outcome>>();
+  };
+  struct Slots {
+    std::mutex mutex;
+    std::map<const VerifiedMacroUnit *, Slot> units;
+    size_t pruneAt = 64;
+  };
+  static Slots &slots() {
+    static Slots all;
+    return all;
+  }
+  explicit PreparedMacro(const ProceduralLowering &plan)
+      : pristine_(plan.detached()), resident_(residentIdentity(plan)) {}
+  ProceduralLowering pristine_;
+  std::string resident_;
+  std::shared_ptr<Once<std::optional<std::string>>> library_ =
+      std::make_shared<Once<std::optional<std::string>>>();
+};
+size_t PreparedMacro::kept() {
+  const std::lock_guard lock(slots().mutex);
+  return slots().units.size();
+}
+std::shared_ptr<const PreparedMacro>
+PreparedMacro::of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
+                  const std::function<bool()> &cancelled, bool &made,
+                  long long &wait) {
   made = false;
-  std::shared_ptr<Slot> slot;
+  std::shared_ptr<Once<Outcome>> prepared;
   {
-    std::lock_guard lock(mutex);
-    auto &found = slots[unit.get()];
+    auto &[mutex, units, pruneAt] = slots();
+    const std::lock_guard lock(mutex);
+    // The slots of units that are gone go once there are many.
+    if (units.size() >= pruneAt) {
+      std::erase_if(
+          units, [](const auto &entry) { return entry.second.unit.expired(); });
+      pruneAt = std::max<size_t>(64, 2 * units.size());
+    }
+    auto &slot = units[unit.get()];
     // A slot whose unit is gone belongs to an earlier unit at this address.
-    if (!found || found->unit.lock() != unit) {
-      found = std::make_shared<Slot>();
-      found->unit = unit;
-    }
-    slot = found;
-    if (slots.size() >= pruneAt) {
-      std::erase_if(slots,
-                    [](const auto &entry) { return entry.second->unit.expired(); });
-      pruneAt = std::max<size_t>(64, 2 * slots.size());
-    }
+    if (slot.unit.lock() != unit)
+      slot = Slot{unit};
+    prepared = slot.outcome;
   }
-  auto start = Clock::now();
-  std::lock_guard lock(slot->mutex);
-  if (!slot->done) {
+  const auto start = Clock::now();
+  const auto outcome = Once<Outcome>::get(prepared, cancelled, [&] {
     made = true;
+    ++preparations;
+    if (auto hold = takePreparationHold())
+      hold();
     try {
-      auto plan = ProceduralLowering::macro(unit);
-      auto prepared = std::make_shared<PreparedMacro>();
-      prepared->resident_ = residentIdentity(plan);
-      prepared->pristine_.emplace(plan.detached());
-      slot->prepared = std::move(prepared);
+      return Outcome{std::shared_ptr<const PreparedMacro>(
+                         new PreparedMacro(ProceduralLowering::macro(unit))),
+                     nullptr};
     } catch (const BackendUnsupportedError &) {
-      slot->refusal = std::current_exception();
+      return Outcome{nullptr, std::current_exception()};
     }
-    // Any other failure is not the plan's outcome: the next request tries
-    // again.
-    slot->done = true;
-  }
+  });
   wait = micros(start);
-  if (slot->refusal)
-    std::rethrow_exception(slot->refusal);
-  return slot->prepared;
+  if (outcome->refusal)
+    std::rethrow_exception(outcome->refusal);
+  return outcome->macro;
 }
 MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                             MirProceduralRequest &r, size_t steps, size_t depth,
@@ -1315,7 +1388,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   const auto began = start;
   bool prepared = false;
   long long preparation = 0;
-  auto macro = PreparedMacro::of(unit, prepared, preparation);
+  auto macro = PreparedMacro::of(unit, r.cancelled, prepared, preparation);
   auto plan = macro->plan(unit);
   if (steps == UINT64_MAX || plan.services().size() > maxEdges)
     throw std::runtime_error("unsupported worker budget or service count");
@@ -1324,7 +1397,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   const bool traceKeys = std::getenv("GTI_TRACE_MACRO_LIBRARY_KEYS");
   const bool resident = residentMode != Resident::Off && !inspection;
   const auto key =
-      enabled || traceKeys ? macro->library(unit) : std::nullopt;
+      enabled || traceKeys ? macro->library(unit, r.cancelled) : std::nullopt;
   long long emission = 0, link = 0, completion = 0;
   Request q{};
   q.generation = next.fetch_add(1);
@@ -2042,6 +2115,13 @@ ResidentCounters residentCounters() {
 void holdResidentLookupForTest(std::function<void()> hold) {
   const std::lock_guard lock(residentLookupMutex);
   residentLookupHold = std::move(hold);
+}
+void holdPreparationForTest(std::function<void()> hold) {
+  const std::lock_guard lock(preparationHoldMutex);
+  preparationHold = std::move(hold);
+}
+PreparationCounters preparationCounters() {
+  return {preparations, PreparedMacro::kept()};
 }
 void holdResidentForTest(std::function<bool(int)> hold) {
   const std::lock_guard lock(residentHoldMutex);

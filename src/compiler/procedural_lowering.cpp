@@ -32,6 +32,10 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan,
                const TypePath *path = nullptr);
 // A type's answer depends on the unit alone, so a walk from the type itself
 // is kept. A walk inside another type's depends on the path that led to it.
+// The walks (supported, evaluatorStorage) read two members of the plan, macro_
+// and unit_, by isMacro(), mir(), isHandle(), erasedObject() and
+// classRecord(), whose index is made from the unit. The constructor sets both
+// before its body runs, so an answer found during construction is final.
 bool supportedType(const SemanticType &type, const ProceduralLowering &plan) {
   using Fact = ProceduralLowering::TypeFact;
   if (auto known = plan.knownFact(type, Fact::Supported))
@@ -1315,7 +1319,8 @@ uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
            (payload && payload->requiresActiveCleanup ? macro_abi::liveCleanup
                                                       : 0);
   }
-  if (type.kind != SemanticType::Class || !isMacro() || !supportedType(type, *this))
+  if (type.kind != SemanticType::Class || !isMacro() ||
+      !supportedType(type, *this))
     return 0;
   auto *object = classRecord(type);
   if (!object || object->id >= macro_abi::opaqueTag)
@@ -1326,8 +1331,7 @@ uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
 uint64_t ProceduralLowering::regionKey(const SemanticType &type) const {
   if (const auto key = elementKey(type))
     return key;
-  if (!isMacro() || type == SemanticType::Void ||
-      storageType(type, *this))
+  if (!isMacro() || type == SemanticType::Void || storageType(type, *this))
     return 0;
   auto it = std::ranges::find(opaqueTypes_, type);
   if (it == opaqueTypes_.end()) {
@@ -1680,7 +1684,7 @@ bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
 }
 namespace {
 std::pair<unsigned, std::uint64_t> typeBucket(const SemanticType &type) {
-  const auto id = type.kind == SemanticType::Class  ? std::uint64_t(type.classId)
+  const auto id = type.kind == SemanticType::Class ? std::uint64_t(type.classId)
                   : type.kind == SemanticType::Enum ? std::uint64_t(type.enumId)
                                                     : 0;
   return {unsigned(type.kind), id};
