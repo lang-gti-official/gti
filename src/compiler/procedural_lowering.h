@@ -21,7 +21,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 15;
+inline constexpr std::uint64_t syntaxVersion = 17;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
@@ -295,6 +295,24 @@ inline constexpr std::uint64_t hostedScratchVersion = syntaxVersion + 1;
 inline constexpr std::uint64_t entryVersion(bool hostedScratch) {
   return hostedScratch ? hostedScratchVersion : syntaxVersion;
 }
+// Native limits of the engine's own, fixed on every host (backend.md, "Native
+// limits"). The interpreter has none of them.
+// One value, local or owned object is smaller than this many bytes: as with
+// a Rust procedural macro, whose locals share an 8 MiB stack. Checked before
+// a unit is emitted (checkProceduralSizes).
+inline constexpr std::uint64_t objectLimit = std::uint64_t{8} << 20;
+// The frames of the calls in progress together take at most this many bytes.
+// A frame counts what its body was emitted with, an upper bound of the
+// machine frame (boundProceduralFrames). Every body adds its own count to
+// StackBytes before it uses its frame, so a request never reaches the end of
+// the stack the host gives it.
+inline constexpr std::uint64_t stackLimit = std::uint64_t{1} << 30;
+// In StackBytes after a body refused to run: its frame would pass stackLimit.
+// The bits below hold the bytes needed.
+inline constexpr std::uint64_t stackExhausted = std::uint64_t{1} << 63;
+// The live objects of a request (owned objects, the elements of constant
+// allocations, a constant's copies) take at most this many bytes.
+inline constexpr std::uint64_t memoryLimit = std::uint64_t{1} << 30;
 enum Word : unsigned {
   Version,
   Input,
@@ -339,6 +357,9 @@ enum SyntaxWord : unsigned {
   RootToken,
   // The root object's native base address.
   RootBase,
+  // The bytes of the frames in progress (stackLimit), with stackExhausted
+  // once they would pass it.
+  StackBytes,
   SyntaxWords
 };
 // Append exactly one triple per permitted caller. The fixed scalar

@@ -1,0 +1,3 @@
+// Large objects run natively as in the interpreter up to the native engine's own limits, and end past them in a diagnostic of their own, the same with every reuse setting.
+$ python3 check.py "$GTI" equal
+$ python3 check.py "$GTI" limits

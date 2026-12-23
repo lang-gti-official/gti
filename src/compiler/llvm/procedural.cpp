@@ -706,6 +706,7 @@ void ProceduralWork::enter(const FunctionAbi &abi,
                                  ir.GetInsertBlock()->getParent()));
   }
   budget.enter(body.entry);
+  budget.reserveFrame();
   // The evaluator refuses some bodies as it enters them, before any
   // argument (ProceduralLowering::refusesEntry).
   if (plan.refusesEntry(address)) {
@@ -2782,6 +2783,7 @@ void emitEntry(Session &session) {
                        ir.CreateConstGEP1_64(ir.getInt64Ty(), slots, i));
     }
     req.set(NativeLayout, 0);
+    req.set(StackBytes, 0);
     req.write(Scratch, ir.CreatePtrToInt(slots, ir.getInt64Ty()));
   }
   auto *call = ir.CreateCall(helper, {result, req.base, arg});
@@ -2927,7 +2929,9 @@ std::string proceduralImageDefectReport(std::string_view macro,
 ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
                                         std::string *ir) {
   native_llvm::Session session(plan);
+  native_llvm::checkProceduralSizes(session);
   native_llvm::lowerProceduralProgram(session);
+  native_llvm::boundProceduralFrames(session);
   native_llvm::emitEntry(session);
   for (const auto &global : session.module().globals())
     if (!plan.isMacro() || !global.isConstant() ||

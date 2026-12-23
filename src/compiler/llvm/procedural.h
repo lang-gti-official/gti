@@ -21,6 +21,9 @@ public:
                        llvm::Value *value = nullptr, uint64_t type = 0,
                        llvm::Value *aux = nullptr);
   void enter(MirBlockId);
+  // Counts the body's frame against macro_abi::stackLimit, or ends the
+  // request (procedural_limits.cpp).
+  void reserveFrame();
   void observeLayout(size_t);
   void refuseCall(
       MirBlockId, MirInstructionId,
@@ -252,4 +255,11 @@ private:
   void readThrough(const MirInstruction &);
   void writeThrough(const MirInstruction &);
 };
+// The native limits decided before code generation (procedural_limits.cpp).
+// Refuses a unit with a value, local or owned object of
+// macro_abi::objectLimit bytes or more, before any of it is emitted.
+void checkProceduralSizes(Session &);
+// Once every body is emitted: gives each its frame's byte count, and has code
+// generation check that no machine frame is larger.
+void boundProceduralFrames(Session &);
 } // namespace lang::native_llvm
