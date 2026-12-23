@@ -1,5 +1,7 @@
 """Compare builds whose saved records are evicted at every publication with
-builds that save nothing: a missing record is made again, never missed."""
+builds that save nothing: a missing record is made again, never missed.
+
+usage: check.py GTI on|off   (resident libraries)"""
 import os
 from pathlib import Path
 import pwd
@@ -77,7 +79,7 @@ try:
     assert [outcome()[0] for _ in edits()] == expected
     # Room for the largest record alone: each publication evicts the last.
     limit = max(map(size, records("free")))
-    for resident in ("on", "off"):
+    for resident in sys.argv[2:]:
         published = evicted = 0
         for step, wanted in zip(edits(), expected):
             found, log = outcome("bound", GTI_MACRO_RESIDENT=resident, GTI_MACRO_CACHE_BYTES=str(limit))
