@@ -172,6 +172,7 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_limits) {
         require(!setrlimit(RLIMIT_AS, &limit));
         ownerBytes = abi::objectLimit - 8;
         owners = 128;
+        reached = 0;
         limited(together, text);
         _exit(reached < 128 ? 0 : 1);
       } catch (...) {
