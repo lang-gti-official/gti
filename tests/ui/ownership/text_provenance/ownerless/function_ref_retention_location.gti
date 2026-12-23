@@ -1,0 +1,23 @@
+// Retention erased by a function_ref wrapper is diagnosed at each construction that requires it.
+//@ snapshot: diagnostics
+//@ diagnostic-note: This target may retain borrowed input through argument 'out'.
+import std.functional;
+import std.vector;
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+
+using Callback = std::function_ref<void(mut std::vector<std::vector<View>>&, std::vector<View>)>;
+
+int main() {
+  auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void {
+    out.push_back(std::move(input));
+  };
+  auto inspect = [](std::vector<View> input) -> uint64_t { return input.size(); };
+  std::function_ref<uint64_t(std::vector<View>)> observer{inspect};
+  Callback first{store}; //~ ERROR GTI-S2017
+  Callback second{store}; //~ ERROR GTI-S2017
+  return 0;
+}

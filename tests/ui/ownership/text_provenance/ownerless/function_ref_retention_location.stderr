@@ -1,0 +1,18 @@
+main.gti:20:17: error[GTI-S2017]: This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.
+ 20 |   Callback first{store}; //~ ERROR GTI-S2017
+    |                 ^~~~~~~
+main.gti:15:55: note: This target may retain borrowed input through argument 'out'.
+ 15 |   auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void {
+    |                                                       ^~~
+$STD/std/functional.gti:273:47: note: Reported inside this library instance.
+ 273 |             F& callable = std::restore_ref<F>(object);
+     |                                               ^~~~~~
+main.gti:21:18: error[GTI-S2017]: This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.
+ 21 |   Callback second{store}; //~ ERROR GTI-S2017
+    |                  ^~~~~~~
+main.gti:15:55: note: This target may retain borrowed input through argument 'out'.
+ 15 |   auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void {
+    |                                                       ^~~
+$STD/std/functional.gti:273:47: note: Reported inside this library instance.
+ 273 |             F& callable = std::restore_ref<F>(object);
+     |                                               ^~~~~~
