@@ -1,0 +1,6 @@
+// The executable exposes the file bytes baked into the reused object.
+import "theme.gti";
+int main() {
+  std::println(theme_text!({}));
+  return 0;
+}

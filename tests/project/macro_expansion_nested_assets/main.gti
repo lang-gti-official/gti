@@ -1,0 +1,6 @@
+// Both expansions depend on an input observed by another procedural macro.
+import "outer.gti";
+
+int main() {
+    return via_helper!({}) * 10 + via_initializer!({});
+}

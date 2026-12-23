@@ -915,15 +915,15 @@ auto SemanticVisitor::Impl::analyzeDestructorInstance(
     ClassId classId, const std::vector<SemanticType> &classTypeArguments,
     const std::vector<CompileTimeValue> &classValueArguments)
     -> SemanticInstanceAnalysis {
-  const ClassTypeInfo *classType = semanticModel.findClassType(classId);
-  const ClassLifecycleInfo *lifecycle =
-      classType == nullptr || classType->declaration == nullptr
-          ? nullptr
-          : semanticModel.findClassLifecycle(*classType->declaration);
   InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Destructor,
                                       .declaration = classId,
                                       .classTypes = classTypeArguments,
                                       .classValues = classValueArguments});
+  const ClassTypeInfo *classType = scope.baseModel.findClassType(classId);
+  const ClassLifecycleInfo *lifecycle =
+      classType == nullptr || classType->declaration == nullptr
+          ? nullptr
+          : scope.baseModel.findClassLifecycle(*classType->declaration);
   if (lifecycle == nullptr || !lifecycle->declaredDestructor ||
       lifecycle->declaredDestructor->declaration == nullptr) {
     return scope.finish();
@@ -947,12 +947,12 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
     ClassId classId, const std::vector<SemanticType> &classTypeArguments,
     const std::vector<CompileTimeValue> &classValueArguments)
     -> SemanticInstanceAnalysis {
-  const ClassTypeInfo *classType = semanticModel.findClassType(classId);
   InstanceAnalysisScope scope(
       *this, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
               .declaration = classId,
               .classTypes = classTypeArguments,
               .classValues = classValueArguments});
+  const ClassTypeInfo *classType = scope.baseModel.findClassType(classId);
   if (classType == nullptr || classType->declaration == nullptr) {
     return scope.finish();
   }
@@ -6529,6 +6529,16 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
            "GTI-S2021");
     return;
   }
+  // Runs once the returned value has been analyzed and checked.
+  struct WrittenReturnRegions {
+    Impl &impl;
+    const ReturnStmt &stmt;
+    std::size_t before;
+    ~WrittenReturnRegions() {
+      if (impl.diagnostics.size() == before)
+        impl.validateWrittenReturnRegions(stmt.value());
+    }
+  } writtenReturnRegions{*this, stmt, diagnostics.size()};
   if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && currentClass)
     validateReturnedFieldRegion(*currentFunctionDeclaration, *currentClass,
                                 stmt.value());
@@ -6584,15 +6594,28 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       requireInitializedReceiver(stmt.keyword());
       return;
     }
+    const auto regionErrors = [&] {
+      return std::count_if(diagnostics.begin(), diagnostics.end(),
+                           [](const auto &diagnostic) {
+                             return diagnostic.code == "GTI-S2127";
+                           });
+    };
+    const auto regionErrorsBeforeValue = regionErrors();
     const SemanticType valueType =
         analyzeInitializer(stmt.value(), currentReturnType);
     if (currentReturnType.referenceAccess == AccessMode::Mutable) {
       recordMutableBindingUse(stmt.value());
     }
     forceProgramStorageBoundaryAccess(stmt.value());
+    // A region error inside the returned expression (an argument that does
+    // not outlive its parameter's written region) already reports the
+    // supplier the returned call would name.
     const bool regionValid =
         lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
-        validateReturnedCallRegion(*currentFunctionDeclaration, stmt.value());
+        (regionErrors() == regionErrorsBeforeValue
+             ? validateReturnedCallRegion(*currentFunctionDeclaration,
+                                          stmt.value())
+             : false);
     validateReferenceReturn(currentReturnType, valueType, stmt.value(),
                             regionValid);
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
@@ -7870,7 +7893,12 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   struct WrittenRegions {
     Impl &impl;
     const VariableDecl &stmt;
-    ~WrittenRegions() { impl.validateWrittenConstructionRegions(stmt); }
+    ~WrittenRegions() {
+      const std::size_t before = impl.diagnostics.size();
+      impl.validateWrittenConstructionRegions(stmt);
+      if (impl.diagnostics.size() == before)
+        impl.validateWrittenDeclarationRegions(stmt);
+    }
   } writtenRegions{*this, stmt};
   const SourceDebugRegionGuard sourceRegion{*this, stmt};
   const std::size_t declarationDiagnosticStart = diagnostics.size();
@@ -8302,8 +8330,9 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
-      const auto complete = completeBorrowDependencySet(initializer);
-      if (complete && !complete->possibleAlternatives.empty())
+      const auto complete =
+          retainedValueBorrowDependencySet(declaredType, initializer);
+      if (complete)
         target->completeBorrowSet = complete;
     }
   }
@@ -8764,12 +8793,10 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
                      .after = ValueState::Available});
         }
         reinitializePlace(placeForSymbol(*target));
-        const auto complete = completeBorrowDependencySet(expr.value());
         target->completeBorrowSet =
             target->type.kind != SemanticType::Reference &&
-                    targetType == valueType && complete &&
-                    !complete->possibleAlternatives.empty()
-                ? complete
+                    targetType == valueType
+                ? retainedValueBorrowDependencySet(targetType, expr.value())
                 : std::nullopt;
       }
     }
@@ -10697,7 +10724,8 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
 
 auto SemanticVisitor::Impl::isCharacterCodeConversion(
     const SemanticType &source, const SemanticType &target) -> bool {
-  return (source == SemanticType::Char && target == SemanticType::UInt8) ||
+  return (source == SemanticType::Char &&
+          (target == SemanticType::UInt8 || target == SemanticType::UInt32)) ||
          (source == SemanticType::UInt8 && target == SemanticType::Char);
 }
 
@@ -14827,38 +14855,6 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
     }
   }
 
-  // `temporary->field = value` has no full-expression cleanup schedule for a
-  // temporary that stores a reference; a method call on the field has one.
-  if (simpleAssignment) {
-    const ExprPtr *object = &expr.object();
-    const ResolvedOperatorInfo *arrow = expr.access().kind == TokenKind::ARROW
-                                            ? semanticModel.findOperator(expr)
-                                            : nullptr;
-    while (expr.access().kind != TokenKind::ARROW && arrow == nullptr) {
-      const auto *field = exprAs<Get>(object->get());
-      if (field == nullptr)
-        break;
-      if (field->access().kind == TokenKind::ARROW)
-        arrow = semanticModel.findOperator(*field);
-      object = &field->object();
-    }
-    const ExpressionInfo *temporary =
-        arrow == nullptr ? nullptr : semanticModel.findExpression(**object);
-    if (temporary != nullptr && temporary->traits.containsBorrowedState &&
-        arrow->receiverMode == CallReceiverMode::FreshTemporaryMutable) {
-      Diagnostic diagnostic = makeDiagnostic(
-          "GTI-S2081", DiagnosticPhase::Semantics, expr.name(),
-          "Cannot assign to a field through a temporary that holds a borrow.");
-      diagnostic.hints.emplace_back(
-          "Bind the temporary to a 'mut' local first, or call a mutable "
-          "method.");
-      diagnostics.emplace_back(std::move(diagnostic));
-      analyze(expr.value());
-      currentType = SemanticType::Unknown;
-      return;
-    }
-  }
-
   const MemberInfo *member = resolveMember(
       objectType, expr.name(),
       mutableReceiver ? std::optional{AccessMode::Mutable} : std::nullopt);
@@ -14908,6 +14904,36 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
   const SemanticType valueType =
       simpleAssignment ? analyzeInitializer(expr.value(), targetType)
                        : analyze(expr.value());
+  // The temporary's cleanup releases its loan, but a field written
+  // through it can survive in the underlying owner. Only publish values
+  // that do not need a live dependency after the guard is gone.
+  if (simpleAssignment) {
+    const ExprPtr *object = &expr.object();
+    const ResolvedOperatorInfo *arrow = expr.access().kind == TokenKind::ARROW
+                                            ? semanticModel.findOperator(expr)
+                                            : nullptr;
+    while (expr.access().kind != TokenKind::ARROW && arrow == nullptr) {
+      const auto *field = exprAs<Get>(object->get());
+      if (field == nullptr)
+        break;
+      if (field->access().kind == TokenKind::ARROW)
+        arrow = semanticModel.findOperator(*field);
+      object = &field->object();
+    }
+    const ExpressionInfo *temporary =
+        arrow == nullptr ? nullptr : semanticModel.findExpression(**object);
+    if (temporary != nullptr && temporary->traits.containsBorrowedState &&
+        arrow->receiverMode == CallReceiverMode::FreshTemporaryMutable &&
+        (containsBorrowedState(targetType) ||
+         mayRetainText(targetType, TextStorageCheck::StoredValue)) &&
+        !ownerlessTextOrigin(expr.value().get())) {
+      report(expr.name(),
+             "Cannot store borrowed text or references through a temporary "
+             "guard. Store an owned value instead.",
+             "GTI-S2045");
+    }
+  }
+
   const bool retainingReceiver = hasMirRetainingReceiver(targetPlace);
   if (simpleAssignment && !retainingReceiver &&
       targetType.kind == SemanticType::TypeParameter)
@@ -19080,9 +19106,9 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
     target->rawPointerFields = rawFields;
     if (local && target->type.kind != SemanticType::Reference &&
         inferredType == initializerType) {
-      const auto complete =
-          completeBorrowDependencySet(declaration.initializer());
-      if (complete && !complete->possibleAlternatives.empty())
+      const auto complete = retainedValueBorrowDependencySet(
+          inferredType, declaration.initializer());
+      if (complete)
         target->completeBorrowSet = complete;
     }
   }

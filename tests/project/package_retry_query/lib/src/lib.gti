@@ -1,0 +1,20 @@
+export module numbers;
+
+export namespace numbers {
+    struct Pair {
+        mut int left = 5;
+        mut int right = 1;
+
+        Pair() {}
+    };
+
+    mut Pair slots{};
+
+    void replace_right_impl() {
+        slots.right = 12;
+    }
+
+    void replace_right() {
+        replace_right_impl();
+    }
+}

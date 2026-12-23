@@ -1,0 +1,30 @@
+// A result naming two regions is supplied by each region's own parameter.
+//@ run-pass
+//@ exit-code: 0
+
+// `Pair<a, b>` keeps `x` in `first` and `y` in `second`, as Rust's
+// `fn make<'a, 'b>(x: &'a i32, y: &'b i32) -> Pair<'a, 'b>` does.
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Pair<a, b>(x, y);
+}
+// A third, unrelated parameter supplies neither part.
+Pair<a, b> make_with<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<b> y,
+                                                        int&<c> unused) {
+  return Pair<a, b>(x, y);
+}
+int main() {
+  int left = 40;
+  int right = 2;
+  mut int spare = 7;
+  Pair<_, _> pair = make(left, right);
+  Pair<_, _> other = make_with(left, right, spare);
+  spare = 8;
+  return pair.sum() + other.sum() == 84 && spare == 8 ? 0 : 1;
+}

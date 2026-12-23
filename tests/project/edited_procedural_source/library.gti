@@ -1,0 +1,15 @@
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto text = std::syntax::raw_text(input);
+  if (text == " <p class=\"px-4\">Café ·</p> ") {
+    return std::syntax::parse(std::syntax::literal(
+      "3", std::syntax::raw_span(input, 0u64, 1u64)));
+  }
+  if (text == " <p class=\"px-5\">Café ·</p> ") {
+    return std::syntax::parse(std::syntax::literal(
+      "4", std::syntax::raw_span(input, 0u64, 1u64)));
+  }
+  return std::syntax::fail(std::syntax::raw_span(input, 0u64, 1u64),
+                           "unexpected source input");
+}

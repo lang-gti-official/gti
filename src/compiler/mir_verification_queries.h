@@ -299,6 +299,15 @@ textAddressResultLoan(const MirBody &body, const MirInstruction &instruction,
                                                    const MirLoan &parameter,
                                                    MirPlaceId place);
 
+// The exact stored field reached by a local alias and its by-value formal's
+// entry loan. The formal's own storage cannot supply a returned reference.
+struct MirStoredFieldAlias {
+  const MirLoan *entry;
+  MirPlaceId referent;
+};
+[[nodiscard]] std::optional<MirStoredFieldAlias>
+byValueFormalStoredFieldAlias(const MirBody &body, const MirLoan &alias);
+
 // A place rooted at a reference formal whose first indirection past the
 // formal's referent crosses one of `group`'s designated stored references,
 // followed only by fields and further indirections. The formal's entry Stored

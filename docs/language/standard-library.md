@@ -30,7 +30,7 @@ The container iteration operations listed under
 [Iteration Type Names](#iteration-type-names) publish member aliases for their
 `detail` types. Application code should
 name those aliases rather than `std::detail` spellings. See
-[`R-STD-DETAIL-NAMES`](../plans/language-alignment.md#ranges-and-standard-library-completion).
+[`R-STD-DETAIL-NAMES`](../plans/archive/language-alignment.md#ranges-and-standard-library-completion).
 
 The source graph distinguishes application, implicit-prelude, and installed
 standard-library units. Only the latter two roles are compiler-trusted, and

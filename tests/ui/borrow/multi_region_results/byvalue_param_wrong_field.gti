@@ -1,0 +1,32 @@
+// A by-value parameter's field supplies only the region its written type gives it.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int&<a> get_first() { return this.first; }
+  int&<b> get_second() { return this.second; }
+};
+// `q.second` holds region `b`; part `a` of the result cannot hold it.
+Pair<a, b> wrong_field<lifetime a, lifetime b>(Pair<a, b> q, int&<b> z) {
+  return Pair<a, b>(q.second, z);  //~ ERROR GTI-S2127
+}
+Pair<a, b> wrong_getter<lifetime a, lifetime b>(Pair<a, b> q, int&<b> z) {
+  return Pair<a, b>(q.get_second(), z);  //~ ERROR GTI-S2127
+}
+// Swapping the parts of a two-region pair crosses both regions.
+Pair<a, b> swap_parts<lifetime a, lifetime b>(Pair<a, b> p) {
+  return Pair<a, b>(p.second, p.first);  //~ ERROR GTI-S2127
+}
+// Merging two regions into one needs `b` to outlive `a`.
+Pair<a, a> merge<lifetime a, lifetime b>(Pair<a, b> q) {
+  return Pair<a, a>(q.first, q.second);  //~ ERROR GTI-S2127
+}
+Pair<a, a> merge_declared<lifetime a, lifetime b>(Pair<a, b> q)
+  requires outlives<b, a> {
+  return Pair<a, a>(q.first, q.second);
+}
+Pair<a, b> whole<lifetime a, lifetime b>(Pair<a, a> q, int&<b> z) {
+  return q;  //~ ERROR GTI-S2127
+}
+int main() { return 0; }

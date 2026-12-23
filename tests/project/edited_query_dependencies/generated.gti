@@ -1,0 +1,4 @@
+import query.leaf;
+import query.invoke;
+
+int main() { return invoke!({ (0) }); }

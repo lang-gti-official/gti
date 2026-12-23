@@ -1,0 +1,32 @@
+export module numbers;
+
+export namespace numbers {
+    struct Pair {
+        mut int left = 5;
+        mut int right = 1;
+
+        Pair() {}
+    };
+
+    mut Pair slots{};
+
+    int identity(int value) {
+        return value;
+    }
+
+    int read_right() {
+        return slots.right;
+    }
+
+    int read_right_plus_one() {
+        return slots.right + 1;
+    }
+
+    int read_right_plus_two() {
+        return slots.right + 2;
+    }
+
+    int read_right_plus_three() {
+        return slots.right + 3;
+    }
+}

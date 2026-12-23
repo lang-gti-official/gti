@@ -1,0 +1,26 @@
+// Replacing a field before using text cannot expose the text to its destructor.
+import std.functional;
+import std.string;
+import std.string_view;
+
+struct Old {
+  mut std::move_only_function<void()> listener{};
+  Old() = default;
+  ~Old() { if (!this.listener.empty()) this.listener(); }
+};
+
+struct Holder {
+  mut Old old{};
+  Holder() = default;
+  void reset(std::string_view label) mut {
+    this.old = Old();
+    [[discard]] label.size();
+  }
+};
+
+int main() {
+  mut Holder holder{};
+  std::string title{"test"};
+  holder.reset(title.view());
+  return 0;
+}

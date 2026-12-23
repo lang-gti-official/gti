@@ -1,0 +1,70 @@
+// A conflict inside a loop is explained by the use that keeps the borrow live: a use reached again on a later iteration of a loop around the conflict, or a later use of the same pass, after the loop or after an inner loop.
+//@ snapshot: diagnostics
+int after_break() {
+  mut int value = 1;
+  mut int& borrowed = value;
+  mut int i = 0;
+  while (true) {
+    if (i > 2) {
+      break;
+    }
+    value = i;  //~ ERROR GTI-S2017
+    i += 1;
+  }
+  return borrowed;
+}
+
+int continue_next_iteration() {
+  mut int value = 1;
+  mut int& borrowed = value;
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i += 1) {
+    sum += borrowed;
+    if (i == 1) {
+      value = i;  //~ ERROR GTI-S2017
+      continue;
+    }
+  }
+  return sum;
+}
+
+int nested_outer_iteration() {
+  mut int value = 1;
+  mut int& borrowed = value;
+  mut int sum = 0;
+  for (mut int i = 0; i < 2; i += 1) {
+    for (mut int j = 0; j < 2; j += 1) {
+      sum += borrowed;
+    }
+    value = i;  //~ ERROR GTI-S2017
+  }
+  return sum;
+}
+
+int after_inner_loop() {
+  mut int value = 1;
+  mut int& borrowed = value;
+  mut int sum = 0;
+  for (mut int i = 0; i < 2; i += 1) {
+    for (mut int j = 0; j < 2; j += 1) {
+      value = j;  //~ ERROR GTI-S2017
+    }
+    sum += borrowed;
+  }
+  return sum;
+}
+
+int do_while_iteration() {
+  mut int value = 1;
+  mut int& borrowed = value;
+  mut int i = 0;
+  mut int sum = 0;
+  do {
+    sum += borrowed;
+    value = i;  //~ ERROR GTI-S2017
+    i += 1;
+  } while (i < 3);
+  return sum;
+}
+
+int main() { return 0; }

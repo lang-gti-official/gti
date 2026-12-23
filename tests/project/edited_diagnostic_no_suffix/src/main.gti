@@ -1,0 +1,47 @@
+import std.memory;
+import std.string;
+import std.vector;
+
+interface Slot { int kind(); };
+// Only an unedited function creates this borrow-carrying implementation.
+struct Names<T> : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+struct Plain : public Slot {
+  int value = 2;
+  Plain() = default;
+  ~Plain() {}
+  int kind() override { return this.value; }
+};
+
+struct Slots {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Slots() = default;
+};
+struct Pass {
+  mut Slots& stored;
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass(mut Slots& slots) : stored(slots) {}
+  ~Pass() {}
+  void commit() mut { this.stored.items.swap(this.items); }
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+
+int make_names() {
+  auto slot = std::upcast_unique<Slot, Names<int>>(std::make_unique<Names<int>>());
+  return slot->kind();
+}
+int use(mut Slot& slot) { return slot.kind(); }
+int helper(int value) { return value + 1; }
+int main() {
+  mut Plain plain{};
+  int extra = 1;
+  return extra + use(plain) + helper(0);
+}

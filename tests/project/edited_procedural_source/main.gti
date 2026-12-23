@@ -1,0 +1,5 @@
+import "library.gti";
+int helper() { return 1; }
+int main() {
+  return view! { <p class="px-4">Café ·</p> } + helper();
+}

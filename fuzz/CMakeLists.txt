@@ -1,5 +1,5 @@
 # Opt-in libFuzzer harnesses (Q-FUZZ-01B,
-# docs/plans/compiler-bug-finding-and-triage.md). LLVM-first: they build in the
+# docs/plans/archive/compiler-bug-finding-and-triage.md). LLVM-first: they build in the
 # default configuration and never need GTI_ENABLE_CPP_BACKEND; the pipeline
 # harness ends at the LLVM backend.
 #

@@ -1,0 +1,12 @@
+// Explicit character widening preserves every unsigned code unit.
+//@ run-pass
+using Word = uint32_t;
+constexpr uint32_t widen(char c) { return uint32_t(c); }
+static_assert(widen('\x00') == 0u32 && widen('\x7f') == 127u32);
+static_assert(Word('\x80') == 128u32 && widen('\xff') == 255u32);
+int main() {
+  for (mut uint32_t i = 0; i < 256u32; i++) {
+    if (widen(char(uint8_t(i))) != i) return 1;
+  }
+  return 0;
+}

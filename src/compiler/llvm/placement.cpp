@@ -1245,6 +1245,8 @@ public:
                                ownedCallResult(*place, producer);
     const bool capture =
         result.kind == ConstructorKind::Move && consumingCapture(*place);
+    const bool fieldMove =
+        result.kind == ConstructorKind::Move && ownedField(*place);
     if (unreference(place->type) != owner.type || place->foreignStorage ||
         (place->capture && !capture) ||
         (place->root != MirPlaceRootKind::Binding &&
@@ -1252,16 +1254,16 @@ public:
          place->root != MirPlaceRootKind::Loan && !programSource &&
          !returnedValue && !capture) ||
         (!packElement(*place) &&
-         std::any_of(place->projections.begin(), place->projections.end(),
-                     [&](const auto &projection) {
-                       // A copy also reads a class field in place: the field
-                       // is a complete object of its declared class.
-                       return projection.kind != MirProjectionKind::Base &&
-                              projection.kind !=
-                                  MirProjectionKind::Dereference &&
-                              !(projection.kind == MirProjectionKind::Field &&
-                                result.kind == ConstructorKind::Copy);
-                     })))
+         std::any_of(
+             place->projections.begin(), place->projections.end(),
+             [&](const auto &projection) {
+               // A copy also reads a class field in place: the field
+               // is a complete object of its declared class.
+               return projection.kind != MirProjectionKind::Base &&
+                      projection.kind != MirProjectionKind::Dereference &&
+                      !(projection.kind == MirProjectionKind::Field &&
+                        (result.kind == ConstructorKind::Copy || fieldMove));
+             })))
       unsupported("LLVM transfer source is not a selected ordinary class view");
     if (place->root == MirPlaceRootKind::Loan) {
       const auto *root = body.findLoan(place->loan);
@@ -1475,27 +1477,27 @@ public:
     if (result.kind == ConstructorKind::Move) {
       // A by-value parameter is an owned binding of this body too.
       if (!returnedValue &&
-          ((!wholeBinding(*place) && !capture) || place->type != owner.type ||
-           source.loan || !place->key || !producer.ownership ||
+          ((!wholeBinding(*place) && !capture && !fieldMove) ||
+           place->type != owner.type || source.loan || !place->key ||
+           !producer.ownership ||
            producer.ownership->kind != OwnershipEventKind::Move ||
            producer.ownership->place != *place->key ||
            producer.ownership->before != OwnershipStateSet::Available ||
            producer.ownership->after != OwnershipStateSet::Moved ||
            !producer.ownership->reachable))
-        unsupported(
-            "LLVM move requires its exact whole-binding ownership event");
-      if (capture) {
-        // The closure keeps its aggregate obligation. Relocation clears
-        // the source slot's move state and starts the moved value's cleanup.
+        unsupported("LLVM move requires its exact source ownership event");
+      if (capture || fieldMove) {
+        // The containing object keeps its aggregate obligation. Relocation
+        // disarms the source subobject and initializes the moved value.
         if (!argument || bindingMove || receiverTemporary ||
             result.publication->callInputRole != MirCallInputRole::Argument)
-          unsupported("LLVM capture move requires a prepared argument");
+          unsupported("LLVM subobject move requires a prepared argument");
         if (!producer.lifecycle.empty()) {
           const auto &event = producer.lifecycle.front();
           if (producer.lifecycle.size() != 1 ||
               event.kind != MirLifecycleEventKind::Initialize || event.source ||
               !event.target || event.conditional || event.failureCleanup)
-            malformed("LLVM capture move lost its value initialization");
+            malformed("LLVM subobject move lost its value initialization");
           result.valueDrop = event.target;
           const auto &to = drop(result.valueDrop, owner);
           const auto *temporary = body.findPlace(to.place);
@@ -1503,9 +1505,9 @@ public:
               temporary->root != MirPlaceRootKind::Value ||
               temporary->value != *producer.result ||
               !temporary->projections.empty())
-            malformed("LLVM capture move lost its result storage");
+            malformed("LLVM subobject move lost its result storage");
         } else if (owner.requiresActiveCleanup) {
-          malformed("LLVM active capture move has no value obligation");
+          malformed("LLVM active subobject move has no value obligation");
         }
       } else if (!producer.lifecycle.empty()) {
         if (producer.lifecycle.size() != 1)
@@ -2513,6 +2515,33 @@ private:
            lambda->captureTypes[index] == place.type &&
            !isBorrowingCapture(lambda->captureModes[index]);
   }
+  // A direct declared field of an owned ordinary record occupies a
+  // complete slot. The enclosing generated cleanup stays armed and the
+  // field's relocation disarms just its own subtree.
+  bool ownedField(const MirPlace &place) const {
+    if (place.root != MirPlaceRootKind::Binding || !place.binding ||
+        place.capture || place.foreignStorage ||
+        place.projections.size() != 1 ||
+        place.projections.front().kind != MirProjectionKind::Field)
+      return false;
+    for (const auto &root : body.places) {
+      if (root.binding != place.binding || root.symbol != place.symbol ||
+          !root.projections.empty() || !wholeBinding(root))
+        continue;
+      const auto &record = instance(root.type);
+      if (record.destructor || record.unionLayout || record.cAbiLayout ||
+          record.cAbiRecord || record.cOpaqueHandle ||
+          record.compilerCapability != CompilerCapabilityTypeKind::None)
+        return false;
+      return std::any_of(record.declaredFields.begin(),
+                         record.declaredFields.end(), [&](const auto &field) {
+                           return field.symbol ==
+                                      place.projections.front().field &&
+                                  field.type == place.type;
+                         });
+    }
+    return false;
+  }
   bool wholeBinding(const MirPlace &place) const {
     return place.root == MirPlaceRootKind::Binding && place.binding &&
            !place.capture && !place.foreignStorage &&
@@ -2947,6 +2976,10 @@ bool carrierLoanDependency(
       !loan.additionalDependencies.empty() || !loan.conditions.empty())
     return false;
   if (loan.kind == MirLoanKind::Local) {
+    if (const auto alias =
+            mir_detail::byValueFormalStoredFieldAlias(body, loan);
+        alias && alias->entry == stored)
+      return true;
     const auto *source = body.findPlace(loan.source);
     return !loan.escapes && source && source->binding &&
            source->root == MirPlaceRootKind::Binding &&

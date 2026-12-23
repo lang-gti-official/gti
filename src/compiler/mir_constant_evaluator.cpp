@@ -620,6 +620,8 @@ private:
     bool live = true;
     std::size_t units = 1;
     std::vector<RetiredProjection> retired;
+    // Whole places whose object was destroyed or taken, by its new epoch.
+    std::vector<RetiredProjection> destroyed;
     // Raw storage from the constant byte provider. Bytes are untyped until
     // the region is first viewed as T*; it then holds independently
     // addressable slots of T, each vacant until an object is constructed.
@@ -693,6 +695,8 @@ private:
     std::vector<std::size_t> valueEpochs;
     std::vector<bool> liveDrops;
     std::vector<RetiredProjection> retired;
+    // Whole places whose object was destroyed or taken, by its new epoch.
+    std::vector<RetiredProjection> destroyed;
     MirBlockId block = 0;
     MirInstructionId instruction = 0;
     std::optional<ConstantValue> receiver;
@@ -903,6 +907,34 @@ private:
   std::vector<RetiredProjection> &retired(const Location &location) {
     return location.allocation ? heap[location.allocation - 1]->retired
                                : location.frame->retired;
+  }
+
+  std::vector<RetiredProjection> &destroyed(const Location &location) {
+    return location.allocation ? heap[location.allocation - 1]->destroyed
+                               : location.frame->destroyed;
+  }
+
+  // End a place's object other than by a move. Both leave the storage empty,
+  // but only a moved-out place may be assigned again; this one needs a new
+  // object constructed in it first.
+  void endObject(const Location &location) {
+    storage(location).reset();
+    const auto ended = ++epoch(location);
+    if (location.slot)
+      return; // A slot is assignable only while it holds an object.
+    auto &places = destroyed(location);
+    std::erase_if(places, [&](const auto &item) {
+      return item.root == location.root && item.cell == location.cell;
+    });
+    places.push_back({location.root, location.cell, ended, {}});
+  }
+  bool movedOut(const Location &location) {
+    return !location.slot && location.path.empty() &&
+           location.epoch == epoch(location) && !storage(location) &&
+           std::ranges::none_of(destroyed(location), [&](const auto &item) {
+             return item.root == location.root && item.cell == location.cell &&
+                    item.epoch == location.epoch;
+           });
   }
 
   static bool pathPrefix(std::span<const MirPlaceProjection> left,
@@ -2753,8 +2785,7 @@ private:
         return fail(frame, located.failure);
       // A place moved out as a whole holds nothing to clean up; the
       // assignment initializes it again.
-      if (location.path.empty() && location.epoch == epoch(location) &&
-          !storage(location))
+      if (movedOut(location))
         return {};
       if (!instruction.replacementCleanup->requiresActiveCleanup) {
         const auto checked = readLocation(location);
@@ -3695,8 +3726,7 @@ private:
           if (result.failure != ConstantEvaluationFailure::None)
             return result;
         }
-        storage(slot).reset();
-        ++epoch(slot);
+        endObject(slot);
         voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::ObjectTake) {
         if (arguments.size() != 1)
@@ -3715,8 +3745,7 @@ private:
         if (!held)
           return fail(frame, ConstantEvaluationFailure::NonConstantReference);
         evaluated.value = std::move(*held);
-        held.reset();
-        ++epoch(slot);
+        endObject(slot);
       } else if (instruction.intrinsic == IntrinsicKind::ObjectRelocate ||
                  instruction.intrinsic == IntrinsicKind::ObjectRelocateRange ||
                  instruction.intrinsic == IntrinsicKind::ObjectRelocateOwned) {
@@ -3756,8 +3785,7 @@ private:
                         "Relocation requires a live source and vacant "
                         "destination.");
           auto moved = std::move(*from);
-          from.reset();
-          ++epoch(source);
+          endObject(source);
           storage(target) = std::move(moved);
           ++epoch(target);
         }
@@ -4246,13 +4274,17 @@ private:
       }
       const auto exact = [&] {
         const TraceFailureScope traced(*this, traceFailure, tracePosition,
-                                       TraceMessage::ArgumentExact);
+                                       TraceMessage::BoundedLimit);
         return exactValue(arguments[index], *expected);
       }();
       if (!exact) {
+        // Checking an exact argument charges its value structure. Exhausting
+        // that work is a resource failure, not evidence of a type mismatch.
         return fail(
             frame, exact.failure,
-            "Constant argument does not have the exact parameter type.");
+            exact.failure == ConstantEvaluationFailure::ResourceLimit
+                ? std::string()
+                : "Constant argument does not have the exact parameter type.");
       }
     }
     // Parameter types are concrete/expanded; bindings retain declaration
@@ -4798,7 +4830,8 @@ private:
                             .path = path,
                             .kind = found ? MacroObservation::Kind::File
                                           : MacroObservation::Kind::Absent,
-                            .digest = found ? read.digest : 0}))
+                            .digest = found ? read.digest : 0,
+                            .contentSha256 = read.contentSha256}))
         throw SyntaxError("A procedural invocation may observe at most " +
                           std::to_string(MacroInputAccess::observationLimit) +
                           " files.");

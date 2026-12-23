@@ -2,7 +2,7 @@
 """Keep the old-style test families frozen: a change may not grow them.
 
 New tests are `gti-test` files or `tests/unit` cases
-(docs/plans/test-suite-redesign.md). The registered Python harnesses, C++ test
+(docs/plans/archive/test-suite-redesign.md). The registered Python harnesses, C++ test
 binaries and `add_test` registrations that remain are kept deliberately and
 stay frozen as a standing rule. This check compares a candidate with the
 commit it forked from and fails when the candidate adds a new

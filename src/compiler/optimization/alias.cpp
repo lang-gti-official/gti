@@ -1,5 +1,6 @@
 #include "gti/optimization/alias.h"
 
+#include "../mir_invocation_queries.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/coverage.h"
@@ -604,7 +605,8 @@ enum class CaptureEdge : std::uint8_t { Success, Failure };
 class CaptureScan {
 public:
   CaptureScan(const MirProgram &program, const MirBody &body,
-              const MirProgramCaptureSummaries &summaries)
+              const MirProgramCaptureSummaries &summaries,
+              mir_detail::MirInvocationQueries &invocations)
       : program(program), body(body), summaries(summaries),
         producers(body.values.size(), nullptr),
         parameterValues(body.values.size(), false) {
@@ -634,9 +636,8 @@ public:
             *instruction.result <= producers.size())
           producers[*instruction.result - 1] = &instruction;
         if (invocationKind(instruction.kind)) {
-          targets.emplace(&instruction,
-                          mirInvocationTargets(program, body, instruction));
-          kinds.emplace(&instruction, classify(instruction));
+          targets.emplace(&instruction, invocations.targets(body, instruction));
+          kinds.emplace(&instruction, classify(instruction, invocations));
         }
       }
     }
@@ -1067,7 +1068,8 @@ private:
   };
 
   [[nodiscard]] InvocationKind
-  classify(const MirInstruction &instruction) const {
+  classify(const MirInstruction &instruction,
+           mir_detail::MirInvocationQueries &invocations) const {
     if (instruction.synchronization.kind !=
             SynchronizationOperationKind::None ||
         instruction.kind == MirInstructionKind::AllocateObject)
@@ -1080,7 +1082,7 @@ private:
       return InvocationKind::StructuralLifetime;
     if (!intrinsicCall(instruction))
       return InvocationKind::Exact;
-    const MirEffectTraits effect = effects(program, body, instruction);
+    const MirEffectTraits effect = invocations.traits(body, instruction);
     const bool inspecting =
         !effect.writesPlace && !effect.writesUnknownMemory &&
         !effect.invokesUserCode && !effect.invokesRuntime &&
@@ -1336,9 +1338,10 @@ struct BodyInputs {
 [[nodiscard]] MirBodyCaptureSummary
 summarizeCaptures(const MirProgram &program, MirBodyAddress address,
                   const MirBody &body,
-                  const MirProgramCaptureSummaries &summaries) {
+                  const MirProgramCaptureSummaries &summaries,
+                  mir_detail::MirInvocationQueries &invocations) {
   const BodyInputs inputs = bodyInputs(program, address, body);
-  const CaptureScan scan(program, body, summaries);
+  const CaptureScan scan(program, body, summaries, invocations);
   const CaptureFlow flow = flowCaptures(scan, body, scan.empty());
   KeySet returned = scan.escapingLoanSources();
   bool capturesResult = false;
@@ -1444,6 +1447,7 @@ deriveMirProgramCaptureSummaries(const MirProgram &program) {
       return std::nullopt;
     return static_cast<std::size_t>(found - result.bodies.begin());
   };
+  mir_detail::MirInvocationQueries invocations(program);
   std::vector<std::vector<std::size_t>> callers(result.bodies.size());
   for (std::size_t index = 0; index < result.bodies.size(); ++index) {
     const MirBodyAddress address = result.bodies[index].first;
@@ -1453,7 +1457,7 @@ deriveMirProgramCaptureSummaries(const MirProgram &program) {
         if (instruction.tombstone || !invocationKind(instruction.kind))
           continue;
         for (const MirBodyAddress target :
-             mirInvocationTargets(program, body, instruction).addresses)
+             invocations.targets(body, instruction).addresses)
           if (const auto callee = indexOf(target))
             callers[*callee].push_back(index);
       }
@@ -1486,7 +1490,7 @@ deriveMirProgramCaptureSummaries(const MirProgram &program) {
     queued[index] = false;
     auto &[address, summary] = result.bodies[index];
     MirBodyCaptureSummary next = summarizeCaptures(
-        program, address, *findMirBody(program, address), result);
+        program, address, *findMirBody(program, address), result, invocations);
     if (next == summary)
       continue;
     summary = std::move(next);
@@ -1534,7 +1538,8 @@ analyzeMirLocalCaptures(const MirProgram &program, MirBodyAddress address,
   const MirBody *body = findMirBody(program, address);
   if (body == nullptr || body->findBlock(body->entry) == nullptr)
     return result;
-  const CaptureScan scan(program, *body, summaries);
+  mir_detail::MirInvocationQueries invocations(program);
+  const CaptureScan scan(program, *body, summaries, invocations);
   // An escaping loan makes its source reachable after the body returns; treat
   // it as captured from entry.
   const CaptureFlow flow =

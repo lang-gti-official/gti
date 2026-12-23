@@ -11,6 +11,7 @@
 #include <map>
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -245,10 +246,22 @@ struct HirAwaitPlan {
   CallerLocationOrigin location;
 };
 
+// An owned observation for the incremental caller index. The AST for a
+// concrete generic instance may be gone by the time the driver saves HIR.
+struct HirWrittenUse {
+  std::string lexeme;
+  TokenSourceName source;
+  std::size_t position = 0;
+  std::size_t callPosition = 0;
+  int callLine = 0;
+  bool functionItemParameter = false;
+};
+
 struct HirValue {
   HirValueId id = 0;
   HirValueKind kind = HirValueKind::Literal;
   const Expr *source = nullptr;
+  OptionalPayload<HirWrittenUse> writtenUse;
   ExpressionInfo info;
   UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None;
   SymbolId symbol = 0;
@@ -909,6 +922,8 @@ struct HirConstructorInstance {
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
+  // Input 0 is the object under construction.
+  std::vector<DeclaredStore> declaredStores;
   std::vector<HirConstructorInitializer> initializers;
   std::vector<HirValueId> initializerValues;
   HirBody body;
@@ -1054,10 +1069,18 @@ public:
     // All of them by persistent identity, with or without an instance.
     std::set<std::string> recorded;
     bool incomplete = false;
+    // A recorded lambda needs both a matching instance and a live address
+    // formation. An invocation missing either has unknown effects.
+    std::set<HirLambdaId> lambdas;
+    bool missingLambda = false;
+    // Storage alone may use this whole-program proof for omitted lambdas.
+    // Other consumers still see an open invocation boundary.
+    bool pointerLambdasStorageFree = false;
     friend bool operator==(const AssumedPointerTargets &,
                            const AssumedPointerTargets &) = default;
     [[nodiscard]] bool empty() const {
-      return functions.empty() && !incomplete;
+      return functions.empty() && !incomplete && lambdas.empty() &&
+             !missingLambda;
     }
   };
   [[nodiscard]] const AssumedPointerTargets &assumedPointerTargets() const {
@@ -1234,6 +1257,12 @@ private:
   std::unordered_map<const Expr *, std::vector<HirValueId>> sourceValueIds;
 };
 
+// A structural default has no constructor declaration: its verified field
+// schedule is owned by a written class source in this same HIR snapshot.
+[[nodiscard]] bool
+sourceOwnedGeneratedDefaultConstructor(const HirProgram &,
+                                       const HirConstructorInstance &);
+
 struct HirProgramPlanVerificationResult {
   std::vector<std::string> errors;
 
@@ -1247,6 +1276,49 @@ verifyHirSourceDebug(const SemanticModel &semantics, const HirProgram &program);
 verifyHirProgramPlans(const SemanticModel &semantics,
                       const HirProgram &program);
 
+// Snapshot-local inputs to a demand certificate. Resolve instance and root
+// identities against the same HIR and semantic snapshot before persisting.
+struct HirDemandTrace {
+  enum class Kind {
+    Root,
+    Class,
+    Function,
+    Constructor,
+    Destructor,
+    Lambda,
+    Enum
+  };
+  enum class Phase { Executable, Diagnostic };
+  struct Node {
+    Kind kind;
+    std::size_t id;
+    friend auto operator<=>(const Node &, const Node &) = default;
+  };
+  struct Root {
+    enum class Kind { Program, ModuleStorage, Declaration, EditedDeclaration };
+    Kind kind;
+    // Required for declaration roots. Byte ranges are snapshot-local.
+    std::optional<SourceSpan> source;
+    Phase phase;
+  };
+  struct Edge {
+    Node from;
+    Node to;
+    Phase phase;
+  };
+  std::vector<Root> roots;
+  std::vector<Edge> edges;
+  // These nodes have no directly attributable written body in this trace.
+  // Other nodes still need independent source and binding authentication.
+  std::vector<Node> unresolvedOwners;
+  // A diagnostic phase includes executable edges. Closed means the trace
+  // reconciles with its selected HIR, even if that HIR omits source bodies.
+  bool closed = false;
+  // Closed and produced without omitted application roots or package gaps.
+  // Individual unresolved owners still require independent authentication.
+  bool complete = false;
+};
+
 struct HirLoweringResult {
   HirProgram program;
   // The prefix of `program` reachable from its program roots when that prefix
@@ -1257,6 +1329,7 @@ struct HirLoweringResult {
   // is smaller than `program` and verifies: what the MIR borrow checker must
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
+  std::optional<HirDemandTrace> demands;
   std::vector<Diagnostic> diagnostics;
 
   // Discovery stopped at these unchecked primary bodies. This is not usable
@@ -1324,12 +1397,17 @@ struct HirLoweringScope {
   HirExpressionCache *expressionCache = nullptr;
   class LoweringReuse *reuse = nullptr;
   const class SourceGraph *packageGraph = nullptr;
+  // A package's whole-symbol storage access overlapped a loan. Lower these
+  // definitions from source to verify their actual projected accesses.
+  const std::unordered_set<const FunctionDecl *> *packageSources = nullptr;
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.
   bool executableRootsOnly = false;
+  bool recordDemands = false;
 };
 
 class HirLowerer {

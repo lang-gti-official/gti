@@ -1,0 +1,36 @@
+// Moving a listener field into shared storage preserves invocation and destroys its capture once.
+//@ run-pass
+//@ stdout: 42
+//@ stdout: 40
+import std.functional;
+import std.memory;
+import std.string_view;
+import std.utility;
+
+using Listener = std::move_only_function<void(std::string_view)>;
+
+struct Resource {
+  int value;
+  Resource(int value) : value(value) {}
+  ~Resource() { std::println(this.value); }
+};
+
+struct Props {
+  mut Listener listener{};
+};
+
+struct Context {
+  std::shared_ptr<Listener> listener;
+};
+
+void run(mut Props props) {
+  Context context{.listener = std::make_shared<Listener>(std::move(props.listener))};
+  if (!context.listener->empty()) (*context.listener)("hi");
+}
+
+int main() {
+  run({.listener = Listener([owned = std::make_shared<Resource>(40)](std::string_view text) -> void {
+    std::println(owned->value + int(text.size()));
+  })});
+  return 0;
+}

@@ -1,5 +1,5 @@
 // libFuzzer harness for the production GTI formatter
-// (Q-FUZZ-01B, docs/plans/compiler-bug-finding-and-triage.md).
+// (Q-FUZZ-01B, docs/plans/archive/compiler-bug-finding-and-triage.md).
 //
 // Properties enforced per iteration:
 //   - formatting arbitrary bytes never crashes, reports under a sanitizer,

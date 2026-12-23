@@ -1,0 +1,22 @@
+// A constructor's stored argument must be kept borrowed by the object: an
+// element a call returned, such as `xs[0]`, is not, as for a `mut` method.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+int element_argument() {
+  mut std::vector<int> xs{};
+  xs.push_back(1);
+  Idx<_> idx{xs[0]};  //~ ERROR GTI-S2045
+  return idx.first();
+}
+int main() { return element_argument(); }

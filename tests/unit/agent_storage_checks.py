@@ -3,6 +3,7 @@ import copy
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -84,6 +85,11 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(name, 'mini')
             self.assertEqual(chosen, config)
 
+    @mock.patch.dict(os.environ, {
+        "GTI_REMOTE_RUNNER": "",
+        "GTI_REMOTE_HOST": "",
+        "GTI_REMOTE_ROOT": "",
+    })
     def test_optional_worktree_and_explicit_root(self):
         with mock.patch.object(sys, 'argv', ['agent_workflow.py','start','task','--title','Task']), \
              mock.patch.object(workflow, 'Workflow') as cls, contextlib.redirect_stdout(io.StringIO()):
@@ -92,7 +98,11 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(workflow.main(), 0)
             self.assertIsNone(cls.return_value.start.call_args.args[2])
         args = runner.parser().parse_args(['--root','/private/tmp/gti-remote-runner','status'])
-        _, config = runner.select_connection(args, {'default':'mini','hosts':runner.HOSTS}, Path('/unused'))
+        name, config = runner.select_connection(
+            args, {"default": "mini", "hosts": runner.HOSTS}, Path("/unused"),
+        )
+        self.assertEqual(name, 'mini')
+        self.assertEqual(config['root'], args.root)
         self.assertFalse(config['prefer_external_storage'])
 
     def test_saved_mini_default_upgrades_but_custom_root_is_preserved(self):

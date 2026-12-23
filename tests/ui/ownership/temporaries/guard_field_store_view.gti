@@ -1,0 +1,20 @@
+// The cell may outlive the local text even though its writer is temporary.
+import std.ref_cell;
+import std.string;
+
+struct Label {
+  mut std::string_view text = "";
+  Label() = default;
+};
+
+void update(std::ref_cell<Label>& cell) {
+  cell.borrow_mut()->text = "literal";
+  std::string local{"short"};
+  cell.borrow_mut()->text = local.view();  //~ ERROR GTI-S2045
+}
+
+int main() {
+  std::ref_cell<Label> cell{Label()};
+  update(cell);
+  return 0;
+}

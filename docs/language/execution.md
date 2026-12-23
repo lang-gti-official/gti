@@ -1400,6 +1400,8 @@ A native union retains only overlapping bytes and no active-field tag. A union
 member operation performs the requested native access inside `unsafe`; the
 program is responsible for selecting a field whose object representation and
 lifetime satisfy that access. GTI inserts no runtime check or hidden tag.
+Assigning one member to another that overlaps it stores the value the source
+had before the assignment.
 
 ## 4.6 Arrays And Checked Access
 
@@ -2134,8 +2136,7 @@ defined failure before backend admission. Manual lifetime already has its
 explicit unsafe obligations; later profiles cannot weaken checked borrowing or
 infer object validity from bytes alone.
 
-Use [MIR](../architecture/mir.md), [backend admission](../architecture/backend.md)
-and the [active implementation sequence](../plans/implementation-sequence.md)
+Use [MIR](../architecture/mir.md) and [backend admission](../architecture/backend.md)
 for current prerequisites and evidence. Historical narrow failure slices do not
 describe the current whole compiler's scope, and recorded tests do not imply
 coverage of every composition.

@@ -1,0 +1,68 @@
+// A destroyed place holds no object to assign to. It needs a new one
+// constructed first, unlike a place that was moved out.
+import std.memory;
+import std.string;
+import std.utility;
+import std.vector;
+enum class Tok { End, Word(std::string text), Num(int n) };
+class Own {
+public:
+  mut std::string s;
+  constexpr Own(std::string a) : s(std::move(a)) {}
+};
+constexpr int value(Tok& t) {
+  switch (t) {
+  case Tok::End: return 0;
+  case Tok::Word: return 3;
+  case Tok::Num(n): return n;
+  }
+}
+constexpr int payload() {
+  mut Tok t = Tok::Num(1);
+  unsafe { std::destroy_at(&t); }
+  t = Tok::Word(std::string("abc"));  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types.
+  return value(t);
+}
+constexpr int object() {
+  mut Own t = Own(std::string("abc"));
+  unsafe { std::destroy_at(&t); }
+  t = Own(std::string("abcd"));  //~ ERROR GTI-S2057 The initializer for constexpr binding 'b' reads a binding that is not constexpr.
+  return int(t.s.size());
+}
+constexpr int element() {
+  mut std::vector<Tok> v{};
+  v.push_back(Tok::Num(1));
+  unsafe {
+    mut Tok* p = &v[0];
+    std::destroy_at(p);
+    *p = Tok::Word(std::string("abc"));  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types.
+    std::construct_at(p, Tok::End);
+  }
+  return int(v.size());
+}
+constexpr int moved_then_destroyed() {
+  mut Tok t = Tok::Num(1);
+  Tok u = std::move(t);
+  t = Tok::Num(5);
+  unsafe { std::destroy_at(&t); }
+  t = Tok::Num(6);  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types.
+  return value(t);
+}
+constexpr int constructed() {
+  mut Tok t = Tok::Num(1);
+  unsafe {
+    std::destroy_at(&t);
+    std::construct_at(&t, Tok::Num(4));
+  }
+  t = Tok::Num(5);
+  Tok u = std::move(t);
+  t = Tok::Num(7);
+  return value(t);
+}
+constexpr int a = payload();
+constexpr int b = object();
+constexpr int d = element();
+constexpr int e = moved_then_destroyed();
+constexpr int f = constructed();
+static_assert(f == 7);
+int main() { return 0; }

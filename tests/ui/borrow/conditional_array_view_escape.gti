@@ -1,0 +1,11 @@
+// Every possible owner remains protected after a conditional text join.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+std::string_view escape(bool choose) {
+  std::string owner{"hello"};
+  std::string_view[2] a = {owner.view(), "literal"};
+  return choose ? a[0].substr(0, 2) : "no"; //~ ERROR GTI-S2017
+}
+int main() { return int(escape(true).size()); }

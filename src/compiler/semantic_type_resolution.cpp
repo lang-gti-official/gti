@@ -3173,6 +3173,22 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   if (storedPaths.size() <= 1) {
     storedParameters.clear();
   }
+  // A constructor whose lifetimes let it keep a borrow of what a read-only
+  // reference parameter refers to, as `Idx(int&<a> x)` may push `View<a>(x)`
+  // into a container field, makes the object borrow each such argument, as
+  // a call of a method with that declared store keeps its argument borrowed.
+  if (!storedParameter && storedPaths.empty() &&
+      selected.kind == ConstructorKind::Ordinary &&
+      selected.constructor != nullptr) {
+    auto referents = selected.constructor->declaredReferentParameters(
+        selected.parameterTypes.size());
+    if (!referents.empty()) {
+      storedParameter = referents.front();
+      storedAccess = AccessMode::ReadOnly;
+      if (referents.size() > 1)
+        storedParameters = std::move(referents);
+    }
+  }
   std::vector<BorrowedFieldOrigin> storedFields;
   if (!storedParameters.empty() && selected.constructor != nullptr)
     for (const auto &binding : storedCarrierConstructorBindings(

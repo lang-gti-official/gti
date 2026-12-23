@@ -17,7 +17,7 @@ source. Its bootstrap reader was a hand-written bounded C17 parser
 end-to-end ABI validation without expanding the toolchain dependency, but it
 reimplemented parsing facts Clang already owns and could not scale to real
 system headers. The native-bindings plan
-([`docs/plans/native-bindings-import.md`](../plans/native-bindings-import.md))
+([`docs/plans/archive/native-bindings-import.md`](../plans/archive/native-bindings-import.md))
 selected the [libclang C interface](https://clang.llvm.org/docs/LibClang.html)
 for milestone C-04 and required a dependency decision before libclang became
 mandatory. ADR 006 governs LLVM adoption but deliberately scoped its link

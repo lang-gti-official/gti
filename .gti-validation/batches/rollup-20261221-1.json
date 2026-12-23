@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "base": "3fca16714f790e99b2fecac1711f6b82c7391331",
+  "members": [
+    {
+      "pr": 1212,
+      "head": "f64708f0b396083eb4009870738958c97102eb4c",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1212: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "mir_backend_first_family",
+          "mir_program_initialization",
+          "mir_thread_local",
+          "cleanup_bound_borrow_mutations",
+          "reference_parameter_pack_mir",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1212; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "mir_backend_first_family",
+          "mir_program_initialization",
+          "mir_thread_local",
+          "cleanup_bound_borrow_mutations",
+          "reference_parameter_pack_mir",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract"
+        ]
+      }
+    },
+    {
+      "pr": 1228,
+      "head": "9dda638b1a8a2d2793dd4b241d5e585a60eb3ff7",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1228: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "llvm_atomic_contracts",
+          "llvm_atomic_execution",
+          "llvm_thread_lifecycle_contracts",
+          "managed_thread_end_to_end",
+          "scoped_parallel_threads",
+          "feature_interaction_smoke",
+          "gti_test_ui"
+        ],
+        "owning": [
+          "llvm_atomic_contracts",
+          "llvm_atomic_execution",
+          "llvm_thread_lifecycle_contracts",
+          "managed_thread_end_to_end",
+          "scoped_parallel_threads",
+          "feature_interaction_smoke",
+          "gti_test_ui"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1228; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "llvm_atomic_contracts",
+          "llvm_atomic_execution",
+          "llvm_thread_lifecycle_contracts",
+          "managed_thread_end_to_end",
+          "scoped_parallel_threads",
+          "feature_interaction_smoke",
+          "gti_test_ui"
+        ]
+      }
+    }
+  ]
+}

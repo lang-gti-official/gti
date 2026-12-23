@@ -599,8 +599,7 @@ not infer the
 concurrent profile or a `threads` capability solely from the target operating
 system, backend flags, link arguments, or native-library behavior. The profile
 must be selected before semantic analysis by the target/runtime contract and
-retained in program facts. Its implementation prerequisites remain tracked in
-[`implementation-sequence.md`](../plans/implementation-sequence.md).
+retained in program facts.
 
 The reference direct compiler selects that fact with
 `--execution-profile single-threaded|concurrent`. Project mode resolves the

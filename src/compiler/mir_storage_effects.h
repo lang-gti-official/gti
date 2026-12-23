@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <unordered_set>
 #include <vector>
@@ -30,6 +31,11 @@ struct MirStorageSummary {
   std::vector<MirPersistentStorageAccess> accesses;
   bool unknown = true;
   bool requiresClassInventory = false;
+  // An effectful invocation can be skipped when a thread-local slot is
+  // already initialized. The flat access list does not describe that guard.
+  bool conditionalEffects = false;
+  // Consumer callback targets must be known to verify an internal loan.
+  bool requiresSourceForCallbackStorage = false;
 };
 
 // Summaries by instance position within each kind of body. With `wanted`,
@@ -37,10 +43,18 @@ struct MirStorageSummary {
 // every other row says it requires the inventory.
 struct MirStorageSummaries {
   std::vector<MirStorageSummary> functions, constructors, destructors, lambdas;
+  // Whole-program invocation closure of address-taken lambdas, when
+  // each root has a complete, unconditional empty storage summary.
+  std::optional<std::vector<MirBodyAddress>> storageFreePointerClosure;
+  // Only actual graph nodes qualify, never a default dense summary row.
+  std::vector<MirBodyAddress> storageFreeBodies;
 };
 [[nodiscard]] MirStorageSummaries
 packageStorageSummaries(const MirProgram &program,
                         const std::vector<MirBodyAddress> *wanted = nullptr);
+// Native entries survive into programs with a different callback inventory.
+[[nodiscard]] MirStorageSummaries
+nativePackageStorageSummaries(const MirProgram &program);
 [[nodiscard]] std::vector<MirStorageSummary>
 functionStorageSummaries(const MirProgram &program);
 

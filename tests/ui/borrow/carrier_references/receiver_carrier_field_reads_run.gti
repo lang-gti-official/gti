@@ -1,0 +1,106 @@
+// A shared reference reached through a receiver field's stored reference
+// may be used beside shared reads of that field and of the receiver, and
+// beside writes of unrelated receiver fields. An exclusive accessor result
+// may be used beside reads and writes of fields disjoint from the stored
+// reference, and once its use ends before the next access of the field. Through
+// a read-only stored reference, mutable uses of the field and the receiver
+// cannot reach the referent and stay usable.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  mut int32_t tag = 0;
+  Outer(mut View& v) : v(v) {}
+  int32_t count() { return int32_t(this.v.h.items.size()); }
+};
+void grow(mut Outer& o) { o.v.h.items.push_back(5); }
+int32_t count_of(Outer& o) { return int32_t(o.v.h.items.size()); }
+
+struct Wrap {
+  mut Outer o;
+  mut int32_t tally = 0;
+  Wrap(mut View& v) : o(Outer(v)) {}
+  int32_t total() { return this.tally + this.o.count(); }
+
+  int32_t shared_reads() mut {
+    auto& e = this.o.v.h.items[0];
+    int32_t n = this.o.count();
+    int32_t m = count_of(this.o);
+    int32_t t = this.total();
+    this.tally += 1;
+    return e + n + m + t;
+  }
+
+  int32_t disjoint_fields() mut {
+    mut auto& h = this.o.v.get();
+    int32_t t = this.tally;
+    this.tally += 1;
+    int32_t g = this.o.tag;
+    this.o.tag += 2;
+    h.items.push_back(4);
+    return t + g + int32_t(h.items.size());
+  }
+
+  int32_t accessor_then_grow() mut {
+    int32_t first = this.o.v.get().items[0];
+    grow(this.o);
+    auto& e = this.o.v.get().items[0];
+    int32_t second = e;
+    return first + second + this.o.count();
+  }
+};
+
+struct ReadOuter {
+  View& v;
+  mut int32_t tag = 0;
+  ReadOuter(View& v) : v(v) {}
+  void bump() mut { this.tag += 1; }
+};
+void touch(mut ReadOuter& o) { o.tag += 1; }
+struct ReadWrap {
+  mut ReadOuter o;
+  ReadWrap(View& v) : o(ReadOuter(v)) {}
+  void helper() mut { this.o.tag += 2; }
+  int32_t mutable_shell_uses() mut {
+    auto& e = this.o.v.h.items[0];
+    touch(this.o);
+    this.helper();
+    this.o.bump();
+    return e + this.o.tag;
+  }
+};
+
+int main() {
+  mut Holder holder{};
+  holder.items.push_back(3);
+  {
+    View view{holder};
+    mut ReadWrap r{view};
+    // e = 3, tag = 1 + 2 + 1.
+    if (r.mutable_shell_uses() != 7)
+      return 3;
+  }
+  mut View view{holder};
+  mut Wrap w{view};
+  // e = 3, n = 1, m = 1, t = 0 + 1.
+  if (w.shared_reads() != 6)
+    return 1;
+  // t = 1, g = 0, size = 2; then tally = 2, tag = 2.
+  if (w.disjoint_fields() != 3)
+    return 4;
+  // first = 3, e = 3, count = 3.
+  if (w.accessor_then_grow() != 9)
+    return 2;
+  return 0;
+}

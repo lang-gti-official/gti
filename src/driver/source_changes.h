@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,8 @@ struct SourceFunction {
 
 struct SourceText {
   std::vector<Token> tokens;
+  // Source-input braces selected by the loader's resolved macro prefix.
+  std::vector<std::size_t> proceduralSourceGroups;
   // Tokens before this offset name the module, never a function.
   std::size_t moduleEnd = 0;
   // In order.
@@ -49,8 +52,9 @@ struct SourceText {
 };
 
 // Nothing if the file has errors.
-[[nodiscard]] std::optional<SourceText> readSource(const std::string &text,
-                                                   const std::string &path);
+[[nodiscard]] std::optional<SourceText>
+readSource(const std::string &text, const std::string &path,
+           std::span<const std::size_t> proceduralSourceGroups = {});
 
 struct SourceChange {
   // Functions that both have, by position.

@@ -1,0 +1,62 @@
+// An object holding a borrow its constructor stored cannot yet go into a
+// container: the container would not keep the borrow's owner unchanged.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  void add(int&<a> v) mut { this.items.push_back(View<a>(v)); }
+  int first() { return this.items[0].get(); }
+};
+class Wrap<lifetime a> {
+public:
+  Idx<a> idx;
+  Wrap(Idx<a> idx) : idx(std::move(idx)) {}
+};
+int pushed() {
+  mut int x = 1;
+  mut std::vector<Idx<_>> v{};
+  v.push_back(Idx<_>(x));  //~ ERROR GTI-S2045 puts an object into a container
+  x = 2;
+  return v[0].first();
+}
+int moved() {
+  mut int x = 1;
+  Idx<_> idx{x};
+  mut std::vector<Idx<_>> v{};
+  v.push_back(std::move(idx));  //~ ERROR GTI-S2045 puts an object into a container
+  x = 2;
+  return v[0].first();
+}
+int inserted() {
+  int x = 1;
+  Idx<_> idx{x};
+  mut std::vector<Idx<_>> v{};
+  v.insert(0u64, std::move(idx));  //~ ERROR GTI-S2045 puts an object into a container
+  return v[0].first();
+}
+int method_store() {
+  mut int x = 1;
+  int y = 3;
+  mut Idx<_> idx{y};
+  idx.add(x);
+  mut std::vector<Idx<_>> v{};
+  v.push_back(std::move(idx));  //~ ERROR GTI-S2045 puts an object into a container
+  x = 2;
+  return v[0].first();
+}
+int wrapped() {
+  mut int x = 1;
+  Wrap<_> w{Idx<_>(x)};
+  mut std::vector<Wrap<_>> v{};
+  v.push_back(std::move(w));  //~ ERROR GTI-S2045 puts an object into a container
+  x = 2;
+  return v[0].idx.first();
+}
+int main() { return pushed() + moved() + inserted() + method_store() + wrapped(); }

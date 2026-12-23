@@ -1,0 +1,35 @@
+// An edited indirect call checks the persistent-storage effects of a
+// callback formed only during diagnostic analysis.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 8
+// The diagnostic-only dependency callback has no storage effects.
+$ python3 edit.py "int result = 8;" "int result = callback(9);"
+$ gti run --verbose
+? 9
+stderr: compiled only
+stderr: gti edit compare:
+// Warm records with the effectful callback and a loan of its slot,
+// without invoking any callback.
+$ python3 edit.py lib/src/lib.gti "int diagnostic_helper(int value) { return value; }" "int diagnostic_helper(int value) { slot = slot + 1; return value; }"
+$ python3 edit.py "held = slot;" "held = dep::slot;"
+$ python3 edit.py "int result = callback(9);" "int result = 8;"
+$ gti run
+? 8
+// Only the application changes: the first invocation can write dep::slot.
+$ python3 edit.py "int result = 8;" "int result = callback(9);"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+// An omitted application lambda lacks the retained owner facts required
+// to verify an incremental invocation.
+$ cp application.gti src/main.gti
+$ gti run
+? 8
+$ python3 edit.py "int result = 8;" "int result = callback(9);"
+$ gti run --verbose
+? 9
+stderr: compiled every function

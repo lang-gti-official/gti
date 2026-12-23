@@ -46,8 +46,8 @@ MIR_RECEIPT_FIELDS(HirConstructorInstance, codegenAttributes, id, sourceUnit,
                    requiresUnsafe, owner, typeArguments, valueArguments,
                    parameterTypes, parameterBindings, borrowOrigin,
                    borrowParameter, borrowAccess, borrowParameters,
-                   completeBorrow, initializers, initializerValues, body,
-                   bodyOmitted, instantiationSite)
+                   completeBorrow, declaredStores, initializers,
+                   initializerValues, body, bodyOmitted, instantiationSite)
 MIR_RECEIPT_FIELDS(HirContextualConstruction, source, value, constructionProof)
 MIR_RECEIPT_FIELDS(HirDestructorInstance, codegenAttributes, id, sourceUnit,
                    source, owner, body, bodyOmitted)
@@ -136,8 +136,10 @@ MIR_LABELED_RECORD(HirThreadLocalStorage, HIR_THREAD_LOCAL_STORAGE_MEMBERS)
 MIR_RECEIPT_FIELDS(HirThreadTaskAdapter, id, taskType, spawnValue,
                    functionTarget, lambdaTarget, targetInvocation, invocation,
                    scoped, scopeArgument, scopeDependencies)
+MIR_RECEIPT_FIELDS(HirWrittenUse, lexeme, source, position, callPosition,
+                   callLine, functionItemParameter)
 #define HIR_VALUE_MEMBERS(idOf) \
-  id, kind, source, info, unsafeOperation, idOf(Symbol, symbol), operands, \
+  id, kind, source, writtenUse, info, unsafeOperation, idOf(Symbol, symbol), operands, \
       regionBody, defaultArguments, parameterTypes, operation, literal, \
       constant, programConstantSubstitution, intrinsic, \
       intrinsicCallContractProof, objectLayoutType, neverReturns, \

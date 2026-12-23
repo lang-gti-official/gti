@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared bounds and test hooks for the GTI libFuzzer harnesses
-// (docs/plans/compiler-bug-finding-and-triage.md, Q-FUZZ-01B).
+// (docs/plans/archive/compiler-bug-finding-and-triage.md, Q-FUZZ-01B).
 //
 // Harnesses invoke production compiler-library implementations and their
 // verifiers; nothing here reimplements a compiler phase or interprets GTI

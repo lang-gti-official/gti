@@ -28,6 +28,8 @@ struct MacroObservation {
   Kind kind = Kind::Absent;
   // sourceTextDigest of the bytes read; zero for an absence.
   std::uint64_t digest = 0;
+  // Exact byte identity for an independently authenticated expansion row.
+  std::string contentSha256;
 
   bool operator==(const MacroObservation &) const = default;
   auto operator<=>(const MacroObservation &) const = default;
@@ -50,6 +52,7 @@ struct MacroFileRead {
   Status status = Status::Absent;
   std::shared_ptr<const std::string> contents;
   std::uint64_t digest = 0;
+  std::string contentSha256;
   // Where the bytes came from, for diagnostics and build-input recording
   // only. It never enters an observation or a cache key.
   std::filesystem::path hostPath;
@@ -64,8 +67,8 @@ struct MacroHostInput {
   std::filesystem::path root;
   std::string path;
   MacroObservation::Kind kind = MacroObservation::Kind::Absent;
-  // sourceTextDigest of the file's bytes; zero for an absence.
-  std::uint64_t digest = 0;
+  // Lowercase SHA-256 of the consumed bytes, empty for an absence.
+  std::string digest;
 
   bool operator==(const MacroHostInput &) const = default;
   auto operator<=>(const MacroHostInput &) const = default;
@@ -115,11 +118,30 @@ public:
   [[nodiscard]] MacroFileRead read(const MacroPackage &package,
                                    std::string_view path);
 
+  // Recheck a saved invocation in its original observation order. A hit
+  // records the ordinary host inputs and consumes the same shared byte
+  // budget. A miss preserves the snapshot for fresh execution.
+  [[nodiscard]] bool replay(const std::vector<MacroObservation> &observations);
+
+  // Only at a quiescent frontend boundary. Failed speculative analysis must
+  // not consume the next attempt's byte allowance or publish its file reads.
+  class Checkpoint {
+    friend class MacroInputSnapshot;
+    const MacroInputSnapshot *owner = nullptr;
+    std::map<std::pair<std::string, std::string>, MacroFileRead> reads;
+    std::set<MacroHostInput> inputs;
+    std::size_t bytes = 0;
+  };
+  [[nodiscard]] Checkpoint checkpoint() const;
+  void restore(Checkpoint checkpoint);
+
   // Every file this snapshot looked for and found or found absent, sorted
   // and unique. Rejected reads fail the compilation and are not recorded.
   [[nodiscard]] std::vector<MacroHostInput> hostInputs() const;
 
 private:
+  MacroFileRead readLocked(const MacroPackage &, std::string_view,
+                           std::vector<MacroHostInput> *recorded = nullptr);
   mutable std::mutex mutex_;
   std::vector<std::shared_ptr<const MacroPackage>> packages_;
   std::map<std::string, std::shared_ptr<const MacroPackage>, std::less<>>
@@ -137,7 +159,7 @@ struct MacroInputAccess {
   MacroInputSnapshot *snapshot = nullptr;
   std::shared_ptr<const MacroPackage> caller;
   std::shared_ptr<const MacroPackage> definition;
-  // Sorted and unique once the invocation completes.
+  // Unique, in order of first observation.
   std::vector<MacroObservation> observations;
 
   // False when the per-invocation observation limit is exhausted.

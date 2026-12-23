@@ -302,10 +302,12 @@ private:
           return false;
         owner = candidate;
       }
-      if (native_llvm::nativeAtomicElement(program, selected))
-        return true;
       if (!owner)
         return false;
+      if (owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AtomicStorage &&
+          native_llvm::nativeAtomicElement(program, selected))
+        return true;
       if (owner->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer)
         return mir_detail::functionPointerSignature(program, selected) !=
@@ -330,14 +332,17 @@ private:
         visiting.erase(owner->id);
         return valid;
       }
-      if (const auto handle =
-              native_llvm::nativeThreadHandle(program, selected))
+      if (owner->compilerCapability ==
+          CompilerCapabilityTypeKind::ThreadHandle) {
+        const auto handle = native_llvm::nativeThreadHandle(program, selected);
         // The handle stores runtime pointers only; a joined result lives in
         // its runtime box until take. Like an owner's pointee, the result is
         // a native value or hierarchy storage with exact dispatch metadata;
         // the box relocates and destroys it under independent use proofs.
-        return !handle->resultBearing || self(self, handle->result) ||
-               pointee(handle->result);
+        return handle &&
+               (!handle->resultBearing || self(self, handle->result) ||
+                pointee(handle->result));
+      }
       // A task or waker is one frame address. The frame's result and slots
       // are admitted with the async body that owns them.
       if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
@@ -1334,7 +1339,7 @@ private:
       return false;
     pointeeVisits.push_back(pointee);
     const bool result =
-        native_llvm::mutexComposition(program, pointee,
+        native_llvm::mutexComposition(program, types, pointee,
                                       [this](const SemanticType &leaf) {
                                         return natives(leaf) ||
                                                metadata(leaf).has_value();
@@ -3717,7 +3722,7 @@ public:
     // A payload or other leaf may be hierarchy storage with exact dispatch
     // metadata; its operations keep their own hierarchy proofs.
     const auto composition = native_llvm::mutexComposition(
-        program, type,
+        program, types, type,
         [this](const SemanticType &leaf) { return representedValue(leaf); });
     if (!composition)
       return std::nullopt;
@@ -3738,10 +3743,18 @@ public:
             leaf->kind == SemanticType::RawPointer) &&
            leaf->arguments.size() == 1)
       leaf = &leaf->arguments[0];
-    if (native_llvm::nativeAtomicElement(program, *leaf) && nativeValue(type))
-      return Shape::NativeAtomicStorage;
-    if (native_llvm::nativeThreadHandle(program, *leaf) && nativeValue(type))
-      return Shape::NativeThreadHandle;
+    const auto matches = leaf->kind == SemanticType::Class
+                             ? types.classes(*leaf)
+                             : std::span<const MirClassInstance *const>{};
+    if (matches.size() == 1) {
+      const auto capability = matches.front()->compilerCapability;
+      if (capability == CompilerCapabilityTypeKind::AtomicStorage &&
+          native_llvm::nativeAtomicElement(program, *leaf) && nativeValue(type))
+        return Shape::NativeAtomicStorage;
+      if (capability == CompilerCapabilityTypeKind::ThreadHandle &&
+          native_llvm::nativeThreadHandle(program, *leaf) && nativeValue(type))
+        return Shape::NativeThreadHandle;
+    }
     if (leaf->kind == SemanticType::UniqueOwner && nativeValue(type))
       return leaf->arguments.size() == 1 && mutexShape(leaf->arguments[0])
                  ? Shape::NativeOwnedMutexStorage
@@ -3757,7 +3770,6 @@ public:
                  ? Shape::CallableMetadata
                  : Shape::NativeCallableStorage;
     if (leaf->kind == SemanticType::Class && nativeValue(type)) {
-      const auto matches = types.classes(*leaf);
       const auto *owner = matches.empty() ? nullptr : matches.front();
       if (owner && native_llvm::sharedOwnerRepresentation(program, *owner))
         return Shape::NativeSharedOwnership;
@@ -4244,6 +4256,7 @@ public:
                            const MirInstruction &stage) const {
     if ((stage.kind != MirInstructionKind::Load &&
          stage.kind != MirInstructionKind::Assign &&
+         stage.kind != MirInstructionKind::Borrow &&
          stage.kind != MirInstructionKind::CallInput) ||
         stage.receiver || stage.functionTarget || stage.constructorTarget ||
         stage.bodyTarget || stage.lambdaTarget || stage.nativeCalleeType)
@@ -4260,6 +4273,23 @@ public:
       }
       return false;
     };
+    if (stage.kind == MirInstructionKind::Borrow) {
+      const auto *loan = stage.loan ? mir.findLoan(*stage.loan) : nullptr;
+      if (stage.tombstone || !stage.rawMemoryAccess || !loan ||
+          stage.info.category != ValueCategory::Place ||
+          stage.operands.size() != 1)
+        return false;
+      const auto &input = stage.operands.front();
+      const auto *place = mir.findPlace(input.place);
+      return place && field(place->id) && loan->source == place->id &&
+             input.kind == (loan->access == AccessMode::Mutable
+                                ? MirOperandKind::BorrowWrite
+                                : MirOperandKind::BorrowRead) &&
+             !input.value && !input.loan && !input.literal &&
+             input.type == place->type && stage.info.type == place->type &&
+             (loan->access != AccessMode::Mutable ||
+              place->access == AccessMode::Mutable);
+    }
     // A by-value argument copied from a field read through the pointer is the
     // same read a Load of that field performs, published into the argument's
     // prepared slot. Only a copyable field type reaches this stage; a

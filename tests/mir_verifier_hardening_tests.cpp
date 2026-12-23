@@ -323,6 +323,50 @@ void checkBorrowCaptureTextEntries() {
   expect(forged == 4, "the fixture forges both capture text shells");
 }
 
+// A fresh text result borrows the selected view binding and retains exactly
+// its stored owner, even if another parameter has the same type.
+void checkTextReferenceOwners() {
+  const auto frontend = analyzeWithStandardLibrary(
+      "text-reference-owners.gti",
+      "import std.memory;\n"
+      "bool inspect(std::string_view a, std::string_view b) {\n"
+      "  unsafe {\n"
+      "    auto x = std::assume_string_view(nullptr, std::size_t(0), a);\n"
+      "    auto y = std::assume_string_view(nullptr, std::size_t(0), b);\n"
+      "    return x.empty() && y.empty();\n"
+      "  }\n"
+      "}\n"
+      "int main() { return inspect(\"a\", \"b\") ? 0 : 1; }\n");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "text reference owners verify");
+  if (!frontend.canGenerateCode())
+    return;
+  std::size_t forged = 0;
+  for (std::size_t i = 0; i < frontend.mir.functionInstances().size(); ++i) {
+    const auto &body = frontend.mir.functionInstances()[i].body;
+    std::vector<const lang::MirLoan *> shells;
+    for (const auto &loan : body.loans)
+      if (loan.kind == lang::MirLoanKind::Stored && loan.storedDependency &&
+          !loan.entry && !loan.escapes)
+        shells.push_back(&loan);
+    if (shells.size() != 2)
+      continue;
+    for (std::size_t j = 0; j < shells.size(); ++j) {
+      for (auto dependency :
+           {lang::MirLoanId{0}, shells[1 - j]->storedDependency}) {
+        auto malformed = frontend.mir;
+        auto &copy = writable(malformed.functionInstances()[i]).body;
+        copy.loans[shells[j]->id - 1].storedDependency = dependency;
+        ++forged;
+        expect(!lang::verifyMirProgram(malformed).valid(),
+               "a text reference owner cannot be dropped or swapped");
+      }
+    }
+  }
+  expect(forged == 4, "both text reference owners were forged");
+}
+
 // A lambda's borrowing capture of a local view of an owner borrows the view
 // itself and keeps the owner its Stored loan protects, under that loan. The
 // closure's loan must name both; dropping or redirecting the owner fails.
@@ -472,10 +516,75 @@ void checkStoredCarrierReferenceReturns() {
          "the fixture publishes a direct and an aliased carrier return");
 }
 
+void checkByValueStoredFieldAliasReturn() {
+  const auto frontend = analyzeWithStandardLibrary("stored-field-alias.gti", R"(
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+int&<a> relay<lifetime a, lifetime b>(Pair<a, b> pair) {
+  int& kept = pair.first;
+  int other = pair.second;
+  if (other != 0) { return kept; }
+  return kept;
+}
+int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1221 a local alias publishes its by-value formal's stored field");
+  if (!frontend.canGenerateCode())
+    return;
+
+  auto malformed = frontend.mir;
+  for (const auto &function : malformed.functionInstances()) {
+    auto &body = writable(function).body;
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Borrow ||
+            !instruction.loan || instruction.operands.size() != 1)
+          continue;
+        const auto *loan = body.findLoan(*instruction.loan);
+        auto &operand = instruction.operands.front();
+        const auto *parent = body.findLoan(operand.loan);
+        const auto *source = body.findPlace(operand.place);
+        if (!loan || loan->kind != lang::MirLoanKind::Local || !source ||
+            !parent || !parent->entry ||
+            parent->kind != lang::MirLoanKind::Stored ||
+            parent->additionalDependencies.size() != 1)
+          continue;
+        const auto &secondary = parent->additionalDependencies.front();
+        const auto other = std::find_if(
+            body.places.begin(), body.places.end(), [&](const auto &place) {
+              return place.binding == source->binding &&
+                     place.type == source->type &&
+                     place.projections.size() == 2 &&
+                     secondary.designatedFields.size() == 1 &&
+                     place.projections.front().field ==
+                         secondary.designatedFields.front() &&
+                     place.projections.back().kind ==
+                         lang::MirProjectionKind::Dereference;
+            });
+        if (other == body.places.end())
+          continue;
+
+        operand.place = other->id;
+        expect(
+            !lang::verifyMirProgram(malformed).valid(),
+            "#1221 the alias activation must use its declared field address");
+        return;
+      }
+  }
+  expect(false, "#1221 the fixture has both same-typed stored field addresses");
+}
+
 } // namespace
 
 int main() {
+  checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
+  checkTextReferenceOwners();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();

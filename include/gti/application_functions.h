@@ -3,6 +3,7 @@
 #include "gti/hir.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
@@ -12,6 +13,7 @@
 namespace lang {
 
 class MirProgram;
+enum class MirBodyKind;
 class PackageInstanceKeys;
 class SemanticModel;
 class SourceGraph;
@@ -72,6 +74,9 @@ struct IndirectTargets {
   // takes, and those that a native callback or thread task adapter runs.
   std::set<std::string> pointerFunctions;
   std::set<std::string> adapterFunctions;
+  // A rechecked pointer invocation sees the addresses actually formed.
+  // Include application and dependency lambdas, excluding task-only targets.
+  std::set<std::string> addressTakenLambdas;
   // Dependency lambdas by persistent identity.
   std::set<std::string> pointerLambdas;
   // The application functions, by source name, whose bodies define the
@@ -88,6 +93,8 @@ struct IndirectTargets {
     return std::ranges::includes(pointerFunctions, edited.pointerFunctions) &&
            std::ranges::includes(adapterFunctions, edited.adapterFunctions) &&
            std::ranges::includes(pointerLambdas, edited.pointerLambdas) &&
+           std::ranges::includes(addressTakenLambdas,
+                                 edited.addressTakenLambdas) &&
            std::ranges::all_of(edited.lambdaOwners, [&](const auto &row) {
              return lambdaOwners.contains(row.first);
            });
@@ -98,7 +105,83 @@ struct IndirectTargets {
 indirectTargets(const SourceGraph &, const HirProgram &, const MirProgram &,
                 const PersistentInstanceIdentities &);
 
+// Facts from the borrow-checked diagnostic program before executable trimming.
+struct DiagnosticPointerReceipt {
+  using BodyName = std::pair<unsigned, std::string>;
+  std::set<std::string> functions, lambdas;
+  IndirectTargets indirect;
+  std::map<BodyName, std::set<BodyName>> formations, adapterFormations;
+  // max(size_t) identifies a whole-file guard instead of an editable function.
+  std::map<BodyName, std::pair<std::string, std::size_t>> applicationOwners;
+  std::optional<std::set<BodyName>> storageFreeClosure;
+  std::set<BodyName> storageFreeBodies, visibleBodies, ambiguousBodies;
+};
+
+// Stable names and graph-local indexes for one verified HIR demand trace.
+struct ApplicationDemandGraph {
+  using Kind = HirDemandTrace::Kind;
+  using Phase = HirDemandTrace::Phase;
+  // An index addresses roots first, followed by the instance node table.
+  using Index = std::uint32_t;
+
+  static constexpr std::size_t maxRows = 250'000;
+  static constexpr std::size_t maxStringBytes = 16 * 1024 * 1024;
+  static constexpr std::size_t maxIdentityBytes = 128;
+  static constexpr std::size_t maxSourcePathBytes = 4096;
+
+  struct Node {
+    Kind kind;
+    std::string identity;
+    bool unresolvedOwner = false;
+    // Concrete class shape or integral enum representation. Payload enum
+    // shapes are unavailable here and cannot be substituted by the overlay.
+    std::string shape;
+    // Only an edited trace can set this: the unchanged, source-backed body
+    // was deliberately bound to this application's verified prior record.
+    // Complete producer graphs never persist this transient authorization.
+    bool boundUnchangedApplicationBody = false;
+  };
+  struct Edge {
+    Index from;
+    Index to;
+    Phase phase;
+  };
+
+  // Source ranges describe the producer snapshot. The consumer still has to
+  // map the ranges, authenticate the owners and account for all source roots.
+  std::vector<HirDemandTrace::Root> roots;
+  std::vector<Node> nodes;
+  // Keep encounter order and repeated occurrences, including identical edges.
+  std::vector<Edge> edges;
+  // Only a complete graph can be considered for persistence as a producer
+  // certificate. A closed partial graph describes rechecked demand only.
+  bool complete = false;
+};
+
+// Validate bounded structure and closure, independently of source provenance.
+[[nodiscard]] bool validApplicationDemandGraph(const ApplicationDemandGraph &);
+
+// Map a closed trace taken from this exact HIR. A graph is evidence of
+// demand, not admission to omit bodies or authorization of any borrow proof.
+[[nodiscard]] std::optional<ApplicationDemandGraph>
+applicationDemandGraph(const SemanticModel &, const HirProgram &,
+                       const HirDemandTrace &);
+
+// Substitute the freshly rechecked bodies' demands into the producer.
+// The caller must authenticate unchanged source/binding provenance, including
+// the complete producer's real roots and their declaration-level demands,
+// and supply the exact edited declaration positions. This is not a callback,
+// cleanup, storage or retention proof.
+[[nodiscard]] bool applicationDemandClosureMatches(
+    const ApplicationDemandGraph &producer,
+    const ApplicationDemandGraph &observed,
+    const std::set<std::pair<std::string, std::size_t>> &edited);
+
 struct ApplicationBodies {
+  using Body = std::pair<MirBodyKind, std::size_t>;
+  // Producer dependencies and current proofs, respectively.
+  std::vector<Body> storageFreePointerClosure;
+  std::set<Body> storageFreeBodies;
   std::optional<ApplicationInventory> inventory;
   std::map<HirFunctionInstanceId, ApplicationFunction> functions;
   // The facts of those whose users need not see the body.

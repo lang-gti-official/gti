@@ -1,0 +1,41 @@
+// A constructor invoking a callback cannot retain an unused text parameter.
+import std.functional;
+import std.string;
+import std.string_view;
+
+struct Old {
+  mut std::move_only_function<void()> listener{};
+  Old() = default;
+  ~Old() { if (!this.listener.empty()) this.listener(); }
+};
+
+struct Frame {
+  mut Old& old;
+  Frame(mut Old& old) : old(old) { if (!this.old.listener.empty()) this.old.listener(); }
+};
+
+struct Target { Target() = default; int value = 0; };
+
+struct Holder {
+  mut Old old{};
+  Holder() = default;
+  void reset(mut Target& target, std::string_view label) mut {
+    Frame frame{this.old};
+  }
+};
+
+struct Entry {
+  mut Target target{};
+  mut Holder holder{};
+  Entry() = default;
+  void present(std::string_view label) mut {
+    this.holder.reset(this.target, label);
+  }
+};
+
+int main() {
+  mut Entry entry{};
+  std::string title{"test"};
+  entry.present(title.view());
+  return 0;
+}

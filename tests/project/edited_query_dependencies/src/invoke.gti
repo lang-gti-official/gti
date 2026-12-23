@@ -1,0 +1,15 @@
+export module query.invoke;
+import query.leaf;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr invoke(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto name = std::syntax::identifier("compute", at);
+  auto args = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  return std::syntax::parse(std::syntax::join(name, args));
+}
+
+export #macro(proc) std::syntax::expr item(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  return std::syntax::parse(std::syntax::identifier("compute", at));
+}

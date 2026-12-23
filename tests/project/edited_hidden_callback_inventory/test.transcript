@@ -1,0 +1,27 @@
+// Retaining a diagnostic callback's effects must preserve the independent
+// inventory of checked implementations of a dynamic view.
+env GTI_EDIT_COMPARE=1
+env GTI_TRACE_HIR_DEMANDS=1
+$ gti run
+? 4
+// Exercise admission when the previously uncalled pointer is invoked.
+$ python3 edit.py "int extra = 1;" "int extra = callback(3);"
+$ gti run --verbose
+? 6
+stderr: compiled only
+stderr: matched=1
+stderr: gti edit compare:
+$ cp base.gti src/main.gti
+$ gti run
+? 4
+// Names<int> is instantiated only in uncalled make_names.
+// Add the pointer invocation and the borrowing operation in the same edit.
+$ python3 edit.py "int extra = 1;" "int extra = callback(3);"
+$ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
+$ gti build --verbose
+? 65
+stderr: GTI-S2017
+!stderr: gti edit compare
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017

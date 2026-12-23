@@ -1,0 +1,76 @@
+// After a carrier whose stored reference is shared is moved, a reference read
+// through it still keeps the referent and the owner borrowed. Writing the
+// owner, moving the referent or mutating through it is rejected.
+import std.utility;
+
+struct Holder {
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct SharedView {
+  Holder& r;
+  SharedView(Holder& r) : r(r) {}
+  Holder& peek() { return this.r; }
+};
+struct SharedOuter {
+  SharedView& r;
+  mut int32_t tag = 0;
+  SharedOuter(SharedView& r) : r(r) {}
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  Holder& peek() { return this.h; }
+  mut Holder& get() mut { return this.h; }
+};
+struct ViewReader {
+  View& v;
+  mut int32_t tag = 0;
+  ViewReader(View& v) : v(v) {}
+};
+
+int32_t shared_links_then_holder_write() {
+  mut Holder holder{};
+  SharedView view{holder};
+  mut SharedOuter outer{view};
+  outer.tag = 1;
+  auto& e = outer.r.peek().n;
+  SharedOuter moved = std::move(outer);
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int32_t shared_reader_then_holder_write() {
+  mut Holder holder{};
+  View view{holder};
+  mut ViewReader reader{view};
+  reader.tag = 1;
+  auto& e = reader.v.peek().n;
+  ViewReader moved = std::move(reader);
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int32_t shared_reader_then_view_move() {
+  mut Holder holder{};
+  View view{holder};
+  mut ViewReader reader{view};
+  reader.tag = 1;
+  auto& e = reader.v.peek().n;
+  ViewReader moved = std::move(reader);
+  View taken = std::move(view);  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int32_t shared_reader_then_view_write() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut ViewReader reader{view};
+  reader.tag = 1;
+  auto& e = reader.v.peek().n;
+  ViewReader moved = std::move(reader);
+  view.get().n = 3;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int main() { return 0; }
