@@ -10725,7 +10725,8 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
 
 auto SemanticVisitor::Impl::isCharacterCodeConversion(
     const SemanticType &source, const SemanticType &target) -> bool {
-  return (source == SemanticType::Char && target == SemanticType::UInt8) ||
+  return (source == SemanticType::Char &&
+          (target == SemanticType::UInt8 || target == SemanticType::UInt32)) ||
          (source == SemanticType::UInt8 && target == SemanticType::Char);
 }
 
