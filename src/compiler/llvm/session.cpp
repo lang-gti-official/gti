@@ -541,6 +541,8 @@ Session::Session(const ProceduralLowering &plan)
   // Macros are compiled while a build or an editor waits and run for
   // milliseconds. LLVM's O0 selector on arm64 is GlobalISel, with which a large
   // macro takes about 1.6 times as long to emit. x86-64 has FastISel already.
+  // Without GlobalISel, LLVM selects with FastISel at O0 by default; the second
+  // line only makes that choice explicit.
   machine_->setGlobalISel(false);
   machine_->setO0WantsFastISel(true);
   initialize(plan.host());
