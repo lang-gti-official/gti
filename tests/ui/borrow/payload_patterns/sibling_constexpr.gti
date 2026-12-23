@@ -1,0 +1,16 @@
+// Constant evaluation consumes verified sibling payload projections too.
+//@ check-pass
+enum class Pair { empty, pair(int a, int b) };
+
+constexpr int folded() {
+  mut Pair value = Pair::pair(1, 2);
+  switch (value) {
+  case Pair::pair(mut auto& a, auto& b):
+    a = 5;
+    return a + b;
+  default: return 0;
+  }
+}
+
+static_assert(folded() == 7);
+int main() { return 0; }

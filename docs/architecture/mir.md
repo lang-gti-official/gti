@@ -1569,7 +1569,12 @@ including concrete-class recursive back-edges. Program verification independentl
 derives and compares the complete recipe. Borrowed `PayloadExtract` values are
 places, not owning copies: the verifier checks the exact selected switch edge,
 payload type/access, and source loan; backends spell an address into that original
-variant. Loan conflicts conservatively protect the whole matched enum.
+variant. Switch lowering copies value bindings first, then selects all borrowed
+payload addresses before publishing any sibling loan. Address selection uses
+the original subject authority; an exclusive sibling may suspend it once its
+loan is published. Each subsequent `Borrow` still proves its exact parent and
+selected field. Distinct fields of the same checked alternative are disjoint;
+each payload loan conflicts with replacement or movement of the whole enum.
 Projected payload reborrows name their immediate live parent loan as the
 `Borrow` operand, rather than a read of the parent's value. Identity-only
 canonical containment follows place-valued reference forwarding while still
