@@ -1328,7 +1328,7 @@ the entry and host services, committed only where touched, so no admitted
 program can reach its end. The deepest host service, the parser over nested
 groups, uses 0.7 MiB. The guard page below the stack is only a net. Reaching it
 is a compiler defect and ends as a worker that died. The largest count in
-Agency, Glazier and std is 262,696 bytes, for a machine frame of 186,608.
+Agency, Glazier and std is 262,712 bytes, for a machine frame of 188,448.
 
 If the system refuses the stack or memory for an object below the limits, the
 service fails, the macro's code stops there, and the engine reports that it
