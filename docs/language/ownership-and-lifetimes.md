@@ -1835,10 +1835,11 @@ compiler recognition: its checked iterators and reference proxies use the same
 general stored-dependency and range protocols as application-defined carriers.
 Whole-carrier by-value forwarding is supported. A by-value borrowed carrier
 may return one of its externally stored references under its declared lifetime
-contract, including selection between multiple stored fields. It cannot return
-a reference to its own local shell. The result retains every supplier permitted
-by the declaration; receiver-based accessors also preserve their complete
-published owner set.
+contract, including selection between multiple stored fields. A local reference
+bound to such a field can return the same referent under that contract. The
+carrier's own local storage cannot supply a returned reference. The result
+retains every supplier permitted by the declaration, and receiver-based
+accessors also preserve their complete published owner set.
 
 An ordinary local, parameter, or returned reference may refer to one of these
 borrowed-state objects. It protects two distinct things: the object's physical

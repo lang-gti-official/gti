@@ -1,0 +1,22 @@
+// A C record assigned from one member of a union to an overlapping one keeps
+// its value, in both directions.
+//@ run-pass
+//@ opt: O3
+//@ reason: Optimized copies must not assume that the members are apart.
+[[c_abi]] struct Record { mut int32_t v[100]; };
+[[c_abi]] struct Shifted { mut int32_t k; mut Record b; };
+[[c_abi]] union Both { mut Record a; mut Shifted p; };
+extern "C" { Both* calloc(uint64_t count, uint64_t size); }
+int main() {
+  unsafe {
+    mut Both* u = calloc(1u64, 404u64);
+    for (mut int i = 0; i < 100; i++) (*u).a.v[i] = i + 1;
+    (*u).p.b = (*u).a;
+    for (mut int i = 0; i < 100; i++) if ((*u).p.b.v[i] != i + 1) return 1;
+    (*u).a = (*u).p.b;
+    for (mut int i = 0; i < 100; i++) if ((*u).a.v[i] != i + 1) return 2;
+    (*u).a = (*u).a;
+    for (mut int i = 0; i < 100; i++) if ((*u).a.v[i] != i + 1) return 3;
+  }
+  return 0;
+}
