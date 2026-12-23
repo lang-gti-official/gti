@@ -3502,6 +3502,10 @@ private:
                  std::span<const GenericParameter> genericParameters,
                  const std::optional<RequiresClause> &requiresClause,
                  ClassId ownerClass, bool receiver, bool mutableReceiver) const;
+  // Reference parameters whose referent a written result region never names
+  // (FunctionInfo::storedOnlyResultParameters).
+  [[nodiscard]] std::vector<std::size_t>
+  storedOnlyResultParameters(const FunctionDecl &syntax) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;

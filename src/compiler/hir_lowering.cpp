@@ -973,6 +973,7 @@ private:
          .parameterTypes = std::move(parameterTypes),
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
+         .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,

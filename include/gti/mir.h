@@ -1763,6 +1763,10 @@ struct MirFunctionContract {
   // Formals a returned fresh value holds in a direct text field (L-OWN-02).
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters: a call's borrow of the
+  // argument at one of these positions reaches the result only through the
+  // references the argument stores.
+  std::vector<std::size_t> storedOnlyResultParameters;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;

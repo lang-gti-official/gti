@@ -14,12 +14,12 @@ public:
 T gid<T>(T v) { return v; }
 // Each puts `q.second`, of region `b`, in part `a` of the wrapper.
 Wrap<a, b> local_crossed<lifetime a, lifetime b>(Pair<a, b> q) {
-  Pair<_, _> t = Pair<_, _>(q.second, q.first);
-  return Wrap<_, _>(t);  //~ ERROR GTI-S2127
+  Pair<_, _> t = Pair<_, _>(q.second, q.first);  //~ ERROR GTI-S2127
+  return Wrap<_, _>(t);
 }
 Wrap<a, b> wrapper_local_crossed<lifetime a, lifetime b>(Pair<a, b> q) {
-  Wrap<_, _> t = Wrap<_, _>(Pair<_, _>(q.second, q.first));
-  return t;  //~ ERROR GTI-S2127
+  Wrap<_, _> t = Wrap<_, _>(Pair<_, _>(q.second, q.first));  //~ ERROR GTI-S2127
+  return t;
 }
 Wrap<a, b> relayed_crossed<lifetime a, lifetime b>(Pair<a, b> q) {
   return gid(Wrap<_, _>(Pair<_, _>(q.second, q.first)));  //~ ERROR GTI-S2127

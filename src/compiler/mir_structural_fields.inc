@@ -352,7 +352,8 @@ MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
     MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
     returnType, parameterTypes,
-    publishedTextFields, declaredStores, dependentTextReturn, parameterBindings,
+    publishedTextFields, declaredStores, storedOnlyResultParameters,
+    dependentTextReturn, parameterBindings,
     entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,
     overloadedOperator, constexprFunction, proceduralFunction, requiresUnsafe,
