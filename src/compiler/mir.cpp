@@ -1271,6 +1271,26 @@ bool callBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
       if (definition->kind == MirInstructionKind::Compute &&
           definition->operands.empty() && definition->literal)
         return held;
+      // A fixed-array value holds the union of its element inputs. Preserve
+      // unknown and exclusive elements; a literal-only initializer holds no
+      // loans, just as a direct literal does. Projected stores above still
+      // make an uncarried binding unknown.
+      if (definition->kind == MirInstructionKind::Compute &&
+          definition->operation == MirOperation::Aggregate &&
+          definition->info.type.kind == SemanticType::Array &&
+          definition->info.type.arguments.size() == 1 &&
+          definition->info.type.arrayLengthParameterId == 0 &&
+          definition->operands.size() == definition->info.type.arrayLength) {
+        for (const auto &element : definition->operands) {
+          if (element.type != definition->info.type.arguments.front())
+            return std::nullopt;
+          const HeldLoans contents = heldLoansFrom(element, step + 1);
+          if (!contents)
+            return std::nullopt;
+          held.insert(held.end(), contents->begin(), contents->end());
+        }
+        return held;
+      }
       if ((definition->kind != MirInstructionKind::CallInput &&
            definition->kind != MirInstructionKind::Move &&
            definition->kind != MirInstructionKind::Load) ||
@@ -4232,8 +4252,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         const auto *target = body.findPlace(*instruction.destination);
         if (target && target->root == MirPlaceRootKind::Temporary &&
             target->projections.empty() &&
-            target->type.kind == SemanticType::StringView &&
-            target->traits.containsBorrowedState)
+            target->type.kind == SemanticType::StringView)
           for (const auto id : *inputs->second)
             if (mirPlainSharedDependency(body.findLoan(id), false))
               conditionalViewDependencies.insert(id);
