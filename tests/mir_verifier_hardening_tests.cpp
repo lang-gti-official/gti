@@ -472,9 +472,73 @@ void checkStoredCarrierReferenceReturns() {
          "the fixture publishes a direct and an aliased carrier return");
 }
 
+void checkByValueStoredFieldAliasReturn() {
+  const auto frontend = analyzeWithStandardLibrary("stored-field-alias.gti", R"(
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+int&<a> relay<lifetime a, lifetime b>(Pair<a, b> pair) {
+  int& kept = pair.first;
+  int other = pair.second;
+  if (other != 0) { return kept; }
+  return kept;
+}
+int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1221 a local alias publishes its by-value formal's stored field");
+  if (!frontend.canGenerateCode())
+    return;
+
+  auto malformed = frontend.mir;
+  for (const auto &function : malformed.functionInstances()) {
+    auto &body = writable(function).body;
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Borrow ||
+            !instruction.loan || instruction.operands.size() != 1)
+          continue;
+        const auto *loan = body.findLoan(*instruction.loan);
+        auto &operand = instruction.operands.front();
+        const auto *parent = body.findLoan(operand.loan);
+        const auto *source = body.findPlace(operand.place);
+        if (!loan || loan->kind != lang::MirLoanKind::Local || !source ||
+            !parent || !parent->entry ||
+            parent->kind != lang::MirLoanKind::Stored ||
+            parent->additionalDependencies.size() != 1)
+          continue;
+        const auto &secondary = parent->additionalDependencies.front();
+        const auto other = std::find_if(
+            body.places.begin(), body.places.end(), [&](const auto &place) {
+              return place.binding == source->binding &&
+                     place.type == source->type &&
+                     place.projections.size() == 2 &&
+                     secondary.designatedFields.size() == 1 &&
+                     place.projections.front().field ==
+                         secondary.designatedFields.front() &&
+                     place.projections.back().kind ==
+                         lang::MirProjectionKind::Dereference;
+            });
+        if (other == body.places.end())
+          continue;
+
+        operand.place = other->id;
+        expect(
+            !lang::verifyMirProgram(malformed).valid(),
+            "#1221 the alias activation must use its declared field address");
+        return;
+      }
+  }
+  expect(false, "#1221 the fixture has both same-typed stored field addresses");
+}
+
 } // namespace
 
 int main() {
+  checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();

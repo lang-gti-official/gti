@@ -1,0 +1,12 @@
+// A package constructor checked before its callers retains both declared arguments.
+$ gti run
+$ cp write.gti src/main.gti
+$ gti build
+? 65
+stderr: src/main.gti:6:
+stderr: GTI-S2017
+$ cp element.gti src/main.gti
+$ gti build
+? 65
+stderr: src/main.gti:7:
+stderr: GTI-S2045

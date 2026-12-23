@@ -2976,6 +2976,10 @@ bool carrierLoanDependency(
       !loan.additionalDependencies.empty() || !loan.conditions.empty())
     return false;
   if (loan.kind == MirLoanKind::Local) {
+    if (const auto alias =
+            mir_detail::byValueFormalStoredFieldAlias(body, loan);
+        alias && alias->entry == stored)
+      return true;
     const auto *source = body.findPlace(loan.source);
     return !loan.escapes && source && source->binding &&
            source->root == MirPlaceRootKind::Binding &&

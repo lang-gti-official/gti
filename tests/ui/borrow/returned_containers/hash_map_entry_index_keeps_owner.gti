@@ -35,9 +35,3 @@ int inserted() {
 }
 
 int main() { return looked_up() + inserted(); }
-// The other errors point into the standard library (#1217).
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017

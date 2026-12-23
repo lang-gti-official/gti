@@ -12146,15 +12146,39 @@ verifyMirOpaqueReturn(const MirProgram &program,
           instance.returnType.kind == SemanticType::Reference
               ? classRegionRelay(transfer)
               : nullptr;
+      // A local alias publishes the field address already evaluated by its
+      // Borrow instruction. Its exact path must belong to the typed entry
+      // for this formal, including a secondary path in that entry.
+      const MirPlace *aliasedField = [&]() -> const MirPlace * {
+        if (instance.returnType.kind != SemanticType::Reference ||
+            storedCarrierEntryLoan == nullptr || transfer == nullptr ||
+            transfer->operands.size() != 1)
+          return nullptr;
+        const MirOperand &input = transfer->operands.front();
+        if (input.kind != MirOperandKind::Loan || input.place != 0 ||
+            input.value != 0)
+          return nullptr;
+        const auto *local = body.findLoan(input.loan);
+        const auto alias =
+            local == nullptr
+                ? std::nullopt
+                : mir_detail::byValueFormalStoredFieldAlias(body, *local);
+        if (!alias || alias->entry != storedCarrierEntryLoan ||
+            loan->source != alias->referent ||
+            loan->storedDependency != local->storedDependency)
+          return nullptr;
+        return body.findPlace(alias->referent);
+      }();
       const bool transferShape =
           storedCarrierEntryLoan != nullptr && !loan->entry &&
           storedCarrierEntryLoan->access == instance.returnBorrowAccess &&
           (loan->source == storedCarrierEntryLoan->source ||
-           regionRelay != nullptr) &&
+           regionRelay != nullptr || aliasedField != nullptr) &&
           loan->parent == 0 &&
           (loan->additionalDependencies ==
                storedCarrierEntryLoan->additionalDependencies ||
-           (regionRelay != nullptr && loan->additionalDependencies.empty())) &&
+           ((regionRelay != nullptr || aliasedField != nullptr) &&
+            loan->additionalDependencies.empty())) &&
           transfer != nullptr && transfer->kind == MirInstructionKind::Borrow &&
           transfer->operands.size() == 1 &&
           transfer->operands.front().kind == MirOperandKind::Loan &&
@@ -12218,7 +12242,7 @@ verifyMirOpaqueReturn(const MirProgram &program,
           transferShape &&
           (transfer->operands.front().loan == storedCarrierEntryLoan->id ||
            relay != nullptr || borrowedCarrierReferent ||
-           regionRelay != nullptr);
+           regionRelay != nullptr || aliasedField != nullptr);
       if (!exactTransfer) {
         MirVerificationResult rejected = verificationFailure(
             body, instance.id,
@@ -12254,9 +12278,10 @@ verifyMirOpaqueReturn(const MirProgram &program,
         const MirOperand &published = transfer->operands.front();
         // A class-region relay publishes its call result, whose loan source
         // the relay proof already pinned to the designated referent.
-        const MirPlace *runtime = regionRelay != nullptr
-                                      ? body.findPlace(regionRelay->source)
-                                      : body.findPlace(published.place);
+        const MirPlace *runtime = aliasedField;
+        if (runtime == nullptr)
+          runtime = regionRelay != nullptr ? body.findPlace(regionRelay->source)
+                                           : body.findPlace(published.place);
         // The referent is the primary designated path or, when several
         // stored paths share the contract's region, one of the additional
         // dependencies' designated paths.

@@ -1,0 +1,37 @@
+// A storage-free call site still reuses compiled functions that invoke a callback.
+$ cp src/main.gti shared-reader.gti
+$ cp unborrowed.gti src/main.gti
+$ gti run --incremental --verbose
+? 9
+stderr: imported 2 checked package instances before body lowering
+// A wildcard callback summary can retry with source and prove a shared loan safe.
+$ cp shared-reader.gti src/main.gti
+$ gti run --incremental
+? 9
+// A consumer callback cannot write storage while its caller holds a loan.
+$ cp conflicting.gti src/main.gti
+$ gti build --incremental
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+// The package can also be the side holding the live loan.
+$ cp inverse.gti src/main.gti
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+// Ordinary source dependencies have the same acceptance and rejection.
+$ cp source-only.toml lib/gti.toml
+$ cp source-main.gti lib/src/main.gti
+$ cp shared-reader.gti src/main.gti
+$ gti run --no-cache
+? 9
+$ cp conflicting.gti src/main.gti
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+$ cp inverse.gti src/main.gti
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045

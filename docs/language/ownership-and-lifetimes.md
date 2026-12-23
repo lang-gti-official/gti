@@ -955,7 +955,9 @@ caller's own reference: an element of a local container
 may go into a container, which keeps its borrows: after
 `v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` or
 `v.insert(0, Idx<_>(x));`, writing `x` while `v` may still be read is
-GTI-S2017.
+GTI-S2017. Package builds check the same declared stores even when the only
+calls to the constructor are in a consuming application.
+
 Some constructor stores are still refused:
 
 - A class that holds a reference field directly takes its constructor's
@@ -2004,10 +2006,11 @@ compiler recognition: its checked iterators and reference proxies use the same
 general stored-dependency and range protocols as application-defined carriers.
 Whole-carrier by-value forwarding is supported. A by-value borrowed carrier
 may return one of its externally stored references under its declared lifetime
-contract, including selection between multiple stored fields. It cannot return
-a reference to its own local shell. The result retains every supplier permitted
-by the declaration; receiver-based accessors also preserve their complete
-published owner set.
+contract, including selection between multiple stored fields. A local reference
+bound to such a field can return the same referent under that contract. The
+carrier's own local storage cannot supply a returned reference. The result
+retains every supplier permitted by the declaration, and receiver-based
+accessors also preserve their complete published owner set.
 
 An ordinary local, parameter, or returned reference may refer to one of these
 borrowed-state objects. It protects two distinct things: the object's physical

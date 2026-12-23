@@ -41,7 +41,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache), reuse(scope.reuse),
-        packageGraph(scope.packageGraph),
+        packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
@@ -1819,17 +1819,15 @@ private:
     const auto instance = enqueueClass(type);
     if (!instance || output.program.classes[*instance - 1].polymorphic)
       return;
+    // Package and edited bodies can be checked before any construction
+    // reaches them. Use the same declared suppliers as a source call.
     ResolvedConstructionInfo construction{.constructor = info.id,
                                           .declaration = &declaration,
                                           .constructedType = type,
                                           .parameterTypes =
                                               info.parameterTypes};
-    // Every construction keeps the arguments whose referents the
-    // constructor's lifetimes let it store in the object borrowed, as a
-    // call site's summary says. The body is checked against that summary, so
-    // the seeded instance needs it too.
-    std::vector<std::size_t> referents = constructorReferentStoreParameters(
-        info.declaredStores, info.parameterTypes.size());
+    auto referents =
+        info.declaredReferentParameters(info.parameterTypes.size());
     if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
@@ -3170,7 +3168,8 @@ private:
     if (declaration == nullptr || declaration->declaration == nullptr) {
       return;
     }
-    if (packageGraph) {
+    if (packageGraph &&
+        (!packageSources || !packageSources->contains(snapshot.source))) {
       const auto *unit = packageGraph->findUnit(snapshot.sourceUnit);
       if (unit && (packageGraph->isCompilerTrusted(unit->id) ||
                    !unit->verifiedPackageBodies ||
@@ -9349,6 +9348,7 @@ private:
   HirExpressionCache *expressionCache = nullptr;
   LoweringReuse *reuse = nullptr;
   const SourceGraph *packageGraph;
+  const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;

@@ -40,7 +40,7 @@ int inserted() {
   entries.insert(1, std::move(inner));  //~ ERROR GTI-S2017
   owner.clear();
   owner.shrink_to_fit();
-  for (auto& view : entries.get_or_insert(1)) {
+  for (auto& view : entries.get_or_insert(1)) {  //~ ERROR GTI-S2017
     return view.get() - 41;
   }
   return 1;
@@ -62,9 +62,3 @@ int released() {
 }
 
 int main() { return looked_up() + inserted() + released(); }
-// The other errors point into the standard library (#1217).
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017
-//~? ERROR GTI-S2017

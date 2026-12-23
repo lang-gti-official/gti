@@ -3180,8 +3180,8 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   if (!storedParameter && storedPaths.empty() &&
       selected.kind == ConstructorKind::Ordinary &&
       selected.constructor != nullptr) {
-    std::vector<std::size_t> referents = constructorReferentStoreParameters(
-        selected.constructor->declaredStores, selected.parameterTypes.size());
+    auto referents = selected.constructor->declaredReferentParameters(
+        selected.parameterTypes.size());
     if (!referents.empty()) {
       storedParameter = referents.front();
       storedAccess = AccessMode::ReadOnly;

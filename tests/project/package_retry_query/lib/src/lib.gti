@@ -10,7 +10,11 @@ export namespace numbers {
 
     mut Pair slots{};
 
-    void replace_right() {
+    void replace_right_impl() {
         slots.right = 12;
+    }
+
+    void replace_right() {
+        replace_right_impl();
     }
 }

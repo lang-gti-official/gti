@@ -989,15 +989,6 @@ struct DeclaredStore {
                           const DeclaredStore &) = default;
 };
 
-// The parameters, as sorted zero-based indices, whose referents a
-// constructor's lifetimes let it keep in the object: its `referent` stores
-// into input 0, as `Idx(int&<a> x)` may push `View<a>(x)` into a container
-// field. Every construction of it keeps these arguments borrowed for the
-// object, so each construction summary names them.
-[[nodiscard]] std::vector<std::size_t>
-constructorReferentStoreParameters(std::span<const DeclaredStore> stores,
-                                   std::size_t parameterCount);
-
 // Resolved source optimization requests. They affect code-generation policy,
 // never control flow, ownership, failure behavior or the function's ABI.
 enum class FunctionInlining { Default, Hint, Never };
@@ -1556,6 +1547,10 @@ struct ConstructorInfo {
   bool implicitConstruction = false;
   bool compilerPrivate = false;
   bool parameterPack = false;
+
+  // Zero-based formal parameters whose referents the object may retain.
+  [[nodiscard]] std::vector<std::size_t>
+  declaredReferentParameters(std::size_t parameterCount) const;
 };
 
 struct DestructorInfo {

@@ -1399,6 +1399,9 @@ struct HirLoweringScope {
   HirExpressionCache *expressionCache = nullptr;
   class LoweringReuse *reuse = nullptr;
   const class SourceGraph *packageGraph = nullptr;
+  // A package's whole-symbol storage access overlapped a loan. Lower these
+  // definitions from source to verify their actual projected accesses.
+  const std::unordered_set<const FunctionDecl *> *packageSources = nullptr;
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;

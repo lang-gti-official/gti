@@ -1,6 +1,10 @@
-// A clean package source retry guides the next full build. A later overlapping borrow still fails.
+// A complete package source retry confirms a call through a still-compiled
+// helper and guides the next build. A later overlapping borrow still fails.
+env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run --incremental --verbose
 ? 7
+stderr: gti package source retry: selective bodies=1
+stderr: gti package source retry: complete
 !stderr: preferred previously required package sources
 // The package-source hint has its own lifetime. Simulate eviction of the application records.
 $ rm -rf build/gti/cache/records-v1

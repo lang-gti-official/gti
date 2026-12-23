@@ -8,20 +8,6 @@
 #include <utility>
 
 namespace lang {
-std::vector<std::size_t>
-constructorReferentStoreParameters(std::span<const DeclaredStore> stores,
-                                   std::size_t parameterCount) {
-  std::vector<std::size_t> referents;
-  for (const DeclaredStore &store : stores)
-    if (store.referent && store.destination == 0 && store.source != 0 &&
-        store.source <= parameterCount)
-      referents.push_back(store.source - 1);
-  std::sort(referents.begin(), referents.end());
-  referents.erase(std::unique(referents.begin(), referents.end()),
-                  referents.end());
-  return referents;
-}
-
 RestrictedBorrowResultDomain restrictCompleteBorrowResultDomain(
     const FunctionBorrowDependencySummary &summary,
     std::span<const BorrowSupplierAvailability> suppliers) {
@@ -2262,6 +2248,19 @@ SemanticModel::findGenericParameter(GenericParameterId id) const {
     }
   }
   return base == nullptr ? nullptr : base->findGenericParameter(id);
+}
+
+std::vector<std::size_t>
+ConstructorInfo::declaredReferentParameters(std::size_t parameterCount) const {
+  std::vector<std::size_t> referents;
+  for (const DeclaredStore &store : declaredStores)
+    if (store.referent && store.destination == 0 && store.source != 0 &&
+        store.source <= parameterCount &&
+        std::find(referents.begin(), referents.end(), store.source - 1) ==
+            referents.end())
+      referents.push_back(store.source - 1);
+  std::sort(referents.begin(), referents.end());
+  return referents;
 }
 
 [[nodiscard]] const ConstructorInfo *
