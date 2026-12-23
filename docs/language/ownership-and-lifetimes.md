@@ -1009,9 +1009,10 @@ use, such as `read(make_owner().get())` or `parse(make_text().view())`.
 The returned loan ends before the temporary is destroyed, including when a
 later argument or the consuming call fails. Binding that result beyond the
 full expression or returning it remains rejected; no temporary lifetime is
-extended. One mutable borrowed result is part of this capability: a mutable
-`operator->` on a fresh temporary reaches the member it names, as in
-`cell.borrow_mut()->add(1)`. Other mutable borrowed results remain outside it.
+extended. Mutable `operator->` and `operator*` on a fresh temporary may project
+receiver-tied references, as in `cell.borrow_mut()->add(1)` and
+`(*cell.borrow_mut())[0].push_back('s')`. The projected borrow keeps the
+materialized receiver alive through its enclosing full expression.
 
 A fresh class or struct containing a statically proven set of stored owner
 dependencies may also supply one immediate ordinary read-only or mutable method
@@ -1025,8 +1026,10 @@ user-defined services and views, not a special case for any library type.
 
 The compiler retains two distinct kinds of borrows: the carrier's stored
 dependencies on its external owners, and the immediate receiver borrow of its own
-storage. The receiver borrow ends after invocation. The carrier is destroyed
-at the full-expression boundary, then its stored owner dependencies end. The
+storage. A call yielding an owned result ends its receiver borrow after
+invocation; projected borrowed results retain the carrier through their checked
+loan ancestry. The carrier is destroyed at the full-expression boundary after
+its dependent loans end, then its stored owner dependencies end. The
 same ordering applies to argument failure, method failure, and propagated
 errors. Consequently, a later argument of the same call cannot read an
 exclusively borrowed owner merely because the immediate service method already
@@ -1037,10 +1040,13 @@ scalar-operand rule later in this section describes.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
 
-The same rule covers a member that such a carrier's `operator->` reaches. The
-method it calls must also return `void`, a scalar or an owned value, and the
-call `make_guard(owner)->view()` that borrows the temporary is
-`GTI-S2081`. A mutable projection can be an assignment target, including
+References projected by `operator->` or `operator*` can supply further checked
+member and element accesses. A method on that projected place may return a
+reference or view for use within the full expression, such as
+`cell.borrow()->at(0u64).view().size()`. A reference or view tied to the guard
+cannot be stored or returned beyond that boundary. A read guard continues to
+supply read-only access. A mutable projection can be an assignment target,
+including
 `make_guard(owner)->field = value`. The checked access runs once before the
 right operand. The guard stays alive through the write and the remainder
 of the full expression. A failure unwinds it without committing the store.

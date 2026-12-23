@@ -26,8 +26,8 @@ Writer write(mut Counter& counter) { return Writer(counter); }
 int main() {
   mut Counter counter{};
   mut int& field = write(counter)->value;  //~ ERROR GTI-S2017
-  mut int& slot = write(counter)->slot();  //~ ERROR GTI-S2081 //~ ERROR GTI-S2017
-  int value = write(counter)->read();  //~ ERROR GTI-S2081
+  mut int& slot = write(counter)->slot();  //~ ERROR GTI-S2017
+  int value = write(counter)->read();
   write(counter)->add(counter.value);  //~ ERROR GTI-S2017
   return field + slot + value;
 }
