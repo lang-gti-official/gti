@@ -54,7 +54,8 @@ private:
   llvm::IRBuilder<> &ir;
   llvm::Value *request;
   HirFunctionInstanceId owner;
-  llvm::BasicBlock *exhausted = nullptr;
+  llvm::BasicBlock *stop = nullptr;
+  llvm::BasicBlock *stopped();
   llvm::BasicBlock *dispatchEnd = nullptr;
   llvm::CallInst *dispatchCall = nullptr;
   void account(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);

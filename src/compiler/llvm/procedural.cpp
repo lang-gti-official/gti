@@ -55,6 +55,15 @@ void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(next);
 }
+// The failure is recorded already; the body only returns.
+llvm::BasicBlock *ProceduralFrame::stopped() {
+  if (!stop) {
+    stop = llvm::BasicBlock::Create(ir.getContext(), "stopped",
+                                    ir.GetInsertBlock()->getParent());
+    llvm::IRBuilder<>(stop).CreateRet(ir.getFalse());
+  }
+  return stop;
+}
 // Keep the exact charge points in native control flow, but emit the
 // update and cold failure record only once per module. The operation
 // itself stays in its caller. This helper has no worker or host imports.
@@ -107,13 +116,8 @@ void ProceduralFrame::account(MirBlockId block, MirInstructionId op,
   auto *success =
       ir.CreateCall(fn, {request, work, ir.getInt64(limit), ir.getInt64(owner),
                          ir.getInt64(block), ir.getInt64(op)});
-  if (!exhausted) {
-    exhausted =
-        llvm::BasicBlock::Create(ir.getContext(), "budget.failed", body);
-    llvm::IRBuilder<>(exhausted).CreateRet(ir.getFalse());
-  }
   auto *next = llvm::BasicBlock::Create(ir.getContext(), "budget.next", body);
-  ir.CreateCondBr(success, next, exhausted);
+  ir.CreateCondBr(success, next, stopped());
   dispatchEnd = limit == DispatchBudget ? next : nullptr;
   dispatchCall = limit == DispatchBudget ? success : nullptr;
   ir.SetInsertPoint(next);
@@ -2607,38 +2611,86 @@ llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
 llvm::Value *ProceduralFrame::textAnswer() {
   return Request{ir, request}.read(TextSize);
 }
+// Every service call stores the same packet words, calls the worker and tests
+// its status, and a macro can have tens of thousands of them. One internal
+// function per shape holds that code. The calls differ only in its arguments:
+// request, text size, three operands, the site or the place a failed storage
+// service is recorded at, and a rooted place's token and base.
+static llvm::Function *serviceFunction(llvm::Module &module, bool storage,
+                                       bool rooted) {
+  const llvm::StringRef name = !storage ? "gti.service"
+                               : rooted ? "gti.storage.rooted"
+                                        : "gti.storage";
+  if (auto *found = module.getFunction(name))
+    return found;
+  auto &context = module.getContext();
+  llvm::IRBuilder<> ir(context);
+  constexpr unsigned operands = 2, place = operands + 3;
+  const unsigned root = place + (storage ? 3 : 1);
+  std::vector<llvm::Type *> types{ir.getPtrTy()};
+  types.resize(root + (rooted ? 2 : 0), ir.getInt64Ty());
+  auto *function = llvm::Function::Create(
+      llvm::FunctionType::get(ir.getInt1Ty(), types, false),
+      llvm::GlobalValue::InternalLinkage, name, module);
+  const auto argument = [&](unsigned at) -> llvm::Value * {
+    return function->getArg(at);
+  };
+  ir.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", function));
+  Request req{ir, argument(0)};
+  req.write(ServiceSite, storage ? ir.getInt64(0) : argument(place));
+  req.write(TextSize, argument(1));
+  for (unsigned i = 0; i < 3; ++i)
+    req.write(First + i, argument(operands + i));
+  req.write(RootToken, rooted ? argument(root) : ir.getInt64(0));
+  req.write(RootBase, rooted ? argument(root + 1) : ir.getInt64(0));
+  auto *status = ir.CreateCall(
+      llvm::FunctionType::get(ir.getInt32Ty(), {ir.getPtrTy(), ir.getInt64Ty()},
+                              false),
+      ir.CreateIntToPtr(req.read(Callback), ir.getPtrTy()),
+      {argument(0), ir.getInt64(SyntaxWords)});
+  auto *ok = llvm::BasicBlock::Create(context, "ok", function);
+  auto *failed = llvm::BasicBlock::Create(context, "failed", function);
+  ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt32(Success)), ok, failed);
+  ir.SetInsertPoint(ok);
+  ir.CreateRet(ir.getTrue());
+  ir.SetInsertPoint(failed);
+  if (storage) {
+    req.write(Owner, argument(place));
+    req.write(Block, argument(place + 1));
+    req.write(Instruction, argument(place + 2));
+  }
+  ir.CreateRet(ir.getFalse());
+  return function;
+}
 llvm::Value *ProceduralFrame::service(MirInstructionId site,
                                       std::span<llvm::Value *> args,
                                       llvm::Value *textSize,
                                       llvm::Type *textResult, MirBlockId block,
                                       MirInstructionId op) {
-  Request req{ir, request};
-  req.set(ServiceSite, site);
-  req.write(TextSize, textSize ? textSize : ir.getInt64(0));
-  for (unsigned i = 0; i < 3; i++)
-    req.write(First + i, i < args.size() ? args[i] : ir.getInt64(0));
-  req.write(RootToken, rootWords.first ? rootWords.first : ir.getInt64(0));
-  req.write(RootBase, rootWords.second
-                          ? ir.CreatePtrToInt(rootWords.second, ir.getInt64Ty())
-                          : ir.getInt64(0));
-  rootWords = {};
-  auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
-                                       {ir.getPtrTy(), ir.getInt64Ty()}, false);
-  auto *status =
-      ir.CreateCall(type, ir.CreateIntToPtr(req.read(Callback), ir.getPtrTy()),
-                    {request, ir.getInt64(SyntaxWords)});
-  auto *fn = ir.GetInsertBlock()->getParent();
-  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "syntax.ok", fn);
-  auto *fail = llvm::BasicBlock::Create(ir.getContext(), "syntax.failed", fn);
-  ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt32(Success)), ok, fail);
-  ir.SetInsertPoint(fail);
-  if (!site) {
-    req.set(Owner, owner);
-    req.set(Block, block);
-    req.set(Instruction, op);
-  }
-  ir.CreateRet(ir.getFalse());
+  const auto [token, base] = std::exchange(rootWords, {});
+  const bool rooted = token || base;
+  if (site && rooted)
+    throw std::logic_error("a syntax service names no root");
+  auto *body = ir.GetInsertBlock()->getParent();
+  auto *zero = ir.getInt64(0);
+  std::vector<llvm::Value *> values{request, textSize ? textSize : zero};
+  for (unsigned i = 0; i < 3; ++i)
+    values.push_back(i < args.size() ? args[i] : zero);
+  if (site)
+    values.push_back(ir.getInt64(site));
+  else
+    values.insert(values.end(),
+                  {ir.getInt64(owner), ir.getInt64(block), ir.getInt64(op)});
+  if (rooted)
+    values.insert(values.end(),
+                  {token ? token : zero,
+                   base ? ir.CreatePtrToInt(base, ir.getInt64Ty()) : zero});
+  auto *success =
+      ir.CreateCall(serviceFunction(*body->getParent(), !site, rooted), values);
+  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "service.ok", body);
+  ir.CreateCondBr(success, ok, stopped());
   ir.SetInsertPoint(ok);
+  Request req{ir, request};
   auto *answer = req.read(Answer);
   if (textResult) {
     auto *view =
