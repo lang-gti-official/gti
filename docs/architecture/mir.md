@@ -1061,7 +1061,13 @@ forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.
 A temporary carrier borrowed only by argument-role `CallArgument` loans may
 be consumed once those loans end; loan flow still rejects an earlier move. A
-temporary borrowed by a receiver stage or a call result keeps the drop-only
+text call result without a retained group can supply a read-only temporary
+argument when its exact static GTI target declares a by-value text supplier
+contract and every selected staged input independently has known-empty live
+and expired carrier facts. Missing facts, expression traits and absence of a
+result loan do not establish ownerlessness. The ordinary materialization,
+consumer result, argument loan and full-expression cleanup checks still apply.
+A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry
 loan's complete dependency to the key-matched place under its referent.
@@ -1577,7 +1583,12 @@ including concrete-class recursive back-edges. Program verification independentl
 derives and compares the complete recipe. Borrowed `PayloadExtract` values are
 places, not owning copies: the verifier checks the exact selected switch edge,
 payload type/access, and source loan; backends spell an address into that original
-variant. Loan conflicts conservatively protect the whole matched enum.
+variant. Switch lowering copies value bindings first, then selects all borrowed
+payload addresses before publishing any sibling loan. Address selection uses
+the original subject authority; an exclusive sibling may suspend it once its
+loan is published. Each subsequent `Borrow` still proves its exact parent and
+selected field. Distinct fields of the same checked alternative are disjoint;
+each payload loan conflicts with replacement or movement of the whole enum.
 Projected payload reborrows name their immediate live parent loan as the
 `Borrow` operand, rather than a read of the parent's value. Identity-only
 canonical containment follows place-valued reference forwarding while still
@@ -2580,6 +2591,15 @@ receiver is still the guard, including when short-circuit evaluation places
 it in a hidden slot. Verification checks the exact producer, materialization
 and drop before accepting the reference. A local loan found through the
 guard does not by itself identify a range cursor.
+
+Temporary `operator->` and `operator*` projections use this same tracked
+call-result chain. A further accessor such as `at()` can lend a reference to a
+member or element while retaining the exact materialized guard and its stored
+dependency. Descendant reference and view loans end before full-expression
+guard cleanup, on successful execution and failure paths. The ordinary escape,
+access and overlap checks also apply when a mutable dereference operator is
+selected for a fresh receiver; freshness supplies no permission upgrade to a
+read-only projected place.
 
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
@@ -3823,6 +3843,20 @@ state per drop obligation into every block; a sparse representation remains
 future work for very long bodies.
 
 ### Body-local lifetime validity
+
+A store through fields and fixed-array elements of an owned local retains
+the written value's stored groups in that local. Projected writes widen the
+owner's retained groups: untouched elements, sibling fields and existing copies
+keep their dependencies. Indexed-path retention requires an owned binding; an
+indexed write through a reference or raw pointer does not acquire that proof.
+Field-only alias mappings keep their existing local-target requirements. An
+indexed store never replaces the retention obligations of the entire aggregate.
+
+For a directly owned passive text slot, a failed fixed-array bounds guard
+precedes the store. When those guards are the assignment's only failures and
+its SSA input is already evaluated, the failure edge keeps the pre-store
+contents for cleanup. Calls, raw effects, active cleanup and ownership
+transfers retain their conservative failure dependencies.
 
 MIR is the authority for lifetimes inside a body (RFC 0004). As part of the
 ownership and loan fixed-point it assigns a region to every loan and infers

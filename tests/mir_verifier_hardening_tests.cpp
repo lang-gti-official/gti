@@ -1,8 +1,10 @@
 // MIR verification is the authority on what reaches a backend. Each check
 // forges one verified program the way its issue describes and requires
 // verification to reject it, so no backend admits the malformed MIR.
+#include "../src/compiler/mir_carrier_flow.h"
 #include "mir_test_fixture.h"
 
+#include <cstdlib>
 #include <functional>
 
 namespace {
@@ -174,6 +176,183 @@ int main() {
     }
   expect(dereferences != 0 && fields != 0,
          "#339 fixture has this.<field>.<field>.* places");
+}
+
+// A fresh two-region factory result is moved through its exact prepared
+// argument into an enum. Neither the staged value nor a secondary owner may
+// be substituted merely because another live loan has the same type.
+void checkFreshFactoryPayloadAncestry() {
+  const auto frontend =
+      analyzeWithStandardLibrary("fresh-factory-payload.gti", R"(
+class Pair<lifetime a, lifetime b> {
+  int&<a> first; int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a,b> value) };
+Pair<a,b> make<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  return Pair<a,b>(x,y);
+}
+Choice<a,b> wrap<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  return Choice<a,b>::some(make(x,y));
+}
+int main() { int x=40; int y=2; auto c=wrap(x,y);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.sum()-42; }
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1273 the exact fresh factory payload verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    for (const auto &block : body.blocks)
+      for (const auto &stage : block.instructions) {
+        if (stage.kind != lang::MirInstructionKind::CallInput ||
+            stage.callInputKind !=
+                lang::HirCallInputKind::MoveBorrowedTemporary ||
+            !stage.result || stage.operands.size() != 1)
+          continue;
+        const lang::MirInstruction *payload = nullptr;
+        const lang::MirInstruction *producer = nullptr;
+        for (const auto &b : body.blocks)
+          for (const auto &i : b.instructions) {
+            if (i.result == stage.operands.front().value)
+              producer = &i;
+            if (i.enumVariant && i.operands.size() == 1 &&
+                i.operands.front().value == *stage.result)
+              payload = &i;
+          }
+        if (!producer || !payload || !producer->loan || !payload->loan)
+          continue;
+        const auto *source = body.findLoan(*producer->loan);
+        const auto *result = body.findLoan(*payload->loan);
+        if (!source || !result || source->additionalDependencies.size() != 1 ||
+            result->additionalDependencies.size() != 1)
+          continue;
+        const auto rejects =
+            [&](const std::function<void(lang::MirBody &)> &change) {
+              auto malformed = frontend.mir;
+              auto &copy =
+                  writable(malformed.functionInstances()[function]).body;
+              change(copy);
+              return !lang::verifyMirProgram(malformed).valid();
+            };
+        const auto instruction =
+            [&](lang::MirBody &copy,
+                lang::MirInstructionId id) -> lang::MirInstruction & {
+          for (auto &b : copy.blocks)
+            for (auto &i : b.instructions)
+              if (i.id == id)
+                return i;
+          std::abort();
+        };
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1].additionalDependencies.clear();
+               }),
+               "#1273 a missing secondary payload owner is rejected");
+        expect(
+            rejects([&](auto &copy) {
+              copy.loans[result->id - 1].additionalDependencies.front().source =
+                  result->source;
+            }),
+            "#1273 substituting the primary owner for the secondary is "
+            "rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1]
+                     .additionalDependencies.front()
+                     .designatedFields = result->designatedFields;
+               }),
+               "#1273 a secondary owner mapped to the wrong field is rejected");
+        expect(
+            rejects([&](auto &copy) {
+              copy.loans[result->id - 1].additionalDependencies.front().access =
+                  lang::AccessMode::Mutable;
+            }),
+            "#1273 a secondary access upgrade is rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1].parent =
+                     source->additionalDependencies.front().parent;
+               }),
+               "#1273 the wrong primary parent is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).hirValue = payload->hirValue;
+               }),
+               "#1273 a stage claiming another producer is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).lifecycle.clear();
+               }),
+               "#1273 a missing reparent event is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id).lifecycle.clear();
+               }),
+               "#1273 a missing prepared argument transfer is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, producer->id).loan.reset();
+               }),
+               "#1273 an unknown factory supplier is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id)
+                     .operands.push_back(payload->operands.front());
+               }),
+               "#1273 a duplicate staged payload input is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id).operands.clear();
+               }),
+               "#1273 a missing staged payload input is rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1]
+                     .additionalDependencies.front()
+                     .conditions.clear();
+               }),
+               "#1273 a missing secondary variant guard is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).preparedParameterDrop =
+                     producer->successResultDrop;
+               }),
+               "#1273 a stage naming the source drop as its prepared drop is "
+               "rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[source->id - 1].additionalDependencies.clear();
+               }),
+               "#1273 an incomplete factory dependency set is rejected");
+        expect(rejects([&](auto &copy) {
+                 std::optional<lang::MirInstruction> ended;
+                 for (auto &b : copy.blocks) {
+                   const auto found = std::find_if(
+                       b.instructions.begin(), b.instructions.end(),
+                       [&](const auto &i) {
+                         return i.kind == lang::MirInstructionKind::EndBorrow &&
+                                i.loan == source->parent;
+                       });
+                   if (found != b.instructions.end()) {
+                     ended = *found;
+                     b.instructions.erase(found);
+                     break;
+                   }
+                 }
+                 expect(ended.has_value(),
+                        "#1273 the fixture ends its primary parent");
+                 if (ended)
+                   for (auto &b : copy.blocks) {
+                     const auto found = std::find_if(
+                         b.instructions.begin(), b.instructions.end(),
+                         [&](const auto &i) { return i.id == payload->id; });
+                     if (found != b.instructions.end()) {
+                       b.instructions.insert(found, *ended);
+                       break;
+                     }
+                   }
+               }),
+               "#1273 a parent ended before payload publication is rejected");
+        return;
+      }
+  }
+  expect(false, "#1273 the fixture contains the exact fresh two-region stage");
 }
 
 // Issue #340: a stage-publishing field initializer cannot be completed by an
@@ -579,193 +758,230 @@ int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
   expect(false, "#1221 the fixture has both same-typed stored field addresses");
 }
 
-// A fresh two-region factory result is moved through its exact prepared
-// argument into an enum. Neither the staged value nor a secondary owner may
-// be substituted merely because another live loan has the same type.
-void checkFreshFactoryPayloadAncestry() {
+void checkOwnerlessTextTemporaryArguments() {
   const auto frontend =
-      analyzeWithStandardLibrary("fresh-factory-payload.gti", R"(
-class Pair<lifetime a, lifetime b> {
-  int&<a> first; int&<b> second;
-public:
-  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
-  int sum() { return this.first + this.second; }
-};
-enum Choice<lifetime a, lifetime b> { none, some(Pair<a,b> value) };
-Pair<a,b> make<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
-  return Pair<a,b>(x,y);
+      analyzeWithStandardLibrary("ownerless-text-argument.gti", R"(
+import std.string_view;
+int inspect(std::string_view& value) { return int(value.size()); }
+std::string_view relay(std::string_view first, std::string_view second) {
+  return first;
 }
-Choice<a,b> wrap<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
-  return Choice<a,b>::some(make(x,y));
+int ignore(std::string_view value) { return 0; }
+int selected(bool choose, std::string_view external) {
+  int size = int(external.size());
+  [[discard]] ignore(external);
+  return inspect(relay(choose ? "he" : "hi", "wo")) + size;
 }
-int main() { int x=40; int y=2; auto c=wrap(x,y);
-  switch(c) { case Choice::none: return 1;
-    case Choice::some(auto& p): return p.sum()-42; }
+int main() {
+  mut std::string_view external = "other";
+  return selected(true, external) - 7;
 }
 )");
   expect(frontend.canGenerateCode() &&
              lang::verifyMirProgram(frontend.mir).valid(),
-         "#1273 the exact fresh factory payload verifies");
+         "#1268 an independently ownerless text producer verifies");
   if (!frontend.canGenerateCode())
     return;
-  for (std::size_t function = 0;
-       function < frontend.mir.functionInstances().size(); ++function) {
-    const auto &body = frontend.mir.functionInstances()[function].body;
+  auto baseline = frontend.mir;
+  // Broaden this relay's conservative declaration contract to both inputs.
+  // Keep effects coherent so the positive MIR control independently verifies.
+  lang::HirFunctionInstanceId relay = 0;
+  for (const auto &function : baseline.functionInstances())
+    if (function.returnType == lang::SemanticType::StringView &&
+        function.parameterTypes ==
+            std::vector<lang::SemanticType>{lang::SemanticType::StringView,
+                                            lang::SemanticType::StringView}) {
+      relay = function.id;
+      writable(function).returnBorrowParameters = {0, 1};
+    }
+  forEachInstruction(baseline, [&](const auto &instruction) {
+    if (instruction.functionTarget == relay)
+      writable(instruction).borrowArguments = {0, 1};
+  });
+  const auto effects = lang::deriveMirProgramEffectSummaries(baseline);
+  for (std::size_t index = 0; index < baseline.functionInstances().size();
+       ++index)
+    writable(baseline.functionInstances()[index]).effectSummary =
+        effects.functions[index];
+  const auto baselineVerification = lang::verifyMirProgram(baseline);
+  expect(relay && baselineVerification.valid(),
+         "#1268 a conservative two-supplier contract verifies");
+  if (!baselineVerification.valid()) {
+    for (const auto &error : baselineVerification.errors)
+      std::cerr << error.message << '\n';
+    return;
+  }
+  lang::HirFunctionInstanceId selected = 0;
+  lang::MirInstructionId producer = 0;
+  lang::MirInstructionId supplier = 0;
+  lang::MirValueId external = 0;
+  lang::MirLoanId entry = 0;
+  for (const auto &function : baseline.functionInstances()) {
+    if (function.parameterTypes.size() != 2 ||
+        function.parameterTypes[0] != lang::SemanticType::Bool ||
+        function.parameterTypes[1] != lang::SemanticType::StringView)
+      continue;
+    selected = function.id;
+    const auto &body = function.body;
+    for (const auto &loan : body.loans)
+      if (loan.entry && loan.kind == lang::MirLoanKind::Stored)
+        entry = loan.id;
     for (const auto &block : body.blocks)
-      for (const auto &stage : block.instructions) {
-        if (stage.kind != lang::MirInstructionKind::CallInput ||
-            stage.callInputKind !=
-                lang::HirCallInputKind::MoveBorrowedTemporary ||
-            !stage.result || stage.operands.size() != 1)
-          continue;
-        const lang::MirInstruction *payload = nullptr;
-        const lang::MirInstruction *producer = nullptr;
-        for (const auto &b : body.blocks)
-          for (const auto &i : b.instructions) {
-            if (i.result == stage.operands.front().value)
-              producer = &i;
-            if (i.enumVariant && i.operands.size() == 1 &&
-                i.operands.front().value == *stage.result)
-              payload = &i;
-          }
-        if (!producer || !payload || !producer->loan || !payload->loan)
-          continue;
-        const auto *source = body.findLoan(*producer->loan);
-        const auto *result = body.findLoan(*payload->loan);
-        if (!source || !result || source->additionalDependencies.size() != 1 ||
-            result->additionalDependencies.size() != 1)
-          continue;
-        const auto rejects =
-            [&](const std::function<void(lang::MirBody &)> &change) {
-              auto malformed = frontend.mir;
-              auto &copy =
-                  writable(malformed.functionInstances()[function]).body;
-              change(copy);
-              return !lang::verifyMirProgram(malformed).valid();
-            };
-        const auto instruction =
-            [&](lang::MirBody &copy,
-                lang::MirInstructionId id) -> lang::MirInstruction & {
-          for (auto &b : copy.blocks)
-            for (auto &i : b.instructions)
-              if (i.id == id)
-                return i;
-          std::abort();
-        };
-        expect(rejects([&](auto &copy) {
-                 copy.loans[result->id - 1].additionalDependencies.clear();
-               }),
-               "#1273 a missing secondary payload owner is rejected");
-        expect(
-            rejects([&](auto &copy) {
-              copy.loans[result->id - 1].additionalDependencies.front().source =
-                  result->source;
-            }),
-            "#1273 substituting the primary owner for the secondary is "
-            "rejected");
-        expect(rejects([&](auto &copy) {
-                 copy.loans[result->id - 1]
-                     .additionalDependencies.front()
-                     .designatedFields = result->designatedFields;
-               }),
-               "#1273 a secondary owner mapped to the wrong field is rejected");
-        expect(
-            rejects([&](auto &copy) {
-              copy.loans[result->id - 1].additionalDependencies.front().access =
-                  lang::AccessMode::Mutable;
-            }),
-            "#1273 a secondary access upgrade is rejected");
-        expect(rejects([&](auto &copy) {
-                 copy.loans[result->id - 1].parent =
-                     source->additionalDependencies.front().parent;
-               }),
-               "#1273 the wrong primary parent is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, stage.id).hirValue = payload->hirValue;
-               }),
-               "#1273 a stage claiming another producer is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, stage.id).lifecycle.clear();
-               }),
-               "#1273 a missing reparent event is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, payload->id).lifecycle.clear();
-               }),
-               "#1273 a missing prepared argument transfer is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, producer->id).loan.reset();
-               }),
-               "#1273 an unknown factory supplier is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, payload->id)
-                     .operands.push_back(payload->operands.front());
-               }),
-               "#1273 a duplicate staged payload input is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, payload->id).operands.clear();
-               }),
-               "#1273 a missing staged payload input is rejected");
-        expect(rejects([&](auto &copy) {
-                 copy.loans[result->id - 1]
-                     .additionalDependencies.front()
-                     .conditions.clear();
-               }),
-               "#1273 a missing secondary variant guard is rejected");
-        expect(rejects([&](auto &copy) {
-                 instruction(copy, stage.id).preparedParameterDrop =
-                     producer->successResultDrop;
-               }),
-               "#1273 a stage naming the source drop as its prepared drop is "
-               "rejected");
-        expect(rejects([&](auto &copy) {
-                 copy.loans[source->id - 1].additionalDependencies.clear();
-               }),
-               "#1273 an incomplete factory dependency set is rejected");
-        expect(rejects([&](auto &copy) {
-                 std::optional<lang::MirInstruction> ended;
-                 for (auto &b : copy.blocks) {
-                   const auto found = std::find_if(
-                       b.instructions.begin(), b.instructions.end(),
-                       [&](const auto &i) {
-                         return i.kind == lang::MirInstructionKind::EndBorrow &&
-                                i.loan == source->parent;
-                       });
-                   if (found != b.instructions.end()) {
-                     ended = *found;
-                     b.instructions.erase(found);
-                     break;
-                   }
-                 }
-                 expect(ended.has_value(),
-                        "#1273 the fixture ends its primary parent");
-                 if (ended)
-                   for (auto &b : copy.blocks) {
-                     const auto found = std::find_if(
-                         b.instructions.begin(), b.instructions.end(),
-                         [&](const auto &i) { return i.id == payload->id; });
-                     if (found != b.instructions.end()) {
-                       b.instructions.insert(found, *ended);
-                       break;
-                     }
-                   }
-               }),
-               "#1273 a parent ended before payload publication is rejected");
-        return;
+      for (const auto &instruction : block.instructions) {
+        if (instruction.info.type == lang::SemanticType::StringView &&
+            instruction.operands.size() == 1) {
+          const auto *place = body.findPlace(instruction.operands[0].place);
+          if (instruction.kind == lang::MirInstructionKind::Load && place &&
+              place->root == lang::MirPlaceRootKind::Binding &&
+              place->binding == function.parameterBindings[1])
+            external = instruction.result.value_or(0);
+        }
+        if (instruction.kind == lang::MirInstructionKind::Call &&
+            instruction.info.type == lang::SemanticType::StringView &&
+            !instruction.loan && !instruction.operands.empty()) {
+          producer = instruction.id;
+          const auto index = instruction.borrowArguments.empty()
+                                 ? instruction.borrowArgument
+                                 : instruction.borrowArguments.back();
+          const auto value = instruction.operands[index].value;
+          for (const auto &inputBlock : body.blocks)
+            for (const auto &input : inputBlock.instructions)
+              if (input.result == value)
+                supplier = input.id;
+        }
       }
   }
-  expect(false, "#1273 the fixture contains the exact fresh two-region stage");
+  expect(selected && producer && supplier && external && entry,
+         "#1268 fixture has an exact producer and an external supplier");
+  if (!selected || !producer || !supplier || !external || !entry) {
+    std::cerr << "#1268 fixture ids: function=" << selected
+              << " producer=" << producer << " supplier=" << supplier
+              << " external=" << external << " entry=" << entry << '\n';
+    return;
+  }
+  const auto reject = [&](auto mutate, const char *message) {
+    auto malformed = baseline;
+    auto *function = const_cast<lang::MirFunctionInstance *>(
+        malformed.findFunctionInstance(selected));
+    mutate(malformed, function->body);
+    expect(lang::rebuildMirValueUses(function->body),
+           "#1268 a mutation preserves its value-use index");
+    const auto result = lang::verifyMirProgram(malformed);
+    const bool rejected = std::any_of(
+        result.errors.begin(), result.errors.end(), [](const auto &error) {
+          return error.message.find(
+                     "temporary argument input does not match") !=
+                 std::string::npos;
+        });
+    expect(rejected, message);
+    if (!rejected) {
+      std::cerr << "#1268 mutation valid=" << result.valid() << '\n';
+      for (const auto &error : result.errors)
+        std::cerr << error.message << '\n';
+    }
+  };
+  const auto input = [&](lang::MirBody &body) -> lang::MirInstruction & {
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.id == supplier)
+          return instruction;
+    std::abort();
+  };
+  reject(
+      [&](auto &program, auto &body) {
+        input(body).operands[0].value = external;
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the external supplier has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.reads.find(supplier);
+        expect(fact != flow.reads.end() && fact->second &&
+                   !fact->second->empty(),
+               "#1268 only the secondary supplier carries an external owner");
+      },
+      "#1268 a nonempty external supplier is not ownerless");
+  reject(
+      [&](auto &program, auto &body) {
+        lang::MirValue missing;
+        missing.id = body.values.size() + 1;
+        missing.info = input(body).info;
+        missing.sourceValue = input(body).hirValue;
+        body.values.push_back(missing);
+        input(body).operands[0].value = missing.id;
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the typed missing producer has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.reads.find(supplier);
+        expect(fact != flow.reads.end() && !fact->second,
+               "#1268 the secondary supplier independently has unknown facts");
+      },
+      "#1268 an unknown secondary supplier is not ownerless");
+  reject(
+      [&](auto &program, auto &body) {
+        input(body).operands[0].value = external;
+        lang::MirInstructionId next = 1;
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            next = std::max(next, instruction.id + 1);
+        for (auto &block : body.blocks) {
+          const auto at =
+              std::find_if(block.instructions.begin(), block.instructions.end(),
+                           [&](const auto &instruction) {
+                             return instruction.id == supplier;
+                           });
+          if (at != block.instructions.end()) {
+            lang::MirInstruction end;
+            end.id = next;
+            end.kind = lang::MirInstructionKind::EndBorrow;
+            end.loan = entry;
+            block.instructions.insert(at, end);
+            break;
+          }
+        }
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the expired supplier has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.unavailableReads.find(supplier);
+        expect(fact != flow.unavailableReads.end() && fact->second &&
+                   !fact->second->empty(),
+               "#1268 the secondary supplier independently has expired facts");
+      },
+      "#1268 an expired supplier is not ownerless");
+  reject([&](auto &, auto &body) { ++input(body).callInputIndex; },
+         "#1268 the supplier must have its exact argument index");
+  reject([&](auto &, auto &body) { ++input(body).callSite; },
+         "#1268 the supplier must belong to its exact producing call");
+  reject(
+      [&](auto &, auto &body) {
+        for (auto &block : body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.id == producer)
+              instruction.borrowArguments.clear();
+      },
+      "#1268 a mismatched declared supplier set cannot certify ownerlessness");
+  reject(
+      [&](auto &program, auto &body) {
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            if (instruction.id == producer) {
+              auto *target = const_cast<lang::MirFunctionInstance *>(
+                  program.findFunctionInstance(*instruction.functionTarget));
+              target->definitionKind = lang::MirDefinitionKind::Declaration;
+            }
+      },
+      "#1268 an unresolved producer cannot certify ownerlessness");
 }
 
 } // namespace
 
 int main() {
-  checkFreshFactoryPayloadAncestry();
+  checkOwnerlessTextTemporaryArguments();
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
   checkTextReferenceOwners();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
+  checkFreshFactoryPayloadAncestry();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
   checkIntegerLiteralRange();

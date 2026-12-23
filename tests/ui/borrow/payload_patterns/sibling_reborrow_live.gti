@@ -1,0 +1,13 @@
+// A sibling does not permit writing a field through a suspended parent loan.
+enum class Pair { empty, pair(int a, int b) };
+
+int main() {
+  mut Pair value = Pair::pair(1, 2);
+  switch (value) {
+  case Pair::pair(mut auto& a, auto& b):
+    int& held = a;
+    a = 5; //~ ERROR GTI-S2017
+    return held + b;
+  default: return 0;
+  }
+}

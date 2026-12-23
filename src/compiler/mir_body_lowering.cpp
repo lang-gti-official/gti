@@ -17390,7 +17390,7 @@ private:
     HirBindingId binding = 0;
     bool projected = false;
   };
-  enum class StoredPart { Fields, Direct, Any };
+  enum class StoredPart { Aggregate, Direct, Any };
   std::optional<StoredLocal> storedLocal(const MirPlace &place,
                                          StoredPart part) const {
     if (place.root != MirPlaceRootKind::Binding)
@@ -17438,10 +17438,13 @@ private:
           projections->kind == MirProjectionKind::Dereference)
         ++projections;
     }
-    const auto allowed = [part](const auto &projection) {
+    const bool owningAggregate =
+        binding->info.type.kind != SemanticType::Reference;
+    const auto allowed = [part, owningAggregate](const auto &projection) {
       switch (part) {
-      case StoredPart::Fields:
-        return projection.kind == MirProjectionKind::Field;
+      case StoredPart::Aggregate:
+        return projection.kind == MirProjectionKind::Field ||
+               (owningAggregate && projection.kind == MirProjectionKind::Index);
       case StoredPart::Direct:
         return projection.kind != MirProjectionKind::Dereference &&
                projection.kind != MirProjectionKind::RawDereference &&
@@ -17694,11 +17697,11 @@ private:
     }
     if (!place || place->type.kind == SemanticType::Reference)
       return;
-    const auto stored = storedLocal(*place, StoredPart::Fields);
+    const auto stored = storedLocal(*place, StoredPart::Aggregate);
     if (!stored)
       return;
-    // Replacing a field changes only part of the owning record. Its other
-    // fields must keep their dependencies.
+    // Replacing a field or array element changes only part of its owner.
+    // Other fields/elements and copies keep their existing dependencies.
     projectedOwner = projectedOwner || stored->projected;
     BindingLoanSet contents = copiedContentsForValue(sourceValue);
     retainStoredGroups(stored->binding, std::move(contents), replacementStore,
@@ -23467,6 +23470,7 @@ private:
             binding == nullptr ||
             binding->info.type.kind == SemanticType::Reference)
           orderedPayloads.push_back(&payload);
+      bool preparedReferences = false;
       for (const HirSwitchArm::PayloadBinding *orderedPayload :
            orderedPayloads) {
         const HirSwitchArm::PayloadBinding &payload = *orderedPayload;
@@ -23478,6 +23482,22 @@ private:
         if (binding == nullptr || destination == 0 || payload.value == 0) {
           valid = false;
           continue;
+        }
+        if (!preparedReferences &&
+            binding->info.type.kind == SemanticType::Reference) {
+          // Select every borrowed field address before publishing any sibling
+          // loan. Extraction reads the guarded subject's authority; an earlier
+          // exclusive field loan may suspend that authority even though the
+          // selected fields themselves are disjoint. Copies still precede this
+          // phase, and each subsequent Borrow independently verifies its exact
+          // source, parent, access and selected alternative.
+          for (const auto &selected : payloadBindings)
+            if (const HirBinding *selectedBinding =
+                    findBinding(selected.binding);
+                selectedBinding != nullptr &&
+                selectedBinding->info.type.kind == SemanticType::Reference)
+              emitValue(selected.value);
+          preparedReferences = true;
         }
         MirInstruction initialize{
             .kind = MirInstructionKind::Initialize,

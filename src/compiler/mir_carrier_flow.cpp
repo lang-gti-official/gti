@@ -2744,6 +2744,56 @@ bool declaresViewSink(const MirFunctionInstance &callee,
   return true;
 }
 
+// A passive text store's fixed-array guards select its destination before
+// committing any value. Its SSA input was evaluated earlier; a bounds failure
+// leaves the old aggregate contents intact. Other operations keep the general
+// conservative failure merge, including calls, cleanup and ownership transfer.
+bool boundsFailureBeforeTextStore(const MirBody &body,
+                                  const MirInstruction &instruction) {
+  if (instruction.kind != MirInstructionKind::Assign ||
+      (instruction.operation != MirOperation::Assign &&
+       instruction.operation != MirOperation::None) ||
+      (instruction.info.type.kind != SemanticType::StringView &&
+       instruction.info.type.kind != SemanticType::CString) ||
+      instruction.info.traits.drop != DropKind::Trivial ||
+      instruction.unsafeOperation != UnsafeOperationKind::None ||
+      instruction.intrinsic != IntrinsicKind::None || instruction.receiver ||
+      instruction.functionTarget || instruction.constructorTarget ||
+      instruction.bodyTarget || instruction.lambdaTarget ||
+      instruction.nativeCalleeType || !instruction.lifecycle.empty() ||
+      instruction.replacementPair != 0 || instruction.replacementCleanup ||
+      instruction.operands.size() != 1 ||
+      instruction.operands.front().kind != MirOperandKind::Value ||
+      instruction.definedFailure.propagation != FailurePropagationKind::None ||
+      instruction.definedFailure.localOrigins.empty())
+    return false;
+  const auto *place = instruction.destination
+                          ? body.findPlace(*instruction.destination)
+                          : nullptr;
+  if (!place || place->root != MirPlaceRootKind::Binding ||
+      place->type != instruction.info.type ||
+      instruction.operands.front().type != place->type ||
+      !std::any_of(place->projections.begin(), place->projections.end(),
+                   [](const auto &projection) {
+                     return projection.kind == MirProjectionKind::Index;
+                   }) ||
+      !std::all_of(place->projections.begin(), place->projections.end(),
+                   [](const auto &projection) {
+                     return projection.kind == MirProjectionKind::Field ||
+                            projection.kind == MirProjectionKind::Index;
+                   }))
+    return false;
+  return std::all_of(instruction.definedFailure.localOrigins.begin(),
+                     instruction.definedFailure.localOrigins.end(),
+                     [](const auto &origin) {
+                       return origin.outcomes.size() == 1 &&
+                              origin.outcomes.front().code ==
+                                  DefinedFailureCode::IndexOutOfBounds &&
+                              origin.outcomes.front().detail ==
+                                  DefinedFailureDetail::FixedArray;
+                     });
+}
+
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary, EntrySelection entries,
                           const std::vector<bool> *closureContents,
@@ -5951,12 +6001,17 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       State incoming = state;
       if (block->terminator.kind == MirTerminatorKind::Invoke && ordinal == 1 &&
           beforeInvoke && invoked) {
-        // A failed operation cannot narrow dependencies. Keep both the old
-        // destination and every possibly retained input through failure
-        // cleanup, while withholding the failed operation's SSA result.
+        // A passive indexed text store has not committed when its bounds
+        // guard fails. Other failed operations may have retained inputs:
+        // preserve both old contents and those inputs through cleanup.
         // Unmodelled call/raw effects still mark the entire query incomplete.
-        mergeMap(incoming.roots, beforeInvoke->roots);
-        mergeMap(incoming.expiredRoots, beforeInvoke->expiredRoots);
+        if (boundsFailureBeforeTextStore(body, *invoked)) {
+          incoming.roots = beforeInvoke->roots;
+          incoming.expiredRoots = beforeInvoke->expiredRoots;
+        } else {
+          mergeMap(incoming.roots, beforeInvoke->roots);
+          mergeMap(incoming.expiredRoots, beforeInvoke->expiredRoots);
+        }
         // A failed producer cannot authorize direct uses of the new group.
         // Existing carried versions keep the validity of their own path.
         incoming.unavailable.unionWith(beforeInvoke->unavailable);

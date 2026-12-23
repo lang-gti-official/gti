@@ -1,0 +1,33 @@
+// Either dimension's failed bound leaves nested view storage unchanged before cleanup.
+//@ run-pass
+//@ revisions: ok row column
+//@[ok] stdout: new
+//@[column] args: column
+//@[column] run-fail
+//@[column] exit-code: 70
+//@[column] stdout: old
+//@[column] stderr-contains: GTI-R0007
+//@[row] args: row extra
+//@[row] run-fail
+//@[row] exit-code: 70
+//@[row] stdout: old
+//@[row] stderr-contains: GTI-R0007
+import std.string;
+import std.string_view;
+import std.vector;
+struct Grid {
+  mut std::string_view[2][2] values;
+  Grid() : values({{"old", "old"}, {"old", "old"}}) {}
+  ~Grid() {
+    if (this.values[1][1][0] == 'o') std::println("old");
+    else std::println("new");
+  }
+};
+int main(int argc, std::vector<std::string> argv) {
+  std::string second{"new"};
+  mut Grid grid{};
+  int row = argc == 3 ? 2 : 1;
+  int column = argc == 2 ? 2 : 1;
+  grid.values[row][column] = second.view();
+  return 0;
+}

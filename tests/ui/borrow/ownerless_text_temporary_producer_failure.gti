@@ -1,0 +1,15 @@
+// A failed ownerless producer never publishes the temporary argument shell.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: cleanup
+//@ stderr-contains: GTI-R0007
+import std.string;
+import std.string_view;
+struct Cleanup { Cleanup() {} ~Cleanup() { std::println("cleanup"); } };
+mut std::size_t position = 99;
+int observe(std::string_view& value) { return int(value.size()); }
+int main() {
+  Cleanup cleanup{};
+  bool choose = position > 0;
+  return observe((choose ? "hello" : "world").substr(position, 2));
+}
