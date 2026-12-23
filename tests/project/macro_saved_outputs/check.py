@@ -21,7 +21,8 @@ work = source / "work"  # Records name absolute paths, so every mode builds here
 # project's records either, and it saves the proof of every macro, where one
 # with replay prepares only the macros it runs. The modes without replay are
 # therefore compared with each other: executed-off saves nothing, executed-cold
-# saves everything.
+# saves everything. Between off and executed-off everything but the records of
+# reuse is the same (product).
 MODES = {"off": {"GTI_MACRO_DISABLE_CACHE": "1"}, "cold": {}, "warm": {},
          "executed-off": {"GTI_MACRO_DISABLE_CACHE": "1", "GTI_MACRO_DISABLE_REPLAY": "1"},
          "executed-cold": {"GTI_MACRO_DISABLE_REPLAY": "1"},
@@ -149,6 +150,15 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
         first.add(key)
         images.add(state)
     return result.returncode, report, states
+
+
+def product(report, written):
+    """What a build tells and makes, without its records of reuse: the line of
+    the build cache, which counts reuse, the cache, and the package file, which
+    holds the expansions the next build may reuse."""
+    return ([line for line in report if not line.startswith("gti: cache ")],
+            {path: data for path, data in written.items()
+             if not path.startswith("app/build/gti/cache/") and not path.endswith(".gtilib")})
 
 
 images = set()  # What the last build found of its native libraries.
@@ -480,7 +490,7 @@ def run(case):
     # mode a run builds with replay, and the first without, is the one the
     # others of its kind must equal; clean-late builds cold for the stores its
     # later modes read.
-    modes = {"clean-early": ("off", "cold", "warm"),
+    modes = {"clean-early": ("off", "cold", "warm", "executed-off"),
              "clean-late": ("executed-off", "executed-cold", "libraries", "no-libraries", "no-proofs")}.get(case, tuple(MODES))
     case = "clean" if case.startswith("clean-") else case
     edits = CASES[case]
@@ -535,6 +545,13 @@ def run(case):
                           "rejected": ("GTI-S2001", "GTI-S2124"),
                           "audited": (), "direct": (), "seeded": ()}[case]
                 assert all(text in built for text in needed), built
+                if len(kept_by) == 2:
+                    for step, (replayed, executed) in enumerate(zip(kept_by[False], kept_by[True], strict=True)):
+                        was, now = product(*replayed), product(*executed)
+                        assert was[0] == now[0], (case, step, sorted(set(was[0]) ^ set(now[0])))
+                        assert was[1] == now[1], (case, step, [path for path in sorted(was[1].keys() | now[1].keys())
+                                                               if was[1].get(path) != now[1].get(path)])
+                        assert case == "rejected" or any(path.endswith("/app") for path in now[1]), sorted(now[1])
                 continue
             for step, (was, now) in enumerate(zip(expected, seen)):
                 told = sorted(set(was[0]) ^ set(now[0])) or was[0] != now[0]

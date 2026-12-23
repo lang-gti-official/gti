@@ -33,9 +33,9 @@ namespace lang::driver {
 // staged MIR. Its decoded contents are scoped to the exact producer graph.
 // Named for the engine that made the expansions, so that a consumer can tell
 // its own from the other's.
-static constexpr std::string_view expansionRows = "package-expansions-v2:";
+static constexpr std::string_view expansionRows = "package-expansions-";
 static std::string expansionRow() {
-  return std::string(expansionRows) + proceduralEngine();
+  return std::string(expansionRows) + "v2:" + proceduralEngine();
 }
 using compiled_module::appendEmbeddedInputs;
 using compiled_module::encodePackage;
@@ -2192,6 +2192,7 @@ CompiledLibraryInputs prepareScalarConsumer(
                 unit && current.closure.contains(unit))
               inputs.compilation.packageExpansions.emplace(unit, expansions);
         }
+        // Neither the other engine's nor an earlier format's is a program.
         std::erase_if(record.stagedPrograms, [](const auto &row) {
           return row.first.starts_with(expansionRows);
         });

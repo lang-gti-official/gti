@@ -867,6 +867,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           .retainedBytes = retainedBytes,
           .nativeObjectLayout = context.proceduralNativeLayout,
           .hasWarnings = diagnostics.size() != warningsBefore};
+      // Fewer diagnostics than before is a change too (hasWarnings), with no
+      // warnings to copy. Both readers below then keep nothing: a saved row
+      // needs !hasWarnings and a local entry needs the warnings themselves.
       if (allowReplay && diagnostics.size() > warningsBefore &&
           fitsLocally(retainedBytes))
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
