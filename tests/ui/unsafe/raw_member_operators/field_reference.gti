@@ -1,0 +1,24 @@
+// A reference to a raw class member aliases the projected field, including its offset.
+//@ run-pass
+class Counter {
+public:
+  mut int value = 40;
+  constexpr Counter() {}
+  constexpr void operator+=(int amount) mut { this.value += amount; }
+};
+class Holder {
+public:
+  mut int prefix = 1;
+  mut Counter counter{};
+  constexpr Holder() {}
+};
+int update() {
+  mut Holder holder{};
+  unsafe {
+    mut Holder* pointer = &holder;
+    mut Counter& alias = pointer->counter;
+    alias += 2;
+    return pointer->counter.value;
+  }
+}
+int main() { return update() == 42 ? 0 : 1; }
