@@ -3,6 +3,17 @@
 enum class Pair { empty, pair(int a, int b) };
 enum class Triple { empty, triple(int a, int b, int c) };
 enum class Filled { pair(int a, int b) };
+enum GenericPair<T> { values(T first, T second) };
+
+int generic() {
+  mut GenericPair<int32_t> pair = GenericPair<int32_t>::values(1, 2);
+  switch (pair) {
+  case GenericPair<int32_t>::values(mut auto& first, mut auto& second):
+    first = 3;
+    second = 4;
+    return first + second;
+  }
+}
 
 mut int& left(mut Filled& value) {
   switch (value) {
@@ -74,6 +85,7 @@ int triple(mut Triple& value, int selected) {
 }
 
 int main() {
+  if (generic() != 7) return 8;
   mut Pair a = Pair::pair(1, 2);
   mut Pair b = Pair::pair(1, 2);
   mut Pair c = Pair::pair(1, 2);
