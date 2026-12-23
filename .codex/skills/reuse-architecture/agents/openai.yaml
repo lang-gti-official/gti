@@ -1,0 +1,4 @@
+interface:
+  display_name: "GTI Reuse Architecture"
+  short_description: "Choose the right GTI reuse system for a change"
+  default_prompt: "Use $reuse-architecture to identify which GTI system owns this work and whether an existing mechanism can handle it."
