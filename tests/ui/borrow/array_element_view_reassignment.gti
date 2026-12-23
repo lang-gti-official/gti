@@ -1,0 +1,20 @@
+// A view assigned into a fixed-array field retains its owner after the assignment.
+//@ run-pass
+import std.string;
+import std.string_view;
+class Cells {
+public:
+  mut std::string_view[2] values;
+  Cells(std::string_view first, std::string_view second) : values({first, second}) {}
+};
+int main() {
+  std::string first{"hello"};
+  std::string second{"replacement"};
+  std::string third{"third"};
+  mut Cells cells{first.view(), first.view()};
+  std::string_view old = cells.values[1];
+  cells.values[1] = second.view();
+  if (cells.values[0] != "hello" || cells.values[1] != "replacement" || old != "hello") return 1;
+  cells.values[1] = third.view();
+  return cells.values[1] == "third" && cells.values[0].size() == 5u64 ? 0 : 2;
+}
