@@ -1,0 +1,1 @@
+LLVM now initializes a local from a conditional selecting owned derived-class values and cleans up the selected object once.\n

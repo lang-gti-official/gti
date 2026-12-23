@@ -1053,7 +1053,13 @@ forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.
 A temporary carrier borrowed only by argument-role `CallArgument` loans may
 be consumed once those loans end; loan flow still rejects an earlier move. A
-temporary borrowed by a receiver stage or a call result keeps the drop-only
+text call result without a retained group can supply a read-only temporary
+argument when its exact static GTI target declares a by-value text supplier
+contract and every selected staged input independently has known-empty live
+and expired carrier facts. Missing facts, expression traits and absence of a
+result loan do not establish ownerlessness. The ordinary materialization,
+consumer result, argument loan and full-expression cleanup checks still apply.
+A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry
 loan's complete dependency to the key-matched place under its referent.
@@ -4046,6 +4052,14 @@ several after a join root the result at the local itself. Lowering publishes
 the same source: a text result borrowed from a joined view whose groups are all
 root loans of one owner borrows that owner, so it survives rebinding the local
 or the end of its scope, while any other joined set stays rooted at the local.
+For a hidden conditional text slot copied by value into a text-returning call,
+the verifier identifies the exact load and staging input through same-type
+identity operations. Known nonempty retained groups and known empty expired
+facts must agree at both reads. It compares every retained owner with the
+result loan, including when one arm is ownerless and the other has one owner;
+the descriptor slot itself is not that owner. This lane requires unguarded
+primary and additional dependencies; it does not prove enum guard preservation.
+Unknown or expired contents do not establish this identity.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the

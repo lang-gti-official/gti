@@ -8112,11 +8112,13 @@ auto SemanticVisitor::Impl::resolveGenericParameterDefaults(
                  "and earlier generic parameters.",
                  "GTI-S2023");
         } else if (type != SemanticType::Unknown) {
-          // Structural member signatures are not complete while generic
-          // parameters are registered. Their exact concept application is
-          // checked by applyGenericDefaults when this default is selected.
+          // Registration may precede the members needed even by an atomic
+          // constraint. The lexical pass checks closed defaults; selecting a
+          // dependent default checks its substituted type.
           if (const auto failed =
-                  firstUnsatisfiedConstraint(type, found->constraints)) {
+                  deferringNominalDefaultConstraints
+                      ? std::optional<GenericConstraintKind>{}
+                      : firstUnsatisfiedConstraint(type, found->constraints)) {
             reportConstraintFailure(
                 parameter.defaultType->name.last(),
                 ConstraintFailure{.parameter = found->name,

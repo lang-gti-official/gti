@@ -2502,6 +2502,16 @@ private:
               "LLVM data initialization lost its sealed global");
         break;
       }
+      // A branch result lives in its own slot until this publication.
+      // Relocate the complete object and let the verified Reparent event
+      // hand the sole cleanup obligation to the local.
+      if (publishesHierarchyTemporary(input, instruction) &&
+          needsHierarchyTransfer(session.program().mir(), place.type)) {
+        ir.CreateCall(
+            lifetimes.generatedRelocation(place.type),
+            {memory.address(place.id), operand(instruction.operands.front())});
+        break;
+      }
       // A copied closure holding hierarchy storage is copied capture by
       // capture into the fresh local; owned hierarchy captures install their
       // own dispatch state through the generated logical-field copy.
@@ -4433,8 +4443,15 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
       ir.CreateRet(ir.getTrue());
     }
   }
-  if (session.program().embeddingPlan())
-    emitEmbedding(session, failures, *function({MirBodyKind::Module, 0}));
+  if (session.program().embeddingPlan()) {
+    // Data-only modules have storage but no executable initializer.
+    const MirBodyAddress init{MirBodyKind::Module, 0};
+    const auto *body = session.program().findBody(init);
+    emitEmbedding(session, failures,
+                  body && body->role == LoweredBodyRole::DataOnly
+                      ? nullptr
+                      : function(init));
+  }
   emitAsyncReport();
   emitCompiledMir(session, globals);
 }
