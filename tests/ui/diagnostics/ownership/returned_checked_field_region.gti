@@ -1,0 +1,9 @@
+// A checked stored reference keeps its precise earlier region diagnostic.
+struct Holder<lifetime a> {
+  int&<a> value;
+  Holder(int&<a> value) : value(value) {}
+};
+int&<a> nested<lifetime a, lifetime b>(int&<a> kept, Holder<b>& input) {
+  return input.value; //~ ERROR GTI-S2127 borrows region 'b'
+}
+int main() { return 0; }

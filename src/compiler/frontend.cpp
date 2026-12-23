@@ -27,6 +27,7 @@
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
+#include "mir_verification_support.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -715,6 +716,8 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
 constexpr const char *escapeMessage =
     "A returned borrow does not outlive the function: it depends on storage "
     "the function owns.";
+constexpr const char *unprovedEscapeMessage =
+    "A returned borrow is not covered by the result's lifetime contract.";
 
 using RetentionBody = std::pair<MirBodyKind, std::size_t>;
 using RetentionSite = std::pair<RetentionBody, HirValueId>;
@@ -1083,7 +1086,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
            function->returnType.kind != SemanticType::Reference;
   };
   const auto addEscape = [&](SourceSpan span, MirBodyKind kind,
-                             std::size_t owner) {
+                             std::size_t owner,
+                             std::string message = escapeMessage) {
     if (staticResult(kind, owner))
       add(span,
           "The result is declared 'static', but a return borrows storage "
@@ -1096,7 +1100,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           "'static'.",
           "GTI-S2127");
     else
-      add(span, escapeMessage);
+      add(span, std::move(message));
   };
   // A result region names its suppliers: a region shared by several
   // parameters names all of them, and each region of a result naming
@@ -1277,21 +1281,115 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
   const auto addExplainedEscape = [&](SourceSpan span, MirBodyKind kind,
                                       std::size_t owner,
                                       const MirBorrowRejection &rejection) {
-    const std::size_t before = check.diagnostics.size();
-    addEscape(span, kind, owner);
-    if (check.diagnostics.size() == before)
-      return;
+    Diagnostic diagnostic;
+    diagnostic.message = escapeMessage;
+    const auto publish = [&] {
+      const std::size_t before = check.diagnostics.size();
+      addEscape(span, kind, owner, diagnostic.message);
+      if (check.diagnostics.size() == before)
+        return;
+      auto &published = check.diagnostics.back();
+      for (auto &related : diagnostic.related)
+        published.related.push_back(std::move(related));
+      for (auto &hint : diagnostic.hints)
+        published.hints.push_back(std::move(hint));
+    };
     const auto [lowered, source] = bodiesOf(kind, owner);
     const MirLoan *loan = lowered ? lowered->findLoan(rejection.loan) : nullptr;
-    if (loan == nullptr || source == nullptr)
+    const bool ordinaryResult =
+        !staticResult(kind, owner) && !implicitStaticResult(kind, owner);
+    if (loan == nullptr || source == nullptr) {
+      if (ordinaryResult)
+        diagnostic.message = unprovedEscapeMessage;
+      publish();
       return;
+    }
     std::vector<MirPlaceId> places{loan->source};
     for (const auto &dependency : loan->additionalDependencies)
       places.push_back(dependency.source);
-    auto &diagnostic = check.diagnostics.back();
     std::vector<HirBindingId> explained;
+    std::vector<std::string> unnamedInputs;
+    bool ownedParameter = false;
+    const auto *function = kind == MirBodyKind::Function
+                               ? program.findFunctionInstance(owner)
+                               : nullptr;
+    std::unordered_map<HirBindingId, std::vector<MirLoanId>> bindingLoans;
+    for (const auto &candidate : lowered->loans)
+      for (const auto carrier : candidate.carriers)
+        bindingLoans[carrier].push_back(candidate.id);
+    const auto namesParameter = [&](std::size_t index) {
+      if (function->completeReturnBorrow)
+        return std::any_of(function->completeReturnBorrow->dependencies.begin(),
+                           function->completeReturnBorrow->dependencies.end(),
+                           [&](const auto &dependency) {
+                             return dependency.origin ==
+                                        BorrowOriginKind::Argument &&
+                                    dependency.parameter == index;
+                           });
+      return (function->returnBorrowOrigin == BorrowOriginKind::Argument &&
+              function->returnBorrowParameter == index) ||
+             std::find(function->returnBorrowParameters.begin(),
+                       function->returnBorrowParameters.end(),
+                       index) != function->returnBorrowParameters.end();
+    };
     for (const MirPlaceId id : places) {
       const MirPlace *place = lowered->findPlace(id);
+      const auto origin =
+          mir_detail::canonicalBorrowOrigin(*lowered, id, bindingLoans);
+      if (ordinaryResult && function && !origin.ambiguous &&
+          origin.root == MirPlaceRootKind::Binding) {
+        const auto parameter =
+            std::find(function->parameterBindings.begin(),
+                      function->parameterBindings.end(), origin.binding);
+        const auto index = static_cast<std::size_t>(
+            std::distance(function->parameterBindings.begin(), parameter));
+        const auto binding = std::find_if(
+            source->bindings.begin(), source->bindings.end(),
+            [&](const auto &entry) { return entry.id == origin.binding; });
+        if (parameter != function->parameterBindings.end() &&
+            index < function->parameterTypes.size() &&
+            binding != source->bindings.end() && binding->parameter) {
+          const auto &type = function->parameterTypes[index];
+          const Token &name = binding->parameter->name;
+          const bool checkedReferent = std::all_of(
+              origin.projections.begin(), origin.projections.end(),
+              [&](const auto &projection) {
+                return projection.kind == MirProjectionKind::Field ||
+                       projection.kind == MirProjectionKind::Index ||
+                       projection.kind == MirProjectionKind::PackElement ||
+                       projection.kind == MirProjectionKind::Base ||
+                       (&projection == &origin.projections.front() &&
+                        projection.kind == MirProjectionKind::Dereference);
+              });
+          if (type.kind == SemanticType::Reference && checkedReferent &&
+              (function->completeReturnBorrow ||
+               function->returnBorrowOrigin != BorrowOriginKind::None) &&
+              !namesParameter(index) &&
+              std::find(unnamedInputs.begin(), unnamedInputs.end(),
+                        name.lexeme) == unnamedInputs.end()) {
+            unnamedInputs.push_back(name.lexeme);
+            diagnostic.related.push_back(
+                {tokenSpan(name),
+                 "Reference parameter '" + name.lexeme +
+                     "' supplies a possible retained owner, but the result's "
+                     "lifetime contract does not name this input."});
+          } else if (type.kind != SemanticType::Reference &&
+                     type.kind != SemanticType::RawPointer &&
+                     !binding->info.traits.containsBorrowedState &&
+                     std::none_of(
+                         origin.projections.begin(), origin.projections.end(),
+                         [](const auto &projection) {
+                           return projection.kind ==
+                                      MirProjectionKind::Dereference ||
+                                  projection.kind ==
+                                      MirProjectionKind::RawDereference ||
+                                  projection.kind ==
+                                      MirProjectionKind::RawIndex;
+                         })) {
+            ownedParameter = true;
+          }
+        }
+      }
       if (place == nullptr || place->root != MirPlaceRootKind::Binding ||
           !place->projections.empty() ||
           std::find(explained.begin(), explained.end(), place->binding) !=
@@ -1324,6 +1422,24 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       diagnostic.hints.emplace_back(
           "Return an owned value, or borrow storage supplied by the caller. "
           "A lifetime annotation cannot extend local storage past the return.");
+    if (ordinaryResult) {
+      if (!unnamedInputs.empty()) {
+        diagnostic.message =
+            "A returned borrow may retain caller input '" +
+            unnamedInputs.front() +
+            "', which the result's lifetime contract does not name.";
+        diagnostic.hints.emplace_back(
+            "Use an appropriate lifetime region shared by this input and the "
+            "result, or return a borrow of an input already named by the "
+            "result.");
+      } else if (explained.empty() && !ownedParameter) {
+        diagnostic.message = unprovedEscapeMessage;
+        diagnostic.hints.emplace_back(
+            "Return an owned value, or ensure every possible retained owner is "
+            "permitted by the result's lifetime contract.");
+      }
+    }
+    publish();
   };
   // A conflict names where the live borrow it overlaps originates.
   const auto relateLoan = [&](const MirBodyAddress &address,

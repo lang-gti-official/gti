@@ -1,0 +1,6 @@
+main.gti:14:37: error[GTI-S2017]: The returned reference depends on storage owned by this function, which is destroyed when the function returns.
+ 14 |   return Two(keep, value).pick(false);  //~ ERROR GTI-S2017 The returned reference depends on storage owned by this function, which is destroyed when the function returns.
+    |                                     ^
+main.gti:18:37: error[GTI-S2017]: The returned reference depends on storage owned by this function, which is destroyed when the function returns.
+ 18 |   return Two(keep, value).pick(false);  //~ ERROR GTI-S2017 The returned reference depends on storage owned by this function, which is destroyed when the function returns.
+    |                                     ^

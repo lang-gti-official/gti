@@ -1,0 +1,7 @@
+main.gti:18:10: error[GTI-S2017]: A returned borrow does not outlive the function: it depends on storage the function owns.
+ 18 |   return selected;  //~ ERROR GTI-S2017 A returned borrow does not outlive the function: it depends on storage the function owns.
+    |          ^~~~~~~~
+main.gti:13:7: note: Local 'local' supplies storage retained by this result and is destroyed when the function returns.
+ 13 |   int local = 99;
+    |       ^~~~~
+help: Return an owned value, or borrow storage supplied by the caller. A lifetime annotation cannot extend local storage past the return.
