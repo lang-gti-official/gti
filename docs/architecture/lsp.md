@@ -1615,6 +1615,10 @@ requests are rejected.
 This is crash containment, not process isolation. In-process recovery cannot
 undo heap corruption that occurred before a fault, so a sufficiently damaging
 crash may still leave the server unhealthy even though the worker survives.
+A crash inside a native macro request gives back what the request held of the
+engine's shared state, under that state's mutex. If the fault struck while the
+thread already held that mutex, the server deadlocks there. Little code runs
+under it, and none that compiles or runs a macro.
 Process isolation remains the stronger option if that guarantee is ever
 required.
 
