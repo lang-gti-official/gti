@@ -1,0 +1,8 @@
+// An ownerless descriptor's physical temporary cannot escape by reference.
+import std.string_view;
+std::string_view& retain(std::string_view& value) { return value; }
+int selected(bool choose) {
+  std::string_view& held = retain((choose ? "hello" : "world").substr(0, 2)); //~ ERROR GTI-S2017 //~ ERROR GTI-S2017
+  return int(held.size());
+}
+int main() { return selected(true); }

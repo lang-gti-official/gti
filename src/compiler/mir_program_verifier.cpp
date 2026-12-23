@@ -2016,6 +2016,60 @@ mirFieldTypeThroughBases(const MirProgram &program,
     const MirFunctionInstance *caller,
     const std::function<bool(HirFunctionInstanceId)> &completeReturnProof) {
   const mir_detail::MirBodyReadScope readScope(body);
+  std::optional<MirCarrierFlow> ownerlessInputs;
+  // A text relay can publish no Stored loan when every declared supplier
+  // independently holds no live or expired dependency at its staged read.
+  // Neither an absent loan nor an earlier expression trait proves this.
+  const auto ownerlessTextProducer = [&](const MirInstruction &producer,
+                                         const MirFunctionInstance &target) {
+    if (producer.kind != MirInstructionKind::Call ||
+        producer.dispatch != CallDispatch::Static ||
+        producer.functionTarget != target.id ||
+        !program.definedFunction(target) ||
+        target.linkage != LanguageLinkage::Gti || target.virtualMethod ||
+        (target.returnType.kind != SemanticType::StringView &&
+         target.returnType.kind != SemanticType::CString) ||
+        producer.info.type != target.returnType ||
+        producer.parameterTypes != target.parameterTypes ||
+        target.returnBorrowOrigin != BorrowOriginKind::Argument ||
+        target.returnBorrowAccess != AccessMode::ReadOnly ||
+        target.returnBorrowPlace || !target.returnBorrowFields.empty() ||
+        target.completeReturnBorrow ||
+        producer.borrowOrigin != target.returnBorrowOrigin ||
+        producer.borrowAccess != target.returnBorrowAccess ||
+        producer.borrowArgument != target.returnBorrowParameter ||
+        producer.borrowArguments != target.returnBorrowParameters ||
+        producer.borrowPlace || !producer.borrowFields.empty())
+      return false;
+    const auto suppliers = target.returnBorrowParameters.empty()
+                               ? std::vector{target.returnBorrowParameter}
+                               : target.returnBorrowParameters;
+    if (!ownerlessInputs)
+      ownerlessInputs = deriveMirCarrierFlow(body, &program);
+    for (const auto index : suppliers) {
+      if (index >= producer.operands.size() ||
+          index >= target.parameterTypes.size() ||
+          target.parameterTypes[index] != target.returnType ||
+          producer.operands[index].kind != MirOperandKind::Value)
+        return false;
+      const auto *input = definitionFor(body, producer.operands[index].value);
+      if (!input || input->kind != MirInstructionKind::CallInput ||
+          input->callSite != producer.callSite ||
+          input->callInputRole != MirCallInputRole::Argument ||
+          input->callInputIndex != index ||
+          input->callInputKind != HirCallInputKind::Value ||
+          input->info.type != target.parameterTypes[index])
+        return false;
+      const auto held = ownerlessInputs->reads.find(input->id);
+      const auto expired = ownerlessInputs->unavailableReads.find(input->id);
+      if (held == ownerlessInputs->reads.end() || !held->second ||
+          !held->second->empty() ||
+          expired == ownerlessInputs->unavailableReads.end() ||
+          !expired->second || !expired->second->empty())
+        return false;
+    }
+    return true;
+  };
   for (const MirBlock &block : body.blocks) {
     for (const MirInstruction &instruction : block.instructions) {
       if (instruction.nativeCalleeType &&
@@ -2658,7 +2712,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
               (target != nullptr && argumentPlace != nullptr &&
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
-                retainedCarrier));
+                retainedCarrier || ownerlessTextProducer(*producer, *target)));
         } else if (producer && argumentPlace &&
                    producer->kind == MirInstructionKind::Compute &&
                    producer->info.type == argumentPlace->type &&
