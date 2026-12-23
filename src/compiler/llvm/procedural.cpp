@@ -2859,11 +2859,10 @@ namespace {
 // in line, its code and the time to generate it grow with the object's size.
 constexpr uint64_t loopBytes = 256;
 // gti.copy(target, source, size) or, without `copy`, gti.clear(target, null,
-// size). A copy may stand for a load and a store of one value, which any two
-// addresses allow: a payload can move to another variant's field of the same
-// enum. So, like memmove, it runs downwards when the target lies above the
-// source. It also copies padding, as memcpy does. No service reads padding, and
-// no reply holds an object's bytes.
+// size). It also makes the copies whose two places may overlap, such as one
+// member of a union assigned to another. So, like memmove, it runs downwards
+// when the target lies above the source. It also copies padding, as memcpy
+// does. No service reads padding, and no reply holds an object's bytes.
 llvm::Function *bulkLoop(llvm::Module &module, bool copy) {
   const llvm::StringRef name = copy ? "gti.copy" : "gti.clear";
   if (auto *found = module.getFunction(name))
@@ -2941,16 +2940,18 @@ bool storedAtOnce(const llvm::LoadInst &load) {
       return load.hasOneUse() && *load.user_begin() == next;
   return false;
 }
-// The image may not call memcpy or memset, so every copy of a fixed size is
-// either expanded in line or, if large, made by the loop above. So are zero
-// fills and whole objects loaded only to be stored.
+// The image may not call memcpy, memmove or memset, so every copy of a fixed
+// size is either expanded in line or, if large, made by the loop above. So are
+// zero fills and whole objects loaded only to be stored. LLVM has no memmove
+// that it must expand in line, so the loop makes those of every size.
 void expandCopies(llvm::Module &module) {
   const auto &layout = module.getDataLayout();
   std::vector<llvm::Instruction *> work;
   for (auto &function : module)
     for (auto &block : function)
       for (auto &op : block)
-        if (llvm::isa<llvm::MemCpyInst, llvm::StoreInst, llvm::LoadInst>(op))
+        if (llvm::isa<llvm::MemCpyInst, llvm::MemMoveInst, llvm::StoreInst,
+                      llvm::LoadInst>(op))
           work.push_back(&op);
   // Whole-object stores and then their loads, erased once `work` is done.
   std::vector<llvm::Instruction *> moved;
@@ -2965,13 +2966,15 @@ void expandCopies(llvm::Module &module) {
   };
   for (auto *op : work) {
     ir.SetInsertPoint(op);
-    if (auto *copy = llvm::dyn_cast<llvm::MemCpyInst>(op)) {
+    if (auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(op)) {
+      const bool overlaps = llvm::isa<llvm::MemMoveInst>(copy);
       const auto *length = llvm::dyn_cast<llvm::ConstantInt>(copy->getLength());
       if (!length)
         continue;
-      if (length->getZExtValue() >= loopBytes && !copy->isVolatile())
+      if ((overlaps || length->getZExtValue() >= loopBytes) &&
+          !copy->isVolatile())
         loop(copy->getRawDest(), copy->getRawSource(), length->getZExtValue());
-      else if (!copy->isForceInlined())
+      else if (!overlaps && !copy->isForceInlined())
         ir.CreateMemCpyInline(copy->getRawDest(), copy->getDestAlign(),
                               copy->getRawSource(), copy->getSourceAlign(),
                               copy->getLength(), copy->isVolatile());

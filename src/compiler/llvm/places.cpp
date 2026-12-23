@@ -2,6 +2,7 @@
 #include "placement.h"
 
 #include <algorithm>
+#include <llvm/Analysis/ValueTracking.h>
 
 namespace lang::native_llvm {
 
@@ -188,16 +189,27 @@ void Places::store(llvm::Value *value, llvm::Value *address,
     if (value == address)
       return;
     const auto layout = session.layouts().get(type);
+    const llvm::MaybeAlign alignment(layout.alignment);
+    // The value of an address-form type is its source's address. Two members
+    // of one union can hold the record at different offsets, so unless both
+    // are locals of their own, the source and the target may overlap.
+    const auto *source = llvm::getUnderlyingObject(value);
+    const auto *target = llvm::getUnderlyingObject(address);
+    const bool distinct = source != target &&
+                          llvm::isa<llvm::AllocaInst>(source) &&
+                          llvm::isa<llvm::AllocaInst>(target);
     if (session.procedural()) {
       // The private host library cannot acquire a libc dependency when
-      // LLVM selects a copy for a fixed-size aggregate.
-      ir.CreateMemCpyInline(address, llvm::MaybeAlign(layout.alignment), value,
-                            llvm::MaybeAlign(layout.alignment),
-                            ir.getInt64(layout.size));
+      // LLVM selects a copy for a fixed-size aggregate. ProceduralObject::emit
+      // expands the overlapping copies, which LLVM cannot be told to.
+      if (distinct)
+        ir.CreateMemCpyInline(address, alignment, value, alignment,
+                              ir.getInt64(layout.size));
+      else
+        ir.CreateMemMove(address, alignment, value, alignment, layout.size);
       return;
     }
-    ir.CreateMemCpy(address, llvm::MaybeAlign(layout.alignment), value,
-                    llvm::MaybeAlign(layout.alignment), layout.size);
+    ir.CreateMemCpy(address, alignment, value, alignment, layout.size);
     return;
   }
   if (type == SemanticType::Bool)
