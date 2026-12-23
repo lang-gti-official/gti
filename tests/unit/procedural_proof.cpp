@@ -6,7 +6,7 @@
 #include <iostream>
 #include <map>
 
-GTI_UNIT_TEST(procedural_proof) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_proof) {
   using namespace lang;
   const auto require = [](bool ok) {
     if (!ok)
@@ -126,7 +126,7 @@ GTI_UNIT_TEST(procedural_proof) {
 }
 
 // A proof keeps only what the build that saves it has proved itself.
-GTI_UNIT_TEST(procedural_proof_proves_again) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
   using namespace lang;
   const auto require = [](bool ok, const char *what) {
     if (!ok) {

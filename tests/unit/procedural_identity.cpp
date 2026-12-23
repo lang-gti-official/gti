@@ -6,7 +6,7 @@
 #include "unit_test.h"
 #include <unistd.h>
 
-GTI_UNIT_TEST(procedural_identity) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   using namespace lang;
   using namespace lang::driver::worker;
   auto root =

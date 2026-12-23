@@ -219,8 +219,8 @@ ADDRESSES = {
     "address_field_reference": (HAS, "Has& r = has; unsafe { return use(*r.p); }", a),
     "address_reference_field": ("constexpr T one = A;\nclass Has { public: T& r; constexpr Has(T& t) : r(t) {} };\nconstexpr Has has = Has(one);\n", "return use(has.r);", a),
 }
-REFUSAL = ("error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. "
-           "Forced AOT macro execution failed: procedural host: requires verified constant storage")
+REFUSAL = ("error[GTI-S2124]: The native macro engine does not support procedural macro 'choose': "
+           "procedural host: requires verified constant storage")
 # After an error in the macro's own source the interpreter may add this one.
 # Native code reports the shared error alone. No other difference is accepted.
 INTERPRETER_ONLY = ("error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. "

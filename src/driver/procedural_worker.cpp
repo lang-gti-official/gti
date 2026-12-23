@@ -35,6 +35,15 @@
 #endif
 namespace lang::driver::worker {
 namespace {
+// The hosts with the native macro worker. Elsewhere macros run in the
+// interpreter and asking for the native engine is an error. A Linux host needs
+// glibc 2.34 to start a worker that inherits no other descriptor.
+#if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__) &&         \
+                           (__GLIBC__ * 100 + __GLIBC_MINOR__) >= 234)
+constexpr bool nativeEngine = true;
+#else
+constexpr bool nativeEngine = false;
+#endif
 bool cacheEnabled = true;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -628,16 +637,8 @@ struct ImageFile {
   std::string directory, path;
 };
 ImageFile writeImageFile(std::string_view bytes) {
-  std::error_code error;
-  const auto temporary = std::filesystem::temp_directory_path(error);
-  if (error)
-    throw ProceduralHostUnavailable("no temporary directory for native macros");
   ImageFile file;
-  file.directory =
-      (std::filesystem::absolute(temporary) / "gti-macro-XXXXXX").string();
-  if (!::mkdtemp(file.directory.data()))
-    throw ProceduralHostUnavailable(
-        "cannot create private procedural directory");
+  file.directory = privateMacroDirectory();
 #ifdef __APPLE__
   file.path = file.directory + "/helper.dylib";
 #else
@@ -1670,10 +1671,10 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   return result;
 }
 #endif
-MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
-                               MirProceduralRequest &r, size_t steps,
-                               size_t depth, uint64_t requestId,
-                               bool *replayed) {
+MirProceduralEvaluation runNative(std::shared_ptr<const VerifiedMacroUnit> unit,
+                                  MirProceduralRequest &r, size_t steps,
+                                  size_t depth, uint64_t requestId,
+                                  bool *replayed) {
   const std::string macro(unit->functionName(unit->entry()));
   try {
 #if defined(__APPLE__) || defined(__linux__)
@@ -1692,8 +1693,7 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     MirProceduralEvaluation result;
     result.hostUnavailable = e.what();
     result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
-    result.execution.detail =
-        std::string("native macro host unavailable: ") + e.what();
+    result.execution.detail = e.what();
     return result;
   } catch (const ProceduralImageDefect &e) {
     std::fprintf(stderr, "%s\n",
@@ -1703,9 +1703,9 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     MirProceduralEvaluation result;
     result.unsupportedProgram =
         dynamic_cast<const BackendUnsupportedError *>(&e) != nullptr;
+    result.hostFailed = !result.unsupportedProgram;
     result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
-    result.execution.detail =
-        std::string("Forced AOT macro execution failed: ") + e.what();
+    result.execution.detail = e.what();
     return result;
   }
 }
@@ -1952,21 +1952,34 @@ std::optional<int> configure(int argc, char **argv) {
                    removed);
       return 1;
     }
-  if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
-    if (std::string_view(engine) == "aot") {
-      // Resident settings are read only by the worker engine.
-      if (auto status = configureResident())
-        return status;
-#if defined(__APPLE__) || defined(__linux__)
-      installProceduralExecutor(forced, &proofAccess);
-#else
-      installProceduralExecutor(forced);
-#endif
-    } else if (std::string_view(engine) != "interpreter") {
-      std::fprintf(stderr, "gti: invalid GTI_MACRO_ENGINE\n");
-      return 1;
-    }
+  // The one place that chooses the engine. Native is the default wherever the
+  // worker exists, and nothing falls back from it to the interpreter later.
+  const char *selected = std::getenv("GTI_MACRO_ENGINE");
+  const std::string_view engine =
+      selected ? selected : (nativeEngine ? "aot" : "interpreter");
+  if (engine == "interpreter")
+    return std::nullopt;
+  if (engine != "aot") {
+    std::fprintf(stderr,
+                 "gti: invalid GTI_MACRO_ENGINE '%s': use aot (native, the "
+                 "default) or interpreter\n",
+                 selected);
+    return 1;
   }
+  if (!nativeEngine) {
+    std::fprintf(stderr,
+                 "gti: GTI_MACRO_ENGINE=aot is not available: this compiler "
+                 "was built for a platform without the native macro worker\n");
+    return 1;
+  }
+  // Resident settings are read only by the worker engine.
+  if (auto status = configureResident())
+    return status;
+#if defined(__APPLE__) || defined(__linux__)
+  installProceduralExecutor(runNative, &proofAccess);
+#else
+  installProceduralExecutor(runNative);
+#endif
   return std::nullopt;
 }
 } // namespace lang::driver::worker

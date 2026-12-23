@@ -94,7 +94,7 @@ std::uint32_t unrootedLoanAddress(std::uint64_t *p, std::uint64_t) {
   return service(p, abi::SyntaxWords);
 }
 
-GTI_UNIT_TEST(procedural_worker) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_worker) {
   auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
   auto stdlib = root / "stdlib";
@@ -590,12 +590,11 @@ GTI_UNIT_TEST(procedural_worker) {
     failed.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
     if (unavailable) {
       failed.hostUnavailable = "procedural worker timed out";
-      failed.execution.detail =
-          "native macro host unavailable: procedural worker timed out";
-    } else
-      failed.execution.detail =
-          "Forced AOT macro execution failed: invalid procedural host "
-          "response: witness";
+      failed.execution.detail = "procedural worker timed out";
+    } else {
+      failed.hostFailed = true;
+      failed.execution.detail = "invalid procedural host response: witness";
+    }
     return failed;
   });
   for (bool hostDown : {false, true}) {
@@ -604,10 +603,11 @@ GTI_UNIT_TEST(procedural_worker) {
     auto refused = Frontend(options).analyze(
         root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
         {stdlib / "prelude.gti"}, {}, {stdlib});
-    const auto expected = hostDown ? "native macro host unavailable: "
-                                     "procedural worker timed out"
-                                   : "invalid procedural host response: "
-                                     "witness";
+    const auto expected =
+        std::string("The native macro engine could not run "
+                    "procedural macro 'choose': ") +
+        (hostDown ? "procedural worker timed out"
+                  : "invalid procedural host response: witness");
     require(!refused.semanticValid && executed >= 1 &&
             std::ranges::any_of(refused.diagnostics, [&](const auto &d) {
               return d.message.find(expected) != std::string::npos;

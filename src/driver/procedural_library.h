@@ -16,6 +16,9 @@ namespace lang::driver {
 struct ProceduralHostUnavailable : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+// A new private directory for one link or load, named gti-macro-XXXXXX in the
+// temporary directory. Throws ProceduralHostUnavailable, naming the directory.
+std::string privateMacroDirectory();
 // One controlled load, never a path, manifest, or application link request.
 class ProceduralLibrary final {
 public:

@@ -2430,8 +2430,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 context.procedural->programReference)
           : std::nullopt;
   const auto stageEnd = std::chrono::steady_clock::now();
-  // A native host that could not run a macro request is not a source result.
-  bool hostUnavailable = false;
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
     if (context.procedural) {
@@ -2460,7 +2458,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                      "engine=%s depth=%zu steps=%zu\n",
                      static_cast<unsigned long long>(requestId),
                      unit.producerIdentity().c_str(), int(name.size()),
-                     name.data(), executor ? "aot" : "interpreter",
+                     name.data(), proceduralEngine(),
                      size_t(macroExpansionDepth), limits.steps);
       }
       request.traceRequest = requestId;
@@ -2486,7 +2484,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 .count());
       };
       nativeObjectLayout |= execution.nativeObjectLayout;
-      hostUnavailable = !execution.hostUnavailable.empty();
+      const bool hostUnavailable = !execution.hostUnavailable.empty();
+      context.nativeFailure = execution.unsupportedProgram
+                                  ? NativeMacroFailure::Unsupported
+                              : hostUnavailable || execution.hostFailed
+                                  ? NativeMacroFailure::Unavailable
+                                  : NativeMacroFailure::None;
       context.refusalExplained =
           execution.unsupportedProgram && errorReportedIn(*closure->macro);
       if (hostUnavailable && std::getenv("GTI_TRACE_MACRO_UNITS"))
@@ -2496,8 +2499,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         std::fprintf(stderr,
                      "macro-execution engine=%s steps=%zu failure=%u "
                      "function=%u block=%u instruction=%u\n",
-                     executor ? "aot" : "interpreter",
-                     execution.execution.steps,
+                     proceduralEngine(), execution.execution.steps,
                      static_cast<unsigned>(execution.execution.failure),
                      static_cast<unsigned>(execution.execution.function),
                      static_cast<unsigned>(execution.execution.block),
@@ -2575,7 +2577,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // existing statement, retain the legacy driver's admitted subset. Work
   // already executed still consumes the shared budget; arithmetic and resource
   // failures are authoritative and must never be retried in the AST driver.
-  if (!hostUnavailable &&
+  if (context.nativeFailure == NativeMacroFailure::None &&
       (result.failure == ConstantEvaluationFailure::UnsupportedExpression ||
        result.failure == ConstantEvaluationFailure::UnsupportedType)) {
     if (!requiresMir)

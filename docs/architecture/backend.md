@@ -1270,10 +1270,37 @@ bounds worker lifetime to 30 seconds. Each new request starts fresh.
 This is a restricted compiler profile, not an OS sandbox for arbitrary
 native libraries. The system compiler, linker, compiler installation and
 private temporary storage are trusted. The POSIX path targets Darwin and
-Linux with descriptor-closing spawn support. Each replay miss starts a new worker. The interpreter remains the default.
+Linux with descriptor-closing spawn support. Each replay miss starts a new worker.
 
-`GTI_MACRO_ENGINE=aot GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
-exercises the forced path. Run the output and check for exit status 20.
+Native execution is the default macro engine on these hosts, by owner decision
+on 2026-12-23. `GTI_MACRO_ENGINE` selects it for the whole process: unset or
+`aot` is native, `interpreter` is the interpreter, and any other value,
+including an empty one, is an error. One rule in the driver
+(`worker::configure`) makes the choice at startup. A host without the worker
+(neither macOS nor Linux, or a Linux glibc older than 2.34) uses the
+interpreter, and there `aot` is an error. A program that links the compiler
+libraries without the driver's startup runs macros in the interpreter.
+
+Nothing falls back from native to the interpreter. A macro without a native
+result fails its call in one of three ways, each with its own diagnostic:
+
+- The native engine does not support the macro: its lowering has no form for
+  something the macro uses. This is a gap in the engine. Nothing ran and
+  nothing is saved.
+- The native engine could not run the macro here: no temporary directory or
+  linker, a failed link, a worker that could not start, was killed, crashed or
+  answered wrongly, or a deadline.
+- The macro used up a limit. The text is the interpreter's.
+
+The first two name the macro, give the reason and say that
+`GTI_MACRO_ENGINE=interpreter` selects the interpreter. The engine is part of
+the frontend, project and artifact identities, so changing it rebuilds instead
+of reusing a result the other engine made. A build of the compiler itself works
+with either setting. Its precompiled standard library is built with macro
+storage disabled, so the build saves nothing in the account.
+
+`GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
+exercises the native path. Run the output and check for exit status 20.
 The CLI and in-process source test runner share engine selection.
 Set `GTI_MACRO_DISABLE_REPLAY=1` to force execution in the selected engine.
 AOT can still reuse a verified producer and native library in this mode.
@@ -1342,10 +1369,10 @@ corruption. Repeat the admission run whenever the native profile changes.
 
 #### Native procedural library identity
 
-Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with forced AOT to emit one
+Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with the native engine to emit one
 `macro-library-key` record per admitted invocation before worker execution.
 Join it to the native trace by request and producer. The request number
-does not participate in the key. Forced AOT computes the key for reuse even when tracing is off.
+does not participate in the key. The native engine computes the key for reuse even when tracing is off.
 The interpreter does not compute this key.
 
 The driver hashes framed fields for the entry symbol (including the verified
@@ -1381,7 +1408,7 @@ and its private home are trusted. Other programs running as that user can
 access the key. Project files and build caches cannot supply an authority.
 Deleting the key invalidates existing records.
 
-Storage is used only with `GTI_MACRO_ENGINE=aot`, where it is on by default.
+Only the native engine uses storage, and it does so by default.
 The interpreter neither reads nor writes it. Producer proofs, libraries and
 expansions live in `~/.gti-macro-{producers,libraries,expansions}-v1/default/`.
 
@@ -1435,8 +1462,7 @@ own state is rebuilt for it.
 
 [RFC 0020 Phase 5](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
 keeps verified images resident in the compiler process that made or read
-them. `GTI_MACRO_RESIDENT` selects `on` (the default with
-`GTI_MACRO_ENGINE=aot`), `off` (a fresh worker and a compilation or store read
+them. `GTI_MACRO_RESIDENT` selects `on` (the default), `off` (a fresh worker and a compilation or store read
 for every request, as before) or `compare` (resident, and every request also
 emitted, linked and run again on a fresh one-shot worker; the image digest and
 the encoded reply must be identical, or the request fails). Object inspection
@@ -1473,9 +1499,9 @@ cover all code and constants. An unload must leave the loader without the
 image (`RTLD_NOLOAD`); otherwise the worker is retired.
 
 `GTI_MACRO_RESIDENT_LIBRARIES` (default 64) and `GTI_MACRO_RESIDENT_BYTES`
-(default 256 MiB) bound the table. These settings are read only when
-`GTI_MACRO_ENGINE=aot` installs the worker engine; a bad value stops that
-compilation with a diagnostic. A request holds its table entry from its lookup
+(default 256 MiB) bound the table. These settings are read only
+when the native engine is selected; a bad value stops that compilation with a
+diagnostic. A request holds its table entry from its lookup
 until it finishes, counted under the table's lock. After each request the
 least recently used images no request holds are evicted; a worker drops images the table no
 longer holds when it is next idle, never while it executes.

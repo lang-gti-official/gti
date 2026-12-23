@@ -43,6 +43,9 @@ struct MirProceduralEvaluation {
   // Native code was never made for the unit: its lowering has no form for
   // something in the program. Nothing ran.
   bool unsupportedProgram = false;
+  // The native host gave up on the request for a reason of its own, such as a
+  // crashed worker or a reply that fails its checks. Not a result either.
+  bool hostFailed = false;
 };
 
 } // namespace lang

@@ -316,15 +316,17 @@ evidence for comparison, never authority to execute or restore code. Set
 per-invocation identities and step counts. Known runtime-only edges,
 indirect calls, unavailable bodies or layouts and unaudited services block
 native admission. An empty restriction set is insufficient for emission.
-The interpreter remains the default engine. An embedding host can install
-a compiler-owned executor once before analysis threads start. The CLI
-selects the [native worker](backend.md#native-procedural-macro-worker)
-with `GTI_MACRO_ENGINE=aot`. This bypasses interpreter expansion caches.
+A host installs the native executor once before analysis threads start. The
+driver's startup does so by default and
+[selects the engine](backend.md#native-procedural-macro-worker). A host that
+installs nothing runs macros in the interpreter. The native engine bypasses
+the interpreter's expansion caches.
 [Native replay](backend.md#native-expansion-replay) follows producer
 verification and native admission. The frontend counts hits separately
-from executions and checks the resulting syntax in the current caller. Engine selection applies when analysis
-runs. Use a direct source build or disable the project build cache for
-an execution proof. An unsupported macro is a forced-mode error.
+from executions and checks the resulting syntax in the current caller. The engine is part of
+every reuse identity, so a project built with one engine is analysed again
+with the other. A macro the native engine cannot run is an error and never
+falls back.
 The executor receives the same immutable producer, remaining limits,
 caller capture and cancellation hook as the interpreter. The worker derives syntax
 from the caller's capture, producer literals and local syntax operations.

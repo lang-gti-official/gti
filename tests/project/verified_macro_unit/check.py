@@ -16,7 +16,8 @@ def compile_unit(source, *flags, failure=None, llvm=False):
     command = [compiler, str(source), *flags, "--emit-llvm" if llvm else "--emit-mir", "-o", "output"]
     result = subprocess.run(
         command, capture_output=True, text=True,
-        env=dict(os.environ, GTI_TRACE_MACRO_UNITS="1"),
+        # The checks below count the interpreter's own runs (macro-run).
+        env=dict(os.environ, GTI_MACRO_ENGINE="interpreter", GTI_TRACE_MACRO_UNITS="1"),
     )
     log = result.stderr
     assert result.returncode == (65 if failure else 0), log

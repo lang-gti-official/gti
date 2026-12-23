@@ -32,6 +32,7 @@ struct Case {
   std::string name;
   std::string file;
   gti_unit::CaseFunction function;
+  bool ownEngine;
 };
 
 std::vector<Case> &registry() {
@@ -44,6 +45,14 @@ const Case *findCase(std::string_view name) {
     if (entry.name == name)
       return &entry;
   return nullptr;
+}
+
+// The engine a case runs macros on: gti's own choice, made as gti makes it.
+int run(const Case &entry, int argc, char **argv) {
+  if (!entry.ownEngine)
+    if (auto status = lang::driver::worker::configure(1, argv))
+      return *status;
+  return entry.function(argc, argv);
 }
 
 std::string displayFile(const std::string &file) {
@@ -82,7 +91,7 @@ struct Outcome {
   close(output);
   setenv(caseEnvironment, entry.name.c_str(), 1);
   const int status =
-      entry.function(static_cast<int>(arguments.size()) - 1, arguments.data());
+      run(entry, static_cast<int>(arguments.size()) - 1, arguments.data());
   std::fflush(nullptr);
   std::cout.flush();
   std::cerr.flush();
@@ -178,8 +187,8 @@ void printIndented(const std::string &text) {
 } // namespace
 
 gti_unit::Registration::Registration(const char *name, const char *file,
-                                     CaseFunction function) {
-  registry().push_back({name, file, function});
+                                     CaseFunction function, bool ownEngine) {
+  registry().push_back({name, file, function, ownEngine});
 }
 
 int main(int argc, char **argv) {
@@ -198,7 +207,7 @@ int main(int argc, char **argv) {
       std::cerr << "gti_unit_tests: unknown case " << name << '\n';
       return 2;
     }
-    return entry->function(argc, argv);
+    return run(*entry, argc, argv);
   }
 
   std::sort(registry().begin(), registry().end(),
@@ -278,6 +287,10 @@ int main(int argc, char **argv) {
   arguments.push_back(nullptr);
 
   if (!fork) {
+    // One process has one engine: the default, unless a case brings its own.
+    if (std::ranges::none_of(cases, &Case::ownEngine))
+      if (auto status = lang::driver::worker::configure(1, argv))
+        return *status;
     int worst = 0;
     for (const Case *entry : cases) {
       setenv(caseEnvironment, entry->name.c_str(), 1);

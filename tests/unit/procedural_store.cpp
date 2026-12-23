@@ -125,7 +125,7 @@ GTI_UNIT_TEST(procedural_store_project) {
 
 // A clean build never reads a project's proof, also when the directory gets
 // one while it runs, as from another process.
-GTI_UNIT_TEST(procedural_store_clean_build) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_store_clean_build) {
   using namespace lang::driver::worker::saved;
   using lang::driver::ProjectRecords;
   auto require = [](bool ok, const char *what) {
@@ -141,12 +141,18 @@ GTI_UNIT_TEST(procedural_store_clean_build) {
     for (const auto digit : {byte >> 4, byte & 15})
       space += "0123456789abcdef"[digit];
   require(!setenv("GTI_MACRO_CACHE_NAMESPACE", space.c_str(), 1) &&
-              !setenv("GTI_MACRO_ENGINE", "aot", 1) &&
+              !setenv("GTI_MACRO_ENGINE", "interpreter", 1) &&
               !unsetenv("GTI_MACRO_DISABLE_CACHE"),
           "no environment");
   char program[] = "gti";
   char *arguments[] = {program, nullptr};
-  require(!lang::driver::worker::configure(1, arguments), "no native engine");
+  require(!lang::driver::worker::configure(1, arguments) &&
+              !lang::proceduralExecutor() && !lang::macroProofAccess(),
+          "the interpreter installed a native engine");
+  require(!unsetenv("GTI_MACRO_ENGINE") &&
+              !lang::driver::worker::configure(1, arguments) &&
+              lang::proceduralExecutor(),
+          "native is not the default engine");
   const auto *access = lang::macroProofAccess();
   require(access != nullptr, "no proof host");
   const auto cache =

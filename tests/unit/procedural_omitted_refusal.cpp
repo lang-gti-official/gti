@@ -203,7 +203,7 @@ SemanticVisitor visitorFor(const FrontendResult &program,
 }
 } // namespace
 
-GTI_UNIT_TEST(procedural_omitted_refusal) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_omitted_refusal) {
   installProceduralExecutor(execute, nullptr);
   const auto program = load(std::string(passing) + refusing, "",
                             R"gti(import "library.gti";
@@ -242,7 +242,7 @@ int main() {
   return 0;
 }
 
-GTI_UNIT_TEST(procedural_omitted_refusal_attempt) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_omitted_refusal_attempt) {
   installProceduralExecutor(execute, nullptr);
   const auto program =
       load(passing, "",
@@ -299,7 +299,7 @@ GTI_UNIT_TEST(procedural_omitted_refusal_attempt) {
 
 // Two places analyse a class's static assertions and then erase what they
 // reported. A refusal left out there leaves with the error that explained it.
-GTI_UNIT_TEST(procedural_omitted_refusal_assertions) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_omitted_refusal_assertions) {
   installProceduralExecutor(execute, nullptr);
   const auto program = load(passing, "", R"gti(import "library.gti";
 class Guard<T> {
@@ -343,7 +343,7 @@ int main() { Guard<int> guard = Guard<int>(1); return guard.v; }
   return 0;
 }
 
-GTI_UNIT_TEST(procedural_omitted_refusal_preamble) {
+GTI_UNIT_TEST_OWN_ENGINE(procedural_omitted_refusal_preamble) {
   installProceduralExecutor(execute, nullptr);
   for (const bool reached : {true, false}) {
     const auto program =

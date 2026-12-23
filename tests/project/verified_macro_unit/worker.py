@@ -224,7 +224,8 @@ export #macro(proc) std::syntax::expr halt(std::syntax::tokens input) {
         "    if (std::syntax::size(input) != 3u64) rounds = 100000000;\n"
         "    if (shift(rounds)"))
     invoke("kill", "aot", "--constexpr-steps", "4000000000",
-           error="native macro host unavailable: procedural worker killed by signal 9 (SIGKILL)",
+           error="The native macro engine could not run procedural macro 'choose': "
+                 "procedural worker killed by signal 9 (SIGKILL)",
            interrupt=True)
     main.write_text(source)
     library.write_text(producer)
