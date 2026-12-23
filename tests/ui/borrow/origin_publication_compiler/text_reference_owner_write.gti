@@ -1,3 +1,4 @@
+// A borrowed text binding cannot be overwritten while the result remains live.
 import std.memory;
 
 bool inspect(mut std::string_view source) {
