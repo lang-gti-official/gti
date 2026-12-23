@@ -548,6 +548,78 @@ an init-statement binding or a nested call, must outlive the result's region
 parameter, never another parameter or a local (GTI-S2017). Using such a
 reference inside the body needs no such proof.
 
+A reference parameter has two kinds of region: the reference's own and those
+its referent's type carries. With `Pair<a>& p`, the referent and its value
+fields live for the reference's own, elided region; only what the referent
+stores in `a`, such as `p.v.value`, lives for `a`. A call result follows its
+signature the same way. These all borrow the argument's own storage, so none
+of them supplies `a` (GTI-S2127):
+- `own_of(p)` for `int& own_of<lifetime a>(Pair<a>& p)`;
+- `own_in(p)` for `int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p)`;
+- a method result that is elided or written in `this`, such as `p.own()`;
+- `relay(p.count)`, and the same forms through a nested field such as
+  `o.inner`.
+
+When the argument is a by-value parameter or a local, that storage ends with
+the call (GTI-S2017). `pick(p)` for `int&<a> pick<lifetime a>(Pair<a>& p)`
+does supply `a`, and so does `pick(q)` for `Pair<a>&<b> q`. A referent's
+regions outlive its reference, as Rust's implied bounds state: `Pair<a>&<b>`
+implies that `a` outlives `b`. The same rule applies where a carrier keeps
+the reference. A constructor parameter written `int&<a>` needs a reference
+valid for the region the constructed type gives `a`, so these are rejected:
+- a returned `View<a>(own_of(p))`, directly or through a local carrier;
+- `this.held = View<a>(own_of(p))` in a method, when the field `held` is a
+  `View<a>` of the class's region `a`.
+
+The check applies wherever such a value meets a written region, not only
+where it is returned:
+- through parentheses, `std::move` and a comma's right operand, as in
+  `return (x, own_of(p));` (a conditional of references or carriers is
+  already rejected as a temporary, GTI-S2017, or as a join of borrowed
+  state, GTI-S2051);
+- through a call returning a carrier, such as `mk(own_of(p))` for
+  `View<a> mk<lifetime a>(int&<a> r)`, or `mk(id(own_of(p)))`;
+- where a local, an assigned place or an out-parameter writes the region:
+  `int&<a> r = own_of(p);`, `View<a> w = mk(own_of(p));`, `out = mk(own_of(p))`
+  for `mut View<a>& out`;
+- where a call writes an explicit region argument, as in `id<a>(own_of(p))`
+  or `View<a>(own_of(p))`, even if the result is never used;
+- where a receiver's written type binds the element type, as in
+  `out.push_back(View<_>(own_of(p)))` for `std::vector<View<a>>& out`;
+- through a lambda's elided result, called through a local as in `g(p)` for
+  `auto g = [](Pair<a>& q) -> int& { return own_of(q); };`, or invoked
+  where it is written;
+- through a generic result `T`, which holds what the callee takes as `T` or
+  `T&`: `gid(View(own_of(p)))` for `T gid<T>(T t)`, and
+  `gid<View<a>>(View(own_of(p)))`, whose explicit type argument names `a`;
+- through a local carrier, which holds its initializer and, when mutable,
+  every value assigned to it before the use;
+- inside a lambda whose written result names a region of the function it is
+  written in, as a function's result is checked:
+  `[](Pair<a>& q) -> int&<a> { return own_of(q); }` is rejected.
+
+An element an owning container's subscript returns lives in the container's
+storage too: `int&<a> f(std::vector<Box2<a>>& v) { return v[0u64].own; }`
+is rejected, while `v[0u64].target`, a reference `Box2<a>` stores in `a`, is
+accepted. So does an array element, and the object an owning member points
+to: `*p.box` and `p.box->n` for a `std::unique_ptr` member, and the same
+through a `std::shared_ptr` or `std::optional`, live in `p`'s own storage.
+An `operator*` or `operator->` whose result is elided or written in `this`
+designates its operand's storage; one written in a region its class binds,
+such as an iterator's, designates what is stored there. A raw pointer's
+pointee has no region to check: the unsafe code that dereferences it vouches
+for it, as in Rust. An operator or member that a requirement gives a type
+parameter designates its operand's storage, as the instance's own does. A
+callable whose type writes its result's region, such as a requirement's
+call signature, supplies that region.
+
+Any other place the check cannot trace to its storage is rejected where it
+meets a written region (GTI-S2127), since callers rely on the region a
+signature writes.
+
+Rust rejects each of these forms ("lifetime may not live long enough", or
+E0515 for a local).
+
 A method result written in a region its class binds names the receiver's
 stored fields in that region. When nothing in the class stores the region,
 as in a callable pattern `class Local<R&<result>(R&<result>)>` with

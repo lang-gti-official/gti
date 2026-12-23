@@ -3488,6 +3488,8 @@ private:
   // concepts (alternatives excluded: none is guaranteed).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   declaredOutlives(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<std::pair<std::string, std::string>>
+  declaredOutlives(const std::optional<RequiresClause> &clause) const;
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
@@ -3526,9 +3528,97 @@ private:
   // A returned call whose result region several caller regions supply lives
   // as long as the shortest; each must outlive the declared result region.
   const Symbol *regionExpressionSymbol(const Variable &variable);
-  bool validateReturnedCallRegion(const FunctionDecl &syntax,
+  // A region a borrowed value must outlive other than the declared reference
+  // result's: a region argument of a returned carrier, or of a field the
+  // receiver stores the value in.
+  // `bound`: a region a local, an assigned place or an explicit region
+  // argument writes, outliving the body. `calleeRegion`: the region of the
+  // flowing call's result that meets `region`, when not its first.
+  struct RegionDemand {
+    std::string region;
+    bool stored = false;
+    bool bound = false;
+    std::optional<Token> calleeRegion;
+  };
+  // A lambda whose written result names a region of the function it is
+  // written in: its own parameters supply the result, while the enclosing
+  // function's region parameters and requires clause name and relate the
+  // regions.
+  struct LambdaRegionScope {
+    const Lambda &lambda;
+    const FunctionDecl &enclosing;
+    [[nodiscard]] const std::vector<Parameter> &parameters() const {
+      return lambda.parameters();
+    }
+    [[nodiscard]] const TypeRef &returnType() const {
+      return lambda.returnType();
+    }
+    [[nodiscard]] std::vector<GenericParameter> lifetimeParameters() const {
+      return enclosing.lifetimeParameters();
+    }
+    [[nodiscard]] const std::optional<RequiresClause> &requiresClause() const {
+      return enclosing.requiresClause();
+    }
+  };
+  // The lambda whose body is being analyzed, when its written result names
+  // a region of the enclosing function.
+  [[nodiscard]] std::optional<LambdaRegionScope> lambdaRegionScope() const;
+  // `Declaration` is the FunctionDecl or ConstructorDecl whose parameters
+  // and requires clause name the regions, or a LambdaRegionScope
+  // (explicitly instantiated for each).
+  template <class Declaration>
+  bool validateReturnedCallRegion(const Declaration &syntax,
                                   const ExprPtr &value,
-                                  std::vector<const Expr *> visited = {});
+                                  std::vector<const Expr *> visited = {},
+                                  const RegionDemand *demand = nullptr) {
+    return validateRegionFlow(syntax, value.get(), std::move(visited), demand);
+  }
+  template <class Declaration>
+  bool validateRegionFlow(const Declaration &syntax, const Expr *value,
+                          std::vector<const Expr *> visited = {},
+                          const RegionDemand *demand = nullptr);
+  // A carrier returned, stored in a field of the receiver, bound to a
+  // written local, assigned, or passed where a written type binds it: each
+  // reference the constructor (or the returning call) takes in one of the
+  // class's regions must outlive the region the written type gives it
+  // (GTI-S2127), as a returned reference must outlive the result's region.
+  template <class Declaration>
+  void validateConstructedRegions(const Declaration &syntax,
+                                  const ExprPtr &value, const TypeRef &written,
+                                  bool stored,
+                                  std::vector<const Expr *> visited = {}) {
+    validateConstructedFlow(syntax, value.get(), written, stored,
+                            std::move(visited), false);
+  }
+  template <class Declaration>
+  void validateConstructedFlow(const Declaration &syntax, const Expr *value,
+                               const TypeRef &written, bool stored,
+                               std::vector<const Expr *> visited, bool bound);
+  // The expressions whose value a place receives from `expression`: through
+  // parentheses, an explicit move, a comma's right operand and both arms of
+  // a conditional.
+  std::vector<const Expr *> regionFlowSources(const Expr *expression) const;
+  // The regions a body names: its own and, in a method, its class's.
+  template <class Declaration>
+  std::vector<std::string> bodyRegionNames(const Declaration &syntax) const;
+  // Coercions to a written region outside returns and receiver stores: a
+  // local's written type, an assignment's target type, a call's explicit
+  // region arguments and the element type a receiver's written type binds.
+  void validateBoundRegions(const VariableDecl &declaration);
+  void validateAssignedRegions(const Assign &assign, const Symbol *target);
+  void validateCallRegionCoercions(const Call &call);
+  // Calls whose explicit region arguments validateCallRegionCoercions has
+  // already checked, so a return or store of them does not report again.
+  std::unordered_set<const Expr *> explicitRegionCalls;
+  // The values assigned so far to each local carrier, which a return of the
+  // local also returns.
+  std::unordered_map<const VariableDecl *, std::vector<const Expr *>>
+      localCarrierAssignments;
+  // Constructors GTI-S2045 rejects for not binding a borrowed field from an
+  // exact parameter; their field initializers are not checked again.
+  std::unordered_set<const ConstructorDecl *> unboundBorrowConstructors;
+  // The lambda a call invokes: written in place, or through a local in scope.
+  const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the
   // receiver stores in that region, never by storage the receiver owns or a
   // reference stored in another region (GTI-S2127).
@@ -3538,6 +3628,8 @@ private:
   // r in the caller, by a declared or implied bound (GTI-S2127).
   void validateCallTypeOutlives(const Call &call, const FunctionDecl &callee);
   [[nodiscard]] std::string callerRegionOf(const FunctionDecl &caller,
+                                           const ExprPtr &argument);
+  [[nodiscard]] std::string callerRegionOf(std::span<const Parameter> caller,
                                            const ExprPtr &argument);
   // A call proves each relation its callee requires in the caller's regions
   // (GTI-S2127).

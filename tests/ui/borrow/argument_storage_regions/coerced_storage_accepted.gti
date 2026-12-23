@@ -1,0 +1,99 @@
+// What an argument stores in a region may meet that region wherever it flows: through a comma, a move, a helper call, a written local or assignment, an explicit region argument, an out-parameter, a container's element type or a lambda, and an element's reference field supplies it too.
+//@ run-pass
+import std.vector;
+import std.utility;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+int&<a> id<lifetime a>(int&<a> r) { return r; }
+struct Box2<lifetime a> {
+  int&<a> target;
+  mut int own = 9;
+  Box2(int&<a> t) : target(t) {}
+};
+
+int&<a> comma<lifetime a>(Pair<a>& p, int&<a> x) { return (x, pick(p)); }
+View<a> carrier_comma<lifetime a>(Pair<a>& p, int&<a> x) { return (x, View<_>(pick(p))); }
+View<a> moved<lifetime a>(Pair<a>& p) {
+  View<_> v = View<_>(pick(p));
+  return std::move(v);
+}
+View<a> helper<lifetime a>(Pair<a>& p) { return mk(pick(p)); }
+View<a> explicit_helper<lifetime a>(Pair<a>& p) { return mk<a>(pick(p)); }
+View<a> nested_helper<lifetime a>(Pair<a>& p) { return mk(id(pick(p))); }
+int&<a> written_local<lifetime a>(Pair<a>& p, int&<a> x) {
+  int&<a> r = pick(p);
+  return r;
+}
+View<a> written_carrier<lifetime a>(Pair<a>& p) {
+  View<a> w = mk(pick(p));
+  return w;
+}
+int&<a> explicit_id<lifetime a>(Pair<a>& p) {
+  int& r = id<a>(pick(p));
+  return r;
+}
+void out_parameter<lifetime a>(mut View<a>& out, Pair<a>& p) { out = mk(pick(p)); }
+void element<lifetime a>(mut std::vector<View<a>>& out, Pair<a>& p) {
+  out.push_back(View<_>(pick(p)));
+}
+class Keep<lifetime a> {
+public:
+  mut View<a> held;
+  Keep(int&<a> r) : held(View<a>(r)) {}
+  void set(Pair<a>& p) mut { this.held = mk(pick(p)); }
+};
+int&<a> lambda<lifetime a>(Pair<a>& p) {
+  auto g = [](Pair<a>& q) -> int&<a> { return pick(q); };
+  return g(p);
+}
+// The definitions are what this test checks: calls through a vector of
+// carriers belong to the multi-region result tests.
+int&<a> element_target<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].target; }
+int& element_own<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }
+int&<b> element_own_in<lifetime a, lifetime b>(std::vector<Box2<a>>&<b> v) {
+  return v[0u64].own;
+}
+int main() {
+  int x = 5;
+  int y = 6;
+  Pair<_> p{x};
+  mut int total = comma(p, x) + carrier_comma(p, x).get() + moved(p).get();
+  total = total + helper(p).get() + explicit_helper(p).get() +
+          nested_helper(p).get() + written_local(p, x) +
+          written_carrier(p).get() + explicit_id(p) + lambda(p);
+  mut View<_> out{y};
+  out_parameter(out, p);
+  mut std::vector<View<_>> views{};
+  element(views, p);
+  mut Keep<_> keep{y};
+  keep.set(p);
+  total = total + out.get() + views[0u64].get() + keep.held.get();
+  return total == 5 * 13 ? 0 : 1;
+}

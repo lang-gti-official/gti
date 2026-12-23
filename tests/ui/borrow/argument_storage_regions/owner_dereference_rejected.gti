@@ -1,0 +1,62 @@
+// What an argument's owning member points to is the argument's own storage: a dereference of its unique_ptr, shared_ptr or optional, an arrow through one, an array element, and an immediately invoked lambda's elided result cannot meet the argument type's region (accepted before).
+//@ check-fail
+import std.vector;
+import std.optional;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Inner {
+public:
+  mut int n = 77;
+  Inner() = default;
+  int& get() { return this.n; }
+};
+class VPair<lifetime a> {
+public:
+  mut View<a> v;
+  mut std::vector<int> vals;
+  mut std::optional<int> opt;
+  mut std::unique_ptr<int> box;
+  mut std::shared_ptr<int> sp;
+  mut std::unique_ptr<Inner> inner;
+  mut int arr[2];
+  VPair(int&<a> r)
+      : v(View<a>(r)), box(std::make_unique<int>(77)), sp(std::make_shared<int>(77)),
+        inner(std::make_unique<Inner>()), arr({77, 78}) {}
+};
+class Outer<lifetime a> {
+public:
+  mut VPair<a> in;
+  Outer(int&<a> r) : in(VPair<a>(r)) {}
+};
+int& vown<lifetime a>(VPair<a>& p) { return p.vals[0u64]; }
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+T& gref<T>(T& t) { return t; }
+
+int&<a> box_deref<lifetime a>(VPair<a>& p) { return *p.box; }  //~ ERROR GTI-S2127
+int&<a> paren_deref<lifetime a>(VPair<a>& p) { return (*p.box); }  //~ ERROR GTI-S2127
+int&<a> comma_deref<lifetime a>(VPair<a>& p, int&<a> x) { return (x, *p.box); }  //~ ERROR GTI-S2127
+int&<a> shared_deref<lifetime a>(VPair<a>& p) { return *p.sp; }  //~ ERROR GTI-S2127
+int&<a> optional_deref<lifetime a>(VPair<a>& p) { return *p.opt; }  //~ ERROR GTI-S2127
+int&<a> arrow_field<lifetime a>(VPair<a>& p) { return p.inner->n; }  //~ ERROR GTI-S2127
+int&<a> arrow_method<lifetime a>(VPair<a>& p) { return p.inner->get(); }  //~ ERROR GTI-S2127
+int&<a> nested_deref<lifetime a>(Outer<a>& o) { return *o.in.box; }  //~ ERROR GTI-S2127
+int&<a> element_deref<lifetime a>(std::vector<VPair<a>>& v) { return *v[0u64].box; }  //~ ERROR GTI-S2127
+int&<a> array_element<lifetime a>(VPair<a>& p) { return p.arr[0]; }  //~ ERROR GTI-S2127
+int&<a> local_deref<lifetime a>(VPair<a>& p) {
+  int& t = *p.box;  //~ ERROR GTI-S2127
+  return t;
+}
+int&<a> local_arrow<lifetime a>(VPair<a>& p) {
+  Inner& in = *p.inner;
+  return in.n;  //~ ERROR GTI-S2127
+}
+int&<a> generic_deref<lifetime a>(VPair<a>& p) { return gref(*p.box); }  //~ ERROR GTI-S2127
+int&<a> unique_param<lifetime a>(std::unique_ptr<Inner>& b, int&<a> x) { return b->n; }  //~ ERROR GTI-S2127
+int&<a> invoked<lifetime a>(VPair<a>& p) { return [](VPair<a>& q) -> int& { return vown(q); }(p); }  //~ ERROR GTI-S2127
+int&<a> invoked_paren<lifetime a>(VPair<a>& p) { return ([](VPair<a>& q) -> int& { return *q.box; })(p); }  //~ ERROR GTI-S2127
+
