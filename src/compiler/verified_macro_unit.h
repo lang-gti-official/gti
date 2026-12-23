@@ -140,4 +140,7 @@ const MacroProofAccess *macroProofAccess();
 void installProceduralExecutor(ProceduralExecutor,
                                const MacroProofAccess * = nullptr);
 ProceduralExecutor proceduralExecutor();
+// The engine that runs procedural macros in this process, as traces and every
+// identity of a saved result name it: "aot" or "interpreter".
+const char *proceduralEngine();
 } // namespace lang

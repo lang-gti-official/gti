@@ -1,4 +1,5 @@
 #include "gti/driver/build.h"
+#include "../compiler/verified_macro_unit.h"
 #include "application_records.h"
 #include "checked_library.h"
 #include "gti/build_inputs.h"
@@ -1998,6 +1999,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
                    request.compilation().rawPointerAuditLibraryFindings()));
   identity.add("compile-limits",
                compileLimitsIdentity(request.compilation().compileLimits()));
+  identity.add("macro-engine", proceduralEngine());
   for (const std::string &group :
        request.compilation().warnings().disabledGroups()) {
     identity.add("warning.disabled-group", group);
