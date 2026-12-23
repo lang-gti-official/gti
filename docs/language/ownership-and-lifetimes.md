@@ -3302,8 +3302,10 @@ retain this same contract. MIR records active-variant/field cleanup selectors
 and finite recursion through concrete class cleanup; a failing destructor does
 not skip remaining sibling cleanup. Borrowed payload patterns introduce
 arm-scoped shared (`auto&`) or exclusive (`mut auto&`) loans into stable enum
-storage. Their conflict root is conservatively the whole enum, and a checked
-return derived from the receiver or a reference parameter retains its
+storage. Distinct fields of the selected alternative may be borrowed together,
+including mutable bindings before or after shared siblings. Every such borrow
+prevents replacement or movement of the whole enum while it remains live.
+A checked return derived from the receiver or a reference parameter retains its
 original owner dependency. A switch over
 a consumed enum, a prvalue or an explicit `std::move`, instead owns the enum
 until the selected arm's entry: by-value bindings take its fields by move and

@@ -23467,6 +23467,7 @@ private:
             binding == nullptr ||
             binding->info.type.kind == SemanticType::Reference)
           orderedPayloads.push_back(&payload);
+      bool preparedReferences = false;
       for (const HirSwitchArm::PayloadBinding *orderedPayload :
            orderedPayloads) {
         const HirSwitchArm::PayloadBinding &payload = *orderedPayload;
@@ -23478,6 +23479,22 @@ private:
         if (binding == nullptr || destination == 0 || payload.value == 0) {
           valid = false;
           continue;
+        }
+        if (!preparedReferences &&
+            binding->info.type.kind == SemanticType::Reference) {
+          // Select every borrowed field address before publishing any sibling
+          // loan. Extraction reads the guarded subject's authority; an earlier
+          // exclusive field loan may suspend that authority even though the
+          // selected fields themselves are disjoint. Copies still precede this
+          // phase, and each subsequent Borrow independently verifies its exact
+          // source, parent, access and selected alternative.
+          for (const auto &selected : payloadBindings)
+            if (const HirBinding *selectedBinding =
+                    findBinding(selected.binding);
+                selectedBinding != nullptr &&
+                selectedBinding->info.type.kind == SemanticType::Reference)
+              emitValue(selected.value);
+          preparedReferences = true;
         }
         MirInstruction initialize{
             .kind = MirInstructionKind::Initialize,
