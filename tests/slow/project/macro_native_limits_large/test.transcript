@@ -1,3 +1,6 @@
-// The limits of macro_native_limits that take a gigabyte of live objects or more steps than the default budget.
+// Large types in every placement and at step limits give both engines one outcome. Each native limit
+// is met at its last fitting program and its first refused one, with every reuse setting.
 slow
+$ python3 check.py "$GTI" equal
+$ python3 check.py "$GTI" limits
 $ python3 check.py "$GTI" large

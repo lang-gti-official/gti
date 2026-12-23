@@ -1,6 +1,6 @@
 """Large types in a macro's helper, native against the interpreter.
 
-usage: check.py GTI equal|limits|large
+usage: check.py GTI quick|equal|limits|large
 """
 import os
 from pathlib import Path
@@ -96,6 +96,18 @@ def run(where, engine, steps=None, options=(), save=None, whole=False, **setting
     return done.returncode, outcome, errors
 
 
+def quick():
+    """One program for each way a large object used to end a request, and the
+    two limits a large object meets."""
+    for place, size, count in (("owner", 8400, 1000), ("vector", 8400, 1000), ("deep", 20000, 200)):
+        where = program("quick", size, place, count)
+        expected, actual = run(where, "interpreter"), run(where, "aot")
+        assert expected[0] == 0 and actual == expected, (place, expected, actual)
+    for size, count, text in ((OBJECT // 4 - 1, 1, VALUE), (OBJECT // 4 - 2, 128, STOPPED + STACK)):
+        code, _, errors = run(program("quick", size, "deep", count), "aot")
+        assert code == 65 and re.search(text, "\n".join(errors), re.M), (size, count, code, errors)
+
+
 def equal():
     """Sizes, counts and depths under every limit: value, steps, failure kind
     and site, and diagnostics."""
@@ -126,6 +138,7 @@ def equal():
 
 MODES = ("on", "off", "compare")
 UNSUPPORTED = "does not support procedural macro 'choose': "
+VALUE = UNSUPPORTED + rf"'\w+' uses a value of (\d+) bytes; the native engine allows less than {OBJECT}$"
 STOPPED = "could not run procedural macro 'choose': "
 STACK = rf"its nested calls need (\d+) bytes of stack; the native engine allows at most {1 << 30}$"
 MEMORY = rf"its live objects and pointers need (\d+) bytes; the native engine allows at most {1 << 30}$"
@@ -172,7 +185,7 @@ def limits():
     # One value: a payload enum's tag and its largest variant.
     fits(program("value", OBJECT // 4 - 2, "local", 1))
     passes(program("value", OBJECT // 4 - 1, "local", 1),
-           UNSUPPORTED + rf"'\w+' uses a value of (\d+) bytes; the native engine allows less than {OBJECT}$", OBJECT)
+           VALUE, OBJECT)
     # The stack, with the largest frame there is, up to the last call that
     # fits; then with the smallest, to the deepest call depth a compiler takes.
     where = program("stack", OBJECT // 4 - 2, "deep", 127)
@@ -211,4 +224,4 @@ def large():
 
 
 Path("work").mkdir(exist_ok=True)
-{"equal": equal, "limits": limits, "large": large}[sys.argv[2]]()
+{"quick": quick, "equal": equal, "limits": limits, "large": large}[sys.argv[2]]()
