@@ -112,5 +112,5 @@ try:
     check("miss", r"(?:miss|hit)", 123)
 
 finally:
-    for root in (proofs, libraries):
+    for root in (proofs, libraries, home / ".gti-macro-expansions-v1" / namespace):
         shutil.rmtree(root, ignore_errors=True)

@@ -14,6 +14,7 @@ import time
 namespace = secrets.token_hex(32)
 root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".gti-macro-libraries-v1" / namespace
 proofs = root.parent.parent / ".gti-macro-producers-v1" / namespace
+expansions = root.parent.parent / ".gti-macro-expansions-v1" / namespace  # Holds the stores' total.
 assert not root.exists() and not proofs.exists()
 env = dict(os.environ, GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
            GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_CACHE_NAMESPACE=namespace)
@@ -177,3 +178,4 @@ try:
 finally:
     shutil.rmtree(root, ignore_errors=True)
     shutil.rmtree(proofs, ignore_errors=True)
+    shutil.rmtree(expansions, ignore_errors=True)

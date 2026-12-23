@@ -110,3 +110,4 @@ for mode in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
     finally:
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(proofs, ignore_errors=True)
+        shutil.rmtree(root.parent.parent / ".gti-macro-expansions-v1" / namespace, ignore_errors=True)

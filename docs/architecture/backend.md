@@ -1436,7 +1436,42 @@ leftovers more than a day old: `.pending-*` files in that namespace and
 `gti-macro-*` link directories in the temporary directory. No live request
 lasts that long. Only names, types and files this program makes, owned by
 this user, are removed. Concurrent misses can compile independently. No lock
-is held during compilation or execution. The cache currently has no size eviction.
+is held during compilation or execution.
+
+The records of a namespace's three stores together take at most
+`GTI_MACRO_CACHE_BYTES`: 2 GiB by default, and 0 is no bound. A bad value stops
+the compilation with a diagnostic, like the resident settings below. In real
+projects a proof takes 20 to 40 MB and a library 11 to 13 MB, and one project
+uses about 200 MB, so the default holds about ten projects or some 50 edits of
+a large macro. A record counts as its size rounded up to 4 KiB. One larger than
+the bound is not written. The publication that passes the bound removes the
+least recently used records down to 7/8 of it. A record's modification time says
+when it was last used. A hit sets it through the descriptor it read; a failure to
+do so is ignored, and two compilers that do it at once both write the present
+time. A time in the future comes from another clock, so such records go first.
+Records that only an older compiler's keys name age out in the same way. Other
+namespaces are not touched.
+
+No publication lists the directories to learn the total. The file
+`~/.gti-macro-expansions-v1/<namespace>/.usage-v1` holds it with the time of the
+last listing, under the namespace's one lock (its producers directory). A
+publication raises the total before the rename, and an eviction lowers it after
+its last unlink, so an interrupted process leaves it too high, which only makes
+the next listing early. The records are listed when the total passes the bound,
+when the file is not usable (it is only a hint, and a link there is replaced, not
+followed), and a day after the last listing. The daily listing covers what cannot
+be counted: lost power, and compilers from before the bound, which also lock each
+store by itself.
+
+One process evicts at a time and the others go on. It lists the records without
+the lock. For each record it then takes the lock, looks again and unlinks only
+the same file, unused since. Readers take no lock. An open descriptor keeps its
+bytes, a resident image is a copy, and no record needs another, so an eviction
+only ever causes a later miss. Only regular files of this user with a record's
+name in the three directories count or are removed. Temporaries do not count; the
+rule above removes them. The bound does not look at free space: a full disk
+stops publication, as before. `GTI_TRACE_MACRO_UNITS` prints
+`macro-store evicted= records= bytes= limit=` for each eviction.
 
 Project `--no-cache`, the presence of `GTI_MACRO_DISABLE_CACHE` and internal
 object inspection bypass both reads and writes. Tests may isolate records

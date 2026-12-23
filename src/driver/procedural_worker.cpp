@@ -1946,7 +1946,8 @@ std::optional<int> configureResident() {
   if (!number("GTI_MACRO_RESIDENT_WORKERS", 1, 8, l.workers) ||
       !number("GTI_MACRO_RESIDENT_LIBRARIES", 1, 1u << 20, l.libraries) ||
       !number("GTI_MACRO_RESIDENT_BYTES", 1, ~0ull, l.bytes) ||
-      !number("GTI_MACRO_RESIDENT_IDLE", 0, 86400, l.idleSeconds))
+      !number("GTI_MACRO_RESIDENT_IDLE", 0, 86400, l.idleSeconds) ||
+      !number("GTI_MACRO_CACHE_BYTES", 0, ~0ull, saved::byteLimit))
     return 1;
   // The test hooks exist only under validation; elsewhere they are not read.
   if (!validatingServices())
