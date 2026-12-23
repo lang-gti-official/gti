@@ -1334,7 +1334,8 @@ one must not make a dependency unusable. A consumer with the other engine takes
 only the package's sources, expands them itself and does not link its object. The
 expansions in a package are stored under the name of the engine that made
 them, and a consumer drops the other's. A finished scalar or template library
-has no sources to expand and is linked as it is, like any native library.
+given as a file has no sources to expand. Like any native library, it is linked
+as it is, whichever engine made it.
 
 The toolchain's own standard library packages serve both engines. They hold no
 result of a procedural macro today: the standard library defines one
