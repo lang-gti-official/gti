@@ -4623,8 +4623,12 @@ frontend rechecks those functions while retaining unrelated bindings.
 Otherwise it retries all package sources. Concrete instance discovery must
 complete every body it needs through ordinary late demand, and the source
 MIR must pass the full verifier. Incomplete demand, a remaining rejection or
-a diagnostic triggers complete source analysis. Partial application records
-go directly to that complete retry.
+a diagnostic triggers complete source analysis. With partial application
+records the frontend starts fresh semantic analysis for the selected bodies
+because the previous pass can omit code and assume earlier call targets.
+If checking needs all package sources, the driver discards the partial edit
+and checks the original inputs. Without package bindings the partial graph
+would lose the roots of edited functions that are never called.
 
 Only a clean retry of all package sources can set the next-build preference.
 A selective retry retains other package bindings. The hint only selects the

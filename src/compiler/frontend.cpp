@@ -2715,6 +2715,26 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                           ? TrustedBodyAnalysis::Complete
                                           : options.trustedBodies;
   bool bindPackages = !result.preferredPackageSources;
+  std::unordered_set<const FunctionDecl *> packageSources;
+  const char *trace = std::getenv("GTI_TRACE_PACKAGE_SOURCE_RETRY");
+  const bool tracePackageRetry = trace && std::string_view(trace) == "1";
+  const auto useCompletePackageSources = [&] {
+    result.retriedPackageSources =
+        std::ranges::none_of(units, recordsApplication);
+    bindPackages = false;
+    packageSources.clear();
+    if (tracePackageRetry)
+      std::fprintf(stderr, "gti package source retry: complete\n");
+  };
+  const auto confirmFailedSelectedPackages = [&] {
+    if (!bindPackages || packageSources.empty() ||
+        (options.cancellation &&
+         options.cancellation->load(std::memory_order_relaxed)))
+      return false;
+    useCompletePackageSources();
+    trustedBodies = TrustedBodyAnalysis::Complete;
+    return true;
+  };
   const auto applyAuditPolicy = [&] {
     if (!options.reportLibraryAuditFindings)
       dropTrustedAuditFindings(result.diagnostics, result.sourceGraph);
@@ -2722,6 +2742,14 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       result.semanticValid = false;
   };
   for (std::size_t attempt = 0;; ++attempt) {
+    // Dropping package binding also drops the roots for edited functions.
+    // A partial graph could then skip uncalled bodies in diagnostic MIR.
+    // Decline this replacement so the driver retries the original inputs.
+    if (!bindPackages && std::ranges::any_of(units, recordsApplication)) {
+      result.diagnosticDemandProofMissing = true;
+      result.mirValid = false;
+      return result;
+    }
     if (prediction)
       prediction->verified = false;
     result.diagnostics.resize(preSemanticDiagnostics);
@@ -2856,8 +2884,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
               std::chrono::steady_clock::now() - semanticStart)
               .count());
     }
-    if (prediction && !result.semanticValid)
+    if (prediction && !result.semanticValid) {
+      if (confirmFailedSelectedPackages())
+        continue;
       return result;
+    }
     if (result.sourceValid && result.semanticValid &&
         options.program.testSuite && (!testDiscoveryComplete || prediction) &&
         !options.completionOffset) {
@@ -2892,8 +2923,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             !semantic.model().executableEntryDiagnostic(
                 entry->id, entry->path.string(), true) ||
             semantic.model().executableEntryDiagnostic(entry->id,
-                                                       entry->path.string()))
+                                                       entry->path.string())) {
+          if (confirmFailedSelectedPackages())
+            continue;
           return result;
+        }
         prediction->verified = true;
       } else if (result.semanticValid && !result.testCases.empty() &&
                  entry != nullptr) {
@@ -2914,6 +2948,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     }
     append(result.diagnostics, semantic.errors());
     if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
+      if (confirmFailedSelectedPackages())
+        continue;
       result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       return result;
     }
@@ -2964,6 +3000,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         continue;
       }
     }
+    if (!result.semanticValid && confirmFailedSelectedPackages())
+      continue;
     if (observer && !reportedTypeChecking && result.sourceValid &&
         result.syntaxValid && !options.completionOffset) {
       observer(DiagnosticStage::TypeChecking, result, semantic.model(),
@@ -3000,18 +3038,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       return result;
     }
 
-    bool retryingPackageSources = false;
-    std::unordered_set<const FunctionDecl *> packageSources;
-    const char *trace = std::getenv("GTI_TRACE_PACKAGE_SOURCE_RETRY");
-    const bool tracePackageRetry = trace && std::string_view(trace) == "1";
-    const auto useCompletePackageSources = [&] {
-      result.retriedPackageSources =
-          std::ranges::none_of(units, recordsApplication);
-      bindPackages = false;
-      packageSources.clear();
-      if (tracePackageRetry)
-        std::fprintf(stderr, "gti package source retry: complete\n");
-    };
+    bool retryingPackageSources = !packageSources.empty();
+    bool restartWithSelectedBodies = false;
     const auto resetLowering = [&] {
       result.semanticValid = true;
       result.mirBorrowRejected = false;
@@ -3136,40 +3164,36 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             return !row.second.record->application &&
                    !row.second.storage.empty();
           })) {
-        // Source HIR must demand and complete the deferred bodies, exactly
-        // as when an individual package entry cannot be bound. A partial
-        // application can separately omit code and assume previous targets;
-        // leave its retry to the complete semantic pass.
-        if (trustedBodies == TrustedBodyAnalysis::Reachable &&
-            includeLibraryBodies && hir.omittedInstanceBodies == 0 &&
-            cleanSemantics && !result.hadSuppressedDiagnostics &&
+        // Partial application records can omit bodies and assume previous
+        // call targets. Demand selected definitions in a fresh semantic
+        // analysis for these builds, never in their partial environment.
+        const bool reachable = trustedBodies == TrustedBodyAnalysis::Reachable;
+        const bool reuseSemantics =
+            reachable && includeLibraryBodies &&
+            hir.omittedInstanceBodies == 0 && cleanSemantics &&
+            !result.hadSuppressedDiagnostics &&
             options.rawPointerAudit == RawPointerAuditMode::Off &&
-            std::ranges::none_of(
-                result.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
-                  return unit.recordedBodies ||
-                         std::ranges::any_of(unit.packageEntries,
-                                             [](const auto &entry) {
-                                               return entry->application;
-                                             });
-                })) {
-          // Keep unrelated bindings when MIR identified every contributor.
-          // The retry must demand and check the selected source bodies.
-          if (candidates.empty()) {
-            useCompletePackageSources();
-          } else {
-            packageSources = std::move(candidates);
-            if (tracePackageRetry)
-              std::fprintf(stderr,
-                           "gti package source retry: selective bodies=%zu\n",
-                           packageSources.size());
+            std::ranges::none_of(units, recordsApplication);
+        if (reachable && !candidates.empty()) {
+          packageSources = std::move(candidates);
+          if (tracePackageRetry)
+            std::fprintf(stderr,
+                         "gti package source retry: selective bodies=%zu\n",
+                         packageSources.size());
+          if (!reuseSemantics) {
+            requiredBodies.insert(packageSources.begin(), packageSources.end());
+            restartWithSelectedBodies = true;
+            break;
           }
-          result.diagnostics.clear();
-          resetLowering();
-          retryingPackageSources = true;
-          continue;
+        } else {
+          useCompletePackageSources();
+          if (!reuseSemantics)
+            break;
         }
-        useCompletePackageSources();
-        break;
+        result.diagnostics.clear();
+        resetLowering();
+        retryingPackageSources = true;
+        continue;
       }
       if (application && result.canGenerateCode() &&
           result.diagnostics.empty() && !result.hadSuppressedDiagnostics &&
@@ -3192,6 +3216,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             std::shared_ptr<SemanticVisitor>(std::move(semanticOwner)));
       }
       return result;
+    }
+    if (restartWithSelectedBodies) {
+      resetLowering();
+      continue;
     }
     // A failed selective retry, including late demand and diagnostic limits,
     // requires fresh complete source verification before reporting a failure.

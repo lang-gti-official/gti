@@ -12,6 +12,7 @@ stderr: demandFallbacks=0
 $ sh -c "sed 's/return observed + live;/return observed + live + 1;/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run --incremental --verbose
 ? 17
+stderr: gti package source retry: selective bodies=4
 !stderr: gti package source retry: complete
 $ gti check --verbose
 $ rm -rf build/gti
@@ -28,3 +29,14 @@ $ gti check --verbose --error-limit 1
 ? 65
 stderr: GTI-S2045
 stderr: This call accesses persistent storage through an overlapping path
+// An edited, uncalled helper must still reach the borrow checker when a
+// partial build cannot confirm it from the selected package definitions.
+$ python3 -c "from pathlib import Path; p=Path('src/main.gti'); p.write_text(p.read_text().replace('slots.right','slots.left').replace('int main()', 'int unused()') + 'int main() { return 0; }')"
+$ gti build --incremental
+$ python3 -c "from pathlib import Path; p=Path('src/main.gti'); p.write_text(p.read_text().replace('slots.left','slots.right').replace('return 0;', 'return 1;'))"
+$ gti build --incremental
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
