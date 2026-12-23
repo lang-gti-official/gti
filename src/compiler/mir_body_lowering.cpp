@@ -17765,9 +17765,10 @@ private:
           registerTemporary(resultObligation);
         }
         (void)appendInstruction(std::move(initialize));
-        const bool textView =
-            value.info.type.kind == SemanticType::StringView &&
-            value.info.traits.containsBorrowedState;
+        // Text's type traits do not describe every body-local stored group
+        // (for example, a slice of an array element). Preserve the groups
+        // the actual arm produced even when the aggregate trait is clear.
+        const bool textView = value.info.type.kind == SemanticType::StringView;
         if (textView || carrierTypes.opaqueBorrows(value.info.type)) {
           // Keep each possible owner. Only a newly issued plain shared loan
           // needs a conditional endpoint; incoming loans keep their lifetime.

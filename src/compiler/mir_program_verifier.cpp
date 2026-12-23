@@ -9102,11 +9102,34 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
                                          input.arguments.size() == 1
                                      ? input.arguments.front()
                                      : input;
-          // Relaying text by value keeps its existing external owner. Only
-          // a distinct owner type publishes a new physical text-owner shell.
+          // A by-value text relay keeps its existing external owner. A
+          // shared reference can instead anchor fresh text of the same type.
+          // Require the exact staged borrow of this physical source. The
+          // stored dependency is independently reconstructed below.
+          bool referencedText = false;
+          const auto argument = instruction.borrowArgument;
+          if (textPublication && referent == instruction.info.type &&
+              input.kind == SemanticType::Reference &&
+              input.referenceAccess == AccessMode::ReadOnly &&
+              instruction.borrowOrigin == BorrowOriginKind::Argument &&
+              argument < instruction.operands.size() &&
+              instruction.operands[argument].kind == MirOperandKind::Value) {
+            const auto *stage =
+                definitionFor(body, instruction.operands[argument].value);
+            referencedText =
+                stage && stage->kind == MirInstructionKind::CallInput &&
+                stage->callSite == instruction.callSite &&
+                stage->callInputRole == MirCallInputRole::Argument &&
+                stage->callInputIndex == argument &&
+                stage->callInputKind == HirCallInputKind::ReadBorrow &&
+                stage->operands.size() == 1 &&
+                stage->operands.front().kind == MirOperandKind::BorrowRead &&
+                stage->operands.front().place == source->id;
+          }
           constructedShell =
               referent == sourceType &&
-              (!textPublication || referent != instruction.info.type);
+              (!textPublication || referent != instruction.info.type ||
+               referencedText);
         }
       }
     }

@@ -10985,6 +10985,11 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
   if (!expression) {
     return;
   }
+  // Sequenced read collection can revisit an entire flat operator tree,
+  // independently of the expression analysis that produced its facts.
+  if (nativeStackNearlyExhausted())
+    return onFreshNativeStack(
+        [&] { appendTransientReadPlaces(expression, places, productions); });
 
   const auto appendProduction = [&](TransientBorrowProduction production) {
     if (production.place.root == 0 && !production.place.receiver) {

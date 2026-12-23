@@ -2913,6 +2913,12 @@ dependency the caller's value holds in that field:
   temporary-receiver check admits that target over a publishing construction
   or call in place of an ephemeral-borrow result.
 
+A fresh scalar text value can borrow a shared reference to a text owner
+of the same type. For example, `assume_string_view` can use a view binding
+as its lifetime witness. The staged read borrow must identify that exact
+binding and the new loan must retain its independently verified stored
+owner. A by-value text argument still follows the separate copy relay proof.
+
 A function's `publishedTextFields` (phase 2a) are formals its returned fresh
 value holds in a direct text field. Semantics declares them, and the HIR
 cross-check compares them with the semantic relay proof
@@ -7501,7 +7507,11 @@ end of the full expression.
 
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
-hidden slot. The verifier reconstructs the possible shared groups from the
+hidden slot. Actual arm groups are retained even when an earlier expression
+trait describes the view as ownerless. When classifying a call input's held
+loans, a fixed-array initializer contributes the union of its element inputs;
+an unknown element remains unknown and an exclusive element remains exclusive.
+The verifier reconstructs the possible shared groups from the
 initialization operands. This permits conditional join and cleanup only.
 An arm's view made through a transient reference (`r->view()`,
 `holder.get().view()`, a reference local) is a reborrow of that reference,

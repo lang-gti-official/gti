@@ -1,0 +1,9 @@
+main.gti:2:33: error[GTI-S2124]: The procedural macro 'choose' exceeded the compiler's bounded evaluation limit.
+ 2 | int main() { return choose!({42}); } //~ ERROR GTI-S2124 The procedural macro 'choose' exceeded the compiler's bounded evaluation limit.
+   |                                 ^
+library.gti:4:39: note: The procedural macro is declared here.
+ 4 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+   |                                       ^~~~~~
+library.gti:5:19: note: Evaluation stopped here.
+ 5 |   if (identity(7) == 7)
+   |                   ^~

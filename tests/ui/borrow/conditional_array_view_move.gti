@@ -1,0 +1,13 @@
+// Every possible owner remains protected after a conditional text join.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+int move_possible_owner(bool choose) {
+  std::string owner{"hello"};
+  std::string_view[2] a = {owner.view(), "literal"};
+  std::string_view result = choose ? "no" : a[0].substr(0, 2);
+  std::string moved = std::move(owner); //~ ERROR GTI-S2017
+  return int(result.size() + moved.size());
+}
+int main() { return move_possible_owner(false); }

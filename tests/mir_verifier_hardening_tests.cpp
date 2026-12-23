@@ -323,6 +323,50 @@ void checkBorrowCaptureTextEntries() {
   expect(forged == 4, "the fixture forges both capture text shells");
 }
 
+// A fresh text result borrows the selected view binding and retains exactly
+// its stored owner, even if another parameter has the same type.
+void checkTextReferenceOwners() {
+  const auto frontend = analyzeWithStandardLibrary(
+      "text-reference-owners.gti",
+      "import std.memory;\n"
+      "bool inspect(std::string_view a, std::string_view b) {\n"
+      "  unsafe {\n"
+      "    auto x = std::assume_string_view(nullptr, std::size_t(0), a);\n"
+      "    auto y = std::assume_string_view(nullptr, std::size_t(0), b);\n"
+      "    return x.empty() && y.empty();\n"
+      "  }\n"
+      "}\n"
+      "int main() { return inspect(\"a\", \"b\") ? 0 : 1; }\n");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "text reference owners verify");
+  if (!frontend.canGenerateCode())
+    return;
+  std::size_t forged = 0;
+  for (std::size_t i = 0; i < frontend.mir.functionInstances().size(); ++i) {
+    const auto &body = frontend.mir.functionInstances()[i].body;
+    std::vector<const lang::MirLoan *> shells;
+    for (const auto &loan : body.loans)
+      if (loan.kind == lang::MirLoanKind::Stored && loan.storedDependency &&
+          !loan.entry && !loan.escapes)
+        shells.push_back(&loan);
+    if (shells.size() != 2)
+      continue;
+    for (std::size_t j = 0; j < shells.size(); ++j) {
+      for (auto dependency :
+           {lang::MirLoanId{0}, shells[1 - j]->storedDependency}) {
+        auto malformed = frontend.mir;
+        auto &copy = writable(malformed.functionInstances()[i]).body;
+        copy.loans[shells[j]->id - 1].storedDependency = dependency;
+        ++forged;
+        expect(!lang::verifyMirProgram(malformed).valid(),
+               "a text reference owner cannot be dropped or swapped");
+      }
+    }
+  }
+  expect(forged == 4, "both text reference owners were forged");
+}
+
 // A lambda's borrowing capture of a local view of an owner borrows the view
 // itself and keeps the owner its Stored loan protects, under that loan. The
 // closure's loan must name both; dropping or redirecting the owner fails.
@@ -540,6 +584,7 @@ int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
 int main() {
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
+  checkTextReferenceOwners();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
