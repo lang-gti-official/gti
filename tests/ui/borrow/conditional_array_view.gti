@@ -1,0 +1,13 @@
+// An array element method result survives either conditional arm.
+//@ run-pass
+//@ revisions: array literal
+//@[literal] args: literal
+import std.string;
+import std.string_view;
+import std.vector;
+int main(int argc, std::vector<std::string> argv) {
+  std::string_view[2] a = {"hello", "world"};
+  bool choose = argc == 1;
+  std::string_view result = choose ? a[0].substr(0, 2) : "no";
+  return result == (choose ? "he" : "no") ? 0 : 1;
+}

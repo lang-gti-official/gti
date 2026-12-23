@@ -7256,7 +7256,11 @@ end of the full expression.
 
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
-hidden slot. The verifier reconstructs the possible shared groups from the
+hidden slot. Actual arm groups are retained even when an earlier expression
+trait describes the view as ownerless. When classifying a call input's held
+loans, a fixed-array initializer contributes the union of its element inputs;
+an unknown element remains unknown and an exclusive element remains exclusive.
+The verifier reconstructs the possible shared groups from the
 initialization operands. This permits conditional join and cleanup only.
 An arm's view made through a transient reference (`r->view()`,
 `holder.get().view()`, a reference local) is a reborrow of that reference,
