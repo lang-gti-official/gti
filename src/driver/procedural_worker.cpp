@@ -701,6 +701,9 @@ struct ResidentWorker {
       removeImageFile(load.file);
   }
 };
+// How long a request waits for another one's compilation. A link alone is
+// stopped after 30 seconds.
+constexpr auto producerLimit = 120s;
 // The compiler process's resident state: the image table (one compilation in
 // flight per key) and its own workers. Nothing is shared with another
 // process; it starts empty in every process and its workers end with it.
@@ -899,6 +902,20 @@ public:
         ++residentTotals.produced;
         return image;
       }
+      // The producer may be another document's analysis. A cancelled request
+      // leaves; and if the producer never finishes (its thread crashed in an
+      // editor), this one reports that instead of hanging.
+      const auto limit = Clock::now() + producerLimit;
+      while (future.wait_for(20ms) != std::future_status::ready) {
+        const bool stopped = cancelled && cancelled();
+        if (!stopped && Clock::now() < limit)
+          continue;
+        let(key, holding);
+        if (stopped)
+          throw SyntaxError("Syntax request cancelled.");
+        throw ProceduralHostUnavailable(
+            "timed out waiting for another request to compile the macro");
+      }
       try {
         return future.get();
       } catch (const SyntaxError &) {
@@ -931,7 +948,9 @@ public:
       table.erase(it);
     }
   }
-  ResidentWorker *acquire(const std::string &image, Word id, bool trace) {
+  ResidentWorker *acquire(const std::string &image,
+                          const std::function<bool()> &cancelled, Word id,
+                          bool trace) {
     std::unique_lock lock(mutex);
     for (;;) {
       // An idle worker that ended (killed from outside) is dropped here,
@@ -974,7 +993,9 @@ public:
         best->busy = true;
         return best;
       }
-      freed.wait(lock);
+      freed.wait_for(lock, 20ms);
+      if (cancelled && cancelled())
+        throw SyntaxError("Syntax request cancelled.");
     }
   }
   // The kill hook between requests: an idle worker ends, and the next
@@ -1447,7 +1468,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         throw std::runtime_error(
             "resident response differs from a fresh worker's");
     };
-    auto *worker = host.acquire(image->digest, q.id, trace);
+    auto *worker = host.acquire(image->digest, r.cancelled, q.id, trace);
     bool served = false, injected = false;
     const auto execution = host.count();
     const auto workerSerial = worker->serial;
@@ -1554,6 +1575,12 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                    "gti: resident macro defect: request %llu succeeded on a "
                    "fresh worker after: %s\n",
                    static_cast<unsigned long long>(q.id), reason.c_str());
+    } catch (...) {
+      // Whatever ends a request, its worker is never left busy.
+      onQuery = nullptr;
+      if (worker)
+        host.release(worker, false, "stopped", q.id, trace);
+      throw;
     }
     if (worker) {
       host.release(worker, true, nullptr, q.id, trace);
@@ -1671,10 +1698,10 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   return result;
 }
 #endif
-MirProceduralEvaluation runNative(std::shared_ptr<const VerifiedMacroUnit> unit,
-                                  MirProceduralRequest &r, size_t steps,
-                                  size_t depth, uint64_t requestId,
-                                  bool *replayed) {
+MirProceduralEvaluation
+evaluateNative(std::shared_ptr<const VerifiedMacroUnit> unit,
+               MirProceduralRequest &r, size_t steps, size_t depth,
+               uint64_t requestId, bool *replayed) {
   const std::string macro(unit->functionName(unit->entry()));
   try {
 #if defined(__APPLE__) || defined(__linux__)
@@ -1708,6 +1735,48 @@ MirProceduralEvaluation runNative(std::shared_ptr<const VerifiedMacroUnit> unit,
     result.execution.detail = e.what();
     return result;
   }
+}
+// The analyzer's cancellation check may throw its own type to end the
+// analysis. Inside the engine a check only answers: the engine then stops as
+// for any failure, giving back its worker, table entry and files, and another
+// request that waited for this one's compilation never sees the exception.
+// What the check threw continues once the engine is done.
+class CancellationScope {
+  MirProceduralRequest &request;
+  std::function<bool()> check;
+  std::exception_ptr thrown;
+
+public:
+  explicit CancellationScope(MirProceduralRequest &r)
+      : request(r), check(r.cancelled) {
+    if (check)
+      request.cancelled = [this] {
+        if (thrown)
+          return true;
+        try {
+          return check();
+        } catch (...) {
+          thrown = std::current_exception();
+          return true;
+        }
+      };
+  }
+  CancellationScope(const CancellationScope &) = delete;
+  ~CancellationScope() { request.cancelled = check; }
+  void rethrow() const {
+    if (thrown)
+      std::rethrow_exception(thrown);
+  }
+};
+MirProceduralEvaluation runNative(std::shared_ptr<const VerifiedMacroUnit> unit,
+                                  MirProceduralRequest &r, size_t steps,
+                                  size_t depth, uint64_t requestId,
+                                  bool *replayed) {
+  const CancellationScope cancellation(r);
+  auto result =
+      evaluateNative(std::move(unit), r, steps, depth, requestId, replayed);
+  cancellation.rethrow();
+  return result;
 }
 } // namespace
 #if defined(__APPLE__) || defined(__linux__)
@@ -1829,6 +1898,11 @@ void delayResidentCompilationForTest(unsigned milliseconds) {
 }
 #endif
 void disableLibraryCache() { cacheEnabled = false; }
+void endWorkers() {
+#if defined(__APPLE__) || defined(__linux__)
+  residentHost().shutdown();
+#endif
+}
 namespace {
 // Reads GTI_MACRO_RESIDENT and its limits once, before analysis threads.
 std::optional<int> configureResident() {

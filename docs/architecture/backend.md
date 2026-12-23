@@ -1388,7 +1388,8 @@ the digests of its files (the linker, its private libraries and the SDK's
 is not saved if one of them changed during the compile. The host backend contributes its
 LLVM version, object schema, CPU features, ABI, target layout and code
 generation settings. The application target is already in the producer.
-Compiler installation paths, caller tokens, fresh handles, observed files
+`gti` and `gti_lsp` are different images, so each saves its own records for a
+macro. Compiler installation paths, caller tokens, fresh handles, observed files
 and per-call budgets are excluded. A file baked into the producer differs
 from a file read during execution. The latter invalidates expansion reuse
 alone.
@@ -1466,8 +1467,16 @@ them. `GTI_MACRO_RESIDENT` selects `on` (the default), `off` (a fresh worker and
 for every request, as before) or `compare` (resident, and every request also
 emitted, linked and run again on a fresh one-shot worker; the image digest and
 the encoded reply must be identical, or the request fails). Object inspection
-always takes the one-shot path. `gti_lsp` does not install the worker engine,
-so it has no resident workers.
+always takes the one-shot path. `gti_lsp` uses the same workers and the same
+settings.
+
+The caller's cancellation check may end its analysis by throwing. Inside the
+engine it only answers: the request gives back its worker, table entry and
+files, and then what the check threw goes on. A cancelled request kills the
+worker it was using, stops waiting for another request's worker or
+compilation, and publishes nothing. A wait for another request's compilation
+also ends after 120 seconds, as a host failure. The table never holds a
+request up for a producer that is gone.
 
 Each compiler process owns an image table and up to
 `GTI_MACRO_RESIDENT_WORKERS` (1 to 8, default 1) long-lived workers, started as
