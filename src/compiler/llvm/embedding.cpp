@@ -123,7 +123,8 @@ void emitEmbedding(Session &session, Failures &failures,
   continueOnSuccess(session, ir, status);
   if (initialize) {
     if (!initialize->arg_empty() || !initialize->getReturnType()->isVoidTy())
-      throw std::logic_error("infallible module initializer has hidden channels");
+      throw std::logic_error(
+          "infallible module initializer has hidden channels");
     ir.CreateCall(initialize);
   }
   ir.CreateCall(

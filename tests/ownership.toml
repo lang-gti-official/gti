@@ -671,7 +671,6 @@ owners = [
   "llvm_hosted_cleanup_source_contract",
   "llvm_embedding_execution",
   "llvm_embedding_cost",
-  "llvm_embedding_data_only",
   "llvm_embedding_project",
   "runtime_synchronization",
 ]
@@ -871,7 +870,6 @@ owners = [
   "hosted_exit_status_runtime",
   "llvm_embedding_execution",
   "llvm_embedding_cost",
-  "llvm_embedding_data_only",
   "llvm_embedding_project",
   "llvm_hosted_execution",
 ]
@@ -1348,7 +1346,6 @@ owners = [
   "llvm_cache_round_trip",
   "llvm_cache_project_workflows",
   "llvm_cache_component_mapping",
-  "llvm_embedding_data_only",
   "llvm_embedding_project",
   "process_capture_failure",
   "process_group_identity",
