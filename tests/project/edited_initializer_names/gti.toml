@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "initializer_names"
+version = "1.0.0"

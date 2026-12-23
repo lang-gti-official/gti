@@ -393,6 +393,21 @@ void compareAcceptedEdit(
       ++unreached;
       continue;
     }
+    // Constructors run their own copies of a field's default. An edit does not
+    // check a library class's copy again.
+    if (kind == MirBodyKind::FieldInitializers) {
+      const auto &row = part.hir.classInstances()[owner - 1];
+      const auto &units = part.sourceGraph.sourceUnits();
+      const auto unit =
+          std::ranges::find(units, row.sourceUnit, &SourceUnit::id);
+      if (unit != units.end() &&
+          (unit->verifiedPackageBodies ||
+           part.sourceGraph.isCompilerTrusted(unit->id)) &&
+          std::ranges::none_of(row.fields, [](const auto &field) {
+            return field.initializer.has_value();
+          }))
+        continue;
+    }
     const auto *partBody = findMirBody(part.mir, {kind, owner});
     const auto *allBody = findMirBody(
         all.mir,
