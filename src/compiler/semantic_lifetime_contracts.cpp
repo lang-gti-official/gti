@@ -1761,6 +1761,8 @@ auto SemanticVisitor::Impl::validateRegionFlow(
              supplier.substr(7, supplier.size() - 8) + "'";
     if (supplier == "<untraced>")
       return std::string("a region this check cannot trace");
+    if (supplier == "<receiver>")
+      return std::string("the receiver's own storage");
     if (supplier.front() == '<')
       return std::string("an argument's region");
     return "region '" + supplier + "'";
@@ -2135,6 +2137,8 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   std::function<std::optional<std::string>(const Call &, const FunctionDecl &,
                                            const Token &)>
       failingSupplier;
+  // Nonzero while the suppliers of a by-value carrier argument are walked.
+  std::size_t carrierSuppliers = 0;
   // The first supplier of the storage a borrowed place designates that is
   // not declared to outlive the target: a written region, "<param name>"
   // for a reference parameter's elided region, or "<body-owned>" for storage
@@ -2296,6 +2300,35 @@ auto SemanticVisitor::Impl::validateRegionFlow(
           continue;
         }
       }
+      // A by-value carrier a call makes in one of its own regions carries
+      // what that call's suppliers supply: one that fails the target, such
+      // as the receiver's own storage, fails it here too. A supplier the
+      // walk cannot place stays the later checks'.
+      if (supplier == "<local>" && !parameters[index].type.reference) {
+        const Expr *nested = argument.get();
+        while (const auto *group = exprAs<Grouping>(nested))
+          nested = group->expression().get();
+        const auto *inner = exprAs<Call>(nested);
+        const auto *innerResolved =
+            inner ? semanticModel.findCall(*inner) : nullptr;
+        const FunctionDecl *innerCallee =
+            innerResolved ? innerResolved->declaration : nullptr;
+        const auto innerRegion =
+            innerCallee && !innerCallee->returnType().reference
+                ? resultRegion(innerCallee->returnType())
+                : std::nullopt;
+        bool innerBound = false;
+        if (innerRegion && innerRegion->kind == TokenKind::IDENTIFIER)
+          for (const auto &parameter : innerCallee->lifetimeParameters())
+            innerBound |= parameter.name.lexeme == innerRegion->lexeme;
+        if (innerBound) {
+          ++carrierSuppliers;
+          auto failed = failingSupplier(*inner, *innerCallee, *innerRegion);
+          --carrierSuppliers;
+          if (failed && *failed != "<local>")
+            return failed;
+        }
+      }
       if (!outlivesTarget(supplier)) {
         const Expr *source = argument.get();
         while (const auto *group = exprAs<Grouping>(source))
@@ -2400,6 +2433,23 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       arrow = semanticModel.findOperator(member);
     return operatorTarget(&member, arrow, member.object().get());
   };
+  // The receiver's own storage lives for the method's `this` region, which
+  // no class region is declared to outlive: the class's regions outlive it.
+  // A carrier, element or reference made from it fails any other target.
+  // A method's returned reference is validateReturnedReceiverRegion's to
+  // check against the receiver's own storage where the reference is a place
+  // it reaches; not where a carrier passed by value supplies it.
+  bool receiverChecksResult = false;
+  if constexpr (std::is_same_v<Declaration, FunctionDecl>)
+    receiverChecksResult = demand == nullptr && currentClass &&
+                           *currentClass != 0 &&
+                           syntax.returnType().reference.has_value();
+  const auto ownReceiverStorage = [&]() -> std::optional<std::string> {
+    if ((receiverChecksResult && carrierSuppliers == 0) ||
+        outlivesTarget("this"))
+      return std::nullopt;
+    return std::string("<receiver>");
+  };
   failingPlace = [&](const Expr *place) -> std::optional<std::string> {
     if (const auto sources = regionFlowSources(place);
         sources.size() != 1 || sources.front() != place) {
@@ -2463,11 +2513,6 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       return failed;
     }
     if (const auto *get = exprAs<Get>(place)) {
-      // The receiver's own storage is checked against the class's regions
-      // where a method returns or stores it.
-      if (get->access().kind != TokenKind::ARROW &&
-          exprAs<This>(get->object().get()) != nullptr)
-        return std::nullopt;
       const SemanticType objectType = memberAccessObjectType(*get);
       const MemberInfo *member = findMember(objectType, get->name());
       // A requirement's member of a type parameter lives in the object.
@@ -2490,7 +2535,7 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       return operatorTarget(place, semanticModel.findOperator(*place),
                             unary->right().get());
     if (exprAs<This>(place) != nullptr)
-      return std::nullopt; // the receiver's checks own its storage
+      return ownReceiverStorage();
     const auto *call = exprAs<Call>(place);
     const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
     // A lambda's elided reference result borrows the argument its result
@@ -2531,7 +2576,7 @@ auto SemanticVisitor::Impl::validateRegionFlow(
         (!written || written->name.lexeme == "this")) {
       // A method called without a receiver expression borrows `this`.
       if (member == nullptr)
-        return std::nullopt;
+        return ownReceiverStorage();
       if (member->access().kind == TokenKind::ARROW)
         return arrowTarget(*member);
       return failingPlace(member->object().get());
