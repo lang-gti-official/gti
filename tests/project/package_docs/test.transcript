@@ -7,7 +7,11 @@ $ gti doc --include-private --no-deps --format json --output -
 stdout: "packageName": "package-docs"
 $ gti doc
 stdout: build/doc/index.html
+stderr: src/api.gti:20: warning: Unresolved documentation link 'missing::name'.
 $ python3 inspect.py
+$ gti doc --no-deps
+stdout: build/doc/index.html
+stderr: hint: links into dependencies cannot be checked with --no-deps
 // A second run replaces the site it recognizes.
 $ gti doc src --package package-docs
 stdout: build/doc/index.html
@@ -33,5 +37,5 @@ stdout: --include-private
 $ python3 -c "open('src/api.gti', 'a').write('export int broken( { return 1; }\n')"
 $ gti doc
 ? 65
-stderr: src/api.gti:27:
+stderr: src/api.gti:28:
 stderr: GTI-P0001

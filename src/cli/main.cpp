@@ -5373,6 +5373,9 @@ int runDocumentation(int argc, char *argv[]) {
       std::cerr << ':' << warning.line;
     std::cerr << ": warning: " << warning.message << '\n';
   }
+  if (!site.warnings.empty() && !request.includeDependencies)
+    std::cerr << "gti doc: hint: links into dependencies cannot be checked "
+                 "with --no-deps\n";
   const std::filesystem::path directory = output.value_or(defaultDirectory);
   if (const std::optional<std::string> failure =
           lang::driver::writeDocumentationSite(

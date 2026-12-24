@@ -104,27 +104,38 @@ documentationKind(const SymbolRecord &symbol,
   return std::nullopt;
 }
 
-[[nodiscard]] const SemanticOccurrence *
-declarationOccurrence(const SemanticDatabase &database, SymbolId symbol) {
-  std::vector<const SemanticOccurrence *> occurrences =
-      database.occurrencesForSymbol(symbol);
-  std::erase_if(occurrences, [](const SemanticOccurrence *occurrence) {
-    return occurrence == nullptr ||
-           !hasRole(occurrence->roles, OccurrenceRole::Declaration);
-  });
-  std::sort(
-      occurrences.begin(), occurrences.end(),
-      [](const SemanticOccurrence *left, const SemanticOccurrence *right) {
-        if (left->sourceUnit != right->sourceUnit) {
-          return left->sourceUnit < right->sourceUnit;
-        }
-        if (left->span.start != right->span.start) {
-          return left->span.start < right->span.start;
-        }
-        return left->span.end < right->span.end;
-      });
-  return occurrences.empty() ? nullptr : occurrences.front();
-}
+// The first declaration occurrence of every symbol, in source order. Asking
+// the database per symbol would scan every occurrence each time.
+class DeclarationOccurrences {
+public:
+  explicit DeclarationOccurrences(const FrontendResult &snapshot) {
+    const SemanticDatabase &database = snapshot.semantics.database();
+    for (const SourceUnit &unit : snapshot.sourceGraph.sourceUnits())
+      for (const SemanticOccurrence &occurrence :
+           database.occurrences(unit.id)) {
+        if (occurrence.symbol == 0 ||
+            !hasRole(occurrence.roles, OccurrenceRole::Declaration))
+          continue;
+        const auto [known, added] =
+            bySymbol.emplace(occurrence.symbol, &occurrence);
+        if (!added && order(occurrence) < order(*known->second))
+          known->second = &occurrence;
+      }
+  }
+
+  [[nodiscard]] const SemanticOccurrence *find(SymbolId symbol) const {
+    const auto found = bySymbol.find(symbol);
+    return found == bySymbol.end() ? nullptr : found->second;
+  }
+
+private:
+  [[nodiscard]] static std::tuple<SourceUnitId, std::size_t, std::size_t>
+  order(const SemanticOccurrence &occurrence) {
+    return {occurrence.sourceUnit, occurrence.span.start, occurrence.span.end};
+  }
+
+  std::unordered_map<SymbolId, const SemanticOccurrence *> bySymbol;
+};
 
 [[nodiscard]] bool requiresDeclarationOccurrence(SymbolKind kind) {
   switch (kind) {
@@ -612,8 +623,9 @@ public:
                     bool includePrivate, bool includeDependencies,
                     const std::optional<DocumentationProgram> &program)
       : snapshot(snapshot), semantics(snapshot.semantics),
-        database(semantics.database()), graph(snapshot.sourceGraph),
-        selected(selected), includePrivate(includePrivate),
+        database(semantics.database()), declarations(snapshot),
+        graph(snapshot.sourceGraph), selected(selected),
+        includePrivate(includePrivate),
         includeDependencies(includeDependencies), program(program) {}
 
   [[nodiscard]] DocumentationIndexResult project() {
@@ -689,9 +701,14 @@ private:
 
   [[nodiscard]] std::string moduleName(SourceUnitId unit) const {
     const SourceUnit *owner = graph.findUnit(interfaceUnit(unit));
-    return owner != nullptr && owner->moduleDeclaration
-               ? owner->moduleDeclaration->lexeme
-               : std::string();
+    if (owner != nullptr && owner->moduleDeclaration)
+      return owner->moduleDeclaration->lexeme;
+    return program && unit == graph.entryUnit() ? program->name : std::string();
+  }
+
+  [[nodiscard]] std::string moduleKey(SourceUnitId unit) const {
+    const SourceUnit *owner = graph.findUnit(interfaceUnit(unit));
+    return owner == nullptr ? std::string() : unitName(*owner);
   }
 
   // The given units and everything they re-export, directly or not.
@@ -753,6 +770,7 @@ private:
         continue;
       documentedUnits.insert(unit.id);
       DocumentationModule module;
+      module.key = unitName(unit);
       module.packageIdentity = *unit.packageIdentity;
       if (unit.moduleDeclaration) {
         module.name = unit.moduleDeclaration->lexeme;
@@ -763,6 +781,8 @@ private:
         module.name = program->name;
       }
       module.executable = unit.id == entry && program && program->executable;
+      if (module.executable)
+        module.targets.push_back(program->name);
       if (const auto found = importNames.find(unit.id);
           found != importNames.end() && !reexported.contains(unit.id))
         module.importName = found->second;
@@ -901,8 +921,7 @@ private:
         associatedTypes.contains(NamePosition(
             symbol.nameSpan.source, symbol.nameSpan.start, symbol.name)))
       return;
-    const SemanticOccurrence *declaration =
-        declarationOccurrence(database, symbol.id);
+    const SemanticOccurrence *declaration = declarations.find(symbol.id);
     // A block operation is reached through its concept, not as a public
     // namespace function.
     if (declaration != nullptr &&
@@ -971,6 +990,7 @@ private:
     DocumentationPackageFacts facts;
     facts.packageIdentity = *unit->packageIdentity;
     facts.module = moduleName(symbol.sourceUnit);
+    facts.moduleKey = moduleKey(symbol.sourceUnit);
     facts.access =
         accessName(symbol.access != AccessModifier::Public ? symbol.access
                                                            : placement.access);
@@ -1291,6 +1311,7 @@ private:
     DocumentationConformance entry;
     entry.packageIdentity = *unit->packageIdentity;
     entry.module = moduleName(unitId);
+    entry.moduleKey = moduleKey(unitId);
     entry.conceptKey = lookup(symbolKeys, contract->id);
     entry.presentation =
         marks.text(sourceText(keyword.source.text(), keyword.position,
@@ -1333,6 +1354,7 @@ private:
   const FrontendResult &snapshot;
   const SemanticModel &semantics;
   const SemanticDatabase &database;
+  const DeclarationOccurrences declarations;
   const SourceGraph &graph;
   const std::string selected;
   const bool includePrivate;
@@ -1378,6 +1400,7 @@ projectStandardLibrary(const FrontendResult &snapshot) {
   std::unordered_set<const FunctionDecl *> conformanceOperations;
   collectConformanceOperations(snapshot.program.declarations(),
                                conformanceOperations);
+  const DeclarationOccurrences declarations(snapshot);
   std::unordered_set<std::string> seenKeys;
   for (const SymbolRecord &symbol : database.symbols()) {
     if (!symbol.defaultLibrary || symbol.access != AccessModifier::Public ||
@@ -1388,8 +1411,7 @@ projectStandardLibrary(const FrontendResult &snapshot) {
     if (unit == nullptr || !unit->standardLibraryName) {
       continue;
     }
-    const SemanticOccurrence *declaration =
-        declarationOccurrence(database, symbol.id);
+    const SemanticOccurrence *declaration = declarations.find(symbol.id);
     // A block operation is reached through its concept, not as a public
     // namespace function. Its authored declaration still serves editor queries.
     if (declaration != nullptr &&
@@ -1484,16 +1506,26 @@ DocumentationIndex
 combinePackageIndexes(std::vector<DocumentationIndex> indexes) {
   DocumentationIndex result;
   std::unordered_set<std::string> keys;
-  std::set<std::pair<std::string, std::string>> modules;
+  std::map<std::string, std::size_t> modules;
   std::set<std::pair<std::string, std::size_t>> conformances;
   std::set<std::string> sources;
   for (DocumentationIndex &index : indexes) {
     for (DocumentationDeclaration &entry : index.declarations)
       if (keys.insert(entry.key).second)
         result.declarations.push_back(std::move(entry));
-    for (DocumentationModule &module : index.modules)
-      if (modules.emplace(module.packageIdentity, module.units.front()).second)
+    for (DocumentationModule &module : index.modules) {
+      const auto [known, added] =
+          modules.emplace(module.key, result.modules.size());
+      if (added) {
         result.modules.push_back(std::move(module));
+        continue;
+      }
+      // Several targets can start from one file.
+      DocumentationModule &first = result.modules[known->second];
+      first.executable = first.executable || module.executable;
+      first.targets.insert(first.targets.end(), module.targets.begin(),
+                           module.targets.end());
+    }
     for (DocumentationConformance &entry : index.conformances)
       if (conformances.emplace(entry.source.unit, entry.source.start).second)
         result.conformances.push_back(std::move(entry));
@@ -1520,11 +1552,13 @@ combinePackageIndexes(std::vector<DocumentationIndex> indexes) {
     declarations.push_back(std::move(entry));
   }
   result.declarations = std::move(declarations);
+  for (DocumentationModule &module : result.modules)
+    std::sort(module.targets.begin(), module.targets.end());
   std::sort(
       result.modules.begin(), result.modules.end(),
       [](const DocumentationModule &left, const DocumentationModule &right) {
-        return std::tie(left.packageIdentity, left.name, left.units) <
-               std::tie(right.packageIdentity, right.name, right.units);
+        return std::tie(left.packageIdentity, left.name, left.key) <
+               std::tie(right.packageIdentity, right.name, right.key);
       });
   std::sort(result.conformances.begin(), result.conformances.end(),
             [](const DocumentationConformance &left,
@@ -1638,6 +1672,7 @@ void appendPackageFacts(std::string &result,
   JsonFields fields(result, "        ");
   fields.string("packageIdentity", facts.packageIdentity);
   fields.string("module", facts.module);
+  fields.string("moduleKey", facts.moduleKey);
   fields.string("ownerKey", facts.ownerKey);
   fields.string("access", facts.access);
   fields.boolean("exported", facts.exported);
@@ -1684,6 +1719,7 @@ void appendPackageIndex(std::string &result, const DocumentationIndex &index) {
                 });
   appendObjects(result, "modules", index.modules,
                 [](JsonFields &fields, const DocumentationModule &module) {
+                  fields.string("key", module.key);
                   fields.string("packageIdentity", module.packageIdentity);
                   fields.string("name", module.name);
                   fields.string("importName", module.importName);
@@ -1692,11 +1728,13 @@ void appendPackageIndex(std::string &result, const DocumentationIndex &index) {
                                   module.documentationMarkdown);
                   fields.strings("reexports", module.reexports);
                   fields.boolean("executable", module.executable);
+                  fields.strings("targets", module.targets);
                 });
   appendObjects(result, "conformances", index.conformances,
                 [](JsonFields &fields, const DocumentationConformance &entry) {
                   fields.string("packageIdentity", entry.packageIdentity);
                   fields.string("module", entry.module);
+                  fields.string("moduleKey", entry.moduleKey);
                   fields.string("conceptKey", entry.conceptKey);
                   fields.strings("argumentKeys", entry.argumentKeys);
                   fields.text("presentation", entry.presentation);
