@@ -3140,6 +3140,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                             options.mirLoweringJobs);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    semantic.setDeclarationsOnly(options.declarationsOnly);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));

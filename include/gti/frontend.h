@@ -83,6 +83,10 @@ struct FrontendOptions {
   // A language query only consumes the captured member list and its checked
   // declarations. Its partial result cannot be used to generate code.
   bool memberCompletionQuery = false;
+  // Documentation only: analyse a function body only when a declaration needs
+  // it, such as a constexpr helper. Errors in other bodies are not found, so
+  // the result cannot be cached, checked or used to generate code.
+  bool declarationsOnly = false;
   FrontendPhase stopAfter = FrontendPhase::Mir;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.

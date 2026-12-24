@@ -8,8 +8,9 @@ class SemanticTypePrinterImpl {
 public:
   explicit SemanticTypePrinterImpl(
       const SemanticModel &semantics,
-      const SemanticTypePrinter::GenericParameterLookup &lookup)
-      : semantics(semantics), lookup(lookup) {}
+      const SemanticTypePrinter::GenericParameterLookup &lookup,
+      const SemanticTypePrinter::NominalDecorator *decorator)
+      : semantics(semantics), lookup(lookup), decorator(decorator) {}
 
   [[nodiscard]] std::string print(const SemanticType &type) const {
     if (type.nativeCScalar != NativeCScalarKind::None) {
@@ -68,8 +69,8 @@ public:
       return classType(type);
     case SemanticType::Enum:
       if (const EnumTypeInfo *info = semantics.findEnumType(type.enumId)) {
-        return nominalType(info->qualifiedName, type.arguments,
-                           type.valueArguments);
+        return nominalType(nominalName(type, info->qualifiedName),
+                           type.arguments, type.valueArguments);
       }
       return "unknown enum";
     case SemanticType::Reference:
@@ -91,7 +92,7 @@ public:
       return genericParameter(type.genericParameterId, true);
     case SemanticType::TypeName:
       if (const ClassTypeInfo *info = semantics.findClassType(type.classId)) {
-        return info->qualifiedName;
+        return nominalName(type, info->qualifiedName);
       }
       return "type";
     case SemanticType::Function:
@@ -154,12 +155,17 @@ public:
   }
 
 private:
+  [[nodiscard]] std::string nominalName(const SemanticType &type,
+                                        const std::string &name) const {
+    return decorator == nullptr ? name : (*decorator)(type, name);
+  }
+
   [[nodiscard]] std::string classType(const SemanticType &type) const {
     const ClassTypeInfo *info = semantics.findClassType(type.classId);
     if (info == nullptr) {
       return "unknown class";
     }
-    std::string result = info->qualifiedName;
+    std::string result = nominalName(type, info->qualifiedName);
     const std::vector<SemanticType> &typeArguments =
         info->exactSpecializationPrimary == 0 ? type.arguments.items()
                                               : info->exactTypeArguments;
@@ -275,10 +281,12 @@ private:
 
   const SemanticModel &semantics;
   const SemanticTypePrinter::GenericParameterLookup &lookup;
+  const SemanticTypePrinter::NominalDecorator *decorator;
 };
 
-SemanticTypePrinter::SemanticTypePrinter(const SemanticModel &semantics)
-    : semantics(semantics) {}
+SemanticTypePrinter::SemanticTypePrinter(const SemanticModel &semantics,
+                                         const NominalDecorator *decorator)
+    : semantics(semantics), decorator(decorator) {}
 
 std::string SemanticTypePrinter::print(const SemanticType &type) const {
   return print(type, {});
@@ -287,7 +295,7 @@ std::string SemanticTypePrinter::print(const SemanticType &type) const {
 std::string
 SemanticTypePrinter::print(const SemanticType &type,
                            const GenericParameterLookup &lookup) const {
-  return SemanticTypePrinterImpl(semantics, lookup).print(type);
+  return SemanticTypePrinterImpl(semantics, lookup, decorator).print(type);
 }
 
 } // namespace lang
