@@ -8,6 +8,7 @@ import sys
 
 
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+FRIEND = re.compile(r"^\s*friend class \w+;", re.MULTILINE)
 
 
 def includes(path: pathlib.Path) -> set[str]:
@@ -79,14 +80,13 @@ def main() -> None:
         for path in (root / directory).rglob("*"):
             if path.suffix not in {".h", ".hpp", ".cc", ".cpp"}:
                 continue
-            text = path.read_text(encoding="utf-8")
+            # Naming a friend grants access; it uses nothing of the service.
+            text = FRIEND.sub("", path.read_text(encoding="utf-8"))
             direct = includes(path)
             for symbol, owner in production_requirements.items():
                 if symbol not in text:
                     continue
                 if path == root / "include" / owner:
-                    continue
-                if path == headers["model"] and symbol == "MirLowerer":
                     continue
                 if owner not in direct:
                     fail(f"{path.relative_to(root)} uses {symbol} without {owner}")

@@ -7255,7 +7255,7 @@ void MirBodyWorkers::run(
         lane.analysis->implementation->context.shared = &shared;
         lane.analysis->implementation->context.settledSummaries =
             parent->implementation->context.settledSummaries;
-        if (input == Input::Program)
+        if (input == Input::WholeProgram)
           scope.emplace(*lane.analysis);
       }
       for (;;) {
@@ -7291,7 +7291,7 @@ void MirBodyWorkers::run(
 
   // Later program contracts consume the same body flows as serial checking.
   // Detached caller bodies may change or disappear and are never retained.
-  if (parent && input == Input::Program) {
+  if (parent && input == Input::WholeProgram) {
     auto &target = *parent->implementation;
     for (auto &lane : lanes) {
       auto &from = *lane.analysis->implementation;

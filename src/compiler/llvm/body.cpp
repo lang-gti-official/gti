@@ -3244,16 +3244,14 @@ private:
         result = kind == PayloadExtractionKind::BorrowValue
                      ? field
                      : load(field, fieldType);
-        if (kind == PayloadExtractionKind::MoveValue &&
-            !addressValue(session.mir(), instruction.info.type) &&
-            lifetimes.needsMoveState(instruction.info.type))
-          throw BackendUnsupportedError(
-              "a payload moved out that keeps its source's state");
-        if (kind == PayloadExtractionKind::MoveValue &&
-            addressValue(session.mir(), instruction.info.type)) {
-          auto *target = destination(*instruction.result);
-          store(result, target, instruction.info.type);
-          result = target;
+        if (kind == PayloadExtractionKind::MoveValue) {
+          if (addressValue(session.mir(), instruction.info.type)) {
+            auto *target = destination(*instruction.result);
+            store(result, target, instruction.info.type);
+            result = target;
+          }
+          // The field holds nothing from here on, also when its value is a
+          // plain word such as a unique owner's pointer.
           lifetimes.moved(ir, field, instruction.info.type);
         }
         break;
