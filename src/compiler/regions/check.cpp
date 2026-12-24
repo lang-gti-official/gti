@@ -194,6 +194,21 @@ private:
            function->linkage == LanguageLinkage::Gti;
   }
 
+  bool dispatched(const Key &key) const {
+    if (key.first != MirBodyKind::Function)
+      return false;
+    const MirFunctionInstance *function =
+        program.findFunctionInstance(key.second);
+    return function && (function->virtualMethod || function->overrideMethod);
+  }
+
+  // Whether a caller lifetime arrived inside a type argument.
+  static bool isArgument(const GeneratedBody &generated, Region region) {
+    const auto found = generated.positionOf.find(region);
+    return found != generated.positionOf.end() &&
+           found->second >= generated.signature->names.size();
+  }
+
   std::string describe(const Key &key) const {
     const auto numbered = [&](const char *kind) {
       return std::string(kind) + " " + std::to_string(key.second);
@@ -242,8 +257,8 @@ private:
   }
 
   // Where an instruction is written. Compiler-made ones have no place of their
-  // own; `near` then takes that of the closest instruction before it in its
-  // block, or after it.
+  // own; `near` then takes that of the closest one after it in its block,
+  // which is the operation its value is for, or of the closest one before it.
   std::optional<SourceSpan> sourceOf(const MirBody &body, MirInstructionId id,
                                      bool near = false) const {
     if (!body.sourceDebug.tables || id == 0)
@@ -268,12 +283,12 @@ private:
           continue;
         if (auto own = written(block.instructions[i]); own || !near)
           return own;
-        for (std::size_t j = i; j-- > 0;)
-          if (auto before = written(block.instructions[j]))
-            return before;
         for (std::size_t j = i + 1; j < block.instructions.size(); ++j)
           if (auto after = written(block.instructions[j]))
             return after;
+        for (std::size_t j = i; j-- > 0;)
+          if (auto before = written(block.instructions[j]))
+            return before;
         return std::nullopt;
       }
     return std::nullopt;
@@ -332,11 +347,15 @@ private:
                       ") conflicts with a borrow made at i" +
                       std::to_string(generated.loans[conflict.loan]),
            .instruction = access.instruction,
-           .source = sourceOf(body, access.instruction
-                                        ? access.instruction
-                                        : generated.loans[conflict.loan]),
+           .source = sourceOf(body, access.instruction),
            .path = explain(generated, conflict.path)});
       RegionCheckError &error = report.errors.back();
+      // A compiler-made operand is written where its operation is; what a
+      // scope's end destroys has no place, so the borrow stands for it.
+      const AccessKind kind = problem.accesses[conflict.access].kind;
+      if (!error.source && kind != AccessKind::End &&
+          kind != AccessKind::EndBody && access.what != "a destructor")
+        error.source = sourceOf(body, access.instruction, true);
       error.kind = kindOf(generated, conflict);
       error.borrow = sourceOf(body, generated.loans[conflict.loan], true);
       if (!error.source)
@@ -349,8 +368,21 @@ private:
     const std::set<std::pair<Region, Region>> proven =
         closure(generated, report);
     for (const MissingRelation &missing : solution.missing)
-      if (!proven.contains({missing.longer, missing.shorter}))
-        relationError(key, body, generated, missing, report);
+      if (!proven.contains({missing.longer, missing.shorter})) {
+        // A virtual method has no callers to ask. What its type arguments
+        // owe each other, as in an erased callable, belongs to the call
+        // through the interface, which is not covered yet.
+        if (dispatched(key) && isArgument(generated, missing.longer) &&
+            (missing.shorter == staticRegion ||
+             isArgument(generated, missing.shorter)))
+          ++report.unsupported["a virtual method that relates the lifetimes of "
+                               "its type arguments"];
+        else
+          relationError(key, body, generated, missing, report);
+      }
+    // What stands in for an unsupported part says nothing about callers.
+    if (!report.unsupported.empty())
+      report.inferred.clear();
 
     // A body with an unsupported part is not judged: its errors can come from
     // what stands in for that part.

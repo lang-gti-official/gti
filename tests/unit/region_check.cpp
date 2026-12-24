@@ -670,6 +670,88 @@ int main() {
                 {"dead", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// A call through an erased callable is not covered yet. The library's part of
+// it is unsupported, and says nothing false about the program's.
+GTI_UNIT_TEST(region_check_erased_calls) {
+  return check("erased calls", R"(
+import std.functional;
+import std.string;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::string_view text) {
+  list.push_back(text);
+}
+void run<X, Y>(std::function<void(mut X&, Y)>& target, mut X& x, Y y) {
+  target(x, y);
+}
+int main() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)>
+      target{add};
+  std::string owner = "ab";
+  mut std::vector<std::string_view> list{};
+  run(target, list, owner.view());
+  return list[0u64].size() == 2u64 ? 0 : 1;
+}
+)",
+               {{"add", accepted},
+                {"run", accepted},
+                {"function::__gti_operator_call", RegionVerdict::Unsupported},
+                {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
+}
+
+// A body's verdict comes from the body and from the signatures and published
+// relations of what it calls, never from a callee's code. Each pair differs
+// only in a callee, and the caller's result has to be the same.
+GTI_UNIT_TEST(region_check_callee_bodies) {
+  const std::string globals = R"(
+import std.functional;
+import std.string;
+class Box { public: mut std::string name; Box() : name("text") {} };
+mut Box global{};
+mut int count = 0;
+)";
+  const std::string pointer = R"(
+bool read(Box& box, std::function_ptr<void()> fn) {
+  std::string_view view = box.name.view();
+  fn();
+  return view == "text";
+}
+int main() {
+  std::function_ptr<void()> fn{clobber};
+  return read(global, fn) ? 0 : 1;
+}
+)";
+  const std::vector<Expected> same = {{"read", accepted},
+                                      {"main", RegionVerdict::Unsupported}};
+  // A written signature promises the borrow whatever the body returns.
+  const std::string written = R"(
+int caller() {
+  int x = 1; mut int y = 2;
+  int& seen = pick(x, y);
+  y = 3;
+  return seen;
+}
+int main() { return caller(); }
+)";
+  const std::vector<Expected> kept = {
+      {"pick", accepted}, {"caller", rejected, "conflicts with a borrow"}};
+  return check("a pointer to a function that writes the global",
+               globals +
+                   R"(void clobber() { global.name = std::string("x"); })" +
+                   pointer,
+               same) +
+         check("a pointer to a function that writes something else",
+               globals + "void clobber() { count = 1; }" + pointer, same) +
+         check("a callee that returns either argument",
+               "int&<a> pick<lifetime a>(int&<a> x, int&<a> y) "
+               "{ if (x == 0) { return x; } return y; }" +
+                   written,
+               kept) +
+         check("a callee that returns the other argument",
+               "int&<a> pick<lifetime a>(int&<a> x, int&<a> y) { return x; }" +
+                   written,
+               kept);
+}
+
 // Constructors that nothing calls are checked too (gti#1187).
 GTI_UNIT_TEST(region_check_uncalled_constructors) {
   return check("uncalled constructors", R"(
@@ -723,12 +805,22 @@ int written() {
   x = 2;
   return seen;
 }
+int ended() {
+  int x = 1;
+  mut View view{x};
+  {
+    int y = 2;
+    int z = 3;
+    view = View(y);
+  }
+  return view.value;
+}
 int main() {
   int x = 1;
   mut View view{x};
   escape(view);
   none();
-  return written() + view.value;
+  return written() + ended() + view.value;
 }
 )";
   std::string text;
@@ -750,6 +842,8 @@ int main() {
        {"region-check reject: kind=lifetime-too-short function=escape line=9 ",
         "region-check reject: kind=written-while-borrowed function=written "
         "line=15 column=3 borrow-line=14 borrow-column=3 file=",
+        "region-check reject: kind=destroyed-while-borrowed function=ended "
+        "line=24 column=5 borrow-line=24 borrow-column=17 file=",
         " unaccounted=0 "})
     if (text.find(line) == std::string::npos) {
       std::cerr << "missing: " << line << '\n';
