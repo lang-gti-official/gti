@@ -642,5 +642,35 @@
    ]
   },
   "differs": "RFC 0021 (LC-8): destroying an erased callable needs only its own slot, which covers everything its target holds. Rust's drop check requires every lifetime in the type, also one that is only in the parameter types."
+ },
+ "lc7_own_storage_unwritten_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_own_storage_unwritten_ok": {
+  "rust": {
+   "verdict": "accept",
+   "codes": []
+  }
+ },
+ "lc7_own_storage_written_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_own_storage_written_ok": {
+  "rust": {
+   "verdict": "accept",
+   "codes": []
+  }
  }
 }

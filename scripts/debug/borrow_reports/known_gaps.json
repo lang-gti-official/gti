@@ -584,6 +584,16 @@
    "name": "reviewer/lc8_erased_looker_ok",
    "got": "ice",
    "report": "#1363"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_unwritten_dead",
+   "got": "accept",
+   "report": "#1369"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_written_ok",
+   "got": "reject",
+   "report": "#1329"
   }
  ],
  "new": [
