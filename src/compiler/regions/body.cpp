@@ -343,6 +343,27 @@ private:
     return made;
   }
 
+  // Once a reference variable keeps a loan's reference, MIR may go on naming
+  // the loan where the source names the variable.
+  std::unordered_map<MirLoanId, std::uint32_t> keptLoans;
+  std::unordered_map<MirLoanId, std::vector<MirPlaceId>> loanPlaces;
+  void keepLoan(const MirInstruction &store) {
+    const MirOperand &operand = store.operands.front();
+    const MirPlace *target = body.findPlace(*store.destination);
+    const MirLoan *loan = operand.kind == MirOperandKind::Loan
+                              ? body.findLoan(operand.loan)
+                              : nullptr;
+    if (!loan || loan->entry || !target || !target->projections.empty() ||
+        target->root != MirPlaceRootKind::Binding ||
+        target->type.kind != Kind::Reference)
+      return;
+    keptLoans.insert_or_assign(loan->id, rootStorage(*target));
+    if (const auto rooted = loanPlaces.find(loan->id);
+        rooted != loanPlaces.end())
+      for (const MirPlaceId place : rooted->second)
+        places.erase(place);
+  }
+
   // A Borrow of a loan whose holder is a class or view, not a reference,
   // makes no reference: it only passes today's loan record on.
   std::optional<std::uint32_t> carrierStorage(const MirInstruction &borrow) {
@@ -362,6 +383,8 @@ private:
 
   // The storage that keeps the reference a loan stands for.
   std::uint32_t loanStorage(MirLoanId id) {
+    if (const auto kept = keptLoans.find(id); kept != keptLoans.end())
+      return kept->second;
     const MirInstruction *producer =
         id < producers.size() ? producers[id] : nullptr;
     if (producer && producer->kind != MirInstructionKind::Borrow &&
@@ -974,8 +997,10 @@ private:
         named(*block.terminator.value);
     }
     for (const MirPlace &place : body.places) {
-      if (place.root == MirPlaceRootKind::Loan)
+      if (place.root == MirPlaceRootKind::Loan) {
         namedLoans.insert(place.loan);
+        loanPlaces[place.loan].push_back(place.id);
+      }
       if (!place.projections.empty())
         continue;
       if (place.root == MirPlaceRootKind::Binding)
@@ -2141,6 +2166,7 @@ private:
       store(*instruction.destination, value, stored,
             instruction.kind == MirInstructionKind::Assign, "a store");
       defineResult(instruction, stored, value, "a store");
+      keepLoan(instruction);
       break;
     }
     case MirInstructionKind::Modify: {
