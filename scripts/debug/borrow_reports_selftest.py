@@ -276,6 +276,19 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
                          NOT_REACHED)
 
+    def test_an_acceptance_that_todays_error_takes_back_is_a_class_of_its_own(self):
+        bodies = (("helper", "accepted"), ("main", "unsupported"))
+        reason = "region-check unsupported: today's checker reported an error in the body: 1 bodies\n"
+        for output, want in ((reason, tool.TAKEN_BACK),
+                             (reason + "region-check unsupported: a call of a closure: 1 bodies\n",
+                              UNSUPPORTED)):
+            self.assertEqual(self.got(
+                "error[GTI-S2017]: today's checker\n" + report(bodies) + output, status=1), want)
+        # It is right about a valid program, and would be wrong about any other.
+        for expect, failures in (("accept", 0), ("reject", 1)):
+            entry = tool.Entry("a", expect, "why", Path("a.gti"))
+            self.assertEqual(len(tool.judge([entry], {"a": tool.TAKEN_BACK}, {})), failures)
+
     def test_a_missing_partial_or_unreadable_report_judges_nothing(self):
         whole = report()
         for output in ("", "region-check summary: mir=yes\n", whole.split("region-check total")[0],
@@ -309,6 +322,10 @@ class NewCheckerTest(unittest.TestCase):
             self.assertEqual(self.got(report() + line), tool.UNCHECKED)
             self.assertEqual(self.got(self.rejected() + line
                                       + "error[GTI-S2017]: today's checker\n", status=1), tool.UNCHECKED)
+        # A program that today's compiler refuses early is not built at all.
+        refused = "error[GTI-S2048]: no such thing\nregion-check NOT JUDGED: no such thing\n"
+        self.assertEqual(self.got(refused, status=1, mir=None), NOT_REACHED)
+        self.assertEqual(self.got(refused, status=0, mir=None), tool.UNCHECKED)
         entry = next(iter(tool.reported()))
         known = {entry.name: {"got": tool.UNCHECKED}}
         self.assertEqual(len(tool.judge([entry], {entry.name: tool.UNCHECKED}, known)), 1)

@@ -392,6 +392,11 @@ confirms that it checked every body. A program that compiles although the report
 nothing (`mir=no`, `checked=0`, or `region-check NOT JUDGED`) is `built without a check`.
 That always fails and cannot be listed as reviewed.
 
+Today's checker can leave a body that it refuses incomplete, so the new one takes back its
+acceptance of such a body. Those programs have a column of their own, `taken back`. Most of
+them are valid programs that only the new checker gets right. One that rustc rejects would be
+a wrong acceptance, so it is listed and the run fails.
+
 Every function that stores is called, by a caller that rustc accepts and by one that it
 rejects. A rejected program has one fault. The names in rustc's errors do not show that,
 since two faults may be about one variable: a run fails if rustc reports two kinds of error,

@@ -115,6 +115,9 @@ RESTRICTIONS = re.compile(
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
+# Accepted, but for an error of today's checker in one of the bodies. It is neither: most of
+# these programs are right, and one that rustc rejects would be a wrong acceptance.
+TAKEN_BACK = "taken back"
 # The program compiled and the new checker never saw it. That is no verdict that is missing
 # but a hole: after the switch nothing would judge the program. It always fails.
 UNCHECKED = "built without a check"
@@ -123,7 +126,8 @@ UNCONFIRMED_ACCEPT = f"accepted, {UNCONFIRMED}"
 AGREE, UNSOUND, STRICT, CRASH, INVALID = "agree", "UNSOUND?", "too strict", "ICE", "invalid"
 NO_VERDICT = "no verdict"
 NO_RELATION, RELATION = "no relation", "relation?"
-OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, NO_VERDICT, UNCHECKED, INVALID)
+OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, TAKEN_BACK,
+            NO_VERDICT, UNCHECKED, INVALID)
 CURRENT, NEW = "today's checker", "the new checker"
 TIMEOUT_SECONDS = 60
 # A process that passes either limit has crashed; it has given no verdict.
@@ -204,7 +208,10 @@ def judge_new(status: int, output: str, source: str, mir: str | None
         return outcome, None
     # An analysis that fails after its bodies were judged judged a broken program.
     if refused := region_check.refusal(output):
-        return Verdict(UNCHECKED, message=refused), None
+        # Without a program there is nothing that was built without a check.
+        refusals = [text for _, text in re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output)]
+        stopped = status != 0 and refused in refusals and region_check.SUMMARY not in output
+        return Verdict(NOT_REACHED if stopped else UNCHECKED, message=refused), None
     if status == 0 and re.search(r"^region-check summary:.* (mir=no|checked=0)\b", output, re.M):
         return Verdict(UNCHECKED), None
     try:
@@ -216,6 +223,8 @@ def judge_new(status: int, output: str, source: str, mir: str | None
         return Verdict(NOT_REACHED), report
     if report.counts["rejected"]:
         return Verdict(REJECT, sorted({r.kind for r in report.rejections})), report
+    if report.taken_back:
+        return Verdict(TAKEN_BACK, message=report.reasons[0]), report
     kind = UNSUPPORTED if report.counts["unsupported"] else ACCEPT
     # Without MIR nothing but the report says that every body was checked. A rejection
     # needs no more, because the caller looks at its place or at rustc's verdict.
@@ -258,8 +267,8 @@ def outcome(gti: Verdict, rust: Verdict) -> str:
         return INVALID
     if gti.kind == RESTRICTED:
         return RESTRICTED
-    if gti.kind == UNCHECKED:
-        return UNCHECKED
+    if gti.kind in (UNCHECKED, TAKEN_BACK):
+        return gti.kind
     # An acceptance that nothing confirms agrees with nothing, but it can still be wrong.
     if gti.kind == UNCONFIRMED_ACCEPT and rust.kind == REJECT:
         return RELATION if rust.relation else UNSOUND
@@ -575,11 +584,12 @@ def acceptances(results: list[Result], checker: str) -> str:
     """How many programs that rustc rejects a checker accepts, and of how many it judged."""
     verdicts = [r.judged(checker)[0].kind for r in results if r.rust.kind == REJECT]
     judged = [kind for kind in verdicts if kind in (ACCEPT, REJECT, UNCONFIRMED_ACCEPT)]
+    back = f", {verdicts.count(TAKEN_BACK)} accepted and TAKEN BACK" if TAKEN_BACK in verdicts else ""
     if verdicts and not judged:
-        return f"JUDGED NONE of {len(verdicts)}"
+        return f"JUDGED NONE of {len(verdicts)}" + back
     accepted = sum(kind.startswith(ACCEPT) for kind in judged)
     return f"{accepted} of {len(judged)} judged" + (
-        f", {len(verdicts) - len(judged)} not judged" if len(judged) < len(verdicts) else "")
+        f", {len(verdicts) - len(judged)} not judged" if len(judged) < len(verdicts) else "") + back
 
 
 def found_now(result: Result) -> str:
@@ -588,6 +598,8 @@ def found_now(result: Result) -> str:
              ((CURRENT, result.outcome), (NEW, result.new_outcome)) if kind in (UNSOUND, RELATION)]
     if result.new_outcome == UNCHECKED:
         found.append(UNCHECKED)
+    if result.new_outcome == TAKEN_BACK and result.rust.kind == REJECT:
+        found.append(f"{NEW} accepts it but for today's error, and rustc does not")
     if result.second_fault:
         found.append(f"two faults: {result.second_fault}")
     return "; ".join(found)
@@ -784,6 +796,8 @@ def run(args: argparse.Namespace) -> int:
     # The reviewed list is about today's checker. The new one may accept none of these.
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
               if r.new_outcome in (UNSOUND, RELATION)]
+    kinds += [f"{NEW} accepts it but for today's error, and rustc does not: {r.key}"
+              for r in results if r.new_outcome == TAKEN_BACK and r.rust.kind == REJECT]
     kinds += [f"required: {NEW} says {r.new.kind} and rustc {r.rust.kind}: {r.key}"
               for r in results if r.new and r.new.kind != r.rust.kind
               and find_route(parse_key(r.key).route).required]

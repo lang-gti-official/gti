@@ -73,7 +73,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
 from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, NOT_JUDGED, OTHER, REJECT,
-                                          RESTRICTED, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
+                                          RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -273,6 +273,8 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict])
         got, gap = results[entry.name], known.get(entry.name)
         if got in (NOT_JUDGED, UNCHECKED):
             findings.append(Finding(entry, got, "the new checker did not judge it"))
+        elif got == TAKEN_BACK and entry.expect == ACCEPT:
+            continue  # the new checker is right, and it cannot say so yet
         elif got == entry.expect:
             if gap:
                 findings.append(Finding(entry, got, "is right now: update known_gaps.json"))
@@ -397,7 +399,8 @@ def run(args: argparse.Namespace) -> int:
     if new:
         results |= dict.fromkeys(both, WITH_PAIR)
     findings = judge(entries, results, known)
-    wrong = [e for e in entries if results[e.name] != e.expect]
+    wrong = [e for e in entries if results[e.name] != e.expect
+             and (results[e.name], e.expect) != (TAKEN_BACK, ACCEPT)]
     print(f"{len(entries)} programs, {len({e.report for e in entries})} reports; "
           f"checker: {args.checker}")
     for expect in (REJECT, ACCEPT):
@@ -411,6 +414,9 @@ def run(args: argparse.Namespace) -> int:
     print(f"  {sum(got.startswith(ACCEPT) for got in wrong_ones)} of the "
           f"{len(wrong_ones) - unjudged} judged programs that must be rejected are accepted, "
           f"confirmed or not; {unjudged} were not judged")
+    if TAKEN_BACK in wrong_ones:
+        print(f"  {wrong_ones.count(TAKEN_BACK)} of those would be accepted but for an error of "
+              "today's checker")
     if new:
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")

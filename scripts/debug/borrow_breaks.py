@@ -44,7 +44,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports, region_check
 from debug import rust_borrow_model as model
-from debug.rust_borrow_comparison import (ACCEPT, REJECT, RELATION, STRICT, UNSOUND, Tools,
+from debug.rust_borrow_comparison import (ACCEPT, REJECT, RELATION, STRICT, TAKEN_BACK, UNSOUND, Tools,
                                           Verdict, invoke, judge_new, judge_rust, outcome)
 
 BODY, CHECK = "src/compiler/regions/body.cpp", "src/compiler/regions/check.cpp"
@@ -312,10 +312,11 @@ class Harness:
         file.unlink()
         with self.lock:
             self.base[whole.kind] += 1
-        if 0 not in sections or whole.kind not in (ACCEPT, REJECT, UNSUPPORTED):
+        if 0 not in sections or whole.kind not in (ACCEPT, REJECT, TAKEN_BACK, UNSUPPORTED):
             return
         kind, report = judged(sections[0])
-        if kind != whole.kind:
+        # What today's checker says is added to the report later, not in the check itself.
+        if kind != (ACCEPT if whole.kind == TAKEN_BACK else whole.kind):
             raise RuntimeError(f"{program.name}: {kind} in a process of its own and {whole.kind} otherwise")
         faults: dict[str, bool] = {}
         for number in alive:

@@ -17,6 +17,10 @@ SUMMARY = "region-check summary:"
 TOTAL = "region-check total:"
 BODY = re.compile(r"region-check body (.*) \[(\d+ \d+)\]: (\w+) \S+=\S+( \S+=\S+)*")
 REJECTION = "region-check reject:"
+REASON = re.compile(r"region-check unsupported: (.*): \d+ bodies")
+# Today's checker can leave the MIR of a body that it refuses incomplete, so the new one takes
+# its acceptance of such a body back.
+TAKEN_BACK = "today's checker reported an error"
 # Bodies without anything to check: empty ones, and the compiler's own call of `main`.
 SKIPPED = ("skipped-empty", "skipped-startup")
 STARTUP_KIND = "7"
@@ -46,6 +50,14 @@ class Report:
     bodies: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Kind, function, file and line of every rejection. An unknown line is None.
     rejections: list[Rejection] = field(default_factory=list)
+    # Why bodies are unsupported.
+    reasons: list[str] = field(default_factory=list)
+
+    @property
+    def taken_back(self) -> bool:
+        """Whether the program would be accepted but for an error of today's checker."""
+        return bool(self.counts["unsupported"] and not self.counts["rejected"] and self.reasons
+                    and all(reason.startswith(TAKEN_BACK) for reason in self.reasons))
 
 
 def refusal(output: str) -> str:
@@ -91,6 +103,7 @@ def read(output: str) -> Report:
         raise NotJudged(f"the program has {whole} bodies; {count} were checked and {skipped} "
                         "had nothing to check")
     report = Report(reached, counts)
+    report.reasons = [found[1] for line in lines if (found := REASON.fullmatch(line))]
     for line in lines:
         if line.startswith(REJECTION):
             place = _numbers(line)

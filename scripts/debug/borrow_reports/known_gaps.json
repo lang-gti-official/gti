@@ -674,6 +674,16 @@
    "name": "i1401_view_of_local_holder",
    "got": "ice",
    "report": "#1401"
+  },
+  {
+   "name": "i1409_result_through_local_guard",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "i1409_result_through_guard_parameter_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
   }
  ],
  "new": [
@@ -761,6 +771,16 @@
    "name": "i1401_view_of_local_holder",
    "got": "ice",
    "report": "#1401"
+  },
+  {
+   "name": "i1409_result_through_local_guard",
+   "got": "accept",
+   "report": "the checker borrows again at the return, after the destructor"
+  },
+  {
+   "name": "i1409_result_through_guard_parameter",
+   "got": "accept",
+   "report": "the checker borrows again at the return, after the destructor"
   }
  ]
 }
