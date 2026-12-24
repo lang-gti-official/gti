@@ -696,11 +696,18 @@ private:
   }
 
   static std::string badge(const Declaration &declaration) {
-    if (!declaration.package || declaration.package->access.empty() ||
-        declaration.package->access == "public")
+    if (!declaration.package)
       return {};
-    return "<span class=\"badge\">" + escapeHtml(declaration.package->access) +
-           "</span>";
+    const DocumentationPackageFacts &facts = *declaration.package;
+    const std::string_view label =
+        !facts.access.empty() && facts.access != "public"
+            ? std::string_view(facts.access)
+        // A member is as visible as its type.
+        : !facts.exported && facts.ownerKey.empty() ? "not exported"
+                                                    : std::string_view();
+    return label.empty()
+               ? std::string()
+               : "<span class=\"badge\">" + escapeHtml(label) + "</span>";
   }
 
   std::string itemRow(const Page &page, const DocItem &item,
@@ -1426,10 +1433,22 @@ private:
                                const std::vector<DocumentationText> &texts) {
           if (texts.empty())
             return;
-          page.body += heading(anchor, name) + "<ul class=\"lines\">\n";
-          for (const DocumentationText &text : texts)
-            page.body += "<li>" + code(page, text) + "</li>\n";
-          page.body += "</ul>\n";
+          page.body += heading(anchor, name);
+          std::size_t count = 0;
+          for (const DocumentationText &text : texts) {
+            const std::string id =
+                std::string(anchor) + "." + std::to_string(++count);
+            page.body += "<section class=\"member\" id=\"" + id +
+                         "\"><h3 class=\"sig\">" + code(page, text) +
+                         anchorLink(id, "this requirement") + "</h3>";
+            if (text.documentationMarkdown)
+              page.body += "<div class=\"doc\">" +
+                           documentation(page, *text.documentationMarkdown,
+                                         scopeOf(item), 3, id + ".doc.",
+                                         &declaration.source) +
+                           "</div>";
+            page.body += "</section>\n";
+          }
           contents.push_back(sidebarLink("#" + std::string(anchor), name));
         };
         lines("associated-types", "Associated types",

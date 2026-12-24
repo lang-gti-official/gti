@@ -344,8 +344,11 @@ GTI_UNIT_TEST(documentation_site_pages) {
   auto &secret = fixture.add(Kind::Field, "ui::Circle::alpha", "int32_t alpha",
                              "app.shapes", circleKey);
   secret.package->access = "private";
+  secret.package->exported = false;
   fixture.add(Kind::Struct, "ui::Circle::Part", "struct Part", "app.shapes",
               circleKey);
+  fixture.add(Kind::Function, "ui::internal", "void internal()")
+      .package->exported = false;
   const std::string event =
       fixture.add(Kind::Enum, "ui::Event", "enum class Event").key;
   const std::string click = fixture
@@ -366,7 +369,8 @@ GTI_UNIT_TEST(documentation_site_pages) {
   auto &measurable =
       fixture.add(Kind::Concept, "ui::measurable", "concept measurable<T>");
   measurable.package->associatedTypes = {{"typename unit_type", {}}};
-  measurable.package->operations = {{"unit_type measure(T& item)", {}}};
+  measurable.package->operations = {
+      {"unit_type measure(T& item)", {}, "Measure one item."}};
   const std::string conceptKey = measurable.key;
   fixture.add(Kind::GlobalVariable, "limit", "constexpr int32_t limit = 3")
       .package->constant = true;
@@ -455,6 +459,7 @@ GTI_UNIT_TEST(documentation_site_pages) {
   const std::string concepts = file(site, "app/ui/concept.measurable.html");
   expect(contains(concepts, "Associated types") &&
              contains(concepts, "Operations") &&
+             contains(concepts, "Measure one item.") &&
              contains(concepts, "Implementors") &&
              contains(concepts, "Measures."),
          "concept page");
@@ -469,6 +474,9 @@ GTI_UNIT_TEST(documentation_site_pages) {
          "presented declaration");
   expect(contains(file(site, "app/ui/fn.button.html"), "id=\"overload-2\""),
          "overloads of two units on one page");
+  expect(contains(file(site, "app/ui/fn.internal.html"),
+                  "<span class=\"badge\">not exported</span>"),
+         "internal declaration");
   file(site, "app/ui/operator.operator-eq.html");
   file(site, "app/module.app.shapes.html");
   file(site, "app/all.html");

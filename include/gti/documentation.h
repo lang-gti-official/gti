@@ -80,6 +80,9 @@ struct DocumentationReference {
 struct DocumentationText {
   std::string text;
   std::vector<DocumentationReference> references;
+  // Set only for a protocol concept's members, which have no declaration of
+  // their own in the index.
+  std::optional<std::string> documentationMarkdown;
 
   friend bool operator==(const DocumentationText &,
                          const DocumentationText &) = default;
@@ -94,6 +97,8 @@ struct DocumentationPackageFacts {
   // Key of the enclosing type, or of the enumerator for a payload field.
   std::string ownerKey;
   std::string access = "public";
+  // False for a declaration shown only because private ones were requested.
+  bool exported = true;
   // The signature as shown in package pages. Unlike the canonical signature it
   // spells constexpr, initializers, default arguments, bases, and overriding.
   DocumentationText presentation;
