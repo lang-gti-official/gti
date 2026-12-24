@@ -829,6 +829,11 @@ Publishing  executable and build cache
   Finished  tea (2.81s)
 ```
 
+A package's `Building` row appears with its first work. A compiled package whose
+inputs all match its last build has none, so it gets one `Fresh  <name>` row
+with the time of that comparison instead. A live terminal shows `Building` for
+it only while the comparison runs.
+
 HIR/MIR lowering, backend emission, native compilation and linking, and native
 dependency preparation are backend detail. They are still observed, but they
 get rows only under `--verbose`, which restores `Lowering`, `Emitting` and

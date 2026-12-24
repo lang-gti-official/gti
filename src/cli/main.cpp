@@ -3510,7 +3510,8 @@ int buildProjectPlan(
                         result.compiledPackageProof};
   if (options.useCache && !capturedLibrary)
     lang::driver::BuildMemo::save();
-  progress.finish(status == exitCode(ExitStatus::Success));
+  progress.finish(status == exitCode(ExitStatus::Success),
+                  result.cache.status == lang::driver::BuildCacheStatus::Hit);
   return status;
 }
 
