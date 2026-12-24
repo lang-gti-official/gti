@@ -46,14 +46,25 @@ int local_storage(Growing<_> growing) {
   return views[0u64].get();
 }
 
+int stored_plain() {
+  mut std::vector<int> values{};
+  values.push_back(5);
+  mut std::vector<View<_>> out{};
+  no_destructor(Plain<_>(values), out);
+  return out[0u64].get();
+}
+
+int stored_shared() {
+  int value = 7;
+  mut std::vector<View<_>> out{};
+  shared(Reader<_>(View<_>(value)), out);
+  return out[0u64].get();
+}
+
 int main() {
-  int other = 7;
   mut std::vector<int> values{};
   values.push_back(5);
   if (local_storage(Growing<_>(values)) != 5)
     return 1;
-  mut std::vector<View<_>> out{};
-  no_destructor(Plain<_>(values), out);
-  shared(Reader<_>(View<_>(other)), out);
-  return out[0u64].get() + out[1u64].get() == 12 ? 0 : 2;
+  return stored_plain() == 5 && stored_shared() == 7 ? 0 : 2;
 }
