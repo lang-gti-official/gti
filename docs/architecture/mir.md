@@ -794,6 +794,14 @@ check applies to the object even when the caller supplied its contents. A
 declared store accepts such a reference only for the declared parameter and
 that parameter's own entry group.
 
+A loan rooted at a parameter that borrows may name the object or what it holds.
+`heldByFormal` answers from facts MIR already has. The loan reaches held
+storage when its path follows a reference field, or when it is the result of a
+call whose signature draws it only from references its arguments store
+(`storedOnlyResultParameters`). So `View(pick(pair))` may stay with the caller
+and `View(own_of(pair))` may not. An unproved source counts as the object. So
+does a parameter that the body replaced.
+
 Moving a named class into a payload hands over every dependency with its own
 source, parent and access. Independently supplied fields therefore keep
 separate parents, and body verification checks each source against its own
