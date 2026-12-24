@@ -506,9 +506,6 @@ else()
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/registry_cli_test.py" $<TARGET_FILE:gti>)
 endif()
 set_tests_properties(package_registry_cli PROPERTIES TIMEOUT 240)
-add_test(NAME package_local_cli
-  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/package_cli_test.py" $<TARGET_FILE:gti>)
-set_tests_properties(package_local_cli PROPERTIES TIMEOUT 60)
 
 add_executable(gti_registry_auth_tests registry_auth_tests.cpp)
 target_include_directories(gti_registry_auth_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/driver")

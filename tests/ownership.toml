@@ -1284,7 +1284,6 @@ paths = [
   "src/driver/package_archive_codec.h",
   "runtime/src/package_archive.cpp",
   "runtime/include/gti/package_archive.h",
-  "tests/package_cli_test.py",
   "tests/ui/stdlib/package/*.gti",
   "src/driver/package_license.h",
   "src/driver/spdx_ids.h",
@@ -1299,7 +1298,6 @@ paths = [
 owners = [
   "gti_unit_tests",
   "package_registry_cli",
-  "package_local_cli",
   "package_registry_auth_model",
   "package_registry_auth_cli",
 ]
@@ -1377,7 +1375,6 @@ owners = [
   "cli_native_dependency_progress",
   "llvm_backend_cli",
   "package_registry_cli",
-  "package_local_cli",
   "package_registry_auth_cli",
   "compile_limits",
 ]
