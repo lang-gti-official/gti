@@ -80,6 +80,9 @@ parseModuleHeader(std::span<const Token> tokens) {
     return std::nullopt;
   Token declaration = tokens[first];
   declaration.lexeme = std::move(name);
+  // The documentation block belongs to the header's first token.
+  declaration.leadingDocumentationMarkdown =
+      tokens.front().leadingDocumentationMarkdown;
   return ModuleHeader{std::move(declaration),
                       {tokens[first].source.text(), tokens[first].position,
                        tokens[at - 1].position + tokens[at - 1].lexeme.size(),

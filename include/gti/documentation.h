@@ -80,6 +80,9 @@ struct DocumentationReference {
 struct DocumentationText {
   std::string text;
   std::vector<DocumentationReference> references;
+  // Set only for a protocol concept's members, which have no declaration of
+  // their own in the index.
+  std::optional<std::string> documentationMarkdown;
 
   friend bool operator==(const DocumentationText &,
                          const DocumentationText &) = default;
@@ -94,6 +97,8 @@ struct DocumentationPackageFacts {
   // Key of the enclosing type, or of the enumerator for a payload field.
   std::string ownerKey;
   std::string access = "public";
+  // False for a declaration shown only because private ones were requested.
+  bool exported = true;
   // The signature as shown in package pages. Unlike the canonical signature it
   // spells constexpr, initializers, default arguments, bases, and overriding.
   DocumentationText presentation;
@@ -132,7 +137,8 @@ struct DocumentationPackage {
 struct DocumentationModule {
   std::string packageIdentity;
   std::string name;
-  // Spelling a consumer imports; empty when the module is only re-exported.
+  // Spelling a consumer imports. Empty when the package's default module
+  // re-exports this one, or when no import can name it.
   std::string importName;
   // Source units that make up the module, interface first.
   std::vector<std::string> units;
@@ -215,6 +221,13 @@ struct DocumentationIndexResult {
   [[nodiscard]] bool valid() const { return errors.empty(); }
 };
 
+// The source file an executable target starts from. Its declarations are
+// documented although no module exports them.
+struct DocumentationProgram {
+  std::string name;
+  bool executable = true;
+};
+
 class DocumentationQueries {
 public:
   // Projects only public declarations owned by loaded standard-library
@@ -225,12 +238,20 @@ public:
   standardLibraryIndex(const FrontendResult &snapshot) const;
 
   // Projects declarations owned by the selected package, and optionally its
-  // loaded dependencies. Export visibility is taken from the source graph.
-  [[nodiscard]] DocumentationIndexResult
-  packageIndex(const FrontendResult &snapshot,
-               std::string_view selectedIdentity, bool includePrivate,
-               bool includeDependencies) const;
+  // loaded dependencies. Public declarations are the exported ones of modules
+  // reachable from a registered module. includePrivate adds the rest of the
+  // selected package. program names the analyzed entry unit when that unit is
+  // itself documented rather than an importing consumer.
+  [[nodiscard]] DocumentationIndexResult packageIndex(
+      const FrontendResult &snapshot, std::string_view selectedIdentity,
+      bool includePrivate, bool includeDependencies,
+      const std::optional<DocumentationProgram> &program = std::nullopt) const;
 };
+
+// Joins the indexes of one package's separately analyzed roots. Equal keys are
+// kept once and a reopened namespace becomes one declaration per package.
+[[nodiscard]] DocumentationIndex
+combinePackageIndexes(std::vector<DocumentationIndex> indexes);
 
 // The serialized representation intentionally omits timestamps, checkout
 // paths, SymbolIds, and all AST addresses, so identical source snapshots
