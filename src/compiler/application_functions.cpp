@@ -4,6 +4,7 @@
 #include "gti/mir.h"
 #include "gti/semantic_model.h"
 #include "mir_carrier_flow.h"
+#include "mir_kept_inputs.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
@@ -101,7 +102,9 @@ std::string joined(const std::set<std::string> &rows) {
 
 std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
                   const MirRetainingStoreEffects &effects,
-                  std::set<std::string> rows) {
+                  const std::optional<std::vector<MirCarrierRoot>> &targets,
+                  const std::vector<std::size_t> &unkept,
+                  mir_detail::KeptInputs &kept, std::set<std::string> rows) {
   const auto input = [&](MirCarrierRoot root) {
     if (root.kind == MirPlaceRootKind::This && !root.packElement)
       return std::string("this");
@@ -115,8 +118,48 @@ std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
   };
   if (function.mayRaiseDefinedFailure)
     rows.insert("raises");
-  if (!effects.complete)
+  if (!effects.complete) {
     rows.insert("may retain more");
+    // A caller is checked against where those unknown stores may leave a
+    // borrow, and which input they may keep in what another leads to.
+    using mir_detail::KeptInputs;
+    if (!targets)
+      rows.insert("stores anywhere");
+    else
+      for (const auto root : *targets)
+        rows.insert(root == mirCallerReach ? "stores through an input"
+                                           : "stores in " + input(root));
+    for (const auto index : unkept)
+      rows.insert("stores nothing of " + std::to_string(index));
+    const bool method = function.owner && !function.staticMember;
+    const auto keeps = [&](std::size_t source, const std::string &name,
+                           bool direct) {
+      if (!kept.functionKeeps(function.id, source, KeptInputs::everywhere,
+                              direct))
+        return;
+      const auto through = [&](std::size_t route, const std::string &to) {
+        if (kept.functionKeeps(function.id, source, KeptInputs::route(route),
+                               direct))
+          rows.insert("keeps " + name + " through " + to);
+      };
+      rows.insert("keeps " + name);
+      if (method)
+        through(KeptInputs::receiver, "this");
+      for (std::size_t index = 0; index < function.parameterTypes.size();
+           ++index)
+        if (!isPassiveScalarValueType(function.parameterTypes[index]))
+          through(index, std::to_string(index));
+    };
+    if (method) {
+      keeps(KeptInputs::receiver, "this", false);
+      keeps(KeptInputs::receiver, "this directly", true);
+    }
+    for (std::size_t index = 0; index < function.parameterTypes.size(); ++index)
+      if (const auto &type = function.parameterTypes[index];
+          mir_detail::mirTypeMayCarryTextOrReference(mir, type) ||
+          kept.lendsText(type))
+        keeps(index, std::to_string(index), false);
+  }
   if (!effects.returnedOrigins)
     rows.insert("may return anything");
   else
@@ -824,6 +867,14 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
         return embedded.contains(access.symbol);
       });
   MirCarrierAnalysis carriers(mir);
+  std::map<const MirBody *, MirCarrierFlow> flows;
+  mir_detail::KeptInputs kept(
+      mir, carriers, [&](const MirBody &body) -> const MirCarrierFlow & {
+        const auto [flow, fresh] = flows.try_emplace(&body);
+        if (fresh)
+          flow->second = carriers.flow(body);
+        return flow->second;
+      });
   ApplicationBodies result;
   if (summaries.storageFreePointerClosure)
     for (const auto address : *summaries.storageFreePointerClosure)
@@ -892,7 +943,12 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     auto &row = result.functions[f.id];
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
-    row.facts = facts(mir, *function, effects, std::move(*known));
+    row.facts =
+        facts(mir, *function, effects,
+              effects.complete ? std::nullopt : carriers.functionTargets(f.id),
+              effects.complete ? std::vector<std::size_t>{}
+                               : carriers.unkeptParameters(f.id),
+              kept, std::move(*known));
     // Keep conditional application functions visible when reached. An
     // immutable dependency may be bound only with the ordinary complete
     // storage and retention proofs as well as the inventory check.

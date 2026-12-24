@@ -1200,6 +1200,10 @@ ProceduralLowering
 ProceduralLowering::macro(std::shared_ptr<const VerifiedMacroUnit> unit) {
   return ProceduralLowering(unit, unit ? unit->entry() : 0, true);
 }
+std::string_view
+ProceduralLowering::functionName(HirFunctionInstanceId id) const {
+  return unit_->functionName(id);
+}
 ProceduralLowering::LayoutFact
 ProceduralLowering::layout(const SemanticType &type) const {
   size_t index = 0;

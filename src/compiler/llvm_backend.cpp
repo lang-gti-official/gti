@@ -304,6 +304,8 @@ BackendArtifact LlvmBackend::generate(LoweredProgram program) {
     const PhaseTimeScope timing("llvm-lower");
     native_llvm::lowerScalarProgram(session, admission);
   }
+  if (options.storageOnly)
+    return {};
   auto artifact = session.emitObject();
   if (const auto &plan = verified->program().embeddingPlan()) {
     EmbeddingCompanion companion;

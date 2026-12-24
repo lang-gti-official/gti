@@ -768,6 +768,7 @@ compileToSelectedBackend(const CompilationRequest &request,
     options.unitCache = unitCache;
     options.packageCode = packageCode.get();
     options.baseDefinitions = &definitions;
+    options.storage = &definitions.storage;
     LlvmBackend backend(options);
     FrontendResult built;
     auto result = detail::generateArtifact(compile, std::move(frontend),
@@ -817,16 +818,21 @@ detail::compileEdited(const CompilationRequest &request,
   options.codegen = {};
   options.packageCode = packageCode.get();
   options.replacement = &*replacement;
+  std::vector<LlvmStorage> storage;
+  options.storage = &storage;
   LlvmBackend backend(options);
   auto result =
       generateArtifact(request, std::move(frontend), backend, progress);
   if (!result.succeeded() || result.artifact->objects.size() != 1)
     return records.miss("an edited function needs more than its own code"),
            std::nullopt;
+  if (!records.keepsStorage(storage))
+    return std::nullopt;
   result.diagnostics = records.warnings(std::move(result.diagnostics));
   if (detail::compareEdits())
-    detail::compareAcceptedEdit(request, inputs, std::move(application),
-                                *replacement, result.diagnostics, progress);
+    detail::compareAcceptedEdit(
+        request, inputs, std::move(application), *replacement, records.data(),
+        records.functionAt(), result.diagnostics, progress);
   result.artifact->objects =
       records.link(std::move(result.artifact->objects.front()));
   return result;

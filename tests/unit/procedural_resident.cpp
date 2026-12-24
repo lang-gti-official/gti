@@ -14,6 +14,7 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <pwd.h>
 #include <random>
 #include <signal.h>
@@ -24,6 +25,14 @@
 namespace {
 using namespace lang;
 using namespace lang::driver::worker;
+
+// Names the counter in the failure, which `require` cannot.
+void requireCount(const char *name, std::uint64_t got, std::uint64_t wanted) {
+  if (got != wanted)
+    std::cerr << name << " changed by " << got << ", not " << wanted
+              << std::endl;
+  require(got == wanted);
+}
 
 struct Caller {
   std::shared_ptr<SyntaxBudget> budget = std::make_shared<SyntaxBudget>();
@@ -419,9 +428,9 @@ GTI_UNIT_TEST(procedural_resident_in_flight) {
   });
   require(run(inspectMacro, "{a}") == inspected);
   after = residentCounters();
-  require(after.retries - base.retries == 1 &&
-          after.retirements - base.retirements == 1 &&
-          after.produced == base.produced);
+  requireCount("retries", after.retries - base.retries, 1);
+  requireCount("retirements", after.retirements - base.retirements, 1);
+  requireCount("produced", after.produced - base.produced, 0);
   require(run(inspectMacro, "{a}") == inspected);
   const auto last = residentCounters();
   require(last.starts - after.starts == 1 && last.loads - after.loads == 1 &&

@@ -508,8 +508,8 @@ CallWrittenContents callWrittenContents(const MirBody &body,
           if (held)
             written.groups.insert(held->begin(), held->end());
         }
-      // Flow does not follow a constructor's stores into its arguments. One
-      // can write only through an exclusive reference: an argument's own, or
+      // A constructor also writes contents that hold no borrow. One can
+      // write only through an exclusive reference: an argument's own, or
       // one that an object passed by value holds, which makes it move-only.
       if (instruction.kind != MirInstructionKind::Construct)
         continue;

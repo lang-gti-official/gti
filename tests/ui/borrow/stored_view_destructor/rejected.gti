@@ -1,0 +1,76 @@
+// A destructor that runs as the function returns can write through a 'mut'
+// reference its object holds, so storage that outlives the function may not keep
+// a view made through that reference.
+//@ check-fail
+//@ diagnostic-note: 'growing' is destroyed when the function returns. Its destructor can write through the 'mut' reference it holds.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+
+void direct<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& out) {
+  out.push_back(View<_>(growing.values[0u64]));  //~ ERROR GTI-S2017
+}
+
+void through_local<lifetime a>(Growing<a> growing,
+                               mut std::vector<View<a>>& out) {
+  View<_> view{growing.values[0u64]};
+  out.push_back(view);  //~ ERROR GTI-S2017
+}
+
+void one_path<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& out) {
+  if (growing.values.size() == 1u64) {
+    out.push_back(View<_>(growing.values[0u64]));  //~ ERROR GTI-S2017
+  }
+}
+
+void put<lifetime a>(mut std::vector<View<a>>& out, View<a> view) {
+  out.push_back(view);
+}
+
+void relayed<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& out) {
+  put(out, View<_>(growing.values[0u64]));  //~ ERROR GTI-S2017
+}
+
+void whole_container<lifetime a>(Growing<a> growing,
+                                 mut std::vector<View<a>>& out) {
+  mut std::vector<View<a>> views{};
+  views.push_back(View<_>(growing.values[0u64]));
+  out = std::move(views);  //~ ERROR GTI-S2017
+}
+
+void local_object<lifetime a>(mut std::vector<int>&<a> data,
+                              mut std::vector<View<a>>&<a> out) {
+  Growing<_> growing{data};
+  out.push_back(View<_>(growing.values[0u64]));  //~ ERROR GTI-S2017
+}
+
+class Bag<lifetime a> {
+public:
+  mut std::vector<View<a>> items{};
+  Bag() = default;
+  void add(Growing<a> growing) mut {
+    this.items.push_back(View<_>(growing.values[0u64]));  //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(5);
+  mut std::vector<View<_>> out{};
+  direct(Growing<_>(values), out);
+  return out[0u64].get() == 5 ? 0 : 1;
+}
