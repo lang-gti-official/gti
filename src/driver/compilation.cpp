@@ -61,7 +61,7 @@ void checkRegionsBeside(const CompilationRequest &request,
       request.entry(), inputs.sourceGraph, inputs.sources, inputs.diagnostics,
       inputs.sourceValid);
   if (!checked)
-    std::cerr << "region-check: the program has no MIR to check\n";
+    std::cerr << formatRegionSummary({});
 }
 
 // `artifact` is set when the result is compiled. `check` reports every

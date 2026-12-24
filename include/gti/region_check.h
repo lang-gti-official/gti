@@ -53,12 +53,21 @@ struct RegionBodyReport {
 
 struct RegionCheckReport {
   std::vector<RegionBodyReport> bodies;
+  // False when the program was rejected before it had MIR.
+  bool hasMir = false;
+  // All of the check, its shared tables included.
+  double microseconds = 0;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes);
 
+// One line that shows the check ran, whatever it found. Tools read it, so its
+// fields keep their names and order.
+[[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
+
+// The summary, then what was found.
 [[nodiscard]] std::string formatRegionReport(const RegionCheckReport &report,
                                              bool everyBody);
 

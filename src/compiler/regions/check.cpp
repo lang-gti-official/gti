@@ -20,6 +20,13 @@
 namespace lang {
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
+double since(Clock::time_point start) {
+  return std::chrono::duration<double, std::micro>(Clock::now() - start)
+      .count();
+}
+
 using namespace regions;
 using Key = std::pair<MirBodyKind, std::size_t>;
 
@@ -216,11 +223,6 @@ private:
   }
 
   void check(const Key &key, RegionBodyReport &report) {
-    using Clock = std::chrono::steady_clock;
-    const auto since = [](Clock::time_point start) {
-      return std::chrono::duration<double, std::micro>(Clock::now() - start)
-          .count();
-    };
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     const MirBody &body = *findMirBody(program, address);
     if (report.rounds++ == 0) {
@@ -318,12 +320,35 @@ private:
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
                                RegionSchemeProvider &schemes) {
-  return ProgramCheck(hir, mir, schemes).run();
+  const auto start = Clock::now();
+  RegionCheckReport report = ProgramCheck(hir, mir, schemes).run();
+  report.hasMir = true;
+  report.microseconds = since(start);
+  return report;
+}
+
+std::string formatRegionSummary(const RegionCheckReport &report) {
+  std::size_t counts[3] = {};
+  std::size_t errors = 0;
+  for (const RegionBodyReport &body : report.bodies) {
+    ++counts[static_cast<std::size_t>(body.verdict)];
+    // An unsupported body is not judged, so its errors do not count.
+    if (body.verdict == RegionVerdict::Rejected)
+      errors += body.errors.size();
+  }
+  std::ostringstream out;
+  out << "region-check summary: mir=" << (report.hasMir ? "yes" : "no")
+      << " checked=" << report.bodies.size() << " accepted=" << counts[0]
+      << " rejected=" << counts[1] << " unsupported=" << counts[2]
+      << " errors=" << errors
+      << " time-us=" << static_cast<std::uint64_t>(report.microseconds) << '\n';
+  return out.str();
 }
 
 std::string formatRegionReport(const RegionCheckReport &report,
                                bool everyBody) {
   std::ostringstream out;
+  out << formatRegionSummary(report);
   std::map<std::string, std::size_t> reasons;
   std::size_t counts[3] = {};
   RegionBodyReport total;

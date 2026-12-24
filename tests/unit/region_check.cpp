@@ -348,7 +348,20 @@ void each(mut std::vector<int>& values) {
 void grows(mut std::vector<int>& values) {
   for (mut int& value : values) { values.push_back(value); }
 }
+int array(mut int& x) {
+  mut int cells[2] = {1, 2};
+  for (mut int& cell : cells) { cell = x; }
+  return cells[0];
+}
+int arrayChanged() {
+  mut int cells[2] = {1, 2};
+  for (mut int& cell : cells) { cells[0] = 3; cell = 4; }
+  return cells[0];
+}
 int main() {
+  mut int x = 1;
+  x = arrayChanged();
+  int seen = array(x);
   mut Grid grid{};
   nested(grid);
   changes(grid);
@@ -361,7 +374,9 @@ int main() {
                {{"nested", accepted},
                 {"changes", rejected, "conflicts with a borrow"},
                 {"each", accepted},
-                {"grows", rejected, "conflicts with a borrow"}}) != 0;
+                {"grows", rejected, "conflicts with a borrow"},
+                {"array", accepted},
+                {"arrayChanged", rejected, "conflicts with a borrow"}}) != 0;
 }
 
 // The type arguments of the instance decide what a signature's types are, in
@@ -466,4 +481,70 @@ int main() { return early() + late(); }
 )",
                {{"early", accepted},
                 {"late", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// Matching an argument with its parameter's type is not a check of it: every
+// slot of the actual value must still flow into the parameter.
+GTI_UNIT_TEST(region_check_repeated_parameters) {
+  return check("repeated parameters", classes + R"(
+class Pair<T, U> {
+  T one;
+  U two;
+public:
+  Pair(T one, U two) : one(one), two(two) {}
+  T first() { return this.one; }
+  U second() { return this.two; }
+};
+T second<T>(Pair<T, T>& pair) { return pair.second(); }
+T either<T>(T one, T two, bool first) {
+  if (first) { return one; }
+  return two;
+}
+int pairs() {
+  int x = 1; mut int y = 2;
+  Pair<View<_>, View<_>> pair{View<_>(x), View<_>(y)};
+  View<_> seen = second(pair);
+  y = 3;
+  return seen.get();
+}
+int pairsAfter() {
+  int x = 1; mut int y = 2;
+  Pair<View<_>, View<_>> pair{View<_>(x), View<_>(y)};
+  int seen = second(pair).get();
+  y = 3;
+  return seen;
+}
+int values() {
+  int x = 1; mut int y = 2;
+  View<_> seen = either(View<_>(x), View<_>(y), false);
+  y = 3;
+  return seen.get();
+}
+int main() { return pairs() + pairsAfter() + values(); }
+)",
+               {{"second", accepted},
+                {"either", accepted},
+                {"pairs", rejected, "conflicts with a borrow"},
+                {"pairsAfter", accepted},
+                {"values", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// Measuring tools read this line, so its form is fixed.
+GTI_UNIT_TEST(region_check_summary) {
+  RegionCheckReport report{.hasMir = true, .microseconds = 12.75};
+  report.bodies.resize(3);
+  report.bodies[1].verdict = RegionVerdict::Rejected;
+  report.bodies[1].errors.resize(2);
+  report.bodies[2].verdict = RegionVerdict::Unsupported;
+  report.bodies[2].errors.resize(1);
+  const std::string line = formatRegionSummary(report);
+  if (line != "region-check summary: mir=yes checked=3 accepted=1 rejected=1 "
+              "unsupported=1 errors=2 time-us=12\n" ||
+      formatRegionSummary({}) !=
+          "region-check summary: mir=no checked=0 accepted=0 rejected=0 "
+          "unsupported=0 errors=0 time-us=0\n") {
+    std::cerr << line;
+    return 1;
+  }
+  return 0;
 }

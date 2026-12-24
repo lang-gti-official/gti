@@ -1514,22 +1514,16 @@ private:
 
   // ---- Instructions ----
 
-  // A callee that can neither return a borrow nor keep one needs no scheme.
-  bool keepsNothing(const std::vector<Typed> &arguments,
-                    const MirInstruction &instruction) {
-    if (instruction.result) {
-      const auto [type, implicit] = valueType(*instruction.result);
-      if (types.slots(type) != 0)
-        return false;
-    }
+  // An operation this check does not know may keep whatever enters it, so it
+  // may take and give nothing borrowed.
+  bool borrowsNothing(const std::vector<Typed> &arguments,
+                      const MirInstruction &instruction) {
+    if (instruction.result &&
+        types.slots(valueType(*instruction.result).first) != 0)
+      return false;
     return std::all_of(
-        arguments.begin(), arguments.end(), [&](const Typed &argument) {
-          const TypeLayout &layout = types.layout(argument.type);
-          return std::all_of(layout.variance.begin(), layout.variance.end(),
-                             [](RegionVariance variance) {
-                               return variance == RegionVariance::Covariant;
-                             });
-        });
+        arguments.begin(), arguments.end(),
+        [](const Typed &argument) { return argument.regions.empty(); });
   }
 
   std::vector<Typed> arguments(const MirInstruction &instruction, Point at,
@@ -1588,7 +1582,7 @@ private:
             ? program.findFunctionInstance(*instruction.functionTarget)
             : nullptr;
     if (!callee) {
-      if (!keepsNothing(values, instruction))
+      if (!borrowsNothing(values, instruction))
         unsupported(instruction.lambdaTarget ? "a call of a closure"
                                              : "a call through a callable");
       return;
@@ -1952,10 +1946,42 @@ private:
         }
       }
       break;
+    // These read their inputs and keep nothing.
+    case IntrinsicKind::StringViewSize:
+    case IntrinsicKind::StringViewEmpty:
+    case IntrinsicKind::ArraySize:
+    // The first index of a fixed array, not a pointer to it.
+    case IntrinsicKind::ArrayRangeBegin:
+    // Copies the text into storage of its own.
+    case IntrinsicKind::ConstantConstructText:
+    case IntrinsicKind::Panic:
+      if (!instruction.result ||
+          types.slots(valueType(*instruction.result).first) == 0)
+        return;
+      break;
+    // These read or change objects behind references, and do not keep the
+    // references. What the objects borrow would have to be related.
+    case IntrinsicKind::AtomicLoad:
+    case IntrinsicKind::AtomicStore:
+    case IntrinsicKind::AtomicExchange:
+    case IntrinsicKind::AtomicCompareExchange:
+    case IntrinsicKind::AtomicFetchAddWrapping:
+    case IntrinsicKind::AtomicFetchSubWrapping:
+    case IntrinsicKind::RestoringExchange:
+    case IntrinsicKind::RestoringSwap:
+    case IntrinsicKind::RestoringIndexedSwap: {
+      std::vector<Typed> objects;
+      for (const Typed &value : values)
+        objects.push_back(
+            value.type.kind == Kind::Reference ? types.referent(value) : value);
+      if (borrowsNothing(objects, instruction))
+        return;
+      break;
+    }
     default:
       break;
     }
-    if (!keepsNothing(values, instruction))
+    if (!borrowsNothing(values, instruction))
       unsupported("the intrinsic " + std::string(name(kind)));
   }
 
