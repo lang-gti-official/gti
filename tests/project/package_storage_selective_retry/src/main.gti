@@ -2,11 +2,11 @@ import numbers;
 
 int main() {
     mut int& live = numbers::slots.left;
-    mut int observed = numbers::read_right();
+    mut int observed = numbers::read_right_twice();
     observed += numbers::read_right_plus_one();
     observed += numbers::read_right_plus_two();
     observed += numbers::read_right_plus_three();
-    observed = numbers::identity(observed);
+    observed = numbers::minus_one(observed);
     live += 1;
     return observed + live;
 }
