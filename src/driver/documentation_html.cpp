@@ -300,6 +300,9 @@ public:
       allItemsPage(id);
       for (const std::size_t space : model.packages[id].namespaces)
         namespacePage(space);
+      for (const std::size_t program : model.packages[id].executables)
+        for (const std::size_t space : model.modules[program].namespaces)
+          namespacePage(space);
     }
     for (std::size_t id = 0; id < model.modules.size(); ++id)
       modulePage(id);
@@ -568,31 +571,45 @@ private:
                                : static_cast<std::size_t>(found - list.begin());
   }
 
-  std::string moduleList(const Page &page, std::size_t current) const {
-    const DocPackage &package = model.packages[page.package];
-    if (package.modules.empty())
+  std::string placeList(std::string_view name, std::size_t current,
+                        const std::vector<std::size_t> &modules,
+                        const Page &page, std::string_view allHref) const {
+    if (modules.empty())
       return {};
-    return "<h2>Modules</h2>" +
-           window(package.modules.size(), positionIn(package.modules, current),
-                  href(page, package.page, "modules"),
+    return "<h2>" + std::string(name) + "</h2>" +
+           window(modules.size(), positionIn(modules, current), allHref,
                   [&](std::size_t i, bool isCurrent) {
-                    const DocModule &module = model.modules[package.modules[i]];
+                    const DocModule &module = model.modules[modules[i]];
                     return sidebarLink(href(page, module.page), module.name,
                                        isCurrent);
                   });
   }
 
-  std::string namespaceList(const Page &page, std::size_t current) const {
+  // Modules and executables of the package.
+  std::string moduleList(const Page &page, std::size_t current) const {
     const DocPackage &package = model.packages[page.package];
-    if (package.namespaces.empty())
+    return placeList("Modules", current, package.modules, page,
+                     href(page, package.page, "modules")) +
+           placeList("Executables", current, package.executables, page,
+                     href(page, package.page, "executables"));
+  }
+
+  // Namespaces of the library, or of one executable.
+  std::string namespaceList(const Page &page, std::size_t current,
+                            std::size_t program = noDocEntry) const {
+    const DocPackage &package = model.packages[page.package];
+    const std::vector<std::size_t> &spaces =
+        program == noDocEntry ? package.namespaces
+                              : model.modules[program].namespaces;
+    if (spaces.empty())
       return {};
     return "<h2>Namespaces</h2>" +
-           window(package.namespaces.size(),
-                  positionIn(package.namespaces, current),
-                  href(page, package.page, "namespaces"),
+           window(spaces.size(), positionIn(spaces, current),
+                  program == noDocEntry
+                      ? href(page, package.page, "namespaces")
+                      : href(page, model.modules[program].page, "namespaces"),
                   [&](std::size_t i, bool isCurrent) {
-                    const DocNamespace &space =
-                        model.namespaces[package.namespaces[i]];
+                    const DocNamespace &space = model.namespaces[spaces[i]];
                     return sidebarLink(href(page, space.page),
                                        space.qualifiedName, isCurrent);
                   });
@@ -616,7 +633,8 @@ private:
         root + "static/docs.css\"><script src=\"" + root +
         "static/theme.js\"></script><script defer src=\"" + root +
         "static/docs.js\"></script></head>\n"
-        "<body><a class=\"skip\" href=\"#content\">Skip to content</a>\n"
+        "<body><a class=\"skip\" href=\"#content\">Skip to content</a>"
+        "<a class=\"contents\" href=\"#side\">Contents</a>\n"
         "<header class=\"bar\"><button class=\"menu\" type=\"button\" "
         "aria-expanded=\"false\" aria-controls=\"side\">Menu</button>"
         "<form id=\"search\" role=\"search\"><input class=\"needs-js\" "
@@ -652,33 +670,28 @@ private:
         "class=\"pk\">" +
         link(page, package.page, escapeHtml(package.name)) + "</li>";
     if (space != nullptr) {
+      if (space->program != noDocEntry)
+        result += "<li class=\"pk\">" +
+                  link(page, model.modules[space->program].page,
+                       escapeHtml(model.modules[space->program].name)) +
+                  "</li>";
       std::vector<std::string> trail;
-      std::string_view name = space->qualifiedName;
-      while (!name.empty()) {
-        const auto separator = name.rfind("::");
-        const std::string_view last = separator == std::string_view::npos
-                                          ? name
-                                          : name.substr(separator + 2);
-        const std::size_t id = namespaceNamed(page.package, name);
+      for (; !space->qualifiedName.empty();
+           space = &model.namespaces[space->parent])
         trail.push_back(
-            "<li>" + link(page, model.namespaces[id].page, escapeHtml(last)) +
+            "<li>" + link(page, space->page, escapeHtml(lastSegment(*space))) +
             "</li>");
-        name = separator == std::string_view::npos ? std::string_view()
-                                                   : name.substr(0, separator);
-      }
       for (auto entry = trail.rbegin(); entry != trail.rend(); ++entry)
         result += *entry;
     }
     return result + "</ol></nav>\n";
   }
 
-  std::size_t namespaceNamed(std::size_t package, std::string_view name) const {
-    const std::vector<std::size_t> &all = model.packages[package].namespaces;
-    const auto found = std::lower_bound(
-        all.begin(), all.end(), name, [&](std::size_t id, std::string_view n) {
-          return model.namespaces[id].qualifiedName < n;
-        });
-    return *found; // every namespace on a trail is shown
+  static std::string_view lastSegment(const DocNamespace &space) {
+    const std::string_view name = space.qualifiedName;
+    const auto separator = name.rfind("::");
+    return separator == std::string_view::npos ? name
+                                               : name.substr(separator + 2);
   }
 
   static std::string title(std::string_view kind, std::string_view name) {
@@ -863,15 +876,14 @@ private:
             continue;
           text += (listed++ == 0 ? "" : ", ") + std::string("<span class=\"") +
                   std::string(cssClass(item.kind)) + "\">" +
-                  link(page, item.page, escapeHtml(item.localName)) + "</span>";
+                  link(page, item.page, escapeHtml(item.listedName)) +
+                  "</span>";
         }
       if (module.items.size() > shown)
         text += " <span class=\"n\">and " +
                 std::to_string(module.items.size() - shown) + " more</span>";
     }
     std::string name = link(page, module.page, escapeHtml(module.name));
-    if (module.facts != nullptr && module.facts->executable)
-      name += " <span class=\"n\">executable</span>";
     return row("space", name, text);
   }
 
@@ -994,6 +1006,12 @@ private:
       namespaces();
     itemTables(page, topLevel(model.namespaces[package.globalNamespace]), false,
                contents);
+    if (!package.executables.empty()) {
+      std::string rows;
+      for (const std::size_t program : package.executables)
+        rows += moduleRow(page, model.modules[program]);
+      section("executables", "Executables", package.executables.size(), rows);
+    }
     if (package.facts != nullptr && !package.facts->dependencies.empty()) {
       std::string rows;
       std::vector<std::string> dependencies = package.facts->dependencies;
@@ -1030,12 +1048,27 @@ private:
                      : package.name + " " + package.version);
   }
 
+  // Everything of a package, its library first.
+  static std::vector<std::size_t> allModules(const DocPackage &package) {
+    std::vector<std::size_t> result = package.modules;
+    result.insert(result.end(), package.executables.begin(),
+                  package.executables.end());
+    return result;
+  }
+
+  std::string programLabel(std::size_t module) const {
+    return model.programOf(module) == noDocEntry
+               ? std::string()
+               : " <span class=\"n\">" +
+                     escapeHtml(model.modules[module].name) + "</span>";
+  }
+
   void allItemsPage(std::size_t id) {
     const DocPackage &package = model.packages[id];
     Page page{model.paths.path(package.allItems), id, {}, {}};
     page.body = breadcrumbs(page, nullptr) + "<h1>All items</h1>\n";
     std::vector<std::size_t> items;
-    for (const std::size_t module : package.modules)
+    for (const std::size_t module : allModules(package))
       items.insert(items.end(), model.modules[module].items.begin(),
                    model.modules[module].items.end());
     std::sort(items.begin(), items.end(), [&](std::size_t a, std::size_t b) {
@@ -1051,7 +1084,7 @@ private:
           rows += "<li>" +
                   link(page, model.items[item].page,
                        escapeHtml(model.items[item].qualifiedName)) +
-                  "</li>\n";
+                  programLabel(model.items[item].module) + "</li>\n";
           ++count;
         }
       if (count == 0)
@@ -1070,18 +1103,8 @@ private:
   void namespacePage(std::size_t id) {
     const DocNamespace &space = model.namespaces[id];
     Page page{model.paths.path(space.page), space.package, {}, {}};
-    const auto separator = space.qualifiedName.rfind("::");
-    const DocNamespace *parent =
-        separator == std::string::npos
-            ? nullptr
-            : &model.namespaces[namespaceNamed(
-                  space.package,
-                  std::string_view(space.qualifiedName).substr(0, separator))];
-    page.body =
-        breadcrumbs(page, parent) +
-        title("Namespace", separator == std::string::npos
-                               ? space.qualifiedName
-                               : space.qualifiedName.substr(separator + 2));
+    page.body = breadcrumbs(page, &model.namespaces[space.parent]) +
+                title("Namespace", lastSegment(space));
     std::vector<SidebarLink> contents;
     std::size_t part = 0;
     for (const Declaration *declaration : space.declarations) {
@@ -1112,7 +1135,8 @@ private:
                                      std::to_string(space.children.size())));
     }
     itemTables(page, topLevel(space), false, contents);
-    page.sidebar = onThisPage(contents) + namespaceList(page, id);
+    page.sidebar =
+        onThisPage(contents) + namespaceList(page, id, space.program);
     finish(page,
            space.qualifiedName + " - " + model.packages[space.package].name);
   }
@@ -1132,12 +1156,18 @@ private:
   void modulePage(std::size_t id) {
     const DocModule &module = model.modules[id];
     Page page{model.paths.path(module.page), module.package, {}, {}};
-    page.body = breadcrumbs(page, nullptr) + title("Module", module.name) +
-                "<ul class=\"meta\">";
+    page.body =
+        breadcrumbs(page, nullptr) +
+        title(module.executable ? "Executable" : "Module", module.name) +
+        "<ul class=\"meta\">";
     if (!module.importName.empty())
       page.body += "<li>" + importCode(module.importName) + "</li>";
-    if (module.facts != nullptr && module.facts->executable)
-      page.body += "<li>Executable</li>";
+    if (module.facts != nullptr && module.facts->targets.size() > 1) {
+      std::string targets;
+      for (const std::string &target : module.facts->targets)
+        targets += (targets.empty() ? "" : ", ") + escapeHtml(target);
+      page.body += "<li>Targets " + targets + "</li>";
+    }
     for (const std::string &unit : module.units) {
       const auto slash = unit.find('/');
       const std::string path = escapeHtml(
@@ -1173,6 +1203,17 @@ private:
       contents.push_back(
           sidebarLink("#reexports", "Re-exports", false,
                       std::to_string(module.facts->reexports.size())));
+    }
+    if (!module.namespaces.empty()) {
+      page.body +=
+          heading("namespaces", "Namespaces", module.namespaces.size()) +
+          "<dl class=\"items\">\n";
+      for (const std::size_t space : module.namespaces)
+        page.body += namespaceRow(page, model.namespaces[space],
+                                  model.namespaces[space].qualifiedName);
+      page.body += "</dl>\n";
+      contents.push_back(sidebarLink("#namespaces", "Namespaces", false,
+                                     std::to_string(module.namespaces.size())));
     }
     itemTables(page, module.items, true, contents);
     page.sidebar = onThisPage(contents) + moduleList(page, id);
@@ -1425,8 +1466,10 @@ private:
               found != model.packages.end()) {
             scope.package =
                 static_cast<std::size_t>(found - model.packages.begin());
-            scope.module =
-                model.moduleNamed(scope.package, conformance->module);
+            scope.module = model.moduleKeyed(conformance->moduleKey);
+            if (scope.module == noDocEntry)
+              scope.module =
+                  model.moduleNamed(scope.package, conformance->module);
           }
           // Reported on the first page that shows the block.
           const bool first = reported.insert(conformance).second;
@@ -1450,7 +1493,8 @@ private:
                 title(capitalized(docKindName(declaration)), item.localName);
 
     const DocModule &module = model.modules[item.module];
-    page.body += "<ul class=\"meta\"><li>Module " +
+    page.body += "<ul class=\"meta\"><li>" +
+                 std::string(module.executable ? "Executable " : "Module ") +
                  link(page, module.page, escapeHtml(module.name)) + "</li>";
     if (!module.importName.empty())
       page.body += "<li>" + importCode(module.importName) + "</li>";
@@ -1528,12 +1572,13 @@ private:
     }
 
     page.sidebar =
-        onThisPage(contents) + memberLinks + "<h2>In module " +
+        onThisPage(contents) + memberLinks + "<h2>In " +
+        std::string(module.executable ? "executable " : "module ") +
         link(page, module.page, escapeHtml(module.name)) + "</h2>" +
         window(module.items.size(), item.position, href(page, module.page),
                [&](std::size_t i, bool isCurrent) {
                  const DocItem &other = model.items[module.items[i]];
-                 return sidebarLink(href(page, other.page), other.localName,
+                 return sidebarLink(href(page, other.page), other.listedName,
                                     isCurrent,
                                     docKindName(*other.declarations.front()));
                });
@@ -1588,22 +1633,28 @@ private:
   void searchIndex() {
     std::map<std::string, std::size_t> kinds;
     std::vector<std::string> kindNames;
-    std::map<std::pair<std::string, std::size_t>, std::size_t> parents;
-    std::vector<std::pair<std::string, std::size_t>> parentNames;
+    std::map<std::tuple<std::string, std::size_t, std::string>, std::size_t>
+        parents;
+    std::string parentEntries;
     std::string entries;
     std::string_view lastPage;
     const auto entry = [&](std::string_view name, std::string_view kind,
                            std::string_view parent, std::size_t package,
-                           SitePaths::Id page, std::string_view anchor,
+                           std::size_t program, SitePaths::Id page,
+                           std::string_view anchor,
                            const std::optional<std::string> &markdown) {
       const auto [kindId, newKind] =
           kinds.try_emplace(std::string(kind), kinds.size());
       if (newKind)
         kindNames.emplace_back(kind);
-      const auto [parentId, newParent] =
-          parents.try_emplace({std::string(parent), package}, parents.size());
+      const std::string target =
+          program == noDocEntry ? std::string() : model.modules[program].name;
+      const auto [parentId, newParent] = parents.try_emplace(
+          {std::string(parent), package, target}, parents.size());
       if (newParent)
-        parentNames.emplace_back(parent, package);
+        parentEntries += (parentEntries.empty() ? "[" : ",[") +
+                         jsonString(parent) + ',' + std::to_string(package) +
+                         ',' + jsonString(target) + ']';
       const std::string_view path = model.paths.path(page);
       entries += entries.empty() ? "\n[" : ",\n[";
       entries += jsonString(name) + ',' + std::to_string(kindId->second) + ',' +
@@ -1624,7 +1675,12 @@ private:
     };
     for (std::size_t id = 0; id < model.packages.size(); ++id) {
       const DocPackage &package = model.packages[id];
-      for (const std::size_t space : package.namespaces) {
+      const std::vector<std::size_t> modules = allModules(package);
+      std::vector<std::size_t> spaces = package.namespaces;
+      for (const std::size_t program : package.executables)
+        spaces.insert(spaces.end(), model.modules[program].namespaces.begin(),
+                      model.modules[program].namespaces.end());
+      for (const std::size_t space : spaces) {
         const std::string &name = model.namespaces[space].qualifiedName;
         const auto separator = name.rfind("::");
         std::optional<std::string> text;
@@ -1637,25 +1693,28 @@ private:
               "namespace",
               separator == std::string::npos ? std::string()
                                              : name.substr(0, separator),
-              id, model.namespaces[space].page, {}, text);
+              id, model.namespaces[space].program, model.namespaces[space].page,
+              {}, text);
       }
-      for (const std::size_t module : package.modules) {
+      for (const std::size_t module : modules) {
         const DocModule &shown = model.modules[module];
-        entry(shown.name, "module", {}, id, shown.page, {},
+        entry(shown.name, shown.executable ? "executable" : "module", {}, id,
+              noDocEntry, shown.page, {},
               shown.facts == nullptr ? std::nullopt
                                      : shown.facts->documentationMarkdown);
       }
-      for (const std::size_t module : package.modules)
+      for (const std::size_t module : modules)
         for (const std::size_t itemId : model.modules[module].items) {
           const DocItem &item = model.items[itemId];
+          const std::size_t program = model.programOf(module);
           const Declaration &declaration = *item.declarations.front();
           std::optional<std::string> text;
           for (const Declaration *overload : item.declarations)
             if (!text)
               text = overload->documentationMarkdown;
           entry(declaration.name, docKindName(declaration),
-                parentOf(item.qualifiedName, declaration.name), id, item.page,
-                {}, text);
+                parentOf(item.qualifiedName, declaration.name), id, program,
+                item.page, {}, text);
           std::set<std::pair<Kind, std::string_view>> listed;
           for (const DocMember &member : item.members) {
             const Declaration &shown = *member.declaration;
@@ -1663,11 +1722,13 @@ private:
                 shown.kind != Kind::Destructor &&
                 listed.insert({shown.kind, shown.name}).second)
               entry(shown.name, docKindName(shown), item.qualifiedName, id,
-                    item.page, member.anchor, shown.documentationMarkdown);
+                    program, item.page, member.anchor,
+                    shown.documentationMarkdown);
             for (const DocMember &field : member.payload)
               entry(field.declaration->name, "field",
-                    item.qualifiedName + "::" + shown.name, id, item.page,
-                    field.anchor, field.declaration->documentationMarkdown);
+                    item.qualifiedName + "::" + shown.name, id, program,
+                    item.page, field.anchor,
+                    field.declaration->documentationMarkdown);
           }
         }
     }
@@ -1678,9 +1739,7 @@ private:
     for (std::size_t id = 0; id < kindNames.size(); ++id)
       json += (id == 0 ? "" : ",") + jsonString(kindNames[id]);
     json += "],\"parents\":[";
-    for (std::size_t id = 0; id < parentNames.size(); ++id)
-      json += (id == 0 ? "[" : ",[") + jsonString(parentNames[id].first) + ',' +
-              std::to_string(parentNames[id].second) + ']';
+    json += parentEntries;
     json += "],\"items\":[" + entries + "]}";
     add("search-index.js",
         "window.GTI_DOC_INDEX=" + escapeScriptJson(json) + ";\n");

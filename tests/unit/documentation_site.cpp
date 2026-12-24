@@ -693,3 +693,97 @@ GTI_UNIT_TEST(documentation_site_links) {
   check("Twin", "struct ui::Twin", DocLinkKind::Type);
   return failures == 0 ? 0 : 1;
 }
+
+GTI_UNIT_TEST(documentation_site_executables) {
+  Fixture fixture;
+  DocumentationIndex &index = fixture.index;
+  const std::string library = std::string(app) + "/src/lib.gti";
+  const auto place = [&](DocumentationDeclaration &declaration,
+                         std::string unit) -> DocumentationDeclaration & {
+    declaration.source.unit = unit;
+    declaration.package->moduleKey = unit;
+    declaration.key = unit + "|" + declaration.key;
+    return declaration;
+  };
+  index.modules = {{.key = library,
+                    .packageIdentity = std::string(app),
+                    .name = "tool",
+                    .importName = "app",
+                    .units = {library}}};
+  // Two programs, one named like the library's module.
+  for (const std::string name : {"tool", "other"}) {
+    const std::string unit = std::string(app) + "/src/" + name + "_main.gti";
+    index.modules.push_back({.key = unit,
+                             .packageIdentity = std::string(app),
+                             .name = name,
+                             .importName = {},
+                             .units = {unit},
+                             .documentationMarkdown = {},
+                             .reexports = {},
+                             .executable = true,
+                             .targets = {name}});
+    place(fixture.add(Kind::Function, "main", "int32_t main()", name), unit)
+        .documentationMarkdown = "Start " + name + " with [`Config`].";
+    place(fixture.add(Kind::Struct, "Config", "struct Config", name), unit);
+    // Without a module identity the listed unit decides.
+    auto &helper =
+        place(fixture.add(Kind::Function, "ui::help", "void help()", ""), unit);
+    helper.package->moduleKey.clear();
+  }
+  place(fixture.add(Kind::Struct, "Config", "struct Config", "tool"), library)
+      .documentationMarkdown = "For the library, not [`main`].";
+  for (const std::string name :
+       {"Widget", "alt::Widget", "geo::Widget", "geo::inner::Widget"})
+    place(fixture.add(Kind::Struct, name, "struct Widget", "tool"), library);
+
+  const DocumentationSite site = renderDocumentationSite(index);
+  checkLinks(site);
+  const std::string home = file(site, "index.html");
+  expect(contains(home, "id=\"executables\"") &&
+             contains(home, "href=\"app/executable.tool/index.html\"") &&
+             contains(home, "href=\"app/executable.other/index.html\""),
+         "executables on the landing page");
+  const auto section =
+      home.substr(home.find("id=\"structs\""), home.find("id=\"executables\"") -
+                                                   home.find("id=\"structs\""));
+  expect(contains(section, "app/struct.Config.html") &&
+             !contains(section, "executable."),
+         "library tables without an executable's declarations");
+  expect(!contains(home, "id=\"functions\"") &&
+             !contains(home, "href=\"app/ui/"),
+         "no executable functions or namespaces in the library");
+  std::size_t modules = 0;
+  for (const DocumentationSiteFile &entry : site.files)
+    modules += entry.path.starts_with("app/module.") ? 1 : 0;
+  expect(modules == 1, "no module invented for an executable's file");
+
+  const std::string tool = file(site, "app/executable.tool/index.html");
+  expect(contains(tool, "Executable</span> tool") &&
+             contains(tool, "fn.main.html") &&
+             contains(tool, "struct.Config.html") &&
+             contains(tool, "ui/fn.help.html"),
+         "an executable's page lists its declarations");
+  const std::string main = file(site, "app/executable.tool/fn.main.html");
+  expect(contains(main, "Start tool") && !contains(main, "Start other") &&
+             contains(main, "href=\"struct.Config.html\" title=") &&
+             contains(main, "In executable"),
+         "each executable has its own main and Config");
+  expect(contains(file(site, "app/struct.Config.html"), "In module"),
+         "library Config");
+  expect(contains(file(site, "app/all.html"),
+                  "href=\"executable.other/fn.main.html\">main</a> "
+                  "<span class=\"n\">other</span>"),
+         "all items name the executable");
+  expect(contains(file(site, "search-index.js"), "[\"\",0,\"tool\"]"),
+         "search names the executable");
+
+  const std::string widget = file(site, "app/geo/inner/struct.Widget.html");
+  const std::string sidebar = widget.substr(widget.find("In module"));
+  for (const std::string_view name :
+       {">Widget</a>", ">alt::Widget</a>", ">geo::Widget</a>",
+        ">geo::inner::Widget</a>"})
+    expect(
+        contains(sidebar, std::string("</span>") + std::string(name.substr(1))),
+        "sidebar tells apart " + std::string(name));
+  return failures == 0 ? 0 : 1;
+}

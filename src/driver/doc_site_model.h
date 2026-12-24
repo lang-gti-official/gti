@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -35,6 +36,9 @@ struct DocItem {
   std::string qualifiedName;
   // Spelling within the namespace, such as `Outer::Inner`.
   std::string localName;
+  // As listed beside the rest of its module: qualified when the local name
+  // alone would not tell two entries apart.
+  std::string listedName;
   std::size_t package = 0;
   std::size_t module = noDocEntry;
   std::size_t nameSpace = noDocEntry;
@@ -52,6 +56,10 @@ struct DocItem {
 struct DocNamespace {
   std::string qualifiedName; // empty for the global namespace
   std::size_t package = 0;
+  // The executable it belongs to. Each one has its own namespaces, so that
+  // they never merge with the library's or with each other's.
+  std::size_t program = noDocEntry;
+  std::size_t parent = noDocEntry;
   std::vector<const DocumentationDeclaration *> declarations;
   std::vector<std::size_t> items;
   std::vector<std::size_t> children;
@@ -59,9 +67,11 @@ struct DocNamespace {
 };
 
 struct DocModule {
+  std::string key;
   std::string name;
-  bool named = true; // false when `name` is the path of a headerless unit
   std::size_t package = 0;
+  bool executable = false;
+  std::vector<std::size_t> namespaces; // of an executable, sorted
   const DocumentationModule *facts = nullptr;
   std::vector<std::string> units;
   std::vector<std::size_t> items; // authored order
@@ -76,9 +86,11 @@ struct DocPackage {
   std::string version;
   const DocumentationPackage *facts = nullptr;
   bool selected = false;
-  std::vector<std::size_t> namespaces; // sorted; without the global one
+  // The library: sorted, without the global namespace and executables.
+  std::vector<std::size_t> namespaces;
   std::size_t globalNamespace = noDocEntry;
   std::vector<std::size_t> modules;
+  std::vector<std::size_t> executables;
   std::vector<std::size_t> dependencies;
   SitePaths::Id page = SitePaths::root;
   SitePaths::Id allItems = SitePaths::root;
@@ -136,6 +148,9 @@ public:
   [[nodiscard]] const DocumentationDeclaration *
   inheritedDocumentation(const DocumentationDeclaration &declaration) const;
   [[nodiscard]] std::size_t itemOf(std::string_view key) const;
+  [[nodiscard]] std::size_t moduleKeyed(std::string_view key) const;
+  // The executable a module is, or noDocEntry for the library.
+  [[nodiscard]] std::size_t programOf(std::size_t module) const;
   [[nodiscard]] std::size_t moduleNamed(std::size_t package,
                                         std::string_view name) const;
 
@@ -153,15 +168,19 @@ private:
     DocLinkKind linkKind = DocLinkKind::Any;
     std::size_t package = 0;
     std::size_t module = noDocEntry;
+    std::size_t program = noDocEntry;
     bool constructor = false;
     bool member = false;
   };
 
   std::size_t packageOf(const DocumentationDeclaration &declaration);
   std::size_t addPackage(std::string_view identity);
-  std::size_t addModule(std::size_t package, std::string_view name,
-                        std::string_view unit);
-  std::size_t addNamespace(std::size_t package, std::string_view name);
+  std::size_t addModule(std::size_t package, std::string_view key,
+                        std::string_view name);
+  std::size_t moduleOf(std::size_t package,
+                       const DocumentationDeclaration &declaration);
+  std::size_t addNamespace(std::size_t package, std::size_t program,
+                           std::string_view name);
   void collectPackages(const DocumentationIndex &index);
   void collectModules(const DocumentationIndex &index);
   void collectItems(const DocumentationIndex &index);
@@ -183,7 +202,10 @@ private:
       membersByOwner;
   std::map<std::string, std::size_t, std::less<>> packageByIdentity;
   std::map<std::pair<std::size_t, std::string>, std::size_t> moduleByName;
-  std::map<std::pair<std::size_t, std::string>, std::size_t> namespaceByName;
+  std::map<std::tuple<std::size_t, std::size_t, std::string>, std::size_t>
+      namespaceByName;
+  std::map<std::string, std::size_t, std::less<>> moduleByKey;
+  std::unordered_map<std::string_view, std::size_t> moduleByUnit;
   std::vector<Name> names;
   std::unordered_map<std::string, std::vector<std::size_t>> namesByLast;
 };
