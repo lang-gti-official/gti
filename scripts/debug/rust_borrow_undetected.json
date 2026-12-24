@@ -239,7 +239,9 @@
     "routes": [
       "flow_order.*",
       "places.*",
-      "mut_loop.*"
+      "mut_loop.*",
+      "in_object.*",
+      "failures.*"
     ],
     "events": [
       "none",

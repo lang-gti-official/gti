@@ -2036,6 +2036,79 @@ IN_OBJECT = Shape("in_object", (
         Pair("n", "n"), repeatable=False, inner=True, never=True, owners=("int",), holders=ONE,
         twin="in_object.arguments_apart")))
 
+# Failures, moves and recursion ----------------------------------------------------------
+
+MAY_FAIL = ("void may_fail() { if (!yes()) { std::panic(\"no\"); } }", 'fn may_fail() { if !yes() { panic!("no"); } }')
+READING = guard("this.seen = read(this.item);", "self.seen = read(&self.item);")
+
+
+def panics(name: str, kept: str, never: bool) -> Route:
+    """A function stores a borrow of `kept` and never returns."""
+    return variant(name, T(
+        f"void leave<lifetime a>(mut $H(a)& to, $P x) {{\n  $L\n  to = $M({kept};a);\n  std::panic(\"no\");\n}}",
+        f"fn leave<'a>(to: &mut $H(a), x: $P) {{\n  $L\n  *to = $M({kept};a);\n  panic!(\"no\")\n}}"),
+        T("mut $H(_) c = $M($V;_);", "let mut c = $M($V;_);"),
+        T("if (!yes()) { leave(c, $O); }", "if !yes() { leave(&mut c, $O); }"),
+        Pair("read(c)", "read(&c)"), None, repeatable=False, never=never, inner=True,
+        assigns=True, twin="failures.leaves" if never else "", imports=("std.panic",))
+
+
+def fails(name: str) -> Route:
+    """A guard borrows a local for a while. Its destructor runs if a call fails meanwhile.
+
+    Only the way out by a failure is wrong. The local has a destructor, because rustc does not
+    end the others there. Without `may_fail` the program is still wrong: the destructor that
+    the first assignment runs can fail as well.
+    """
+    return variant(name, T(*(f"{a}\n{b}" for a, b in zip(READING, MAY_FAIL))),
+                   T("mut Guard<_> guard{$M($V;_)};", "let mut guard = Guard::new($M($V;_));"),
+                   T("$H(_) later = $M($V;_);\n  {\n    $L\n    guard = Guard<_>($M($l;_));\n    "
+                     "may_fail();\n    guard = Guard<_>(std::move(later));\n  }",
+                     "let later = $M($V;_);\n  {\n    $L\n    guard = Guard { item: $M($l;_), seen: 0 };\n    "
+                     "may_fail();\n    guard = Guard { item: later, seen: 0 };\n  }"),
+                   Pair("read(guard.item)", "read(&guard.item)"), None, repeatable=False,
+                   never=True, inner=True, assigns=True, owners=("string",),
+                   twin="failures.moved_away", imports=("std.panic",))
+
+
+def gone(name: str, move: tuple[str, str], late: bool) -> Route:
+    """A guard whose destructor reads the borrow is moved away before the owner changes."""
+    sink = ("void sink<lifetime a>(Guard<a> guard) {}", "fn sink<'a>(guard: Guard<'a>) {}")
+    return variant(name, T(*(f"{a}\n{b}" for a, b in zip(READING, sink))), NONE,
+                   T("mut Guard<_> guard{$M($O;_)};\n  " + move[0] + "\n  o = 1;",
+                     "let mut guard = Guard::new($M($O;_));\n  " + move[1] + "\n  o = 1;"),
+                   Pair("1", "1"), None, repeatable=False, never=late, inner=True, owners=("int",),
+                   twin="failures.moved_away" if late else "")
+
+
+FAILURES = Group(
+    "`std::panic` is `panic!`. Both run the destructors on the way out.", (
+        Shape("failures", (
+            panics("leaves", "x", False), panics("leaves_with_local", "$l", True),
+            fails("a_call_can_fail"),
+            gone("moved_away", ("sink(std::move(guard));", "sink(guard);"), False),
+            gone("maybe_moved_away", ("if (yes()) { sink(std::move(guard)); }", "if yes() { sink(guard); }"), True))),
+        Shape("recursion", (
+            variant("in_turn", T(
+                "void pass(mut std::vector<$H(e)>& out, $E x, int left);\n"
+                "void keep(mut std::vector<$H(e)>& out, $E x, int left) { pass(out, x, left - 1); }\n"
+                "void pass(mut std::vector<$H(e)>& out, $E x, int left) {\n"
+                "  if (left > 0) { keep(out, x, left); return; }\n  out.push_back($M(x;_));\n}",
+                "fn keep<'a>(out: &mut Vec<$H(a)>, x: $P, left: i32) { pass(out, x, left - 1) }\n"
+                "fn pass<'a>(out: &mut Vec<$H(a)>, x: $P, left: i32) {\n"
+                "  if left > 0 { keep(out, x, left); return; }\n  out.push($M(x;a));\n}"),
+                vector("$H(_)"), T("keep(out, $O, 3);", "keep(&mut out, $O, 3);"), FIRST, OUT),
+            # What the second list keeps shows only once the first list's relation is known.
+            variant("swapped", T(
+                "void keep(mut std::vector<$H(e)>& one, mut std::vector<$H(e)>& two, $E x, int left) {\n"
+                "  if (left > 0) { keep(two, one, x, left - 1); return; }\n  one.push_back($M(x;_));\n}",
+                "fn keep<'a>(one: &mut Vec<$H(a)>, two: &mut Vec<$H(a)>, x: $P, left: i32) {\n"
+                "  if left > 0 { keep(two, one, x, left - 1); return; }\n  one.push($M(x;a));\n}"),
+                T("mut std::vector<$H(_)> spare{};\n  mut std::vector<$H(_)> out{};",
+                  "let mut spare = Vec::new();\n  let mut out = Vec::new();"),
+                T("keep(spare, out, $O, 1);", "keep(&mut spare, &mut out, $O, 1);"), FIRST, OUT))),
+    ))
+
 PLACES = Group(
     "A payload that a `switch` binds by reference is `ref` in a pattern. An array element with a "
     "constant index is a place in both languages.", (
@@ -2133,7 +2206,8 @@ GROUPS: dict[str, Group] = {
     "library owners": LIBRARY, "globals": GLOBALS,
     "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC,
     "control flow": FLOW, "other constructs": OTHERS,
-    "ending holders": ENDINGS, "places": PLACES}
+    "ending holders": ENDINGS, "places": PLACES,
+    "failures": FAILURES}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}
