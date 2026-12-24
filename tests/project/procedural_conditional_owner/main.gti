@@ -1,0 +1,8 @@
+import "library.gti";
+import std.string_view;
+
+int main() {
+  std::string_view one = choose!({1});
+  std::string_view several = choose!({1 + 2});
+  return one == "one" && several == "several tokens in a long text" ? 0 : 1;
+}

@@ -2,7 +2,8 @@
 // in its own child process so that exits, aborts, crashes, signal handlers
 // and environment changes stay inside one case. See unit_test.h.
 
-#include "../../src/driver/native_macro.h"
+#include "../../src/driver/procedural_worker.h"
+#include "../macro_store_namespace.h"
 #include "unit_test.h"
 
 #include <poll.h>
@@ -31,6 +32,7 @@ struct Case {
   std::string name;
   std::string file;
   gti_unit::CaseFunction function;
+  bool ownEngine;
 };
 
 std::vector<Case> &registry() {
@@ -43,6 +45,14 @@ const Case *findCase(std::string_view name) {
     if (entry.name == name)
       return &entry;
   return nullptr;
+}
+
+// The engine a case runs macros on: gti's own choice, made as gti makes it.
+int run(const Case &entry, int argc, char **argv) {
+  if (!entry.ownEngine)
+    if (auto status = lang::driver::worker::configure(1, argv))
+      return *status;
+  return entry.function(argc, argv);
 }
 
 std::string displayFile(const std::string &file) {
@@ -81,7 +91,7 @@ struct Outcome {
   close(output);
   setenv(caseEnvironment, entry.name.c_str(), 1);
   const int status =
-      entry.function(static_cast<int>(arguments.size()) - 1, arguments.data());
+      run(entry, static_cast<int>(arguments.size()) - 1, arguments.data());
   std::fflush(nullptr);
   std::cout.flush();
   std::cerr.flush();
@@ -177,12 +187,19 @@ void printIndented(const std::string &text) {
 } // namespace
 
 gti_unit::Registration::Registration(const char *name, const char *file,
-                                     CaseFunction function) {
-  registry().push_back({name, file, function});
+                                     CaseFunction function, bool ownEngine) {
+  registry().push_back({name, file, function, ownEngine});
 }
 
 int main(int argc, char **argv) {
-  lang::configureNativeMacros();
+  // The compiler-owned worker, in either of its modes, through the
+  // compiler's own dispatch: configure answers a worker invocation before it
+  // reads anything else.
+  if (argc == 2 &&
+      std::string_view(argv[1]).starts_with("--internal-procedural-worker"))
+    if (auto status = lang::driver::worker::configure(argc, argv))
+      return *status;
+  const gti_test::MacroStoreNamespace macroStores;
   // A case that re-executes argv[0] reaches its own code again.
   if (const char *name = std::getenv(caseEnvironment)) {
     const Case *entry = findCase(name);
@@ -190,7 +207,7 @@ int main(int argc, char **argv) {
       std::cerr << "gti_unit_tests: unknown case " << name << '\n';
       return 2;
     }
-    return entry->function(argc, argv);
+    return run(*entry, argc, argv);
   }
 
   std::sort(registry().begin(), registry().end(),
@@ -270,6 +287,17 @@ int main(int argc, char **argv) {
   arguments.push_back(nullptr);
 
   if (!fork) {
+    // One process has one engine, so cases that take the default do not run
+    // beside one that brings its own.
+    const auto own = std::ranges::count_if(cases, &Case::ownEngine);
+    if (own && own != static_cast<std::ptrdiff_t>(cases.size())) {
+      std::cerr << "gti_unit_tests: --no-fork cannot mix cases that install "
+                   "their own macro engine with others\n";
+      return 2;
+    }
+    if (!own)
+      if (auto status = lang::driver::worker::configure(1, argv))
+        return *status;
     int worst = 0;
     for (const Case *entry : cases) {
       setenv(caseEnvironment, entry->name.c_str(), 1);

@@ -3,7 +3,8 @@
 // that share one analysed standard library per worker. See
 // tests/ui/README.md and docs/plans/archive/test-suite-redesign.md.
 
-#include "../../src/driver/native_macro.h"
+#include "../../src/driver/procedural_worker.h"
+#include "../macro_store_namespace.h"
 #include "execute.h"
 #include "project.h"
 #include "snapshot.h"
@@ -639,7 +640,8 @@ std::string jsonString(const std::string &text) {
 } // namespace
 
 int main(int argc, char **argv) {
-  lang::configureNativeMacros();
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   if (argc > 1 && std::string_view(argv[1]) == "--llvm-admission-evidence") {
     if (argc < 5) {
       std::cerr << "usage: gti-test --llvm-admission-evidence SOURCE "
@@ -650,6 +652,7 @@ int main(int argc, char **argv) {
     return gti_test::writeAdmissionEvidence(argv[0], argv[2], argv[3], argv[4],
                                             {argv + 5, argv + argc});
   }
+  const gti_test::MacroStoreNamespace macroStores;
   Options options;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];

@@ -1,0 +1,31 @@
+export module helpers;
+import std.string;
+
+// Used by the macro and, later, by an ordinary body.
+export constexpr int shared(int n) {
+  mut int total = 0;
+  for (mut int i = 0; i < n; i++) total = total + i;
+  return total;
+}
+export constexpr int add(int left, int right) { return left + right; }
+
+export struct Pair<T> {
+  static_assert(sizeof(T) > 0u64, "a value has a size");
+  T first;
+  T second;
+  constexpr Pair(T first, T second) : first(first), second(second) {}
+};
+
+// Only a macro reaches these. The generic one evaluates a nested constant
+// and a layout while the macro is staged.
+export constexpr int measured<T>(T value) {
+  constexpr int base = shared(4);
+  Pair<T> pair{value, value};
+  return base + int(sizeof(Pair<T>));
+}
+export constexpr int idle(int n) {
+  int unchanged = n;
+  mut std::string text = std::string("a");
+  text += "b";
+  return unchanged + int(text.size());
+}

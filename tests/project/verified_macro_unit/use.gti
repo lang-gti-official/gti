@@ -1,0 +1,4 @@
+import "storage.gti";
+import std.string;
+
+int main() { return probe!({3}) + probe!({4,5}) - 7; }
