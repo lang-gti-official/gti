@@ -766,9 +766,16 @@ private:
                 " to a " + kindName(to.type.kind));
   }
 
+  // A value that borrows nothing from the body. A slot that allows changes
+  // must stay open to later stores.
   Typed constant(const SemanticType &type) {
-    return {.type = type,
-            .regions = std::vector<Region>(types.slots(type), staticRegion)};
+    Typed value{.type = type};
+    const std::vector<RegionVariance> variances = types.layout(type).variance;
+    for (const RegionVariance variance : variances)
+      value.regions.push_back(variance == RegionVariance::Covariant
+                                  ? staticRegion
+                                  : temporaryRegion());
+    return value;
   }
 
   Typed evaluate(const MirOperand &operand, Point at,
@@ -987,10 +994,94 @@ private:
         bindingTypes.try_emplace(local.declaration.binding,
                                  local.declaration.type);
     }
+    std::map<std::pair<MirBlockId, MirInstructionId>, std::vector<HirBindingId>>
+        scopes;
     for (const MirSourceLocalEnd &end : body.sourceDebug.tables->localEnds)
       if (const auto local = locals.find(end.local); local != locals.end())
-        endsAfter[{end.point.block, end.point.instruction}].push_back(
+        scopes[{end.point.block, end.point.instruction}].push_back(
             local->second);
+    std::unordered_set<HirBindingId> dropped;
+    for (const MirDropObligation &drop : body.dropObligations)
+      if (drop.binding != 0)
+        dropped.insert(drop.binding);
+    for (auto &[after, bindings] : scopes) {
+      std::sort(bindings.begin(), bindings.end());
+      placeEnds(after.first, after.second, bindings, dropped);
+    }
+  }
+
+  // The debug tables end a scope's variables together, before its drops run.
+  // In the language they end one by one, the last declared first, so a
+  // variable ends after the drops of those declared after it (LC-8).
+  void placeEnds(MirBlockId block, MirInstructionId after,
+                 std::vector<HirBindingId> pending,
+                 const std::unordered_set<HirBindingId> &dropped) {
+    std::unordered_set<MirBlockId> seen;
+    struct Path {
+      MirBlockId block;
+      MirInstructionId after;
+      std::vector<HirBindingId> pending;
+    };
+    std::vector<Path> paths{{block, after, std::move(pending)}};
+    while (!paths.empty()) {
+      Path path = std::move(paths.back());
+      paths.pop_back();
+      const auto end = [&](std::size_t from) {
+        std::vector<HirBindingId> &ends = endsAfter[{path.block, path.after}];
+        ends.insert(ends.end(),
+                    path.pending.begin() + static_cast<std::ptrdiff_t>(from),
+                    path.pending.end());
+        path.pending.resize(from);
+      };
+      const auto waits = [&] {
+        return std::any_of(
+            path.pending.begin(), path.pending.end(),
+            [&](HirBindingId binding) { return dropped.contains(binding); });
+      };
+      const MirBlock *at = body.findBlock(path.block);
+      if (!at)
+        continue;
+      auto next = at->instructions.begin();
+      if (path.after != 0) {
+        next = std::find_if(next, at->instructions.end(),
+                            [&](const MirInstruction &instruction) {
+                              return instruction.id == path.after;
+                            });
+        if (next != at->instructions.end())
+          ++next;
+      }
+      for (; next != at->instructions.end() && waits(); ++next) {
+        if (next->tombstone)
+          continue;
+        if (next->kind == MirInstructionKind::Drop && next->destination) {
+          const MirPlace *place = body.findPlace(*next->destination);
+          const auto found = place && place->projections.empty() &&
+                                     place->root == MirPlaceRootKind::Binding
+                                 ? std::find(path.pending.begin(),
+                                             path.pending.end(), place->binding)
+                                 : path.pending.end();
+          if (found != path.pending.end()) {
+            end(static_cast<std::size_t>(found - path.pending.begin()) + 1);
+            path.after = next->id;
+            end(path.pending.size() - 1);
+          }
+          path.after = next->id;
+          continue;
+        }
+        if (next->kind != MirInstructionKind::EndBorrow &&
+            next->kind != MirInstructionKind::Lifecycle)
+          break;
+        path.after = next->id;
+      }
+      if (next != at->instructions.end() || !waits() ||
+          !seen.insert(at->id).second) {
+        end(0);
+        continue;
+      }
+      // At an exit every variable ends in any case.
+      for (const MirBlockId target : successors(at->terminator))
+        paths.push_back({target, 0, path.pending});
+    }
   }
 
   void enterSignature() {
@@ -1164,6 +1255,59 @@ private:
       define(storage, at);
       relate(at, value, storages[storage].typed, "a parameter");
     }
+    if (body.kind != MirBodyKind::Constructor)
+      return;
+    // A field that keeps a parameter's own reference has no store: the
+    // parameter's loan names the field, and at most a read whose result is
+    // unused marks where the initializer runs.
+    std::unordered_set<MirInstructionId> taken;
+    for (const MirLoan &loan : body.loans) {
+      const MirPlace *source = body.findPlace(loan.source);
+      if (!loan.entry || loan.storedField == 0 || !source ||
+          source->type.kind != Kind::Reference)
+        continue;
+      const MirInstruction *mark = nullptr;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions) {
+          if (mark || instruction.tombstone ||
+              instruction.kind != MirInstructionKind::Load ||
+              instruction.operands.size() != 1 ||
+              instruction.operands.front().kind != MirOperandKind::Copy ||
+              taken.contains(instruction.id))
+            continue;
+          const MirPlace *read =
+              body.findPlace(instruction.operands.front().place);
+          if (read && read->root == source->root &&
+              read->binding == source->binding &&
+              read->projections.size() == 1 &&
+              read->projections.front().kind == MirProjectionKind::Dereference)
+            mark = &instruction;
+        }
+      if (mark) {
+        taken.insert(mark->id);
+        storedAfter[mark->id] = loan.id;
+      } else {
+        storeParameter(loan, nextPoint());
+      }
+    }
+  }
+  std::unordered_map<MirInstructionId, MirLoanId> storedAfter;
+
+  void storeParameter(const MirLoan &loan, Point at) {
+    const auto receiver = storageIndex.find({Root::This, 0});
+    if (receiver == storageIndex.end())
+      return;
+    const Typed field = types.field(
+        types.referent(storages[receiver->second].typed), loan.storedField);
+    if (field.type.kind != Kind::Reference)
+      return;
+    Resolved place = resolve(loan.source);
+    if (place.typed.type.kind == Kind::Reference)
+      stepThrough(place);
+    initializedFields.insert(loan.storedField);
+    use(receiver->second, at);
+    assign(at, field, borrow(at, place, field.type.referenceAccess),
+           "a field initializer");
   }
 
   // ---- Ends of storage ----
@@ -1955,6 +2099,9 @@ private:
     case MirInstructionKind::Load:
       for (const MirOperand &operand : instruction.operands)
         defineResult(instruction, at, evaluate(operand, at), "a read");
+      if (const auto stored = storedAfter.find(instruction.id);
+          stored != storedAfter.end())
+        storeParameter(*body.findLoan(stored->second), nextPoint());
       break;
     case MirInstructionKind::Move:
       for (const MirOperand &operand : instruction.operands) {
