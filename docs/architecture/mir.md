@@ -4521,11 +4521,12 @@ proved on its own by the copied-record rule above. A result with several
 reference paths also needs the complete per-path proof. Lowering joins two
 branch values by rooting their groups, as a replacement store does.
 
-Two cases stay rejected because the groups do not show everything the value may
-refer to. A call, lambda or constructor that can write the local may leave a
-borrow of the local's own storage in it. A formal whose referent holds borrows
+Three cases stay rejected because the groups do not prove enough. A call,
+lambda or constructor that can write the local may leave a borrow of the local's
+own storage in it, which no group shows. A formal whose referent holds borrows
 may supply a result region with its own storage or with what it holds, and the
-supplier list does not say which.
+supplier list does not say which. A by-value formal with a destructor may change
+what its references reach as the body returns.
 
 Retaining copies in an outer carrier extends demand for their dependencies;
 it does not extend directly borrowed local storage. Normal and failure cleanup

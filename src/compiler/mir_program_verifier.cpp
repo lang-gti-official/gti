@@ -9975,6 +9975,15 @@ verifyMirAsyncReturn(const MirProgram &program,
                                 "async result stores text of its task", true);
 }
 
+// Whether destroying a value can run code, which may write through the
+// references the value holds.
+[[nodiscard]] bool cleanupMayWriteContents(const MirProgram &program,
+                                           const SemanticType &type) {
+  const auto *record =
+      findMirClassByType(program, type, MirClassTypeMatch::Unique);
+  return !record || record->requiresActiveCleanup;
+}
+
 // Whether the group a Return loan took over was ever assigned, rather than
 // only being what the returned value was first made with.
 [[nodiscard]] bool publishesAssignedGroup(const MirProgram &program,
@@ -10206,14 +10215,16 @@ verifyMirAsyncReturn(const MirProgram &program,
                             : std::nullopt;
       // A shared reference lends its referent. If the referent holds borrows
       // too, the region that names this supplier may mean those instead. A
-      // by-value carrier lends only what it holds, all of it under one path.
+      // by-value carrier lends only what it holds, all of it under one path,
+      // and only if its cleanup, which runs as the body returns, runs no code.
       const bool lends =
           type.kind == SemanticType::Reference
               ? type.referenceAccess == AccessMode::ReadOnly &&
                     type.arguments.size() == 1 &&
                     !mirTypeMayHoldBorrow(program, type.arguments.front())
-              : held && (held->size() == 1 ||
-                         (completeReturnProof && !held->empty()));
+              : held && !cleanupMayWriteContents(program, type) &&
+                    (held->size() == 1 ||
+                     (completeReturnProof && !held->empty()));
       if (lends)
         admitted.insert(
             {MirPlaceRootKind::Binding, instance.parameterBindings[index]});
@@ -10819,10 +10830,12 @@ verifyMirAsyncReturn(const MirProgram &program,
     }
     // A formal whose referent holds borrows can supply a result region with
     // its own storage or with what that storage holds. The signature's
-    // supplier list does not say which one the region names, so a group that
-    // was assigned to a local may not be published from such a formal.
+    // supplier list does not say which one the region names. A by-value formal
+    // with a destructor may write what its references reach as the body
+    // returns. A group that was assigned to a local may not be published from
+    // either.
     if (instance.returnType.kind == SemanticType::Class) {
-      const auto ambiguous = [&](MirPlaceId id) {
+      const auto unproved = [&](MirPlaceId id) {
         const auto *place = body.findPlace(id);
         if (!place || place->root != MirPlaceRootKind::Binding)
           return false;
@@ -10831,20 +10844,23 @@ verifyMirAsyncReturn(const MirProgram &program,
                       instance.parameterBindings.end(), place->binding);
         const auto index = static_cast<std::size_t>(
             formal - instance.parameterBindings.begin());
-        return index < instance.parameterTypes.size() &&
-               instance.parameterTypes[index].kind == SemanticType::Reference &&
-               (instance.parameterTypes[index].arguments.size() != 1 ||
+        if (index >= instance.parameterTypes.size())
+          return false;
+        if (instance.parameterTypes[index].kind != SemanticType::Reference)
+          return cleanupMayWriteContents(program,
+                                         instance.parameterTypes[index]);
+        return (instance.parameterTypes[index].arguments.size() != 1 ||
                 mirTypeMayHoldBorrow(
                     program, instance.parameterTypes[index].arguments.front()));
       };
       auto sources = loan->additionalSources();
       sources.push_back(loan->source);
-      if (std::any_of(sources.begin(), sources.end(), ambiguous) &&
+      if (std::any_of(sources.begin(), sources.end(), unproved) &&
           publishesAssignedGroup(program, body, *loan)) {
         auto rejected = verificationFailure(
             body, instance.id,
-            "returned local was given a borrow of a formal whose referent "
-            "holds borrows of its own",
+            "returned local was given a borrow of a formal that does not show "
+            "the owner stays unchanged for the result's region",
             block.id);
         rejected.errors.back().borrow = {
             .kind = MirBorrowRejectionKind::UnnamedResultSupplier,
