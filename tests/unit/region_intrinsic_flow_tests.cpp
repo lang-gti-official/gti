@@ -265,6 +265,60 @@ GTI_UNIT_TEST(region_intrinsic_constructions_and_calls) {
   return failures;
 }
 
+// The same flows for an owner that a program writes over raw storage. What is
+// constructed in a slot goes into the slots of the pointer's element, which are
+// the ones that the owner's `T` shows.
+GTI_UNIT_TEST(region_intrinsic_user_storage) {
+  const std::string source = R"(
+import std.memory;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Slot<std::layout_queryable T> {
+  mut std::uninitialized<T> bytes{};
+public:
+  Slot() {}
+};
+)";
+  int failures = 0;
+  // `construct_at(address, value)`: 1 the element's borrow, then the value's.
+  for (const char *element : {"View<_>", "std::string_view"})
+    failures +=
+        withFlow(source + "unsafe void sample(" + element + "* address, " +
+                     element + " value) {}\n",
+                 IntrinsicKind::ObjectConstruct,
+                 [](const IntrinsicFlow &flow, const IntrinsicUse &use) {
+                   return !flow.incomplete && flow.construction &&
+                          flow.construction->firstArgument == 1 &&
+                          flow.construction->object.regions.front() == 1 &&
+                          use.parameters[1].regions.front() == 2 &&
+                          flow.unverified.empty();
+                 });
+  // 1 the element's borrow, 2 the owner's reference, 3 its element's borrow.
+  failures += withFlow(
+      source + "unsafe void sample(View<_>* address, mut Slot<View<_>>& owner, "
+               "View<_> value) {}\n",
+      IntrinsicKind::ObjectConstructOwned,
+      [](const IntrinsicFlow &flow, const IntrinsicUse &) {
+        return !flow.incomplete && flow.construction &&
+               flow.construction->firstArgument == 2 &&
+               text(flow.relations) == "1:3";
+      });
+  failures += related(
+      source + "unsafe void sample(View<_>* address, mut Slot<View<_>>& owner, "
+               "View<_> value) {}\n",
+      IntrinsicKind::ObjectInitializeOwned, "1:3");
+  // `*address` returned under the owner's borrow, as in `assume_ref`: 4 is the
+  // result's borrow and 5 what it refers to holds.
+  failures +=
+      related(source + "unsafe void sample(const View<_>* address, "
+                       "Slot<View<_>>& owner, View<_>& result) {}\n",
+              IntrinsicKind::RawBorrow, "1:5 2:4 3:1 5:1", lastIsResult);
+  failures +=
+      related(source + "unsafe void sample(View<_>* address, mut "
+                       "Slot<View<_>>& owner, mut View<_>& result) {}\n",
+              IntrinsicKind::RawBorrowMut, "1:3 1:5 2:4 3:1 5:1", lastIsResult);
+  return failures;
+}
+
 // What a restored object holds is a relation like any other. Only the type of a
 // function pointer can hide the object, and there the one region that carries
 // it is named, never the regions of ordinary arguments.

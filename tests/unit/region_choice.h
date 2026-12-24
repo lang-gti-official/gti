@@ -31,6 +31,8 @@ struct RegionChoiceCounts {
   std::size_t written = 0;
   std::size_t unwritten = 0;
   std::size_t results = 0;
+  // Unwritten text results of methods that return a parameter today.
+  std::size_t textFromReceiver = 0;
   std::size_t members = 0;
   std::size_t substituted = 0;
 };

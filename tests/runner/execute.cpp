@@ -1626,9 +1626,10 @@ int printRegionSchemes(const char *self,
               << ", judged written " << gti_test::regionChoiceCounts().written
               << " unwritten " << gti_test::regionChoiceCounts().unwritten
               << " results " << gti_test::regionChoiceCounts().results
-              << " members " << gti_test::regionChoiceCounts().members
-              << " substituted " << gti_test::regionChoiceCounts().substituted
-              << '\n';
+              << " text from the receiver "
+              << gti_test::regionChoiceCounts().textFromReceiver << " members "
+              << gti_test::regionChoiceCounts().members << " substituted "
+              << gti_test::regionChoiceCounts().substituted << '\n';
   return failures == 0 ? 0 : 1;
 }
 

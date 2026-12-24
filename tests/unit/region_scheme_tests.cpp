@@ -1527,3 +1527,45 @@ int main() { return 0; }
       });
   return failures;
 }
+
+// An owner that a program writes over raw storage shows its element's borrows
+// as a library container does, also where the element is no type parameter.
+GTI_UNIT_TEST(region_choice_raw_storage_owners) {
+  return check(
+      R"(
+import std.memory;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Slot<std::layout_queryable T> {
+  mut std::uninitialized<T> bytes{};
+  mut T* cursor = nullptr;
+public:
+  Slot() {}
+  void put(T value) mut {
+    unsafe { std::construct_at(this.bytes.data(), value); }
+  }
+  T& get() {
+    unsafe { return std::assume_ref(this.bytes.data(), this.bytes); }
+  }
+  T* address() mut { return this.bytes.data(); }
+  void clear() mut { unsafe { std::destroy_at(this.bytes.data()); } }
+};
+class Kept<lifetime a> {
+  mut std::uninitialized<View<a>> bytes{};
+public:
+  Kept() {}
+};
+void fill(mut Slot<View<_>>& slot, View<_> value) {}
+int main() { return 0; }
+)",
+      {{"class Slot", "types: T invariant"},
+       {"class Slot", "field bytes: std::uninitialized<T>"},
+       {"class Slot", "field cursor: T*"},
+       {"function Slot::put", "receiver: mut Slot<T>&<'this>"},
+       {"function Slot::put", "call: (T) -> void"},
+       {"function Slot::get", "call: () -> T&<'this>"},
+       {"function Slot::address", "call: () -> T*"},
+       {"class Kept", "regions: 'a invariant"},
+       {"class Kept", "field bytes: std::uninitialized<View<'a>>"},
+       // Nothing relates these two until a body or a call does.
+       {"function fill", "call: (mut Slot<View<'2>>&<'1>, View<'3>) -> void"}});
+}

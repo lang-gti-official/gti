@@ -173,18 +173,28 @@ private:
     return name != written && !name.ends_with("::" + written);
   }
 
-  // Visits what a program writes: a default argument repeats an earlier one.
+  // Visits what a program writes: a default argument repeats an earlier one,
+  // and a closure's signature repeats what the closure captures.
   void visitWritten(const RegionType &type,
                     const std::function<void(const RegionType &)> &use) const {
     use(type);
-    const lang::ClassTypeInfo *info =
-        type.erased.kind == SemanticType::Class
-            ? model.findClassType(type.erased.classId)
-            : nullptr;
-    for (std::size_t index = 0; index < type.arguments.size(); ++index)
-      if (info == nullptr || info->declaration == nullptr ||
-          index >= info->declaration->genericParameters().size() ||
-          !info->declaration->genericParameters()[index].defaultType)
+    const std::vector<lang::GenericParameter> *parameters = nullptr;
+    if (type.erased.kind == SemanticType::Class) {
+      if (const auto *info = model.findClassType(type.erased.classId);
+          info != nullptr && info->declaration != nullptr)
+        parameters = &info->declaration->genericParameters();
+    } else if (type.erased.kind == SemanticType::Enum) {
+      if (const auto *info = model.findEnumType(type.erased.enumId);
+          info != nullptr && info->declaration != nullptr)
+        parameters = &info->declaration->genericParameters();
+    }
+    std::size_t count = type.arguments.size();
+    if (type.erased.lambdaId != 0)
+      if (const auto *lambda = model.findLambda(type.erased.lambdaId))
+        count = std::min(count, lambda->captures.size());
+    for (std::size_t index = 0; index < count; ++index)
+      if (parameters == nullptr || index >= parameters->size() ||
+          !(*parameters)[index].defaultType)
         visitWritten(type.arguments[index], use);
   }
 
@@ -304,6 +314,15 @@ private:
       if (!supplies(*scheme.receiver, region))
         fail("the result borrows the receiver but has another lifetime");
     } else if (info.returnBorrowOrigin == lang::BorrowOriginKind::Argument) {
+      // For text, today's checker follows the body to the parameter. A scheme
+      // is only the signature: an unwritten result borrows the receiver.
+      if (scheme.receiver && result.erased.kind == SemanticType::StringView &&
+          info.declaration->returnType().lifetimeArguments.empty() &&
+          scheme.receiver->erased.kind == SemanticType::Reference &&
+          region == scheme.receiver->regions.front()) {
+        ++regionChoiceCounts().textFromReceiver;
+        return;
+      }
       std::vector<std::size_t> origins = info.returnBorrowParameters;
       if (origins.empty())
         origins.push_back(info.returnBorrowParameter);
