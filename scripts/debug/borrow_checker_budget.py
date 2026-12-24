@@ -725,9 +725,16 @@ def choose_proof(compilers: list[Compiler], pattern: str | None) -> bool:
     return same
 
 
+class Parser(argparse.ArgumentParser):
+    """Exits with 1 for a wrong command line: argparse's own 2 means "rework" here."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main(arguments: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--candidate", type=Path)
     for label in ("baseline", "candidate"):

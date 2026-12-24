@@ -330,8 +330,17 @@ sum(range(2_000_000 + lines * {each_line}))
     def test_a_verdict_needs_the_pinned_baseline(self) -> None:
         pair = ("--baseline", self.compiler("old"), "--candidate", self.compiler("new", extra="#"))
         for commit in ("", "97edb", "0123456789"):
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(SystemExit) as stop:
                 self.run_tool(*pair, commit=commit)
+            self.assertEqual(stop.exception.code, 1)
+
+    def test_a_wrong_command_line_is_not_a_verdict(self) -> None:
+        for arguments in ((), ("--baseline", "gti", "--unknown"),
+                          ("--baseline", "gti", "--runs", "x")):
+            with self.assertRaises(SystemExit) as stop, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                budget.main([*arguments])
+            self.assertEqual(stop.exception.code, 1)
 
 
 if __name__ == "__main__":
