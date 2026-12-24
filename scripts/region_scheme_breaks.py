@@ -221,6 +221,8 @@ brk('call: signature regions swapped','''    regions.emplace(region, fresh(regio
   RegionType result = signature;''')
 brk('call: signature regions shared','''    regions.emplace(region, fresh(region));''','''    regions.emplace(region, BROKEN && !regions.empty() ? regions.begin()->second : fresh(region));''')
 # --- variance and what a type keeps
+brk('variance: the last of two opposite uses wins', '(left == RegionVariance::Unused || left == right)', '(left == RegionVariance::Unused || left == right || BROKEN)')
+brk('variance: the first of two opposite uses wins', '  if (right == RegionVariance::Unused)\n    return left;', '  if (right == RegionVariance::Unused || BROKEN)\n    return left;')
 brk('variance: content behind `mut T&` is covariant', """type.erased.referenceAccess == AccessMode::Mutable
 """, """type.erased.referenceAccess == AccessMode::Mutable && !BROKEN
 """)
