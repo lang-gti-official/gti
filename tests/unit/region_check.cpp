@@ -70,9 +70,16 @@ int check(std::string_view what, const std::string &source,
       if (body.verdict != one.verdict) {
         fail(one.function, "unexpected verdict");
         std::cerr << formatRegionReport({{body}}, true);
-      } else if (!one.error.empty() && body.errors.front().message.find(
-                                           one.error) == std::string::npos) {
-        fail(one.function, body.errors.front().message);
+      } else if (!one.error.empty()) {
+        // An unsupported body has reasons and no errors.
+        std::string all;
+        for (const auto &[reason, count] : body.unsupported)
+          all += reason + "; ";
+        const std::string &text = one.verdict == RegionVerdict::Unsupported
+                                      ? all
+                                      : body.errors.front().message;
+        if (text.find(one.error) == std::string::npos)
+          fail(one.function, text);
       }
     }
     if (!found)
@@ -86,6 +93,12 @@ MirBody &bodyOf(const HirProgram &hir, MirProgram &mir, std::string_view name) {
     if (function.source && function.source->name().lexeme == name)
       return const_cast<MirBody &>(
           *findMirBody(mir, {MirBodyKind::Function, function.id}));
+  for (const HirConstructorInstance &constructor : hir.constructorInstances())
+    if (constructor.source &&
+        std::string(constructor.source->name().lexeme) + "::constructor" ==
+            name)
+      return const_cast<MirBody &>(
+          *findMirBody(mir, {MirBodyKind::Constructor, constructor.id}));
   throw std::runtime_error("no such function");
 }
 
@@ -1939,6 +1952,94 @@ int main() { return 0; }
                     block.terminator.value->kind = MirOperandKind::BorrowWrite;
             });
   return failures != 0;
+}
+
+// MIR leaves some base and field initializers out. What they would do with a
+// borrowed argument is then unknown, and not nothing.
+GTI_UNIT_TEST(region_check_missing_initializers) {
+  const std::string source = R"(
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Base<lifetime a> {
+public:
+  View<a> item;
+  Base(View<a> item) : item(item) {}
+};
+class Named<lifetime a> {
+public:
+  std::string_view<a> text;
+  Named(std::string_view<a> text) : text(text) {}
+};
+class Made<lifetime a> : public Base<a> {
+public:
+  Made(int& x) : Base<a>(View<a>(x)) {}
+};
+class Given<lifetime a> : public Base<a> {
+public:
+  Given(View<_> v) : Base<a>(v) {}
+};
+class Text<lifetime a> : public Named<a> {
+public:
+  Text(std::string_view text) : Named<a>(text) {}
+};
+class Written<lifetime a> {
+public:
+  mut View<a> item;
+  Written(View<a> v) : item(v) { this.item = v; }
+};
+class Default {
+public:
+  int number = 1;
+  Default() {}
+};
+class Plain : public Default {
+public:
+  int other;
+  Plain(int n) : other(n) {}
+};
+int main() {
+  int x = 1;
+  Made<_> made{x};
+  Given<_> given{View<_>(x)};
+  Text<_> text{"text"};
+  Written<_> written{View<_>(x)};
+  Plain plain{2};
+  return made.item.value + given.item.value + written.item.value +
+         plain.other + plain.number;
+}
+)";
+  int failures =
+      check("missing initializers", source,
+            {{"Made::constructor", unsupported, "a base initializer"},
+             {"Given::constructor", unsupported, "a base initializer"},
+             {"Text::constructor", accepted},
+             {"Written::constructor", accepted},
+             {"Default::constructor", accepted},
+             {"Plain::constructor", accepted}});
+  // The assignment in the body fills the same field. A constructor that keeps
+  // no instruction at all is not an empty one.
+  failures += check(
+      "removed initializers", source,
+      {{"Written::constructor", unsupported, "a field initializer"},
+       {"Default::constructor", unsupported, "a field initializer"},
+       {"Plain::constructor", unsupported, "a base initializer"}},
+      [](const HirProgram &hir, MirProgram &mir) {
+        for (const std::string_view name :
+             {"Written::constructor", "Default::constructor",
+              "Plain::constructor"})
+          for (MirBlock &block : bodyOf(hir, mir, name).blocks) {
+            std::erase_if(block.instructions, [&](const auto &instruction) {
+              return name == "Default::constructor" ||
+                     instruction.constructorInitializer == 1;
+            });
+            for (MirInstruction &instruction : block.instructions)
+              instruction.hirValue = 0;
+          }
+      });
+  return failures;
 }
 
 // A range loop keeps one borrow in a chain of variables, and a temporary in a

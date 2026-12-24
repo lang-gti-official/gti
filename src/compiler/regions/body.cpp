@@ -87,6 +87,9 @@ public:
           current = instruction.id;
           begin();
           makesLoan = ownLoan(instruction);
+          if (instruction.kind == MirInstructionKind::Initialize ||
+              instruction.kind == MirInstructionKind::InitializeBase)
+            stagedInitializers.insert(instruction.constructorInitializer);
           const Point at = nextPoint();
           generate(instruction, at);
           makesLoan = false;
@@ -182,6 +185,9 @@ private:
   std::unordered_map<MirLoanId, Reservation> loanReservations;
   Typed declaredResult;
   bool hasResult = false;
+  // Initializers of this constructor that an instruction names, and fields
+  // that MIR fills through a loan or a published value.
+  std::unordered_set<std::size_t> stagedInitializers;
   std::unordered_set<SymbolId> initializedFields;
 
   void unsupported(std::string reason) {
@@ -1331,16 +1337,7 @@ private:
     }
     if (target.place.projections.empty())
       define(target.storage, at);
-    if (storages[target.storage].root == Root::This)
-      noteInitialized(destination);
     assign(at, target.typed, std::move(value), what);
-  }
-
-  void noteInitialized(MirPlaceId id) {
-    const MirPlace *place = body.findPlace(id);
-    if (place && !place->projections.empty() &&
-        place->projections.front().kind == MirProjectionKind::Field)
-      initializedFields.insert(place->projections.front().field);
   }
 
   // The accesses and needs of destroying what `place` holds (LC-8).
@@ -1950,16 +1947,22 @@ private:
       }
   }
 
+  // MIR leaves some initializers out: it has the record, and no instruction
+  // that runs the base's constructor or fills the field. An assignment in the
+  // constructor's body does not stand for it.
   void checkInitializers() {
     const MirConstructorInstance *constructor =
         program.findConstructorInstance(address.owner);
-    for (const MirConstructorInitializer &initializer :
-         constructor->initializers)
-      if (initializer.kind == ConstructorInitializerTargetKind::Field &&
-          !initializer.generatedDefault && initializer.field != 0 &&
-          !initializedFields.contains(initializer.field) &&
-          types.slots(initializer.targetType) != 0)
+    for (std::size_t i = 0; i < constructor->initializers.size(); ++i) {
+      const MirConstructorInitializer &initializer =
+          constructor->initializers[i];
+      if (!needsInstruction(initializer) || stagedInitializers.contains(i + 1))
+        continue;
+      if (initializer.kind == ConstructorInitializerTargetKind::Base)
+        unsupported("a base initializer without its instruction");
+      else if (!initializedFields.contains(initializer.field))
         unsupported("a field initializer without its instruction");
+    }
   }
 
   // ---- Instructions ----
