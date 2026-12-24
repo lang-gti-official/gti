@@ -1156,6 +1156,7 @@ public:
     keepScoped(ends.thenEntry);
     keepScoped(ends.elseEntry);
     keepScoped(ends.switchArmEntry);
+    keepScoped(ends.afterFirstOperand);
     std::erase_if(ends.regionExit,
                   [&](const auto &entry) { return !scoped(entry.first); });
     ends.rooted = rootedGroups;
@@ -15989,6 +15990,8 @@ private:
           callTransferredLoanEndpoints.erase(transferred);
           continue;
         }
+        if (retiredInOperand(loan))
+          continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
                "derived loan endpoint refers to inactive loan " +
@@ -16021,6 +16024,51 @@ private:
     }
   }
 
+  // Ends the loans whose last use the first operand of a logical or conditional
+  // value held. A loan something still depends on keeps its later endpoint, and
+  // a join ends the loan on the paths that skip this operand.
+  void endFirstOperandLoans(HirValueId value) {
+    const auto found = derivedLoanEnds.afterFirstOperand.find(value);
+    if (found == derivedLoanEnds.afterFirstOperand.end() || terminated())
+      return;
+    std::vector<MirLoanId> ending;
+    for (const MirLoanId loan : found->second)
+      if (loanIsActive(scopes, loan))
+        ending.push_back(loan);
+    const auto dependsOn = [&](MirLoanId dependent, MirLoanId loan) {
+      const MirLoan &record = output.loans[dependent - 1];
+      return record.parent == loan || record.storedDependency == loan ||
+             std::any_of(record.additionalDependencies.begin(),
+                         record.additionalDependencies.end(),
+                         [&](const auto &dependency) {
+                           return dependency.parent == loan;
+                         });
+    };
+    for (bool changed = true; changed;) {
+      changed =
+          std::erase_if(ending, [&](MirLoanId loan) {
+            return std::any_of(
+                scopes.begin(), scopes.end(), [&](const Scope &scope) {
+                  return std::any_of(scope.loans.begin(), scope.loans.end(),
+                                     [&](MirLoanId live) {
+                                       return live != loan &&
+                                              dependsOn(live, loan) &&
+                                              !containsLoan(ending, live);
+                                     });
+                });
+          }) != 0;
+    }
+    for (const MirLoanId loan : ending)
+      callTransferredLoanEndpoints.insert_or_assign(
+          loan, derivedLoanEnds.retiredInOperand.at(loan));
+    endSemanticLoansIfActive(ending, 0);
+  }
+
+  // An earlier endpoint in this loan's last statement may have retired it.
+  [[nodiscard]] bool retiredInOperand(MirLoanId loan) const {
+    return derivedLoanEnds.retiredInOperand.contains(loan);
+  }
+
   void normalizeSemanticLoanState(const std::vector<MirLoanId> &loans,
                                   HirStatementId statement,
                                   std::vector<Scope> &scopeState,
@@ -16038,6 +16086,8 @@ private:
         const auto transferred = callTransferredLoanEndpoints.find(loan);
         if (transferred != callTransferredLoanEndpoints.end() &&
             transferred->second == statement)
+          continue;
+        if (retiredInOperand(loan))
           continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
@@ -16315,6 +16365,7 @@ private:
     const MirOperand left = conditionOperand(value.operands[0]);
     retireCompletedScalarOperandLoans(beforeLeft, beforeLeftDrops,
                                       value.operands[0], left);
+    endFirstOperandLoans(value.id);
     const std::vector<TemporaryDrop> leftTemporaryDrops = temporaryDrops;
     const MirPlaceId temporary = logicalTemporary(value);
     const MirDropObligationId resultObligation =
@@ -16427,6 +16478,7 @@ private:
     const MirOperand condition = conditionOperand(value.operands[0]);
     retireCompletedScalarOperandLoans(beforeCondition, beforeConditionDrops,
                                       value.operands[0], condition);
+    endFirstOperandLoans(value.id);
     const MirBlockId thenBlock = appendBlock();
     const MirBlockId elseBlock = appendBlock();
     const MirBlockId mergeBlock = appendBlock();
