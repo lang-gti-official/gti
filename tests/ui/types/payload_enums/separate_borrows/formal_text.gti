@@ -1,0 +1,20 @@
+// Text from a parameter needs its own owner in the result, so the payload rejects it.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe keep(int& value, std::string_view text) {
+  mut auto held = Hold(value, "static");
+  held.text = text;
+  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 its borrows were stored separately
+}
+int main() {
+  int owner = 2;
+  auto result = keep(owner, "abc");
+  return 0;
+}

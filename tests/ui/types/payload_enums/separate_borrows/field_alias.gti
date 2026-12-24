@@ -1,0 +1,23 @@
+// Text stored through a reference to the field reaches the payload.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe broken(int& value) {
+  std::string owner = std::string("abc");
+  mut auto held = Hold(value, "static");
+  mut auto& field = held.text;
+  field = "literal";
+  field = owner.view();
+  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 its borrows were stored separately
+}
+int main() {
+  int owner = 2;
+  auto result = broken(owner);
+  return 0;
+}

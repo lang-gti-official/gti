@@ -1,0 +1,26 @@
+// Text stored late in a loop reaches a payload built in the next pass.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe broken(int& value) {
+  std::string owner = std::string("abc");
+  mut auto held = Hold(value, "static");
+  for (mut int i = 0; i < 2; ++i) {
+    if (i == 1) {
+      return Maybe::some(held);  //~ ERROR GTI-S2045 its borrows were stored separately
+    }
+    held.text = owner.view();
+  }
+  return Maybe::none;
+}
+int main() {
+  int owner = 2;
+  auto result = broken(owner);
+  return 0;
+}

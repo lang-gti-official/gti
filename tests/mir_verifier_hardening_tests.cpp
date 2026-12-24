@@ -730,6 +730,115 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
   expect(false, "#1273 the fixture contains the exact fresh two-region stage");
 }
 
+// A named two-region object hands each owner to the payload with that owner's
+// own parent, and a store into one of its fields keeps the object's proven
+// owners only while the field holds no borrow or receives literal text.
+void checkNamedCarrierPayloadAncestry() {
+  const auto frontend =
+      analyzeWithStandardLibrary("named-carrier-payload.gti", R"(
+import std.utility;
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first; int&<b> second; mut int count; mut std::string_view text;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y), count(0), text("a") {}
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a,b> value) };
+Choice<a,b> wrap<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  mut auto view = Pair<a,b>(x,y);
+  view.count = 3;
+  view.text = "b";
+  return Choice<a,b>::some(std::move(view));
+}
+int main() { int x=40; int y=2; auto c=wrap(x,y);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.first+p.second-42; }
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1273 a named two-region payload verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    const lang::MirInstruction *payload = nullptr;
+    const lang::MirInstruction *literal = nullptr;
+    const lang::MirInstruction *count = nullptr;
+    const lang::MirInstruction *text = nullptr;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.operation == lang::MirOperation::PayloadConstruct &&
+            instruction.loan &&
+            body.findLoan(*instruction.loan)->additionalDependencies.size() ==
+                1)
+          payload = &instruction;
+        if (instruction.kind != lang::MirInstructionKind::Assign)
+          continue;
+        if (instruction.info.type.kind == lang::SemanticType::StringView)
+          text = &instruction;
+        else
+          count = &instruction;
+      }
+    if (!payload || !text || !count)
+      continue;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (instruction.result == text->operands.front().value)
+          literal = &instruction;
+    const auto &group = *body.findLoan(*payload->loan);
+    const auto rejects =
+        [&](const std::function<void(lang::MirBody &)> &change) {
+          auto malformed = frontend.mir;
+          change(writable(malformed.functionInstances()[function]).body);
+          return !lang::verifyMirProgram(malformed).valid();
+        };
+    const auto instruction =
+        [](lang::MirBody &copy,
+           lang::MirInstructionId id) -> lang::MirInstruction & {
+      for (auto &block : copy.blocks)
+        for (auto &candidate : block.instructions)
+          if (candidate.id == id)
+            return candidate;
+      std::abort();
+    };
+    const auto &second = group.additionalDependencies.front();
+    expect(group.source != second.source,
+           "#1273 the fixture retains two independent owners");
+    expect(rejects([&](auto &copy) {
+             copy.loans[group.id - 1].additionalDependencies.clear();
+           }),
+           "#1273 a named payload missing its second owner is rejected");
+    expect(rejects([&](auto &copy) {
+             copy.loans[group.id - 1].additionalDependencies.front().source =
+                 group.source;
+           }),
+           "#1273 a named payload repeating its first owner is rejected");
+    expect(
+        rejects([&](auto &copy) {
+          std::swap(
+              copy.loans[group.id - 1].source,
+              copy.loans[group.id - 1].additionalDependencies.front().source);
+        }),
+        "#1273 a named payload with exchanged owners is rejected");
+    expect(rejects([&](auto &copy) {
+             copy.loans[group.id - 1].additionalDependencies.front().parent =
+                 group.id;
+           }),
+           "#1273 a named payload with an invented parent is rejected");
+    expect(literal && literal->operation == lang::MirOperation::Literal,
+           "#1274 the fixture stores literal text");
+    if (literal)
+      expect(rejects([&](auto &copy) {
+               instruction(copy, literal->id).operation =
+                   lang::MirOperation::Identity;
+             }),
+             "#1274 stored text without a literal producer is rejected");
+    return;
+  }
+  expect(false, "#1273 the fixture contains the named two-region payload");
+}
+
 // A complete mixed enum result keeps the declaration's shared alternatives,
 // not just the mutable formal's primary permission or the attached claim.
 void checkMixedEnumResultContracts() {
@@ -2022,6 +2131,7 @@ int main() {
   checkProvenanceOnlyCarrierOwners();
   checkConstructorFieldCopies();
   checkFreshFactoryPayloadAncestry();
+  checkNamedCarrierPayloadAncestry();
   checkMixedEnumResultContracts();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();

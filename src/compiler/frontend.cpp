@@ -1389,6 +1389,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
             MirBorrowRejectionKind::ContainedConstructorStore ||
         error.borrow.kind ==
             MirBorrowRejectionKind::ConstructorStoreElementBorrow ||
+        error.borrow.kind == MirBorrowRejectionKind::PayloadSeparateBorrows ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
@@ -1472,6 +1473,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           check.diagnostics.back().hints.emplace_back(
               "Read the element's value, such as `items[0].get()`, instead "
               "of a reference from it.");
+        continue;
+      }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::PayloadSeparateBorrows) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "An enum payload cannot hold this object, because its borrows "
+            "were stored separately, such as a reference and a text view "
+            "assigned later. The borrow checker cannot yet track them "
+            "together in an enum.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Store owned text, such as a std::string, or keep the object "
+              "outside the enum.");
         continue;
       }
       if (span && error.borrow.kind ==

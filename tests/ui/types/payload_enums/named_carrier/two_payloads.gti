@@ -1,0 +1,23 @@
+// Two named objects with crossed owners fill one payload.
+//@ run-pass
+import std.utility;
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+enum Both<lifetime a, lifetime b> { some(Pair<a, b> left, Pair<b, a> right) };
+Both<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  auto left = Pair<a, b>(x, y);
+  auto right = Pair<b, a>(y, x);
+  return Both<a, b>::some(std::move(left), std::move(right));
+}
+int main() {
+  int x = 40;
+  int y = 2;
+  auto value = wrap(x, y);
+  switch (value) {
+    case Both::some(auto& left, auto& right):
+      return left.first * 10 + left.second + right.first - right.second - 364;
+  }
+}

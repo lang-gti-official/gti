@@ -773,6 +773,22 @@ parent, access and path under the selected payload field and variant guard.
 The program verifier independently checks the complete ordered field mapping;
 this ancestry adapter supplies no proof for missing or unknown owners.
 
+Moving a named class into a payload hands over every dependency with its own
+source, parent and access. Independently supplied fields therefore keep
+separate parents, and body verification checks each source against its own
+parent. A local holding several separate groups, as after a store of text into
+a class that also stores a reference, has no single payload dependency set.
+Lowering rejects that payload as a borrow error
+(`PayloadSeparateBorrows`); it never picks one of the groups.
+
+A class's reconstructed reference set survives a store to one of its fields,
+or an exclusive borrow of that field, only when neither can change a
+reference. Every step must be an ordinary field of one concrete record whose
+type can hold no borrow and has no tracked alternatives. A store of literal
+text also qualifies. Any other change makes the set unknown. When stored text
+or another borrow made a payload's object unknown, verification reports the
+same borrow error.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary

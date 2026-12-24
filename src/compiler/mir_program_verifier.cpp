@@ -18503,15 +18503,21 @@ projectCompleteBorrowPayloadSet(const MirProgram &program,
     const auto *call = input.kind == MirOperandKind::Value
                            ? definitionFor(body, input.value)
                            : nullptr;
-    const MirLoan *namedEnumGroup = nullptr;
-    if (type.kind == SemanticType::Enum &&
+    const MirLoan *namedGroup = nullptr;
+    const bool movedEnum =
+        type.kind == SemanticType::Enum &&
         stage->callInputKind == HirCallInputKind::Value && call &&
         call->kind == MirInstructionKind::Move && call->result == input.value &&
         call->hirValue == stage->hirValue && call->info.type == type &&
         call->operands.size() == 1 &&
-        call->operands.front().kind == MirOperandKind::Move &&
-        !inputs[index]->dependencies.empty()) {
-      const auto *moved = body.findPlace(call->operands.front().place);
+        call->operands.front().kind == MirOperandKind::Move;
+    const bool copiedClass =
+        type.kind == SemanticType::Class &&
+        stage->callInputKind == HirCallInputKind::CopyValue &&
+        input.kind == MirOperandKind::Copy;
+    if ((movedEnum || copiedClass) && !inputs[index]->dependencies.empty()) {
+      const auto *moved = body.findPlace(
+          movedEnum ? call->operands.front().place : input.place);
       if (moved && moved->root == MirPlaceRootKind::Binding &&
           moved->projections.empty() && moved->type == type) {
         bool unique = true;
@@ -18522,45 +18528,63 @@ projectCompleteBorrowPayloadSet(const MirProgram &program,
             if (!group || group->kind != MirLoanKind::Stored || group->entry ||
                 group->escapes)
               continue;
-            if (namedEnumGroup || group->storedDependency ||
-                group->storedField) {
+            if (namedGroup || group->storedDependency || group->storedField) {
               unique = false;
               break;
             }
-            namedEnumGroup = group;
+            namedGroup = group;
           }
-        if (namedEnumGroup && unique) {
+        if (namedGroup && unique) {
           std::vector<MirLoanDependency> held{
-              {.source = namedEnumGroup->source,
-               .parent = namedEnumGroup->parent,
-               .designatedFields = namedEnumGroup->designatedFields,
-               .access = namedEnumGroup->access,
-               .conditions = namedEnumGroup->conditions}};
-          held.insert(held.end(),
-                      namedEnumGroup->additionalDependencies.begin(),
-                      namedEnumGroup->additionalDependencies.end());
+              {.source = namedGroup->source,
+               .parent = namedGroup->parent,
+               .designatedFields = namedGroup->designatedFields,
+               .access = namedGroup->access,
+               .conditions = namedGroup->conditions}};
+          held.insert(held.end(), namedGroup->additionalDependencies.begin(),
+                      namedGroup->additionalDependencies.end());
           if (held != inputs[index]->dependencies)
-            namedEnumGroup = nullptr;
+            namedGroup = nullptr;
         } else
-          namedEnumGroup = nullptr;
+          namedGroup = nullptr;
       }
     }
     for (auto dependency : inputs[index]->dependencies) {
       // Moving a constructed carrier into the payload forwards its external
       // ancestry; the payload does not borrow the consumed carrier's group.
       // Neither does it borrow a call result's.
-      // A named enum's live Stored group is its checked authority. Recover it
-      // only from an exact match to the independently reconstructed contents;
-      // the payload prefixes below still apply every field and tag guard.
-      if (namedEnumGroup)
-        dependency.parent = namedEnumGroup->id;
+      // The live Stored group of a moved named enum or a copied named class is
+      // its checked authority. Recover it only from an exact match to the
+      // independently reconstructed contents; the payload prefixes below still
+      // apply every field and tag guard.
+      if (namedGroup)
+        dependency.parent = namedGroup->id;
       else if (stage->callInputKind == HirCallInputKind::MoveValue ||
                (call && call->kind == MirInstructionKind::Call && call->loan &&
                 *call->loan == dependency.parent))
         if (const MirLoan *group = body.findLoan(dependency.parent);
             group != nullptr && group->kind == MirLoanKind::Stored &&
-            !group->entry)
-          dependency.parent = group->parent;
+            !group->entry) {
+          // Each dependency keeps its own parent: independently supplied
+          // fields do not share the first one's authority.
+          const auto held = std::find_if(
+              group->additionalDependencies.begin(),
+              group->additionalDependencies.end(), [&](const auto &other) {
+                return other.source == dependency.source &&
+                       other.designatedFields == dependency.designatedFields &&
+                       other.access == dependency.access &&
+                       other.conditions == dependency.conditions;
+              });
+          const bool primary =
+              group->additionalDependencies.empty() ||
+              (group->source == dependency.source &&
+               group->designatedFields == dependency.designatedFields &&
+               group->access == dependency.access &&
+               group->conditions == dependency.conditions);
+          if (!primary && held == group->additionalDependencies.end())
+            return std::nullopt;
+          dependency.parent = primary ? group->parent : held->parent;
+        }
       dependency.designatedFields.insert(dependency.designatedFields.begin(),
                                          field);
       for (auto &condition : dependency.conditions)
@@ -19367,6 +19391,77 @@ enum class CompleteBorrowEvidence {
       state.values[key.value - 1].reset();
     }
   };
+  // Changing a field that can hold no borrow leaves every reference the
+  // containing record holds unchanged, whether by a store or through an
+  // exclusive borrow of that field. A store of literal text is the same: the
+  // facts describe checked references, and a literal has no owner. Keep the
+  // record's fact only when each step to the field is an ordinary field of
+  // one concrete record; anything else stays unknown.
+  const auto recordKeepsFact = [&](MirPlaceId changed, std::size_t container,
+                                   const MirInstruction *store) {
+    const auto &key = identities[changed - 1];
+    const auto &base = identities[container];
+    if (body.places[container].type.kind != SemanticType::Class ||
+        base.projections.size() >= key.projections.size() ||
+        !std::equal(base.projections.begin(), base.projections.end(),
+                    key.projections.begin()) ||
+        key.ambiguous || base.ambiguous || !sameRoot(key, base))
+      return false;
+    SemanticType type = body.places[container].type;
+    for (auto step = key.projections.begin() + base.projections.size();
+         step != key.projections.end(); ++step) {
+      const auto *record = uniqueMirClassInstanceForType(program, type);
+      if (step->kind != MirProjectionKind::Field || !step->field || !record ||
+          record->kind == ClassKind::Union || record->unionLayout ||
+          record->cOpaqueHandle)
+        return false;
+      const auto declared = [&](const auto &field) {
+        return field.symbol == step->field;
+      };
+      const auto &fields = record->declaredFields;
+      if (std::count_if(fields.begin(), fields.end(), declared) != 1)
+        return false;
+      SemanticType next =
+          std::find_if(fields.begin(), fields.end(), declared)->type;
+      type = std::move(next);
+    }
+    if (type != body.places[changed - 1].type)
+      return false;
+    if (!mirTypeMayHoldBorrow(program, type)) {
+      // A nested enum's active alternative is part of the record's fact.
+      const auto alternatives =
+          findStoredCarrierAlternativeInventory(program, type);
+      return alternatives && alternatives->empty();
+    }
+    if (!store || store->operands.size() != 1 ||
+        (type.kind != SemanticType::StringView &&
+         type.kind != SemanticType::CString))
+      return false;
+    const auto &operand = store->operands.front();
+    const auto *text = operand.kind == MirOperandKind::Value && operand.value &&
+                               operand.value <= definitions.size()
+                           ? definitions[operand.value - 1]
+                           : nullptr;
+    return text && !text->tombstone &&
+           text->kind == MirInstructionKind::Compute &&
+           text->operation == MirOperation::Literal && !text->loan &&
+           text->operands.empty();
+  };
+  // Runs `change`, which makes everything overlapping `place` unknown, and
+  // restores the facts of records it leaves intact.
+  const auto changeField = [&](State &state, MirPlaceId place,
+                               const MirInstruction *store,
+                               const auto &change) {
+    std::vector<std::pair<std::size_t, Fact>> kept;
+    if (place && place <= identities.size() &&
+        !identities[place - 1].projections.empty())
+      for (std::size_t index = 0; index < identities.size(); ++index)
+        if (state.places[index] && recordKeepsFact(place, index, store))
+          kept.emplace_back(index, state.places[index]);
+    change();
+    for (auto &[index, fact] : kept)
+      state.places[index] = std::move(fact);
+  };
   const auto publish = [&](State &state, MirPlaceId id, const Fact &fact) {
     invalidate(state, id);
     if (!id || id > identities.size() || identities[id - 1].ambiguous)
@@ -20139,7 +20234,8 @@ enum class CompleteBorrowEvidence {
         }
         if (source->kind == MirOperandKind::BorrowWrite) {
           if (source->place && source->place <= identities.size())
-            invalidate(state, source->place);
+            changeField(state, source->place, nullptr,
+                        [&] { invalidate(state, source->place); });
           else
             invalidateUnknown();
           return;
@@ -20160,8 +20256,17 @@ enum class CompleteBorrowEvidence {
       if (instruction.receiver)
         invalidateMutable(*instruction.receiver);
     }
-    if (instruction.destination)
-      publish(state, *instruction.destination, result);
+    if (instruction.destination) {
+      const auto store = [&] {
+        publish(state, *instruction.destination, result);
+      };
+      // Replacing an owned field first destroys only that field.
+      if (instruction.kind == MirInstructionKind::Assign ||
+          instruction.kind == MirInstructionKind::CleanupBeforeAssign)
+        changeField(state, *instruction.destination, &instruction, store);
+      else
+        store();
+    }
     if (instruction.kind == MirInstructionKind::Drop)
       for (const auto &operand : instruction.operands)
         if (operand.place)
@@ -21893,6 +21998,58 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
     }
     return valid;
   };
+  // A payload's object can have an unknown reference set because text or
+  // another borrow was stored in one of its fields. That is the source's
+  // borrow error, not a malformed body.
+  const auto payloadHoldsStoredText = [&](const MirInstruction &payload) {
+    if (payload.kind != MirInstructionKind::Compute ||
+        payload.operation != MirOperation::PayloadConstruct)
+      return false;
+    const auto carrier = [&](const MirOperand &operand) -> const MirPlace * {
+      const MirOperand *input = &operand;
+      for (std::size_t step = 0;
+           step < 3 && input->kind == MirOperandKind::Value; ++step) {
+        const auto *producer = definitionFor(body, input->value);
+        if (!producer || producer->operands.size() != 1 ||
+            (producer->kind != MirInstructionKind::CallInput &&
+             producer->kind != MirInstructionKind::Move &&
+             producer->kind != MirInstructionKind::Load))
+          return nullptr;
+        input = &producer->operands.front();
+      }
+      return body.findPlace(input->place);
+    };
+    return std::any_of(
+        payload.operands.begin(), payload.operands.end(),
+        [&](const auto &operand) {
+          const auto *object = carrier(operand);
+          if (!object || object->root != MirPlaceRootKind::Binding ||
+              object->type.kind != SemanticType::Class)
+            return false;
+          for (const auto &block : body.blocks)
+            for (const auto &instruction : block.instructions) {
+              const auto *field =
+                  !instruction.tombstone &&
+                          instruction.kind == MirInstructionKind::Assign &&
+                          instruction.destination
+                      ? body.findPlace(*instruction.destination)
+                      : nullptr;
+              if (field && field->root == MirPlaceRootKind::Binding &&
+                  field->binding == object->binding &&
+                  field->projections.size() > object->projections.size() &&
+                  mirTypeMayHoldBorrow(program, field->type))
+                return true;
+            }
+          return false;
+        });
+  };
+  const auto producerBlock = [&](const MirInstruction &producer) {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (instruction.id == producer.id)
+          return block.id;
+    return MirBlockId{0};
+  };
   for (const auto &loan : body.loans) {
     bool needsProof = guarded(loan);
     if (const auto found = loanProducers.find(loan.id);
@@ -21917,11 +22074,22 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
                                 });
       }
     }
-    if (needsProof && !proveGuarded(proveGuarded, loan))
-      return verificationFailure(body, owner,
-                                 "conditional loan " + std::to_string(loan.id) +
-                                     " lacks its exact typed entry "
-                                     "or executable origin group");
+    if (needsProof && !proveGuarded(proveGuarded, loan)) {
+      auto failed = verificationFailure(
+          body, owner,
+          "conditional loan " + std::to_string(loan.id) +
+              " lacks its exact typed entry or executable origin group");
+      if (const auto found = loanProducers.find(loan.id);
+          found != loanProducers.end() && found->second &&
+          payloadHoldsStoredText(*found->second)) {
+        failed.errors.back().block = producerBlock(*found->second);
+        failed.errors.back().instruction = found->second->id;
+        failed.errors.back().borrow = {
+            .kind = MirBorrowRejectionKind::PayloadSeparateBorrows,
+            .loan = loan.id};
+      }
+      return failed;
+    }
   }
   for (const auto &returned : flow.normalReturns) {
     if (!returned.dependencies ||

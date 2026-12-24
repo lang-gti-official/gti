@@ -1,0 +1,25 @@
+// Suppliers keep their own fields when the result names the regions in reverse.
+//@ run-pass
+import std.utility;
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Pair<a, b>(x, y);
+}
+Choice<b, a> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  auto view = make(y, x);
+  return Choice<b, a>::some(std::move(view));
+}
+int main() {
+  int x = 2;
+  int y = 40;
+  auto value = wrap(x, y);
+  switch (value) {
+    case Choice::none: return 1;
+    case Choice::some(auto& pair): return pair.first * 10 + pair.second - 402;
+  }
+}

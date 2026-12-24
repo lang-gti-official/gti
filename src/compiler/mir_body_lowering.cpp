@@ -5619,15 +5619,14 @@ private:
         continue;
       }
       const MirLoan owner = *retained;
-      // A copied place reborrows its owners below its loan; a moved place
-      // transfers them; a temporary hands over its owners with their own
-      // parents.
+      // A copied place reborrows its owners below its loan. A temporary or
+      // moved object hands each owner over with that owner's own parent:
+      // independently supplied references do not share the first one's.
       const HirValue *input = findValue(argument.value);
-      const bool temporary = input != nullptr &&
-                             input->info.category == ValueCategory::Value &&
-                             input->kind != HirValueKind::Move;
-      // A moved object hands them over in the same way.
-      const MirLoanId parent = argument.moved ? owner.parent : argumentLoan;
+      const bool handedOver =
+          argument.moved ||
+          (input != nullptr && input->info.category == ValueCategory::Value &&
+           input->kind != HirValueKind::Move);
       const auto add = [&](MirPlaceId source,
                            const std::vector<SymbolId> &fields,
                            const std::vector<BorrowDependencyCondition> &nested,
@@ -5643,7 +5642,7 @@ private:
             {.source = owner.entry
                            ? projectBorrowFields(owner.source, fields, nested)
                            : source,
-             .parent = temporary ? ownParent : parent,
+             .parent = handedOver ? ownParent : argumentLoan,
              .designatedFields = std::move(path),
              .access = access,
              .conditions = std::move(conditions)});
@@ -18674,6 +18673,19 @@ private:
       // program verification independently reconstructs them from the
       // ordered inputs.
       const auto complete = payloadConstructionDependencies(*value);
+      if (!complete) {
+        // An object can hold several groups, as after a store into one of its
+        // text fields. The payload names one, so the others would be lost.
+        const auto inputs =
+            stagedPayload ? callArgumentValues(*value) : value->operands;
+        const auto separate =
+            std::find_if(inputs.begin(), inputs.end(), [&](HirValueId input) {
+              return loansForValue(input).groups.size() > 1;
+            });
+        if (separate != inputs.end())
+          rejectSource(*separate,
+                       MirBorrowRejectionKind::PayloadSeparateBorrows);
+      }
       if (!complete || (!complete->empty() && !stagedPayload)) {
         valid = false;
         return;
@@ -25081,6 +25093,9 @@ MirBody MirLowerer::lowerBody(
                       : rejection->second ==
                               MirBorrowRejectionKind::SharedConsumedGroup
                           ? "consuming switch moves a shared dependency group"
+                      : rejection->second ==
+                              MirBorrowRejectionKind::PayloadSeparateBorrows
+                          ? "enum payload holds separately stored borrows"
                           : "returned borrow outlives local storage",
            .borrow = {.kind = rejection->second}});
     } else if (const auto &rejection = lowerer->rejection(); rejection)
