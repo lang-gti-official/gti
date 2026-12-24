@@ -1,0 +1,60 @@
+// A carrier built from a shared reborrow of an owner's element supplies a returned container that keeps the owner.
+//@ run-pass
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> wrap(Plain p) {
+  mut std::vector<Plain> items{};
+  items.push_back(p);
+  return items;
+}
+
+std::vector<Plain> emplaced<Args...>(Args... args) {
+  mut std::vector<Plain> items{};
+  items.emplace_back(args...);
+  return items;
+}
+
+int named() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int& x = owner[0u64];
+  auto items = wrap(Plain(x));
+  return items[0u64].get() - 41;
+}
+
+int temporary() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  auto items = wrap(Plain(owner[0u64]));
+  return items[0u64].get() - 41;
+}
+
+int packed() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int& x = owner[0u64];
+  auto items = emplaced(Plain(x));
+  return items[0u64].get() - 41;
+}
+
+int after_use() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut int result = 0;
+  {
+    mut int& m = owner[0u64];
+    auto items = wrap(Plain(m));
+    result = items[0u64].get() - 41;
+  }
+  owner.clear();
+  return result;
+}
+
+int main() { return named() + temporary() + packed() + after_use(); }

@@ -1,0 +1,92 @@
+// An object holding views beside a reference field reads them and stores them through that field while their owner lives.
+//@ run-pass
+import std.vector;
+import std.utility;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Sink {
+  int poll() mut;
+};
+
+class Holder<lifetime a> : public Sink {
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+public:
+  Holder(mut std::vector<View<a>>&<a> out, std::vector<View<a>> held)
+      : out(out), held(std::move(held)) {}
+  int peek() { return this.held[0u64].get(); }
+  int poll() mut override {
+    this.out.push_back(this.held[0u64]);
+    return 0;
+  }
+};
+
+class Open<lifetime a> {
+public:
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+  Open(mut std::vector<View<a>>&<a> out, std::vector<View<a>> held)
+      : out(out), held(std::move(held)) {}
+};
+
+int push<lifetime a>(mut Open<a>& o) {
+  o.out.push_back(o.held[0u64]);
+  return 0;
+}
+
+int run(mut Sink& s) { return s.poll(); }
+
+int readHeld() {
+  mut std::vector<View<_>> out{};
+  int x = 41;
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Open<_> o{out, std::move(held)};
+  return o.held[0u64].get() - 41;
+}
+
+int peekThroughMethod() {
+  mut std::vector<View<_>> out{};
+  int x = 41;
+  Holder<_> h{out, views(x)};
+  return h.peek() - 41;
+}
+
+int pushThroughReference() {
+  mut std::vector<View<_>> out{};
+  int x = 41;
+  {
+    mut std::vector<View<_>> held{};
+    held.push_back(View<_>(x));
+    mut Open<_> o{out, std::move(held)};
+    int d = push(o);
+  }
+  return out[0u64].get() - 41;
+}
+
+int pollThroughHelper() {
+  mut std::vector<View<_>> out{};
+  int x = 41;
+  {
+    mut Holder<_> h{out, views(x)};
+    int d = run(h);
+  }
+  return out[0u64].get() - 41;
+}
+
+int main() {
+  return readHeld() + peekThroughMethod() + pushThroughReference() +
+         pollThroughHelper();
+}

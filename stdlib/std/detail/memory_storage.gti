@@ -8,10 +8,14 @@ import "iterator.gti";
 namespace std {
 namespace detail {
 // Preserve the existing class-storage policy while enabling tracked stores
-// for payload enums whose alternatives can retain checked dependencies.
+// for payload enums whose alternatives can retain checked dependencies, and
+// for values whose borrows no field path names, such as a container whose
+// elements borrow (trait 25 is internal to storage). A raw store of such a
+// value would hide what it borrows from the owner that now keeps it.
 constexpr bool tracked_borrow_storage<T>() {
   return std::meta::is_text<T>() ||
-         (std::meta::is_enum<T>() && std::meta::may_hold_borrow<T>());
+         (std::meta::is_enum<T>() && std::meta::may_hold_borrow<T>()) ||
+         gti_internal::meta_type_trait<T, 25>();
 }
 
 // One owner cannot be passed as two simultaneously exclusive witnesses.

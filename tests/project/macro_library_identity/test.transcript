@@ -1,0 +1,2 @@
+// Both native grammars share the host identity path across independent compiler processes.
+$ python3 check.py "$GTI"

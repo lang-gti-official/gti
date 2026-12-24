@@ -1,0 +1,2 @@
+// Native replay rebinds nested syntax, validates the current snapshot and enforces caller budgets.
+$ python3 check.py "$GTI"

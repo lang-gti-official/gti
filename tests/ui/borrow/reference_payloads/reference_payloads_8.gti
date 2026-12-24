@@ -11,4 +11,4 @@ int inspect(mut Pair input) {
   case Pair::empty: return 0;
   }
 }
-int main() { mut int a = 1; mut int b = 2; return inspect(Pair::both(a, b)) - 11; }  //~ WARN GTI-S2096 //~ WARN GTI-S2096
+int main() { mut int a = 1; mut int b = 2; return inspect(Pair::both(a, b)) - 11; }

@@ -1,0 +1,84 @@
+// A method result naming the class lifetime, called through a local reference, keeps the object's owners.
+//@ check-fail
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Source<lifetime a> {
+public:
+  Source() = default;
+  virtual std::vector<Plain<a>> all() { return std::vector<Plain<a>>(); }
+};
+class Items<lifetime a> : public Source<a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Items() = default;
+  std::vector<Plain<a>> all() override { return this.items.clone(); }
+  std::vector<Plain<a>> copy() { return this.items.clone(); }
+};
+
+interface Supply<lifetime a> {
+  std::vector<Plain<a>> all();
+};
+class Supplier<lifetime a> : public Supply<a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Supplier() = default;
+  std::vector<Plain<a>> all() override { return this.items.clone(); }
+};
+
+int ownerEnds() {
+  mut std::vector<Plain<_>> v{};
+  {
+    int n = 41;
+    mut Items<_> i{};
+    i.items.push_back(Plain<_>(n));
+    Source<_>& s = i;
+    v = s.all();
+  }
+  return v[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerEndsThroughInterface() {
+  mut std::vector<Plain<_>> v{};
+  {
+    int n = 41;
+    mut Supplier<_> i{};
+    i.items.push_back(Plain<_>(n));
+    Supply<_>& s = i;
+    v = s.all();
+  }
+  return v[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerEndsThroughStaticCall() {
+  mut std::vector<Plain<_>> v{};
+  {
+    int n = 41;
+    mut Items<_> i{};
+    i.items.push_back(Plain<_>(n));
+    Items<_>& r = i;
+    v = r.copy();
+  }
+  return v[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerWritten() {
+  mut int n = 41;
+  mut Items<_> i{};
+  i.items.push_back(Plain<_>(n));
+  Source<_>& s = i;
+  std::vector<Plain<_>> v = s.all();
+  n = 2; //~ ERROR GTI-S2017
+  return v[0u64].get();
+}
+
+int main() {
+  return ownerEnds() + ownerEndsThroughInterface() +
+         ownerEndsThroughStaticCall() + ownerWritten();
+}

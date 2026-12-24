@@ -1,0 +1,5 @@
+// Saving macro producers, libraries and results never changes what a build
+// writes or reports: a package library, its consumer, and every build record.
+// Off, cold and warm here; the modes that read the stores are in
+// macro_saved_outputs_stores.
+$ python3 check.py "$GTI" clean-early

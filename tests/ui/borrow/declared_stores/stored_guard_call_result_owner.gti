@@ -1,0 +1,152 @@
+// A method that keeps what its object borrows (`flush` pushes a guard of
+// `this.s` into `this.out`) leaves that borrow in the caller's vector. When
+// the object borrowed an element (`xs[0u64]`, `xs.front()`) or a pointee
+// (`*u`), the vector's own cleanup still reads the element after the object
+// is gone, so the element's owner cannot change first. Rust rejects each of
+// these (E0502, E0597).
+import std.vector;
+import std.memory;
+import std.string;
+import std.format;
+
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { std::println("[{}]", this.value.view()); }
+};
+
+interface Bin {
+  int flush() mut;
+};
+class Sink<lifetime a> : public Bin {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override {
+    this.out.push_back(Guard<a>(this.s));
+    return 0;
+  }
+};
+
+interface Poller {
+  int poll(mut Bin& b) mut;
+};
+class Plainly : public Poller {
+public:
+  Plainly() = default;
+  int poll(mut Bin& b) mut override { return b.flush(); }
+};
+
+int run(mut Bin& b) { return b.flush(); }
+int relay(mut Poller& p, mut Bin& b) { return p.poll(b); }
+
+int element() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  {
+    mut Sink<_> b{out, xs[0u64]};
+    int d = b.flush();
+  }
+  xs.clear();
+  xs.shrink_to_fit();
+  return 0;
+}
+
+int front() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  {
+    mut Sink<_> b{out, xs.front()};
+    int d = b.flush();
+  }
+  xs.clear();
+  xs.shrink_to_fit();
+  return 0;
+}
+
+int pointee() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::unique_ptr<std::string> u{
+      std::make_unique<std::string>(std::string("a heap allocated pointee"))};
+  {
+    mut Sink<_> b{out, *u};
+    int d = b.flush();
+  }
+  u.reset();
+  return 0;
+}
+
+int through_helper() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  {
+    mut Sink<_> b{out, xs[0u64]};
+    int d = run(b);
+  }
+  xs.clear();
+  xs.shrink_to_fit();
+  return 0;
+}
+
+int cleared_after() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  {
+    mut Sink<_> b{out, xs[0u64]};
+    int d = b.flush();
+  }
+  xs.clear();
+  xs.shrink_to_fit();
+  out.clear();
+  return 0;
+}
+
+// `poll` may run any override, and one given the object can call its own
+// `flush`.
+int through_virtual_argument() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  {
+    mut Sink<_> b{out, xs[0u64]};
+    mut Plainly p{};
+    int d = p.poll(b);
+  }
+  xs.clear();
+  xs.shrink_to_fit();
+  return 0;
+}
+
+int local_through_virtual_argument() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  {
+    std::string x{"a heap allocated local"};
+    mut Sink<_> b{out, x};
+    mut Plainly p{};
+    mut Poller& poller = p;
+    int d = poller.poll(b);
+  }
+  return 0;
+}
+
+int through_relay() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  {
+    mut Sink<_> b{out, xs[0u64]};
+    mut Plainly p{};
+    int d = relay(p, b);
+  }
+  xs.clear();
+  xs.shrink_to_fit();
+  return 0;
+}
+
+int main() { return 0; }

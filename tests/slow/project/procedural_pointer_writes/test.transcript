@@ -1,0 +1,3 @@
+// Writes through a raw pointer stop where the evaluator's do in both macro engines.
+slow
+$ python3 writes.py "$GTI"

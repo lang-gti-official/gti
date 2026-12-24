@@ -1,0 +1,74 @@
+// An object holding views beside a reference field keeps the owners of the views it copies from a reference input's referent borrowed.
+//@ check-fail
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Cloned<lifetime a> {
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+public:
+  Cloned(mut std::vector<View<a>>&<a> out, std::vector<View<a>>&<a> src)
+      : out(out), held(src.clone()) {}
+  int peek() { return this.held[0u64].get(); }
+};
+
+class Pushed<lifetime a> {
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+public:
+  Pushed(mut std::vector<View<a>>&<a> out, std::vector<View<a>>&<a> src)
+      : out(out) {
+    this.held.push_back(src[0u64]);
+  }
+  int peek() { return this.held[0u64].get(); }
+};
+
+class One<lifetime a> {
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+public:
+  One(mut std::vector<View<a>>&<a> out, View<a>&<a> one) : out(out) {
+    this.held.push_back(one);
+  }
+  int peek() { return this.held[0u64].get(); }
+};
+
+int cloned() {
+  mut std::vector<View<_>> out{};
+  mut std::vector<int> xs{};
+  xs.push_back(41);
+  mut std::vector<View<_>> src{};
+  src.push_back(View<_>(xs[0u64]));
+  Cloned<_> h{out, src};
+  xs.clear();  //~ ERROR GTI-S2017
+  return h.peek();
+}
+
+int pushed() {
+  mut std::vector<View<_>> out{};
+  mut std::vector<int> xs{};
+  xs.push_back(41);
+  mut std::vector<View<_>> src{};
+  src.push_back(View<_>(xs[0u64]));
+  Pushed<_> h{out, src};
+  xs.clear();  //~ ERROR GTI-S2017
+  return h.peek();
+}
+
+int one() {
+  mut std::vector<View<_>> out{};
+  mut std::vector<int> xs{};
+  xs.push_back(41);
+  View<_> view{xs[0u64]};
+  One<_> h{out, view};
+  xs.clear();  //~ ERROR GTI-S2017
+  return h.peek();
+}
+
+int main() { return cloned() + pushed() + one(); }

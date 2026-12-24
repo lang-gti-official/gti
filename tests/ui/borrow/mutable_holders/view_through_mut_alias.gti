@@ -1,0 +1,39 @@
+// An element read through a view made through a `mut` reference stays usable after the view is moved and while the owner is only read.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+struct Store {
+  mut std::vector<int> items{};
+  Store() = default;
+};
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+
+void look(Store& s) { int n = int(s.items.size()); }
+void consume<lifetime a>(Keep<a> k) { int n = int(k.v.size()); }
+
+int element_after_view_is_moved() {
+  mut Store l{};
+  l.items.push_back(41);
+  mut Store& q = l;
+  Keep k{q.items};
+  int& e = k.v[0u64];
+  consume(std::move(k));
+  return e - 41;
+}
+
+int element_beside_a_shared_lend() {
+  mut Store l{};
+  l.items.push_back(41);
+  mut Store& q = l;
+  Keep k{q.items};
+  int& e = k.v[0u64];
+  look(q);
+  return e - 41;
+}
+
+int main() { return element_after_view_is_moved() + element_beside_a_shared_lend(); }

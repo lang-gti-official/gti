@@ -1,0 +1,6 @@
+// A member moved out through a pointer where constant execution refuses the
+// row fails at the refusal, retiring nothing; a nested member moved through
+// a pointer before a refused array is retired first. Both macro engines stop
+// alike at every budget.
+slow
+$ python3 run.py "$GTI"

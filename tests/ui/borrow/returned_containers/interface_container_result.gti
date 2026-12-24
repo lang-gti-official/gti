@@ -1,0 +1,67 @@
+// An interface method may return a container that borrows what the object owns or refers to.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+
+interface Source {
+  std::vector<Guard> all();
+};
+class Owning : public Source {
+  mut int value = 2;
+public:
+  Owning() = default;
+  std::vector<Guard> all() override { return guards(this.value); }
+};
+class Referring : public Source {
+  int& value;
+public:
+  Referring(int& value) : value(value) {}
+  std::vector<Guard> all() override { return guards(this.value); }
+};
+interface Taking {
+  std::vector<Guard> take() mut;
+};
+class Holding : public Taking {
+  mut std::vector<Guard> held;
+public:
+  Holding(std::vector<Guard> held) : held(std::move(held)) {}
+  std::vector<Guard> take() mut override {
+    return std::exchange(this.held, std::vector<Guard>());
+  }
+};
+
+std::vector<Guard> relayed(Source& source) { return source.all(); }
+int first(Source& source) {
+  std::vector<Guard> items = relayed(source);
+  return items[0u64].get();
+}
+int taken(mut Taking& source) {
+  std::vector<Guard> items = source.take();
+  return items[0u64].get();
+}
+
+int main() {
+  int number = 3;
+  Owning owning{};
+  Referring referring{number};
+  mut Holding holding{guards(number)};
+  int read = first(owning) + first(referring) + taken(holding);
+  return read == 8 && observed == 8 ? 0 : 1;
+}

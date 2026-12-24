@@ -119,7 +119,7 @@ int main() {
   std::println(first.value);
   {
     // A local holder with two reference fields.
-    mut Holder pair = Holder(first, second);  //~ WARN GTI-S2096
+    mut Holder pair = Holder(first, second);
     pair.box.slot() = int64_t(70);
     int64_t& shared = pair.shared.value;
     std::println(shared);
