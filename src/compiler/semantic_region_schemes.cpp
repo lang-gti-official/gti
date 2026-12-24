@@ -2219,16 +2219,22 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
     scheme.result = described(syntax.returnType(), function.returnType, frame,
                               "the result");
   }
-  // An argument that outlives every loan its caller could check: a declared
-  // `[[unborrowed]]` parameter, a thread's task, and a released task's frame.
-  std::vector<std::size_t> unborrowed = syntax.unborrowedParameters();
+  // What outlives every loan its caller could check: a declared
+  // `[[unborrowed]]` parameter, a thread's task and a released task's frame. A
+  // frame that is adopted again was released, and only this says so of the `T`
+  // that its caller chooses.
+  std::vector<const RegionType *> unborrowed;
+  for (const std::size_t index : syntax.unborrowedParameters())
+    unborrowed.push_back(&scheme.parameters.at(index));
   if (function.intrinsic == IntrinsicKind::ThreadSpawn)
-    unborrowed.push_back(1);
+    unborrowed.push_back(&scheme.parameters.at(1));
   if (function.intrinsic == IntrinsicKind::AsyncTaskRelease)
-    unborrowed.push_back(0);
-  for (const std::size_t index : unborrowed) {
+    unborrowed.push_back(&scheme.parameters.at(0));
+  if (function.intrinsic == IntrinsicKind::AsyncTaskAdopt)
+    unborrowed.push_back(&*scheme.result);
+  for (const RegionType *type : unborrowed) {
     Suppliers terms;
-    freeTerms(scheme.parameters.at(index), terms);
+    freeTerms(*type, terms);
     for (const SchemeRegion region : terms.regions)
       addBound(scheme.declared, region, staticSchemeRegion);
     for (const GenericParameterId parameter : terms.parameters)
