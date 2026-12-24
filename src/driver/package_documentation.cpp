@@ -4,6 +4,8 @@
 #include "gti/driver/native_toolchain.h"
 #include "gti/driver/project_facts.h"
 
+#include "../compiler/source_text.h"
+
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -36,6 +38,23 @@ constexpr std::uintmax_t manifestLimit = 64 * 1024 * 1024;
   if (input.bad() || contents.size() > limit)
     return std::nullopt;
   return contents;
+}
+
+// Manifest and README text never passes the lexer, so it may hold bytes that
+// no UTF-8 document can contain.
+[[nodiscard]] std::string validUtf8(std::string text) {
+  if (!source_text::firstInvalidUtf8(text))
+    return text;
+  std::string result;
+  for (std::size_t offset = 0; offset < text.size();) {
+    const auto scalar = source_text::decodeUtf8(text, offset);
+    if (scalar.valid)
+      result.append(text, offset, scalar.length);
+    else
+      result += "\xEF\xBF\xBD";
+    offset += scalar.valid ? scalar.length : 1;
+  }
+  return result;
 }
 
 struct AnalyzedRoot {
@@ -100,14 +119,14 @@ documentedPackages(const ProjectFacts &facts, const DocumentationIndex &index) {
     DocumentationPackage entry{.identity = package.identity,
                                .name = package.name,
                                .version = package.version,
-                               .description = package.description,
-                               .license = package.license,
+                               .description = validUtf8(package.description),
+                               .license = validUtf8(package.license),
                                .selected =
                                    package.identity == selected.identity};
     if (entry.selected)
-      entry.readmeMarkdown =
+      entry.readmeMarkdown = validUtf8(
           readRegularFile(package.packageRoot / "README.md", readmeLimit)
-              .value_or("");
+              .value_or(""));
     for (const ProjectFactsDependency &dependency : package.dependencies)
       entry.dependencies.push_back(dependency.targetIdentity);
     std::sort(entry.dependencies.begin(), entry.dependencies.end());
@@ -272,6 +291,12 @@ documentPackage(const PackageDocumentationRequest &request) {
     if (!frontend.sourceValid || !frontend.syntaxValid ||
         !frontend.semanticValid || hasErrorDiagnostics(frontend.diagnostics)) {
       result.diagnostics = std::move(frontend.diagnostics);
+      // The importing consumer is not a file the user can open.
+      if (root.source)
+        for (Diagnostic &diagnostic : result.diagnostics)
+          std::erase_if(diagnostic.related, [&](const auto &related) {
+            return related.span.source == root.entry.string();
+          });
       result.sources = std::move(frontend.sources);
       return result;
     }

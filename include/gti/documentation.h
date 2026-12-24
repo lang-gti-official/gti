@@ -92,8 +92,11 @@ struct DocumentationText {
 // serialized form never carry them.
 struct DocumentationPackageFacts {
   std::string packageIdentity;
-  // Declared module name; empty for a source unit without a module header.
+  // Name of the containing module or executable root. Display only: a target
+  // may share a module's name.
   std::string module;
+  // DocumentationModule::key of that module.
+  std::string moduleKey;
   // Key of the enclosing type, or of the enumerator for a payload field.
   std::string ownerKey;
   std::string access = "public";
@@ -135,7 +138,10 @@ struct DocumentationPackage {
 };
 
 struct DocumentationModule {
+  // Identity of the interface or root source unit; unique in the index.
+  std::string key;
   std::string packageIdentity;
+  // Declared name, or the first target of an executable root.
   std::string name;
   // Spelling a consumer imports. Empty when the package's default module
   // re-exports this one, or when no import can name it.
@@ -145,6 +151,8 @@ struct DocumentationModule {
   std::optional<std::string> documentationMarkdown;
   std::vector<std::string> reexports; // module names
   bool executable = false;
+  // Executable targets that start from this unit, sorted.
+  std::vector<std::string> targets;
 
   friend bool operator==(const DocumentationModule &,
                          const DocumentationModule &) = default;
@@ -154,6 +162,8 @@ struct DocumentationModule {
 struct DocumentationConformance {
   std::string packageIdentity;
   std::string module;
+  // Names no listed module when the block is in an internal file.
+  std::string moduleKey;
   std::string conceptKey; // empty when the concept is not indexed
   std::vector<std::string> argumentKeys;
   DocumentationText presentation;

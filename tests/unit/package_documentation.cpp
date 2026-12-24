@@ -128,7 +128,11 @@ constexpr std::string_view manifest = "manifest-version = 1\n"
                                       "helper = { path = \"helper\" }\n"
                                       "[targets.tool]\n"
                                       "kind = \"executable\"\n"
-                                      "root = \"src/tool.gti\"\n";
+                                      "root = \"src/tool.gti\"\n"
+                                      "[targets.also]\nkind = \"executable\"\n"
+                                      "root = \"src/tool.gti\"\n"
+                                      "[targets.extra]\nkind = \"executable\"\n"
+                                      "root = \"src/extra_main.gti\"\n";
 
 constexpr std::string_view api = R"(/// The main module.
 ///
@@ -206,7 +210,7 @@ static int file_local() { return 1; }
 
 void writePackage(const TemporaryDirectory &package) {
   package.write("gti.toml", manifest);
-  package.write("README.md", "# Sample\n");
+  package.write("README.md", "# Sample \xFF\xC3\n");
   package.write("src/api.gti", api);
   package.write("src/shared.gti", "/// Shared values.\n"
                                   "export module sample.shared;\n"
@@ -218,6 +222,8 @@ void writePackage(const TemporaryDirectory &package) {
                                  "/// Second half.\n"
                                  "export namespace geo {\n"
                                  "int second() { return 2; }\n}\n");
+  package.write("src/extra_main.gti", "int only_extra() { return 1; }\n"
+                                      "int main() { return only_extra(); }\n");
   package.write("src/tool.gti", "import \"api.gti\";\n"
                                 "/// Runs the tool.\n"
                                 "int run_tool() { return geo::first(); }\n"
@@ -251,12 +257,12 @@ void visibility(const DocumentationIndex &index) {
 }
 
 void modules(const DocumentationIndex &index) {
-  check(index.modules.size() == 5,
+  check(index.modules.size() == 6,
         "wrong module count " + std::to_string(index.modules.size()));
   const auto module = [&](std::string_view name) -> const auto & {
     const auto found = std::find_if(
         index.modules.begin(), index.modules.end(), [&](const auto &candidate) {
-          return candidate.name == name &&
+          return candidate.name == name && !candidate.executable &&
                  candidate.packageIdentity == "sample-kit@1.2.3";
         });
     if (found == index.modules.end())
@@ -272,9 +278,38 @@ void modules(const DocumentationIndex &index) {
         "wrong import names");
   check(sample.reexports == std::vector<std::string>{"sample.shared"},
         "re-exports were not recorded");
-  check(module("tool").executable && !sample.executable &&
-            get(index, "run_tool").package->module.empty(),
-        "executable root is not marked");
+  check(!sample.executable && sample.targets.empty(),
+        "a library module is marked executable");
+  // A target may share its root with another or its name with a module, so
+  // only the key identifies a module.
+  const auto containing = [&](std::string_view name) -> const auto & {
+    const auto &facts = *get(index, name).package;
+    const auto found = std::find_if(index.modules.begin(), index.modules.end(),
+                                    [&](const auto &candidate) {
+                                      return candidate.key == facts.moduleKey;
+                                    });
+    if (found == index.modules.end() || found->name != facts.module)
+      throw std::runtime_error(std::string(name) + " has no module");
+    return *found;
+  };
+  const auto &tool = containing("run_tool");
+  check(tool.executable &&
+            tool.targets == std::vector<std::string>{"also", "tool"} &&
+            tool.units ==
+                std::vector<std::string>{"sample-kit@1.2.3/src/tool.gti"},
+        "a shared executable root lost a target");
+  const auto &extra = containing("only_extra");
+  const auto &library = containing("geo::second");
+  check(extra.name == "extra" && library.name == "extra" && extra.executable &&
+            !library.executable && extra.key != library.key,
+        "a target and a module with one name are confused");
+  std::vector<std::string> moduleKeys;
+  for (const auto &candidate : index.modules)
+    moduleKeys.push_back(candidate.key);
+  std::sort(moduleKeys.begin(), moduleKeys.end());
+  check(std::adjacent_find(moduleKeys.begin(), moduleKeys.end()) ==
+            moduleKeys.end(),
+        "module keys repeat");
   check(sample.units ==
             std::vector<std::string>{"sample-kit@1.2.3/src/api.gti"},
         "wrong module units");
@@ -290,11 +325,12 @@ void modules(const DocumentationIndex &index) {
             index.packages[0].name == "sample-kit" &&
             index.packages[0].description == "Sample package." &&
             index.packages[0].license == "MIT" &&
-            index.packages[0].readmeMarkdown == "# Sample\n" &&
+            index.packages[0].readmeMarkdown ==
+                "# Sample \xEF\xBF\xBD\xEF\xBF\xBD\n" &&
             index.packages[0].dependencies ==
                 std::vector<std::string>{"helper@0.1.0"},
         "package metadata is incomplete");
-  check(index.sources.size() == 4 &&
+  check(index.sources.size() == 5 &&
             std::all_of(index.sources.begin(), index.sources.end(),
                         [](const auto &source) {
                           return source.packageIdentity == "sample-kit@1.2.3" &&
@@ -421,6 +457,11 @@ void failures() {
             result.sources.find(result.diagnostics.front().primary.source) !=
                 nullptr,
         "a source error lost its location");
+  for (const auto &diagnostic : result.diagnostics)
+    for (const auto &related : diagnostic.related)
+      check(related.span.source.find("__gti_documentation_consumer__") ==
+                std::string::npos,
+            "a note points into the synthetic consumer");
 }
 
 // Documentation reads declarations. A body is analyzed only when one needs it,
