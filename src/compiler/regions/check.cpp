@@ -61,6 +61,7 @@ public:
         if (queued.insert(caller).second)
           pending.push_back(caller);
     }
+    doubtCallers();
     RegionCheckReport result;
     for (const Key &key : order)
       result.bodies.push_back(std::move(reports.at(key)));
@@ -75,6 +76,34 @@ private:
   InferredTable inferred;
   std::map<Key, std::vector<Key>> callers;
   std::map<Key, RegionBodyReport> reports;
+  // Bodies whose callers may have to provide something.
+  std::set<Key> relating;
+
+  // What an unsupported body requires of its callers is not known, so a caller
+  // without errors is not accepted. One with errors stays rejected: a further
+  // requirement only adds errors.
+  void doubtCallers() {
+    std::vector<Key> doubted;
+    for (const auto &[key, report] : reports)
+      if (report.verdict == RegionVerdict::Unsupported)
+        doubted.push_back(key);
+    std::set<Key> seen(doubted.begin(), doubted.end());
+    while (!doubted.empty()) {
+      const Key key = doubted.back();
+      doubted.pop_back();
+      if (!relating.contains(key))
+        continue;
+      for (const Key &caller : callers[key]) {
+        RegionBodyReport &report = reports.at(caller);
+        if (report.verdict == RegionVerdict::Accepted) {
+          report.verdict = RegionVerdict::Unsupported;
+          ++report.unsupported["a call of a body that is not covered"];
+        }
+        if (seen.insert(caller).second)
+          doubted.push_back(caller);
+      }
+    }
+  }
 
   // From the program's own tables, so that a body the loop above misses shows.
   void countBodies(RegionCheckReport &result) const {
@@ -328,6 +357,15 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    if (key.first == MirBodyKind::Function ||
+        key.first == MirBodyKind::Constructor) {
+      const SignatureShape *signature = generated.signature;
+      if (!signature || signature->unwritten.size() > signature->names.size() ||
+          (signature->unwritten.size() > 1 &&
+           std::find(signature->unwritten.begin(), signature->unwritten.end(),
+                     true) != signature->unwritten.end()))
+        relating.insert(key);
+    }
     if (problem.blocks.empty())
       ++report.unsupported["a body without code to follow"];
 

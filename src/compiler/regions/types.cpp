@@ -83,11 +83,8 @@ const RegionScheme *TypeTable::declaration(const SemanticType &type) {
 }
 
 const TypeLayout &TypeTable::layout(const SemanticType &type) {
-  const auto found = layouts.find(type);
-  if (found != layouts.end())
-    return found->second;
-  TypeLayout made = makeLayout(type);
-  return layouts.try_emplace(type, std::move(made)).first->second;
+  return remember(layouts, layoutFailures, type,
+                  [&] { return makeLayout(type); });
 }
 
 TypeLayout TypeTable::makeLayout(const SemanticType &type) {
@@ -302,23 +299,8 @@ std::optional<Typed> TypeTable::concrete(const RegionType &type,
 }
 
 const TypeTable::Members &TypeTable::memberShape(const SemanticType &type) {
-  const auto known = memberShapes.find(type);
-  if (known == memberShapes.end()) {
-    std::set<std::string> failures;
-    const Report outer = std::exchange(report, [&](std::string reason) {
-      failures.insert(std::move(reason));
-    });
-    Members made = makeMembers(type);
-    report = outer;
-    if (!failures.empty())
-      typeFailures.emplace(type, std::move(failures));
-    memberShapes.emplace(type, std::move(made));
-  }
-  if (const auto failures = typeFailures.find(type);
-      failures != typeFailures.end())
-    for (const std::string &reason : failures->second)
-      fail(reason);
-  return memberShapes.at(type);
+  return remember(memberShapes, typeFailures, type,
+                  [&] { return makeMembers(type); });
 }
 
 TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
@@ -860,12 +842,9 @@ void TypeTable::observe(const Typed &value,
 }
 
 const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
-  const auto found = observations.find(type);
-  if (found != observations.end())
-    return found->second;
-  const std::size_t count = slots(type);
-  std::vector<bool> result(count, false);
-  if (count != 0) {
+  return remember(observations, observationFailures, type, [&] {
+    const std::size_t count = slots(type);
+    std::vector<bool> result(count, false);
     // Slot numbers stand for regions.
     Typed value{.type = type};
     for (Region i = 0; i < count; ++i)
@@ -878,8 +857,8 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
             result[region - 1] = true;
         },
         path);
-  }
-  return observations.try_emplace(type, std::move(result)).first->second;
+    return result;
+  });
 }
 
 void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
@@ -936,16 +915,15 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
 
 const std::vector<std::vector<Projection>> &
 TypeTable::writingParts(const SemanticType &type) {
-  const auto known = writers.find(type);
-  if (known != writers.end())
-    return known->second;
-  std::vector<std::vector<Projection>> found;
-  Typed value{.type = type};
-  value.regions.assign(slots(type), staticRegion);
-  std::vector<Projection> path;
-  std::vector<std::size_t> classes;
-  findWriters(value, path, classes, found);
-  return writers.try_emplace(type, std::move(found)).first->second;
+  return remember(writers, writerFailures, type, [&] {
+    std::vector<std::vector<Projection>> found;
+    Typed value{.type = type};
+    value.regions.assign(slots(type), staticRegion);
+    std::vector<Projection> path;
+    std::vector<std::size_t> classes;
+    findWriters(value, path, classes, found);
+    return found;
+  });
 }
 
 bool sameShape(const SemanticType &a, const SemanticType &b) {

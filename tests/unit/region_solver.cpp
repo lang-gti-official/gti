@@ -425,6 +425,29 @@ GTI_UNIT_TEST(region_solver_rules) {
   return failures;
 }
 
+// A loan that moves one variable further in each pass round a loop, so the
+// answer needs as many passes as there are variables.
+GTI_UNIT_TEST(region_solver_needs_several_passes) {
+  // 0 | 1: use a; 2: a = b; 3: b = c; 4: write x; 5: c = &x | 6
+  Builder b({1, 5, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  const Region x = b.variable({1}, {0, 2}, false);
+  const Region y = b.variable({2}, {0, 3}, false);
+  const Region z = b.variable({3}, {0, 5}, false);
+  b.flow(2, y, x);
+  b.flow(3, z, y);
+  b.borrow(z, 5, 1);
+  b.access(1, 1);
+  expect("three passes", b.conflicts(), 1);
+  b.problem.accesses.clear();
+  b.access(4, 1);
+  // At the write only the loans of earlier passes are held.
+  expect("held by the variable it reached", b.conflicts(), 1);
+  b.problem.accesses.clear();
+  b.access(6, 1);
+  expect("nothing needs it after the loop", b.conflicts(), 0);
+  return failures;
+}
+
 GTI_UNIT_TEST(region_place_conflicts) {
   const auto place = [](std::vector<Projection> path) {
     return Place{.root = 1, .projections = std::move(path)};
@@ -497,6 +520,176 @@ GTI_UNIT_TEST(region_solver_random) {
   }
   // The rounds must exercise both answers for one body.
   return interesting < 100;
+}
+
+// The numbers of blocks, flows, loans and accesses are not part of the
+// question.
+GTI_UNIT_TEST(region_solver_order) {
+  std::mt19937 random(11);
+  unsigned interesting = 0;
+  for (unsigned round = 0; round < 5000; ++round) {
+    const Problem problem = randomProblem(random);
+    const auto shuffled = [&](std::size_t count) {
+      std::vector<std::uint32_t> order(count);
+      for (std::uint32_t i = 0; i < count; ++i)
+        order[i] = i;
+      std::shuffle(order.begin(), order.end(), random);
+      return order;
+    };
+    Problem other = problem;
+    std::vector<std::uint32_t> newBlock(problem.blocks.size());
+    std::vector<Point> moved(problem.pointCount);
+    other.blocks.clear();
+    Point next = 0;
+    for (const std::uint32_t old : shuffled(problem.blocks.size())) {
+      const Block &block = problem.blocks[old];
+      newBlock[old] = static_cast<std::uint32_t>(other.blocks.size());
+      other.blocks.push_back(
+          {next, next + block.last - block.first, block.successors});
+      for (Point p = block.first; p <= block.last; ++p)
+        moved[p] = next++;
+    }
+    for (Block &block : other.blocks)
+      for (std::uint32_t &after : block.successors)
+        after = newBlock[after];
+    other.entry = newBlock[problem.entry];
+    const auto move = [&](std::vector<Point> &points) {
+      for (Point &p : points)
+        p = moved[p];
+    };
+    for (Variable &variable : other.variables) {
+      move(variable.uses);
+      move(variable.drops);
+      move(variable.definitions);
+      move(variable.moves);
+    }
+    other.flows.clear();
+    for (const std::uint32_t i : shuffled(problem.flows.size())) {
+      other.flows.push_back(problem.flows[i]);
+      other.flows.back().at = moved[other.flows.back().at];
+    }
+    const std::vector<std::uint32_t> loans = shuffled(problem.loans.size());
+    std::vector<LoanIndex> newLoan(loans.size());
+    other.loans.clear();
+    for (const std::uint32_t i : loans) {
+      newLoan[i] = static_cast<LoanIndex>(other.loans.size());
+      other.loans.push_back(problem.loans[i]);
+      other.loans.back().issued = moved[other.loans.back().issued];
+    }
+    const std::vector<std::uint32_t> accesses =
+        shuffled(problem.accesses.size());
+    other.accesses.clear();
+    for (const std::uint32_t i : accesses) {
+      other.accesses.push_back(problem.accesses[i]);
+      Access &access = other.accesses.back();
+      access.at = moved[access.at];
+      if (access.through)
+        access.through = newLoan[*access.through];
+    }
+    for (auto &[loan, point] : other.retired) {
+      loan = newLoan[loan];
+      point = moved[point];
+    }
+    const Solution one = solve(problem);
+    const Solution two = solve(other);
+    std::set<std::pair<LoanIndex, std::uint32_t>> first, second;
+    for (const Conflict &conflict : one.conflicts)
+      first.insert({conflict.loan, conflict.access});
+    for (const Conflict &conflict : two.conflicts)
+      second.insert({loans[conflict.loan], accesses[conflict.access]});
+    std::set<std::pair<Region, Region>> asked, askedAgain;
+    for (const MissingRelation &relation : one.missing)
+      asked.insert({relation.longer, relation.shorter});
+    for (const MissingRelation &relation : two.missing)
+      askedAgain.insert({relation.longer, relation.shorter});
+    if (first != second || asked != askedAgain || verifySolution(other, two)) {
+      std::cerr << "round " << round << ": the order changed the answer\n";
+      return 1;
+    }
+    interesting += !first.empty();
+  }
+  return interesting < 500;
+}
+
+// One named case for each kind of damage. The body is
+//   0: a = &x; 1: b = a; 2: write x; 3: use b, return it; 4
+// with a caller lifetime `r` that receives `b`.
+struct Damage {
+  Problem problem;
+  Region a, b, r;
+  Solution solution;
+  Damage() {
+    Builder body({5}, {});
+    r = body.caller();
+    a = body.variable({1}, {0});
+    b = body.variable({3}, {1});
+    body.borrow(a, 0, 1);
+    body.flow(1, a, b);
+    body.flow(3, b, r);
+    body.access(2, 1);
+    body.access(4, 1);
+    problem = std::move(body.problem);
+    solution = solve(problem);
+    expect("the write and the later one", conflictCount(solution), 2);
+    expect("undamaged", verifySolution(problem, solution).has_value(), false);
+  }
+  static int conflictCount(const Solution &solution) {
+    return static_cast<int>(solution.conflicts.size());
+  }
+  // The damaged answer has lost an error, and the verifier says so.
+  void rejected(const char *what, const Solution &damaged) {
+    expect(what, verifySolution(problem, damaged).has_value(), true);
+  }
+};
+
+GTI_UNIT_TEST(region_verifier_loan_removed) {
+  Damage body;
+  for (const Region region : {body.a, body.b, body.r}) {
+    Solution damaged = body.solution;
+    for (Batch &batch : damaged.batches)
+      std::erase_if(batch.holdings, [&](const Holding &holding) {
+        return holding.region == region;
+      });
+    damaged.conflicts.clear();
+    body.rejected("a region without its loan", damaged);
+  }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_verifier_constraint_dropped) {
+  Damage body;
+  for (std::size_t i = 0; i < body.problem.flows.size(); ++i) {
+    Problem less = body.problem;
+    less.flows.erase(less.flows.begin() + static_cast<std::ptrdiff_t>(i));
+    const Solution damaged = solve(less);
+    expect("it hides an error", Damage::conflictCount(damaged) < 2, true);
+    body.rejected("a flow the solver did not see", damaged);
+  }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_verifier_need_shortened) {
+  Damage body;
+  Problem less = body.problem;
+  // `b` is needed until 3; the solver is told 1.
+  less.variables[1].uses = {1};
+  less.flows.pop_back();
+  body.rejected("a need that ends early", solve(less));
+  Solution damaged = body.solution;
+  for (PointRange &range : damaged.used[1])
+    range.last = range.first;
+  body.rejected("a need cut short", damaged);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_verifier_caller_not_needed) {
+  Damage body;
+  Problem less = body.problem;
+  less.regions[body.r].universal = false;
+  const Solution damaged = solve(less);
+  expect("it hides an error", Damage::conflictCount(damaged), 1);
+  body.rejected("a caller lifetime that was let go", damaged);
+  return failures;
 }
 
 // The verifier must notice damage that could hide an error.

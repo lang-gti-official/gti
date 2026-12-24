@@ -93,10 +93,12 @@ public:
       generate(block->terminator);
       made.last = output.problem.pointCount - 1;
       for (const MirBlockId after : successors(block->terminator))
-        if (after != 0 && after <= body.blocks.size() &&
-            blockOf[after] != unreached &&
-            std::find(made.successors.begin(), made.successors.end(),
-                      blockOf[after]) == made.successors.end())
+        if (after == 0)
+          continue;
+        else if (after > body.blocks.size() || blockOf[after] == unreached)
+          unsupported("a step to a block that is not reachable");
+        else if (std::find(made.successors.begin(), made.successors.end(),
+                           blockOf[after]) == made.successors.end())
           made.successors.push_back(blockOf[after]);
       output.problem.blocks.push_back(std::move(made));
     }
@@ -123,6 +125,8 @@ private:
     bool implicit = false;
     // Loans on the storage itself, not on something it refers to.
     bool borrowed = false;
+    // Whether something gives it a value.
+    bool filled = false;
   };
   struct Resolved {
     std::uint32_t storage = 0;
@@ -808,9 +812,15 @@ private:
           return;
         }
       } else if (kind == Kind::RawPointer) {
-        // An untyped pointer names no slots, and none are checked through
-        // a pointer.
-        return;
+        if (auto base = asBase(at, types.argument(from, 0), target,
+                               staticRegion, what)) {
+          relate(at, {to.type, std::move(base->regions)}, to, what);
+          return;
+        }
+        // A pointer to bytes names no slots. Unsafe code vouches for what it
+        // finds behind one it gives a type again.
+        if (from.regions.empty() || to.regions.empty())
+          return;
       }
     }
     if (auto base = asBase(at, from, to.type, staticRegion, what)) {
@@ -935,13 +945,13 @@ private:
     const std::uint32_t storage =
         addStorage(Root::Scratch, storages.size(), value.type, false);
     relate(at, value, storages[storage].typed, "a value");
-    output.problem.variables[storages[storage].variable].definitions.push_back(
-        at);
+    define(storage, at);
     use(storage, until);
     return storages[storage].typed;
   }
 
   void define(std::uint32_t storage, Point at) {
+    storages[storage].filled = true;
     if (storages[storage].variable != noVariable)
       output.problem.variables[storages[storage].variable]
           .definitions.push_back(at);
@@ -959,6 +969,7 @@ private:
   void store(MirPlaceId destination, Typed value, Point at, bool replaces,
              std::string_view what) {
     const Resolved target = resolve(destination);
+    storages[target.storage].filled = true;
     if (replaces) {
       access(at, target, AccessKind::Write, "an assignment");
       if (types.destroys(target.typed.type))
@@ -1076,6 +1087,8 @@ private:
       if (const auto local = locals.find(end.local); local != locals.end())
         scopes[{end.point.block, end.point.instruction}].push_back(
             local->second);
+      else
+        unsupported("a scope that ends an unknown variable");
     std::unordered_set<HirBindingId> dropped;
     for (const MirDropObligation &drop : body.dropObligations)
       if (drop.binding != 0)
@@ -1184,8 +1197,10 @@ private:
           path.pending.begin(), path.pending.end(),
           [&](HirBindingId binding) { return dropped.contains(binding); });
       const MirBlock *at = body.findBlock(path.block);
-      if (!at)
+      if (!at) {
+        unsupported("a scope that ends in no block");
         continue;
+      }
       auto next = at->instructions.begin();
       if (path.after != 0) {
         next = std::find_if(next, at->instructions.end(),
@@ -1228,7 +1243,7 @@ private:
       }
       // At an exit every variable ends in any case.
       for (const MirBlockId target : successors(at->terminator))
-        if (placedPaths.emplace(target, path.pending).second)
+        if (target != 0 && placedPaths.emplace(target, path.pending).second)
           paths.push_back({target, 0, path.pending});
     }
   }
@@ -1251,7 +1266,7 @@ private:
       const MirFunctionInstance *function =
           program.findFunctionInstance(address.owner);
       if (!function)
-        return;
+        return unsupported("a body without its instance");
       scheme = {SchemeOwner::Kind::Function, function->declaration};
       if (function->owner)
         owner = ownerType(*function->owner);
@@ -1267,7 +1282,7 @@ private:
       const HirConstructorInstance *declared =
           hir.findConstructorInstance(address.owner);
       if (!constructor || !declared)
-        return;
+        return unsupported("a body without its instance");
       owner = ownerType(constructor->owner);
       if (declared->declaration == 0) {
         enterObject(owner);
@@ -1283,7 +1298,7 @@ private:
       const MirDestructorInstance *destructor =
           program.findDestructorInstance(address.owner);
       if (!destructor)
-        return;
+        return unsupported("a body without its instance");
       owner = ownerType(destructor->owner);
       if (const MirClassInstance *instance =
               program.findClassInstance(destructor->owner))
@@ -1395,7 +1410,7 @@ private:
 
   void enterObject(const SemanticType *type) {
     if (!type)
-      return;
+      return unsupported("a body without its instance");
     Typed object{.type = *type};
     for (std::size_t i = types.slots(*type); i > 0; --i)
       object.regions.push_back(callerRegion());
@@ -1510,6 +1525,12 @@ private:
     }
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
+    // Every operation above either relates a borrowed value or reports that it
+    // cannot. A value that is used and that none of them made was missed.
+    for (const Storage &storage : storages)
+      if (storage.variable != noVariable && !storage.filled &&
+          !output.problem.variables[storage.variable].uses.empty())
+        unsupported("a borrowed value that nothing makes");
   }
 
   void checkInitializers() {
@@ -1632,8 +1653,11 @@ private:
     }
     for (std::size_t i = 0; i < signature->parameters.size(); ++i)
       pass(at, renamed(signature->parameters[i], positions), values[next + i]);
-    if (!signature->result)
+    if (!signature->result) {
+      if (types.slots(callee->returnType) != 0)
+        unsupported("a call whose result its scheme does not describe");
       return;
+    }
     finishResult(instruction, renamed(*signature->result, positions), at);
     if (twoPhase && reservation && instruction.result)
       loanReservations.insert_or_assign(*instruction.loan, *reservation);
@@ -1694,8 +1718,10 @@ private:
       return std::nullopt;
     }
     const MirClassInstance *owner = program.findClassInstance(callee->owner);
-    if (!owner)
+    if (!owner) {
+      unsupported("a constructor without its class");
       return std::nullopt;
+    }
     const SignatureShape *signature =
         types.signature({SchemeOwner::Kind::Constructor, declared->declaration},
                         MirBodyKind::Constructor, callee->id, &owner->type,
@@ -2502,10 +2528,12 @@ private:
   void passTo(MirBlockId target, const std::vector<MirOperand> &values,
               Point at) {
     const MirBlock *block = body.findBlock(target);
-    if (!block || values.empty())
+    if (!block || values.size() != block->parameters.size()) {
+      if (target != 0 && (!block || !values.empty()))
+        unsupported("a join that does not match its values");
       return;
-    for (std::size_t i = 0;
-         i < std::min(values.size(), block->parameters.size()); ++i) {
+    }
+    for (std::size_t i = 0; i < values.size(); ++i) {
       const Typed value = evaluate(values[i], at);
       const std::uint32_t storage = valueStorage(block->parameters[i].value);
       define(storage, at);
@@ -2522,8 +2550,10 @@ private:
       if (terminator.value)
         (void)evaluate(*terminator.value, at);
       break;
-    case MirTerminatorKind::Invoke:
     case MirTerminatorKind::None:
+      unsupported("a block without an end");
+      break;
+    case MirTerminatorKind::Invoke:
     case MirTerminatorKind::Unreachable:
     case MirTerminatorKind::ContinueFailure:
     case MirTerminatorKind::ContainFailure:

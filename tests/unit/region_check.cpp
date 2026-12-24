@@ -483,6 +483,218 @@ int main() { return early() + late(); }
                 {"late", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// LC-3: every row of the table relates what enters with what comes out. In
+// each pair of functions the first is wrong only through that row.
+GTI_UNIT_TEST(region_check_flow_rows) {
+  const int joins = check(
+      "joins", R"(
+import std.string;
+bool joined(bool first) {
+  std::string y = "b"; mut std::string x = "a";
+  std::string_view seen = first ? x.view() : y.view();
+  x = std::string("c");
+  return seen == "a";
+}
+bool other(bool first) {
+  std::string y = "b"; mut std::string x = "a";
+  std::string_view seen = first ? x.view() : y.view();
+  bool same = seen == "a";
+  x = std::string("c");
+  return same;
+}
+int main() { return joined(true) || other(false) ? 1 : 0; }
+)",
+      {{"joined", rejected, "conflicts with a borrow"}, {"other", accepted}});
+  return joins + check("flow rows", classes + R"(
+class Two<lifetime a, lifetime b> {
+  mut View<a> one;
+  View<b> two;
+public:
+  Two(View<a> one, View<b> two) : one(one), two(two) {}
+  void crossed() mut { this.one = this.two; }
+  void straight(View<a> next) mut { this.one = next; }
+};
+class Middle<lifetime a> {
+  int&<a> value;
+public:
+  Middle(int&<a> value) : value(value) {}
+  int middle() { return this.value; }
+};
+class Outer<lifetime a> : public Middle<a> {
+public:
+  Outer(int&<a> value) : Middle<a>(value) {}
+};
+enum class Either { one(View<_> value), none };
+View<a> keep<lifetime a>(View<a> view) { return view; }
+int initialized() {
+  mut int x = 1; View<_> seen{x}; View<_> copy = seen;
+  x = 2;
+  return copy.get();
+}
+int assigned() {
+  int y = 1; mut int x = 1; mut View<_> copy{y}; View<_> seen{x};
+  copy = seen;
+  x = 2;
+  return copy.get();
+}
+int called() {
+  mut int x = 1; View<_> seen = keep(View<_>(x));
+  x = 2;
+  return seen.get();
+}
+View<a> returnedOwn<lifetime a, lifetime b>(View<a> one, View<b> two) {
+  return one;
+}
+int constructed() {
+  mut int x = 1; Box<View<_>> box{View<_>(x)};
+  x = 2;
+  return box.get().get();
+}
+int based() {
+  mut int x = 1; Outer<_> outer{x};
+  x = 2;
+  return outer.middle();
+}
+int element() {
+  mut int x = 1; int y = 1;
+  View<_>[2] all = {View<_>(y), View<_>(x)};
+  x = 2;
+  return all[0].get();
+}
+int text() {
+  mut int x = 1; int& seen = x; int& same = seen;
+  x = 2;
+  return same;
+}
+int used() {
+  mut int x = 1; int y = 1;
+  View<_> seen{x}; View<_> copy = seen; mut View<_> other{y}; other = seen;
+  Box<View<_>> box{keep(copy)}; Outer<_> outer{x};
+  View<_>[2] all = {View<_>(y), View<_>(x)};
+  int sum = copy.get() + other.get() + box.get().get() + outer.middle() +
+            all[1].get();
+  x = 2;
+  return sum;
+}
+int main() {
+  return initialized() + assigned() + called() + constructed() + based() +
+         element() + text() + used();
+}
+)",
+                       {{"Two::crossed", rejected, "must outlive"},
+                        {"Two::straight", accepted},
+                        {"Outer::constructor", accepted},
+                        {"initialized", rejected, "conflicts with a borrow"},
+                        {"assigned", rejected, "conflicts with a borrow"},
+                        {"called", rejected, "conflicts with a borrow"},
+                        {"returnedOwn", accepted},
+                        {"constructed", rejected, "conflicts with a borrow"},
+                        {"based", rejected, "conflicts with a borrow"},
+                        {"element", rejected, "conflicts with a borrow"},
+                        {"text", rejected, "conflicts with a borrow"},
+                        {"used", accepted}}) !=
+         0;
+}
+
+// LC-5: what one pass round a loop stores is seen by the next, through as
+// many variables as it takes.
+GTI_UNIT_TEST(region_check_loop_passes) {
+  return check("loop passes", classes + R"(
+int chain(mut int& x, int& start) {
+  mut View<_> a{start}; mut View<_> b{start}; mut View<_> c{start};
+  mut int sum = 0;
+  while (sum < 9) {
+    sum = sum + a.get();
+    a = b;
+    b = c;
+    x = x + 1;
+    c = View<_>(x);
+  }
+  return sum;
+}
+int replaced(mut int& x, int& start) {
+  mut View<_> a{start}; mut View<_> b{start}; mut View<_> c{start};
+  mut int sum = 0;
+  while (sum < 9) {
+    c = View<_>(start);
+    b = c;
+    a = b;
+    x = x + 1;
+    c = View<_>(x);
+    sum = sum + a.get() + c.get();
+  }
+  return sum;
+}
+int main() {
+  mut int x = 1; int y = 1;
+  return chain(x, y) + replaced(x, y);
+}
+)",
+               {{"chain", rejected, "conflicts with a borrow"},
+                {"replaced", accepted}}) != 0;
+}
+
+// The path a failure takes is a path: these bodies have no other way out, and
+// `here` ends on it while the caller still has a view of it.
+GTI_UNIT_TEST(region_check_failure_paths) {
+  return check("failure paths", "import std.panic;\n" + classes + R"(
+void fails<lifetime a>(mut View<a>& to, int&<a> kept) {
+  int here = 1;
+  to = View<_>(here);
+  std::panic("no other way out");
+}
+void cannot<lifetime a>(mut View<a>& to, int&<a> kept) {
+  int here = 1;
+  to = View<_>(kept);
+  std::panic("no other way out");
+}
+int main() { return 0; }
+)",
+               {{"fails", rejected, "conflicts with a borrow"},
+                {"cannot", accepted}}) != 0;
+}
+
+// The relations a body asks of its callers are its own: neither the order of
+// the functions nor which caller comes first changes them.
+GTI_UNIT_TEST(region_check_declaration_order) {
+  const std::string keep = R"(
+void keep(mut Box<View<_>>& to, View<_> view) { pass(to, view, 1); }
+)";
+  const std::string pass = R"(
+void pass(mut Box<View<_>>& to, View<_> view, int left) {
+  if (left > 0) { pass(to, view, left - 1); }
+  to.set(view);
+}
+)";
+  const std::string good = R"(
+int good() {
+  int y = 1; mut int x = 1; mut Box<View<_>> box{View<_>(y)};
+  keep(box, View<_>(x));
+  int seen = box.get().get();
+  x = 2;
+  return seen;
+}
+)";
+  const std::string bad = R"(
+int bad() {
+  int y = 1; mut int x = 1; mut Box<View<_>> box{View<_>(y)};
+  keep(box, View<_>(x));
+  x = 2;
+  return box.get().get();
+}
+)";
+  const std::string run = "int main() { return good() + bad(); }";
+  const std::vector<Expected> expected = {
+      {"keep", accepted},
+      {"pass", accepted},
+      {"good", accepted},
+      {"bad", rejected, "conflicts with a borrow"}};
+  return check("callees first", classes + pass + keep + good + bad + run,
+               expected) +
+         check("callers first", classes + run + bad + good + keep + pass,
+               expected);
+}
+
 // Matching an argument with its parameter's type is not a check of it: every
 // slot of the actual value must still flow into the parameter.
 GTI_UNIT_TEST(region_check_repeated_parameters) {
@@ -693,7 +905,8 @@ int main() {
 }
 )",
                {{"add", accepted},
-                {"run", accepted},
+                {"run", RegionVerdict::Unsupported},
+                {"main", RegionVerdict::Unsupported},
                 {"function::__gti_operator_call", RegionVerdict::Unsupported},
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
 }

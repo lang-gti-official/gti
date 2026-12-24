@@ -147,6 +147,32 @@ private:
   std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
       signatureFailures;
   ByType<std::set<std::string>> typeFailures;
+  ByType<std::set<std::string>> layoutFailures;
+  ByType<std::set<std::string>> observationFailures;
+  ByType<std::set<std::string>> writerFailures;
+
+  // The table's answer for a type, made once. What could not be told about
+  // the type is reported to every body that asks.
+  template <class Value, class Make>
+  const Value &remember(ByType<Value> &known,
+                        ByType<std::set<std::string>> &failures,
+                        const SemanticType &type, const Make &make) {
+    if (!known.contains(type)) {
+      std::set<std::string> reasons;
+      const Report outer = std::exchange(report, [&](std::string reason) {
+        reasons.insert(std::move(reason));
+      });
+      Value made = make();
+      report = outer;
+      known.try_emplace(type, std::move(made));
+      if (!reasons.empty())
+        failures.emplace(type, std::move(reasons));
+    }
+    if (const auto found = failures.find(type); found != failures.end())
+      for (const std::string &reason : found->second)
+        fail(reason);
+    return known.at(type);
+  }
 
   void fail(std::string reason) {
     if (report)
