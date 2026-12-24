@@ -6,7 +6,7 @@ $ sh -c "sed 's/== 4/== 5/' examples/client.gti > edit && mv edit examples/clien
 $ gti run client --verbose
 ? 1
 stderr: imported 1 checked package instances before body lowering
-$ sh -c "sed 's/return text.size();/held = text; return text.size();/' dep/src/text.gti > edit && mv edit dep/src/text.gti"
+$ sh -c "sed 's/return text.size()/held = text; return text.size()/' dep/src/text.gti > edit && mv edit dep/src/text.gti"
 $ gti build client
 ? 65
 stderr: GTI-S2045
