@@ -801,6 +801,19 @@ structurally: distinct place ids with one root, binding, symbol, capture,
 temporary, value, loan, projection path, type and access are one source, as
 when two calls through one reference formal each create a dereference place.
 
+A complete enum result maps access per destination field. A mutable input
+can supply both a shared field and a mutable field in its declared region;
+the shared field retains every supplier that region permits. Composed-call
+verification must compare those complete field/access/guard tuples rather
+than flatten each input to its formal parameter's permission. For this
+mixed-access case, a lazy verifier-local reconstruction checks executable
+normal returns transitively before using the full declared contract. Unknown
+or recursive callees and unproved borrowing constructor chains provide no
+evidence in that lane. Direct owned binding storage can prove its own checked
+address; foreign storage, raw pointers, dereferences and attached result claims
+cannot substitute for independently reconstructed reference authority. The
+ordinary availability, parent-loan and owner checks still apply separately.
+
 Constructor rows also retain complete result contracts. For a conditional
 borrowed field, verification requires the exact `Initialize` destination and
 operand, its independently reconstructed complete value fact, and a distinct

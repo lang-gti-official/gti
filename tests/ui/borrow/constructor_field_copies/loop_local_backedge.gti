@@ -1,0 +1,18 @@
+// A local owner stored on a backedge is unavailable to the next field copy.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class C<lifetime a> {
+public:
+  mut View<a> item;
+  mut int seen = 0;
+  C(int&<a> x) : item(View<a>(x)) {
+    for (mut int i = 0; i < 2; ++i) { View<a> v = this.item; this.seen = v.get(); int t = 9; this.item = View<a>(t); }  //~ ERROR GTI-S2017
+  }
+  int copied() { View<a> v = this.item; return v.get(); }
+};
+int main() { int x = 3; C<_> c{x}; return c.item.get() == 3 ? 0 : 1; }
