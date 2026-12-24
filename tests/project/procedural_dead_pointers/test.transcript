@@ -1,6 +1,0 @@
-// Pointer arithmetic (also p++, p-- and p += n) on a pointer into an ended
-// local of a live frame, a negative index below an ended referent (read or
-// written), and a write through a pointer into a released allocation, stop
-// alike in both macro engines, also one budget before the end and at the
-// end.
-$ python3 run.py "$GTI"

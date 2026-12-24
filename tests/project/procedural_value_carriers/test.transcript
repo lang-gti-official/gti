@@ -1,4 +1,3 @@
 // Text selected from a payload enum or an optional, and any part of a constant, run in native macro code as in the interpreter.
 // The whole table is the slow test of the same name.
 $ python3 run.py "$GTI" --sweep 30 --only enum_value.text_static
-$ python3 run.py "$GTI" --only enum_ref.label enum_mut_ref.text_static vector_enum.text_static optional_value.text_static

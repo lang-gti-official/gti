@@ -1,0 +1,4 @@
+// Constants whose values hold addresses: native macros fill a request's copy
+// in on first use and read every address as the interpreter does.
+slow
+$ python3 run.py "$GTI"

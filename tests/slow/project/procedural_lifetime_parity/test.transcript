@@ -1,0 +1,3 @@
+// Native procedural lifetimes match the interpreter at full budget.
+slow
+$ python3 run.py "$GTI"

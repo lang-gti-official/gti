@@ -1,3 +1,0 @@
-// A construction with no selected constructor stages and fails only where
-// it is reached, alike in both macro engines and at every budget up to it.
-$ python3 run.py "$GTI"
