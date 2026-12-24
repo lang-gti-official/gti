@@ -2,33 +2,58 @@
 
 """Measure the compile-time budget of RFC 0021 and compare two compilers.
 
-    python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate new/gti
-    python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate old/gti
-    python3 scripts/debug/borrow_checker_budget.py --baseline gti --config projects.json
+    borrow_checker_budget.py --baseline old/gti --baseline-commit 97edb4e30 --candidate new/gti
+    borrow_checker_budget.py --baseline old/gti --candidate old/gti
+    borrow_checker_budget.py --baseline old/gti ... --config projects.json
 
-The second form measures a compiler against itself, which shows the noise of the
-machine. With only `--baseline` it records numbers and gives no verdict.
-`--candidate-arg` and `--candidate-env` select a checker behind a developer flag.
-A shadow run pays for both checkers, so its cost is the old checker plus the new one.
+The second form measures a compiler against itself. It shows the noise of the machine
+and never gives a verdict. With only `--baseline` the tool records numbers.
 
-    row                  work over    stop over
+    budget row           rework over  stop over
     full build           25%          50%
     one-line edit        25%          50%
     editor diagnostics   25% + 50 ms  50% + 100 ms
     peak memory          25%          50%
-    doubled function     3x           4x, or no worse than the baseline if it is over
+    doubled function     3x           4x, or no worse than the baseline if it is over;
+                         its cost at the doubled size has the limits of a full build
 
-Each row is `ok`, `rework` or `stop`, taken from medians. `?` after it means that the
-spread of the samples, or the instruction count, reaches the other side of a limit:
-run again with more samples. The exit status is 0 for ok, 1 for an error, 2 for
-rework, 3 for stop and 4 for an uncertain ok.
+The editor row needs both the percentage and the milliseconds. The RFC's table can be
+read more loosely; the stricter reading is deliberate.
+
+Exit status:
+
+    0  ok: all five rows were measured for every project, or waived by name
+    1  an error, including a run that measured nothing
+    2  rework: some row is over its first limit
+    3  stop: some row is over its second limit
+    4  ok, but uncertain
+    5  no row is over a limit, but some were not measured and not waived
+    6  a compiler compared with itself: no verdict
+
+`--waive` names a row that need not be measured: `editor diagnostics`, `p1`, or
+`p1: editor diagnostics`. Waivers are printed. One that waives nothing is an error.
+
+A row is uncertain, shown as `?`, with fewer than 5 samples, or when the spread of the
+samples or the instruction count reaches the other side of a limit. CPU time decides a
+build, and instructions decide growth where the platform counts them. When the load
+average exceeds the number of CPUs, instructions decide builds too, because they
+barely move under load; a row that has only time is then uncertain. The editor row is
+decided by wall time, which is what a person waits for.
+
+The baseline of a verdict is today's checker, built from the commit `BASELINE_COMMIT`
+names, and never an earlier candidate. `gti` does not report its commit, so
+`--baseline-commit` is the caller's statement; the output also records the version and
+the hash of both binaries.
+
+`--candidate-arg` and `--candidate-env` select a checker behind a developer flag. A
+misspelt flag would measure the old checker twice, so `--candidate-proof` is then
+required: a regular expression that the output of every candidate run must match and
+that of no baseline run may. `gti_lsp` gets the environment only. A shadow run pays
+for both checkers, so its cost is the old checker plus the new one.
 
 The two compilers alternate, so other work on the machine affects both. On macOS the
 CPU time, instructions and memory are those of `gti` alone, without the native
 compilers it starts. Elsewhere they include them, and instructions are missing.
-CPU time decides; wall time and instructions are shown beside it. Instructions
-barely move under load, unlike time. The editor row is decided by wall time, which
-is what a person waits for.
 
 `--config` names projects outside this repository:
 
@@ -51,11 +76,13 @@ from __future__ import annotations
 import argparse
 import ctypes
 from dataclasses import asdict, dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import random
+import re
 import select
 import shutil
 import signal
@@ -68,10 +95,15 @@ import time
 REWORK, STOP = 1.25, 1.50
 EDITOR_REWORK_MS, EDITOR_STOP_MS = 50.0, 100.0
 GROWTH_REWORK, GROWTH_STOP = 3.0, 4.0
-GROWTH_TOLERANCE = 1.05
+CPU_TOLERANCE, INSTRUCTION_TOLERANCE = 1.05, 1.02
+MIN_SAMPLES = 5
+# The checker that RFC 0021 replaces. Every verdict is relative to it.
+BASELINE_COMMIT = "97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b"
+PROJECT_ROWS = ("full build", "one-line edit", "editor diagnostics", "peak memory")
+DOUBLED = "doubled function"
 VERDICTS = ("ok", "rework", "stop")
 EXIT = {"ok": 0, "rework": 2, "stop": 3}
-UNCERTAIN_EXIT = 4
+UNCERTAIN_EXIT, INCOMPLETE_EXIT, SELF_EXIT = 4, 5, 6
 
 
 class MeasurementError(RuntimeError):
@@ -176,6 +208,28 @@ class Compiler:
     path: Path
     arguments: list[str] = field(default_factory=list)
     environment: dict[str, str] = field(default_factory=dict)
+    # Output that shows which checker ran: required of the candidate, forbidden to the
+    # baseline.
+    proof: re.Pattern | None = None
+    proven: bool = False
+
+    def check_proof(self, output: str, run: str) -> None:
+        if self.proof is None or bool(self.proof.search(output)) == self.proven:
+            return
+        raise MeasurementError(
+            f"{run}: the {self.label} output "
+            + (f"lacks /{self.proof.pattern}/, so nothing shows that the new checker ran"
+               if self.proven else f"also has /{self.proof.pattern}/, so it proves nothing"))
+
+    def run(self, command: list[str], directory: Path, log: Path, timeout: float) -> Sample:
+        sample = run_process(command, directory, log, timeout, self.environment)
+        self.check_proof(log.read_text(errors="replace"), " ".join(command))
+        return sample
+
+    def identity(self) -> dict:
+        return {"path": str(self.path), "version": version(self),
+                "sha256": hashlib.sha256(self.path.read_bytes()).hexdigest(),
+                "arguments": self.arguments, "environment": self.environment}
 
     @property
     def server(self) -> Path:
@@ -207,8 +261,7 @@ class Project:
     def build(self) -> Sample:
         command = [str(self.compiler.path), "build", self.entry["target"], "--progress",
                    "never", *self.entry.get("args", []), *self.compiler.arguments]
-        return run_process(command, self.directory, self.log, self.timeout,
-                           self.compiler.environment)
+        return self.compiler.run(command, self.directory, self.log, self.timeout)
 
     def clean(self) -> None:
         """Remove every build product except the kept ones."""
@@ -238,7 +291,8 @@ class Server:
         self.project, self.buffer, self.version = project, b"", 0
         project.edited.write_text(project.original, encoding="utf-8")
         self.uri = project.edited.resolve().as_uri()
-        self.errors = project.log.with_suffix(".lsp.log").open("wb")
+        self.log = project.log.with_suffix(".lsp.log")
+        self.errors = self.log.open("wb")
         self.process = subprocess.Popen(
             [str(project.compiler.server)], cwd=project.directory, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=self.errors,
@@ -297,6 +351,8 @@ class Server:
                           and message["params"]["uri"] == self.uri
                           and message["params"].get("version") == self.version)
         wall = (time.perf_counter() - start) * 1000
+        self.project.compiler.check_proof(self.log.read_text(errors="replace"),
+                                          str(self.project.compiler.server))
         errors = [d for d in reply["params"]["diagnostics"] if d.get("severity", 1) == 1]
         if errors:
             raise MeasurementError(f"{self.project.entry['name']}: the editor reports "
@@ -412,9 +468,9 @@ def judge_editor(ratio: float, added_ms: float) -> str:
     return "rework" if ratio > REWORK and added_ms > EDITOR_REWORK_MS else "ok"
 
 
-def judge_growth(candidate: float, baseline: float) -> str:
+def judge_growth(candidate: float, baseline: float, tolerance: float) -> str:
     if candidate <= GROWTH_REWORK or (baseline > GROWTH_REWORK
-                                      and candidate <= baseline * GROWTH_TOLERANCE):
+                                      and candidate <= baseline * tolerance):
         return "ok"
     return "stop" if candidate > GROWTH_STOP else "rework"
 
@@ -430,10 +486,13 @@ class Row:
     verdict: str = ""
     uncertain: bool = False
     note: str = ""
+    # The budget row this measurement decides, as "project: row".
+    covers: str = ""
 
 
 def compare(what: str, metric: str, samples: dict[str, list[Sample]],
-            judge=judge_ratio, decides: bool = True) -> Row | None:
+            judge=judge_ratio, covers: str = "") -> Row | None:
+    """One line of the table. It has a verdict if it decides the row `covers` names."""
     base = median(samples["baseline"], metric)
     if base is None:
         return None
@@ -444,19 +503,36 @@ def compare(what: str, metric: str, samples: dict[str, list[Sample]],
     # Two compilers with no measurable cost do not differ.
     ratio = new / base if base else 1.0
     noise = (noise ** 2 + spread(samples["candidate"], metric) ** 2) ** 0.5
-    row = Row(what, metric, base, new, ratio, noise)
-    if decides:
+    row = Row(what, metric, base, new, ratio, noise, covers=covers)
+    if covers:
         row.verdict = judge(ratio)
-        row.uncertain = (judge(ratio * (1 + noise)) != row.verdict
+        row.uncertain = (min(map(len, samples.values())) < MIN_SAMPLES
+                         or judge(ratio * (1 + noise)) != row.verdict
                          or judge(ratio * (1 - noise)) != row.verdict)
-        counted = [median(samples[label], "minstructions")
-                   for label in ("baseline", "candidate")]
-        if metric == "cpu_ms" and all(counted):
-            other = counted[1] / counted[0]
-            if judge(other) != row.verdict:
-                row.uncertain = True
-                row.note = f"instructions say {other:.2f}x"
     return row
+
+
+def overloaded() -> bool:
+    return os.getloadavg()[0] > (os.cpu_count() or 1)
+
+
+def cost_rows(what: str, samples: dict[str, list[Sample]], covers: str,
+              loaded: bool) -> list[Row | None]:
+    """CPU time decides; under load instructions do."""
+    counted = all(median(s, "minstructions") for s in samples.values())
+    decider = "minstructions" if loaded and counted else "cpu_ms"
+    rows = {metric: compare(what, metric, samples,
+                            covers=covers if metric == decider else "")
+            for metric in ("cpu_ms", "wall_ms", "minstructions")}
+    row = rows[decider]
+    if row.verdict and loaded:
+        row.note = ("loaded machine: instructions decide" if counted
+                    else "loaded machine, and no instruction count")
+        row.uncertain |= not counted
+    elif row.verdict and counted and judge_ratio(rows["minstructions"].ratio) != row.verdict:
+        row.uncertain = True
+        row.note = f"instructions say {rows['minstructions'].ratio:.2f}x"
+    return list(rows.values())
 
 
 def growth(samples: dict[int, list[Sample]], small: int, metric: str) -> float | None:
@@ -469,34 +545,50 @@ def growth(samples: dict[int, list[Sample]], small: int, metric: str) -> float |
     return (two - empty) / (one - empty)
 
 
-def growth_row(name: str, small: int, samples: dict[str, dict[int, list[Sample]]]) -> Row:
-    values = {label: growth(sizes, small, "cpu_ms") for label, sizes in samples.items()}
-    counted = {label: growth(sizes, small, "minstructions")
-               for label, sizes in samples.items()}
-    noise = max(spread(sizes[size], "cpu_ms") for sizes in samples.values()
+def growth_row(name: str, small: int, samples: dict[str, dict[int, list[Sample]]],
+               loaded: bool = False) -> Row:
+    metric, tolerance = "minstructions", INSTRUCTION_TOLERANCE
+    values = {label: growth(sizes, small, metric) for label, sizes in samples.items()}
+    if None in values.values():
+        metric, tolerance = "cpu_ms", CPU_TOLERANCE
+        values = {label: growth(sizes, small, metric) for label, sizes in samples.items()}
+    noise = max(spread(sizes[size], metric) for sizes in samples.values()
                 for size in (small, 2 * small))
     base, new = values["baseline"], values.get("candidate")
     row = Row(f"{name}, {small} to {2 * small}", "growth", base, new,
-              new / base if new is not None else None, noise)
+              new / base if new is not None else None, noise,
+              note=f"by {UNITS[metric]}", covers=DOUBLED if new is not None else "")
     if new is not None:
-        row.verdict = judge_growth(new, base)
-        row.uncertain = any(judge_growth(new * f, base) != row.verdict
-                            for f in (1 + noise, 1 - noise))
-        if None not in counted.values():
-            row.note = "instructions grow {baseline:.2f}x and {candidate:.2f}x".format(**counted)
-            if judge_growth(counted["candidate"], counted["baseline"]) != row.verdict:
-                row.uncertain = True
-    elif counted["baseline"] is not None:
-        row.note = f"instructions grow {counted['baseline']:.2f}x"
+        row.verdict = judge_growth(new, base, tolerance)
+        fewest = min(len(taken) for sizes in samples.values() for taken in sizes.values())
+        row.uncertain = (fewest < MIN_SAMPLES or loaded and metric == "cpu_ms"
+                         or any(judge_growth(new * f, base, tolerance) != row.verdict
+                                for f in (1 + noise, 1 - noise)))
     return row
 
 
-def exit_status(rows: list[Row]) -> int:
+def required_rows(projects: list[str]) -> list[str]:
+    return [f"{project}: {row}" for project in projects for row in PROJECT_ROWS] + [DOUBLED]
+
+
+def apply_waivers(missing: list[str], waivers: list[str]) -> tuple[list[str], list[str]]:
+    """The missing rows nobody waived, and those somebody did."""
+    waived = [row for row in missing
+              if any(w == row or w in row.split(": ") for w in waivers)]
+    idle = [w for w in waivers if not any(w == row or w in row.split(": ") for row in missing)]
+    if idle:
+        raise MeasurementError(f"--waive names no unmeasured row: {', '.join(idle)}")
+    return [row for row in missing if row not in waived], waived
+
+
+def exit_status(rows: list[Row], missing: list[str]) -> int:
     judged = [row for row in rows if row.verdict]
-    worst = max((row.verdict for row in judged), key=VERDICTS.index, default="ok")
-    if worst == "ok" and any(row.uncertain for row in judged):
-        return UNCERTAIN_EXIT
-    return EXIT[worst]
+    worst = max((row.verdict for row in judged), key=VERDICTS.index)
+    if worst != "ok":
+        return EXIT[worst]
+    if missing:
+        return INCOMPLETE_EXIT
+    return UNCERTAIN_EXIT if any(row.uncertain for row in judged) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -527,24 +619,27 @@ def measure_project(entry: dict, compilers: list[Compiler], root: Path, runs: in
         for project in projects.values():
             project.build()
     else:
+        loaded = overloaded()
         full = alternate(compilers, runs, lambda c, run: projects[c.label].full(), False)
         record[f"{name}/full"] = full
-        rows += [compare(f"{name}: full build", "cpu_ms", full),
-                 compare(f"{name}: full build", "wall_ms", full, decides=False),
-                 compare(f"{name}: full build", "minstructions", full, decides=False),
-                 compare(f"{name}: peak memory", "peak_mb", full)]
+        rows += [*cost_rows(f"{name}: full build", full, f"{name}: full build",
+                            loaded or overloaded()),
+                 compare(f"{name}: peak memory", "peak_mb", full,
+                         covers=f"{name}: peak memory")]
     if not entry.get("edit"):
         return [row for row in rows if row]
     if "edit" in parts:
+        loaded = overloaded()
         edits = alternate(compilers, runs,
                           lambda c, run: projects[c.label].edit(run + 2))
         record[f"{name}/edit"] = edits
-        rows += [compare(f"{name}: one-line edit", "cpu_ms", edits),
-                 compare(f"{name}: one-line edit", "wall_ms", edits, decides=False),
-                 compare(f"{name}: one-line edit", "minstructions", edits, decides=False),
-                 compare(f"{name}: edit peak memory", "peak_mb", edits)]
+        rows += [*cost_rows(f"{name}: one-line edit", edits, f"{name}: one-line edit",
+                            loaded or overloaded()),
+                 compare(f"{name}: edit peak memory", "peak_mb", edits,
+                         covers=f"{name}: edit peak memory")]
     if "editor" in parts:
         servers = {}
+        loaded = overloaded()
         try:
             for compiler in compilers:
                 servers[compiler.label] = Server(projects[compiler.label])
@@ -556,10 +651,13 @@ def measure_project(entry: dict, compilers: list[Compiler], root: Path, runs: in
                 server.close()
         record[f"{name}/editor"] = editor
         base = median(editor["baseline"], "wall_ms")
-        rows += [compare(f"{name}: editor diagnostics", "wall_ms", editor,
-                         judge=lambda ratio: judge_editor(ratio, (ratio - 1) * base)),
-                 compare(f"{name}: editor diagnostics", "cpu_ms", editor, decides=False),
-                 compare(f"{name}: editor diagnostics", "minstructions", editor, decides=False)]
+        row = compare(f"{name}: editor diagnostics", "wall_ms", editor,
+                      judge=lambda ratio: judge_editor(ratio, (ratio - 1) * base),
+                      covers=f"{name}: editor diagnostics")
+        if row.verdict and (loaded or overloaded()):
+            row.uncertain, row.note = True, "loaded machine: wall time is unreliable"
+        rows += [row, compare(f"{name}: editor diagnostics", "cpu_ms", editor),
+                 compare(f"{name}: editor diagnostics", "minstructions", editor)]
     return [row for row in rows if row]
 
 
@@ -571,19 +669,21 @@ def measure_shape(name: str, compilers: list[Compiler], root: Path, runs: int,
     for size in sizes:
         (root / f"{slug}-{size}.gti").write_text(source(size))
     samples: dict[str, dict[int, list[Sample]]] = {c.label: {} for c in compilers}
+    loaded = overloaded()
     for size in sizes:
-        taken = alternate(compilers, runs, lambda c, run: run_process(
+        taken = alternate(compilers, runs, lambda c, run: c.run(
             [str(c.path), f"{slug}-{size}.gti", "--emit-mir", "-o",
              f"{slug}-{size}-{c.label}.mir", *c.arguments],
-            root, root / f"{slug}-{c.label}.log", timeout, c.environment), size == 0)
+            root, root / f"{slug}-{c.label}.log", timeout), size == 0)
         for label, values in taken.items():
             samples[label][size] = values
     record[name] = {label: {str(k): v for k, v in sizes_.items()}
                     for label, sizes_ in samples.items()}
     doubled = {label: sizes_[2 * small] for label, sizes_ in samples.items()}
-    rows = [growth_row(name, small, samples),
-            compare(f"{name}, {2 * small}", "cpu_ms", doubled, decides=False),
-            compare(f"{name}, {2 * small}", "peak_mb", doubled, decides=False)]
+    loaded = loaded or overloaded()
+    rows = [growth_row(name, small, samples, loaded),
+            *cost_rows(f"{name}, {2 * small}", doubled, DOUBLED, loaded),
+            compare(f"{name}, {2 * small}", "peak_mb", doubled, covers=DOUBLED)]
     return [row for row in rows if row]
 
 
@@ -610,7 +710,22 @@ def version(compiler: Compiler) -> str:
                           text=True, check=True).stdout.strip()
 
 
-def main() -> int:
+def choose_proof(compilers: list[Compiler], pattern: str | None) -> bool:
+    """Whether both are the same compiler. Requires proof of a checker behind a flag."""
+    baseline, candidate = compilers
+    chosen = [(c.arguments, c.environment) for c in compilers]
+    same = (baseline.path.read_bytes() == candidate.path.read_bytes()
+            and chosen[0] == chosen[1])
+    if chosen[0] != chosen[1] and not pattern:
+        raise MeasurementError("the candidate's flags differ from the baseline's; "
+                               "--candidate-proof must show that they took effect")
+    if pattern:
+        baseline.proof = candidate.proof = re.compile(pattern)
+        candidate.proven = True
+    return same
+
+
+def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--baseline", required=True, type=Path)
@@ -620,6 +735,11 @@ def main() -> int:
                             help="extra compiler argument; write --%(dest)s=--flag")
         parser.add_argument(f"--{label}-env", action="append", default=[],
                             metavar="NAME=VALUE")
+    parser.add_argument("--baseline-commit", metavar="SHA",
+                        help="the commit the baseline was built from")
+    parser.add_argument("--candidate-proof", metavar="REGEX",
+                        help="output that shows the selected checker ran")
+    parser.add_argument("--waive", action="append", default=[], metavar="ROW")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--project", action="append", help="only these projects")
     parser.add_argument("--part", action="append",
@@ -628,7 +748,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=3600.0)
     parser.add_argument("--output", type=Path, help="write every sample as JSON")
     parser.add_argument("--work", type=Path, help="directory for copies; removed afterwards")
-    options = parser.parse_args()
+    options = parser.parse_args(arguments)
     if options.runs < 1:
         parser.error("--runs must be positive")
 
@@ -639,25 +759,39 @@ def main() -> int:
             compilers.append(Compiler(
                 label, path.resolve(strict=True), getattr(options, f"{label}_arg"),
                 dict(item.split("=", 1) for item in getattr(options, f"{label}_env"))))
+    same = len(compilers) == 2 and choose_proof(compilers, options.candidate_proof)
+    if len(compilers) == 2 and not same:
+        stated = options.baseline_commit or ""
+        if len(stated) < 9 or not BASELINE_COMMIT.startswith(stated):
+            parser.error(f"a verdict needs a baseline built from {BASELINE_COMMIT[:9]}; "
+                         "state it with --baseline-commit")
     parts = set(options.part or ("full", "edit", "editor", "scaling"))
     report = {"machine": platform.platform(), "cpus": os.cpu_count(),
               "runs": options.runs, "load_before": os.getloadavg(),
-              "compilers": {c.label: {"path": str(c.path), "version": version(c),
-                                      "arguments": c.arguments, "environment": c.environment}
-                            for c in compilers}}
+              "baseline_commit": options.baseline_commit, "waived": options.waive,
+              "compilers": {c.label: c.identity() for c in compilers}}
+    for label, identity in report["compilers"].items():
+        print(f"{label}: " + "; ".join(
+            str(value) if name in ("path", "version") else f"{name} {value}"
+            for name, value in identity.items() if value))
+    if options.baseline_commit:
+        print(f"baseline commit, as stated: {options.baseline_commit}")
     rows: list[Row] = []
     record: dict = {}
     if options.work:
         options.work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="gti-budget-", dir=options.work) as scratch:
         root = Path(scratch)
+        entries = (json.loads(options.config.read_text())["projects"] if options.config
+                   else [generated_project(root)])
+        if not entries:
+            raise MeasurementError("the configuration names no project")
+        required = required_rows([entry["name"] for entry in entries])
+        if options.project:
+            entries = [e for e in entries if e["name"] in options.project]
+            if len(entries) != len(set(options.project)):
+                parser.error("--project names a project the configuration lacks")
         if parts - {"scaling"}:
-            entries = (json.loads(options.config.read_text())["projects"] if options.config
-                       else [generated_project(root)])
-            if options.project:
-                entries = [e for e in entries if e["name"] in options.project]
-                if len(entries) != len(set(options.project)):
-                    parser.error("--project names a project the configuration lacks")
             for entry in entries:
                 rows += measure_project(entry, compilers, root, options.runs,
                                         options.timeout, parts, record)
@@ -667,6 +801,8 @@ def main() -> int:
                 rows += measure_shape(name, compilers, root, options.runs,
                                       options.timeout, record)
     report["load_after"] = os.getloadavg()
+    covered = {row.covers for row in rows if row.verdict}
+    missing = [row for row in required if row not in covered]
     if options.output:
         report["rows"] = [asdict(row) for row in rows]
         report["samples"] = record
@@ -676,9 +812,22 @@ def main() -> int:
           f"{report['load_after'][0]:.1f} after, on {report['cpus']} CPUs")
     if len(compilers) == 1:
         return 0
-    status = exit_status(rows)
-    print({0: "ok", 2: "rework: change course", 3: "stop: ask the owner",
-           4: "ok, but too close to a limit to be sure: run again"}[status])
+    if not covered:
+        raise MeasurementError("no budget row was measured")
+    if same:
+        print("a compiler compared with itself: this is the noise, not a verdict")
+        return SELF_EXIT
+    missing, waived = apply_waivers(missing, options.waive)
+    print(f"measured: {', '.join(row for row in required if row in covered) or 'nothing'}")
+    if waived:
+        print(f"waived by the caller: {', '.join(waived)}")
+    if missing:
+        print(f"NOT MEASURED: {', '.join(missing)}")
+    status = exit_status(rows, missing)
+    print({0: "ok" + (" for the measured rows" if waived else ""),
+           2: "rework: change course", 3: "stop: ask the owner",
+           4: "ok, but uncertain: run again with more samples or less load",
+           5: "no verdict: measure the missing rows or waive them by name"}[status])
     return status
 
 

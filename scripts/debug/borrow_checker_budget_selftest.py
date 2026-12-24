@@ -7,11 +7,16 @@ them.
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_checker_budget as budget
@@ -41,35 +46,67 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(budget.judge_editor(2.0, 101), "stop")
 
     def test_growth_may_match_a_baseline_that_is_already_over(self) -> None:
-        self.assertEqual(budget.judge_growth(2.9, 2.0), "ok")
-        self.assertEqual(budget.judge_growth(3.5, 2.0), "rework")
-        self.assertEqual(budget.judge_growth(4.5, 2.0), "stop")
-        self.assertEqual(budget.judge_growth(7.9, 8.0), "ok")
-        self.assertEqual(budget.judge_growth(9.0, 8.0), "stop")
+        self.assertEqual(budget.judge_growth(2.9, 2.0, 1.02), "ok")
+        self.assertEqual(budget.judge_growth(3.5, 2.0, 1.02), "rework")
+        self.assertEqual(budget.judge_growth(4.5, 2.0, 1.02), "stop")
+        self.assertEqual(budget.judge_growth(7.9, 8.0, 1.02), "ok")
+        self.assertEqual(budget.judge_growth(9.0, 8.0, 1.02), "stop")
 
     def test_medians_decide_and_an_outlier_does_not(self) -> None:
         row = budget.compare("x", "cpu_ms", {"baseline": samples(100, 100, 101, 100, 900),
-                                             "candidate": samples(101, 100, 100, 700, 100)})
+                                             "candidate": samples(101, 100, 100, 700, 100)},
+                             covers="x")
         self.assertEqual((row.verdict, row.uncertain), ("ok", False))
 
     def test_a_ratio_near_a_limit_is_uncertain(self) -> None:
-        row = budget.compare("x", "cpu_ms", {"baseline": samples(90, 100, 110),
-                                             "candidate": samples(110, 120, 130)})
+        row = budget.compare("x", "cpu_ms", {"baseline": samples(90, 90, 100, 110, 110),
+                                             "candidate": samples(110, 110, 120, 130, 130)},
+                             covers="x")
         self.assertEqual((row.verdict, row.uncertain), ("ok", True))
-        self.assertEqual(budget.exit_status([row]), budget.UNCERTAIN_EXIT)
+        self.assertEqual(budget.exit_status([row], []), budget.UNCERTAIN_EXIT)
+
+    def test_few_samples_are_never_certain(self) -> None:
+        for runs, uncertain in ((1, True), (4, True), (5, False)):
+            taken = {"baseline": samples(*[100] * runs, instructions=10),
+                     "candidate": samples(*[101] * runs, instructions=10)}
+            row = budget.compare("x", "cpu_ms", taken, covers="x")
+            self.assertEqual((row.verdict, row.uncertain), ("ok", uncertain), runs)
+            sizes = {label: {size: samples(*[100 + size] * runs) for size in (0, 10, 20)}
+                     for label in taken}
+            self.assertEqual(budget.growth_row("x", 10, sizes).uncertain, uncertain, runs)
 
     def test_instructions_contradict_cpu_time(self) -> None:
-        row = budget.compare("x", "cpu_ms", {
-            "baseline": samples(100, 100, instructions=10),
-            "candidate": samples(100, 100, instructions=16)})
-        self.assertTrue(row.uncertain)
+        taken = {"baseline": samples(*[100] * 5, instructions=10),
+                 "candidate": samples(*[100] * 5, instructions=16)}
+        cpu, _, counted = budget.cost_rows("x", taken, "x", loaded=False)
+        self.assertEqual((cpu.verdict, cpu.uncertain, counted.verdict), ("ok", True, ""))
+
+    def test_under_load_instructions_decide_and_time_alone_is_uncertain(self) -> None:
+        taken = {"baseline": samples(*[100] * 5, instructions=10),
+                 "candidate": samples(*[100] * 5, instructions=16)}
+        cpu, _, counted = budget.cost_rows("x", taken, "x", loaded=True)
+        self.assertEqual((cpu.verdict, counted.verdict, counted.uncertain), ("", "stop", False))
+        self.assertIn("loaded", counted.note)
+        cpu, _, _ = budget.cost_rows("x", {k: samples(*[100] * 5) for k in taken}, "x", True)
+        self.assertEqual((cpu.verdict, cpu.uncertain), ("ok", True))
+
+    def test_growth_is_decided_by_instructions_with_a_small_allowance(self) -> None:
+        def sizes(doubled, counted):
+            return {0: samples(*[0.0] * 5, instructions=0 if counted else None),
+                    10: samples(*[100.0] * 5, instructions=100 if counted else None),
+                    20: samples(*[doubled] * 5, instructions=doubled if counted else None)}
+        for counted, verdict in ((True, "stop"), (False, "ok")):
+            row = budget.growth_row("x", 10, {"baseline": sizes(500.0, counted),
+                                              "candidate": sizes(520.0, counted)})
+            self.assertEqual(row.verdict, verdict)
 
     def test_the_worst_row_sets_the_status(self) -> None:
         def row(verdict):
             return budget.Row("x", "cpu_ms", 1, 1, 1, 0, verdict)
-        self.assertEqual(budget.exit_status([row("ok"), row("ok")]), 0)
-        self.assertEqual(budget.exit_status([row("ok"), row("rework")]), 2)
-        self.assertEqual(budget.exit_status([row("stop"), row("rework")]), 3)
+        self.assertEqual(budget.exit_status([row("ok"), row("ok")], []), 0)
+        self.assertEqual(budget.exit_status([row("ok"), row("rework")], ["y"]), 2)
+        self.assertEqual(budget.exit_status([row("stop"), row("rework")], []), 3)
+        self.assertEqual(budget.exit_status([row("ok")], ["y"]), budget.INCOMPLETE_EXIT)
 
     def test_growth_leaves_out_the_fixed_cost(self) -> None:
         sizes = {0: samples(100), 10: samples(110), 20: samples(180)}
@@ -184,6 +221,9 @@ while True:
         self.assertGreater(server.diagnostics(project.text(1)).wall_ms, 190)
         with self.assertRaisesRegex(budget.MeasurementError, "GTI-S2017"):
             server.diagnostics(project.text(9))
+        project.compiler.proof, project.compiler.proven = re.compile("checker: new"), True
+        with self.assertRaisesRegex(budget.MeasurementError, "gti_lsp: the .* output lacks"):
+            server.diagnostics(project.text(1))
 
     def test_a_slow_candidate_is_reported(self) -> None:
         tools = {label: burn(self.root, label, f"import sys\nif 'build' in sys.argv: "
@@ -193,8 +233,105 @@ while True:
             {"name": "p", "path": str(self.project(tools["baseline"]).directory),
              "target": "t"}, list(tools.values()), Path(tempfile.mkdtemp(dir=self.root)),
             3, 60, {"full"}, {})
-        self.assertEqual(rows[0].verdict, "stop")
-        self.assertEqual(budget.exit_status(rows), 3)
+        self.assertIn("stop", [row.verdict for row in rows if row.what == "p: full build"])
+        self.assertEqual(budget.exit_status(rows, []), 3)
+
+
+class CommandTest(unittest.TestCase):
+    """The whole tool, with compilers whose cost follows the size of the file."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(prefix="gti-budget-selftest-")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "source" / "build" / "gti").mkdir(parents=True)
+        shape = (lambda count: "x\n" * count, 100)
+        for name, value in (("SHAPES", {"lines": shape}),
+                            ("overloaded", lambda: sys.platform == "darwin")):
+            patch = mock.patch.object(budget, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def compiler(self, name: str, each_line: int = 20_000, extra: str = "") -> str:
+        return str(burn(self.root, name, f"""import sys
+file = sys.argv[1]
+lines = open(file).read().count("x") if file.endswith(".gti") else 0
+sum(range(2_000_000 + lines * {each_line}))
+{extra}""").path)
+
+    def run_tool(self, *arguments: str, projects: tuple = ("p",),
+                 commit: str = budget.BASELINE_COMMIT) -> tuple[int, str]:
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"projects": [
+            {"name": name, "path": str(self.root / "source"), "target": "t"}
+            for name in projects]}))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            status = budget.main(["--config", str(config), "--work", str(self.root / "work"),
+                                  "--runs", "5", "--baseline-commit", commit, *arguments])
+        return status, output.getvalue()
+
+    def test_measuring_nothing_is_an_error(self) -> None:
+        pair = ("--baseline", self.compiler("old"), "--candidate", self.compiler("new", extra="#"))
+        with self.assertRaisesRegex(budget.MeasurementError, "no project"):
+            self.run_tool(*pair, projects=())
+        with self.assertRaisesRegex(budget.MeasurementError, "no budget row"):
+            self.run_tool(*pair, "--part", "edit")
+
+    def test_ok_needs_every_row_or_a_waiver(self) -> None:
+        pair = ("--baseline", self.compiler("old"), "--candidate", self.compiler("new", extra="#"))
+        status, text = self.run_tool(*pair)
+        self.assertEqual(status, budget.INCOMPLETE_EXIT, text)
+        self.assertIn("NOT MEASURED: p: one-line edit, p: editor diagnostics", text)
+        status, text = self.run_tool(*pair, "--waive", "one-line edit",
+                                     "--waive", "p: editor diagnostics")
+        self.assertIn(status, (0, budget.UNCERTAIN_EXIT), text)
+        self.assertIn("waived by the caller: p: one-line edit, p: editor diagnostics", text)
+        self.assertIn("measured: p: full build, p: peak memory, doubled function", text)
+
+    def test_a_waiver_names_only_unmeasured_rows(self) -> None:
+        with self.assertRaisesRegex(budget.MeasurementError, "no unmeasured row: ful build"):
+            budget.apply_waivers(["p: full build"], ["ful build"])
+        self.assertEqual(budget.apply_waivers(["p: full build", "q: full build"], ["p"]),
+                         (["q: full build"], ["p: full build"]))
+
+    def test_an_unselected_project_is_missing(self) -> None:
+        self.assertEqual(budget.required_rows(["p", "q"]),
+                         [f"{p}: {row}" for p in "pq" for row in budget.PROJECT_ROWS]
+                         + ["doubled function"])
+
+    def test_the_same_growth_at_three_times_the_cost_stops(self) -> None:
+        compilers = [budget.Compiler("baseline", Path(self.compiler("old"))),
+                     budget.Compiler("candidate", Path(self.compiler("new", 60_000)))]
+        rows = budget.measure_shape("lines", compilers, self.root, 5, 60, {})
+        self.assertEqual(rows[0].verdict, "ok")
+        self.assertEqual(budget.exit_status(rows, []), 3)
+
+    def test_a_checker_behind_a_flag_needs_proof(self) -> None:
+        old = self.compiler("old", extra="if '--new' in sys.argv: print('checker: new')")
+        pair = ("--baseline", old, "--candidate", old)
+        with self.assertRaisesRegex(budget.MeasurementError, "--candidate-proof"):
+            self.run_tool(*pair, "--candidate-arg=--new")
+        with self.assertRaisesRegex(budget.MeasurementError, "candidate output lacks"):
+            self.run_tool(*pair, "--candidate-arg=--nwe", "--candidate-proof", "checker: new")
+        with self.assertRaisesRegex(budget.MeasurementError, "baseline output also has"):
+            self.run_tool(*pair, "--candidate-arg=--new", "--candidate-proof", "x?")
+        status, text = self.run_tool(*pair, "--candidate-arg=--new",
+                                     "--candidate-proof", "checker: new")
+        self.assertEqual(status, budget.INCOMPLETE_EXIT, text)
+        self.assertIn("arguments ['--new']", text)
+
+    def test_a_compiler_compared_with_itself_gets_no_verdict(self) -> None:
+        old = self.compiler("old")
+        status, text = self.run_tool("--baseline", old, "--candidate", old)
+        self.assertEqual(status, budget.SELF_EXIT)
+        self.assertIn("compared with itself", text.splitlines()[-1])
+
+    def test_a_verdict_needs_the_pinned_baseline(self) -> None:
+        pair = ("--baseline", self.compiler("old"), "--candidate", self.compiler("new", extra="#"))
+        for commit in ("", "97edb", "0123456789"):
+            with self.assertRaises(SystemExit):
+                self.run_tool(*pair, commit=commit)
 
 
 if __name__ == "__main__":

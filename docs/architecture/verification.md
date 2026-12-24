@@ -379,14 +379,21 @@ much longer a function takes when it doubles in size. It alternates two compiler
 reports `ok`, `rework` or `stop` for each row, with the noise beside it.
 
 ```sh
-python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate new/gti
+python3 scripts/debug/borrow_checker_budget.py --baseline old/gti \
+  --baseline-commit 97edb4e30 --candidate new/gti --config projects.json
 python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate old/gti
 ```
 
-The second command compares a compiler with itself and shows the noise of the machine.
+The first command exits with 0 only if every budget row was measured for every
+configured project, or waived by name with `--waive`, and none is over a limit or
+uncertain. The baseline is always today's checker, built from the pinned commit, and
+never an earlier candidate. A checker behind a flag also needs `--candidate-proof`, a
+pattern in its output that shows it ran. The second command compares a compiler with
+itself. It shows the noise of the machine and gives no verdict.
+
 On macOS CPU time, instructions and memory are those of `gti` alone. A whole build can
-hide the cost of one phase, so read the growth rows and the time of the generated
-functions as well. The tool is run by hand; timing never gates CI.
+hide the cost of one phase, so the generated functions are judged by their cost as
+well as by their growth. The tool is run by hand; timing never gates CI.
 
 ## Failure capture and opt-in fuzzing
 
