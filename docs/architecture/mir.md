@@ -799,11 +799,14 @@ A loan rooted at a parameter that borrows may name the object or what it holds.
 storage when its path follows a reference field, or when it is the result of a
 call whose signature draws it only from references its arguments store
 (`storedOnlyResultParameters`). So `View(pick(pair))` may stay with the caller
-and `View(own_of(pair))` may not. An unproved source counts as the object. So
-does a parameter that the body replaced. A reference field can lead to another
-object (`link.pair`), whose storage has a lifetime of its own. A borrow of that
-object (`link.pair.own()`) is unproved, because MIR does not compare the two
-lifetimes.
+and `View(own_of(pair))` may not. A reference result also reaches held storage
+when the parameter owns nothing of the result's type, as with
+`Point& get(Holder&)` when a `Holder` only refers to a `Point`. An unproved
+source counts as the object. So does a parameter that the body replaced.
+
+This check asks only whether the borrow names the object's own storage. Another
+object that a reference field leads to (`link.pair.own()`) has storage and a
+lifetime of its own. MIR does not compare that lifetime with the destination's.
 
 Moving a named class into a payload hands over every dependency with its own
 source, parent and access. Independently supplied fields therefore keep

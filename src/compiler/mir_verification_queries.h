@@ -20,6 +20,16 @@ namespace lang::mir_detail {
 [[nodiscard]] std::optional<std::size_t>
 copiedReferenceParameter(const MirFunctionInstance &function);
 
+// Whether the reference that `call` returns can name the storage of one input.
+// It cannot when the input owns, at any depth, no storage of the result's type,
+// as with `Point& get(Holder&)` when a `Holder` only refers to a `Point`. What
+// a raw pointer, an enum, a union, an interface or compiler-provided storage
+// leads to is unknown, so such an input can.
+[[nodiscard]] bool mirCallResultMayNamePart(const MirBody &body,
+                                            const MirProgram &program,
+                                            const MirInstruction &call,
+                                            const MirOperand &input);
+
 // Validate the selected process-runtime operation against its exact native
 // declaration and target. None is valid but grants no runtime contract.
 [[nodiscard]] bool

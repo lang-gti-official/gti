@@ -14816,6 +14816,88 @@ private:
 
 } // namespace
 
+// Whether a value of type `object` may own storage of type `part`.
+[[nodiscard]] static bool mirMayOwnPart(const MirProgram &program,
+                                        const SemanticType &object,
+                                        const SemanticType &part,
+                                        std::size_t depth = 16) {
+  const auto scalar = [](const SemanticType &type) {
+    switch (type.kind) {
+    case SemanticType::Int8:
+    case SemanticType::Int16:
+    case SemanticType::Int32:
+    case SemanticType::Int64:
+    case SemanticType::UInt8:
+    case SemanticType::UInt16:
+    case SemanticType::UInt32:
+    case SemanticType::UInt64:
+    case SemanticType::Float:
+    case SemanticType::Double:
+    case SemanticType::Bool:
+    case SemanticType::Char:
+      return true;
+    default:
+      return false;
+    }
+  };
+  if (object == part || depth == 0)
+    return true;
+  if (part.kind == SemanticType::Class) {
+    const auto *named =
+        findMirClassByType(program, part, MirClassTypeMatch::First);
+    if (named == nullptr || named->polymorphic || named->abstract)
+      return true;
+  } else if (!scalar(part)) {
+    return true;
+  }
+  if (scalar(object) || object.kind == SemanticType::Reference)
+    return false;
+  if (object.kind != SemanticType::Class)
+    return true;
+  const auto *owner =
+      findMirClassByType(program, object, MirClassTypeMatch::First);
+  if (owner == nullptr || owner->unionLayout)
+    return true;
+  // Compiler-provided storage has no listed type.
+  std::vector<SemanticType> interfaces;
+  const auto parts = mirNominalParts(program, object, &interfaces);
+  return parts.owned.empty() || !interfaces.empty() ||
+         std::any_of(parts.owned.begin(), parts.owned.end(),
+                     [&](const SemanticType &owned) {
+                       return mirMayOwnPart(program, owned, part, depth - 1);
+                     });
+}
+
+bool mir_detail::mirCallResultMayNamePart(const MirBody &body,
+                                          const MirProgram &program,
+                                          const MirInstruction &call,
+                                          const MirOperand &input) {
+  if (call.info.category != ValueCategory::Place)
+    return true;
+  const MirOperand *taken = &input;
+  if (input.kind == MirOperandKind::Value) {
+    const auto *value = body.findValue(input.value);
+    const auto *block =
+        value ? body.findBlock(value->definitionBlock) : nullptr;
+    if (block == nullptr)
+      return true;
+    for (const auto &staged : block->instructions)
+      if (staged.id == value->definition && !staged.tombstone &&
+          staged.kind == MirInstructionKind::CallInput &&
+          staged.operands.size() == 1)
+        taken = &staged.operands.front();
+  }
+  const auto *place = body.findPlace(taken->place);
+  if (place == nullptr)
+    return true;
+  return mirMayOwnPart(program,
+                       place->type.kind == SemanticType::Reference &&
+                               place->type.arguments.size() == 1
+                           ? place->type.arguments.front()
+                           : place->type,
+                       call.info.type);
+}
+
 bool mir_detail::opaqueBorrowResult(const MirProgram &program,
                                     const SemanticType &type) {
   return lang::opaqueBorrowResult(program, type);

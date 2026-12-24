@@ -153,3 +153,43 @@ GTI_UNIT_TEST(mir_loan_receipt_returned_contents) {
   return stored.empty() || stored == original ||
          !mir_detail::opaqueBorrowResult(program, box);
 }
+
+GTI_UNIT_TEST(mir_loan_receipt_result_parts) {
+  using namespace lang;
+  // A call that returns `int&` from an object borrows the object's own storage
+  // only if the object owns an `int`.
+  SemanticType object{SemanticType::Class};
+  object.classId = 7;
+  MirProgram program;
+  auto &classes =
+      const_cast<std::vector<MirClassInstance> &>(program.classInstances());
+  classes.emplace_back().type = object;
+  SemanticType reference{SemanticType::Reference};
+  reference.arguments.push_back(SemanticType{SemanticType::Int32});
+  classes.front().declaredFields.emplace_back().type = reference;
+
+  MirBody body;
+  body.places.push_back({.id = 1, .type = object});
+  MirInstruction call;
+  call.kind = MirInstructionKind::Call;
+  call.loan = 1;
+  call.info.type = SemanticType::Int32;
+  call.info.category = ValueCategory::Place;
+  call.operands.push_back({.kind = MirOperandKind::BorrowRead, .place = 1});
+  body.blocks.emplace_back().instructions.push_back(call);
+  const MirCarrierFlow flow;
+  const auto key = [&] {
+    return mir_detail::functionLoanVerificationKey("structure", body, &program,
+                                                   flow, nullptr);
+  };
+  const auto names = [&] {
+    return mir_detail::mirCallResultMayNamePart(body, program, call,
+                                                call.operands.front());
+  };
+  const auto original = key();
+  if (original.empty() || names())
+    return 1;
+  classes.front().declaredFields.emplace_back().type = SemanticType::Int32;
+  const auto owned = key();
+  return owned.empty() || owned == original || !names();
+}

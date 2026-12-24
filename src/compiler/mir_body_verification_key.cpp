@@ -896,6 +896,23 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
     for (const auto &[target, held] : stores)
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
+  // Which inputs a call's borrowing result can name the storage of.
+  if (program)
+    for (const auto &block : body.blocks)
+      for (const auto &call : block.instructions) {
+        if (call.kind != MirInstructionKind::Call || !call.loan)
+          continue;
+        if (const auto *callee =
+                call.functionTarget
+                    ? program->findFunctionInstance(*call.functionTarget)
+                    : nullptr)
+          writer.write(callee->storedOnlyResultParameters);
+        if (call.receiver)
+          writer.write(
+              mirCallResultMayNamePart(body, *program, call, *call.receiver));
+        for (const auto &operand : call.operands)
+          writer.write(mirCallResultMayNamePart(body, *program, call, operand));
+      }
   // Whether a returned value may carry borrows its type does not name.
   writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);
