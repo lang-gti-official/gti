@@ -109,6 +109,9 @@ renderRegistryMetadata(const RegistryPackageMetadata &metadata);
 [[nodiscard]] bool validPackageChecksum(std::string_view checksum);
 [[nodiscard]] bool validRegistryTag(std::string_view tag);
 [[nodiscard]] bool validRegistryName(std::string_view name);
+[[nodiscard]] bool validRegistryPackage(std::string_view package);
+[[nodiscard]] bool validRegistryPackage(std::string_view registry,
+                                        std::string_view package);
 
 // All version solving consumes only metadata. Sources are acquired after a
 // coherent closure exists. A single version per registry/package is the same
@@ -171,7 +174,8 @@ using ReviewBuildScripts =
 [[nodiscard]] RegistryCommandResult addRegistryDependency(
     const std::filesystem::path &start, std::string_view package,
     std::string_view requirement = {}, std::string_view registry = "official",
-    const ReviewBuildScripts &reviewBuildScripts = {});
+    const ReviewBuildScripts &reviewBuildScripts = {},
+    std::string_view requestedAlias = {});
 class ProjectWorkspace;
 // Reconciles the selected package's transitive build-script approvals with a
 // freshly locked workspace. An approval whose scripts are unchanged is carried
@@ -181,11 +185,12 @@ class ProjectWorkspace;
 [[nodiscard]] RegistryCommandResult
 reconcileBuildScriptApprovals(const ProjectWorkspace &workspace,
                               const ReviewBuildScripts &reviewBuildScripts);
-[[nodiscard]] RegistryCommandResult
-publishRegistryPackage(const std::filesystem::path &start,
-                       std::string_view registry = "official",
-                       std::string_view publicName = {}, bool dryRun = false,
-                       const std::vector<std::string> &tags = {});
+[[nodiscard]] RegistryCommandResult publishRegistryPackage(
+    const std::filesystem::path &start, std::string_view registry = "official",
+    std::string_view publicName = {}, bool dryRun = false,
+    const std::vector<std::string> &tags = {}, std::string_view publisher = {},
+    bool publicVisibility = false,
+    const std::function<bool(std::string_view)> &confirm = {});
 [[nodiscard]] RegistryCommandResult
 packageLocal(const std::filesystem::path &start,
              const std::filesystem::path &output = {});
