@@ -23,4 +23,4 @@ void f<lifetime a>(mut std::vector<int>&<a> src, mut std::vector<View<a>>& out) 
     i = i + 1;
   }
 }
-int main() { return 0; }
+int main() { mut std::vector<int> src{}; src.push_back(5); mut std::vector<View<_>> out{}; f(src, out); return out[0u64].get() - 5; }

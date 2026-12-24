@@ -8,4 +8,10 @@ impl<T: Copy> Box_<T> {
     fn get(&self) -> T { self.item }
 }
 fn mix<'a>(dst: &mut Box_<View<'a>>, src: &mut Box_<View<'a>>) { dst.set(src.get()); }
-fn main() {}
+fn main() {
+    let x = 3; let y = 4;
+    let mut p = Box_::new(View { value: &x });
+    let mut q = Box_::new(View { value: &y });
+    mix(&mut p, &mut q);
+    std::process::exit(p.get().get() - 4);
+}

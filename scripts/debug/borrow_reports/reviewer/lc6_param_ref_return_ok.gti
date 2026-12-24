@@ -2,4 +2,4 @@
 // EXPECT: accept
 // WHY: the parameter is the only input the result can come from
 int& f(int& x) { int local = 1; return x; }
-int main() { return 0; }
+int main() { int v = 0; int& r = f(v); return r; }

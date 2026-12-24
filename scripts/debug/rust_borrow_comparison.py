@@ -8,12 +8,40 @@ rejection is compared:
 
     agree        both accept, or both reject for borrowing
     UNSOUND?     GTI accepts, Rust rejects
+    no relation  both reject; Rust only because a signature lacks a relation
+    relation?    GTI accepts, and Rust rejects only for that reason
     too strict   GTI rejects, Rust accepts
     ICE          GTI stops with GTI-B0001
+    restricted   GTI does not let the type hold a borrow at all (RFC 0021, LC-9)
+    no verdict   the new checker did not judge the program
     invalid      either compiler rejects for another reason; not compared
 
+A function whose signature lacks a relation is wrong for some caller, not for the caller
+in the program, so such a rejection is never counted as unsafe. The Rust programs write
+every relation that a store needs. Only routes marked `unrelated` leave one out, and a run
+fails if another does. Every function that stores is called, and every route needs a
+caller that rustc accepts and one that it rejects. A rejected program has one fault: its
+event ends or changes one owner, and a store with two owners has such a program for each.
+
+The new checker has to judge a route marked `required` exactly as rustc does; not judging
+one of its programs fails the run too.
+
+`--new gti` names a build with RFC 0021's checker. Its verdicts come from its own report
+and stand beside today's; neither replaces the other. A run fails if the new checker
+accepts a program that Rust rejects or that misbehaves. Only programs that today's checker
+accepts can be built, so only those are run.
+
 A program GTI accepts and Rust rejects is also run at -O0 and -O3. A result other
-than 0 proves the problem; 0 proves nothing.
+than 0 proves the problem; 0 proves nothing. A sample of the accepted programs, which
+includes every shape, also runs under `memory_check.py`; whatever that finds is an
+unsound program, even when rustc accepts its twin. To know what the check can see at all,
+each rejected program of a shape is built again with raw pointers, which no checker
+judges. The table says for every shape how many of those it caught.
+
+Every shape, and every choice on an axis within a shape, needs a program rustc accepts and
+one it rejects. Every shape and every choice within a group needs one that both compilers
+accept and one that both reject. `rust_borrow_one_sided.json` explains the exceptions, and
+`rust_borrow_undetected.json` the raw programs that the memory check does not catch.
 
     python3 scripts/debug/rust_borrow_comparison.py run --compiler build/gti
     python3 scripts/debug/rust_borrow_comparison.py run --only '*/enum/kept*'
@@ -34,7 +62,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
 import json
 import os
@@ -49,10 +77,15 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
-from debug.rust_borrow_model import Case, cases, parse_key, render
+from debug import region_check
+from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
+from debug.rust_borrow_model import (FIRST_SET, ROUTES, Case, cases, find_route, group_of,
+                                     parse_key, render, render_raw, sample, shape_of, shapes)
 
 ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
+ONE_SIDED = Path(__file__).resolve().parent / "rust_borrow_one_sided.json"
+UNDETECTED = Path(__file__).resolve().parent / "rust_borrow_undetected.json"
 
 # Codes GTI uses for a borrow that is unsound or that it cannot prove.
 GTI_BORROW = frozenset({"GTI-S2017", "GTI-S2045", "GTI-S2081", "GTI-S2085", "GTI-S2127"})
@@ -61,9 +94,27 @@ RUST_BORROW = frozenset({
     "E0106", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
     "E0597", "E0621", "E0700", "E0712", "E0713", "E0716"})
 RUST_LIFETIME = "lifetime may not live long enough"
+# An override that asks more of its caller than the trait. Any other mismatch of a method
+# and its trait has the same code and first line, so the note has to name lifetimes.
+RUST_OVERRIDE = "method not compatible with trait"
+# What rustc says when a signature does not promise what the body needs.
+FUNCTION = "a function"
+RUST_RELATION = frozenset({"lifetime", "E0106", "E0521", "E0621", "E0700"})
+
+# Types that may not hold a borrow: a unique allocation, and `std::function` over one.
+RESTRICTIONS = ("Unique allocation cannot retain checked borrowed state",
+                "Inline polymorphic storage requires one completed payload")
 
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
+RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
+NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
+UNCONFIRMED = "bodies not confirmed"
+UNCONFIRMED_ACCEPT = f"accepted, {UNCONFIRMED}"
 AGREE, UNSOUND, STRICT, CRASH, INVALID = "agree", "UNSOUND?", "too strict", "ICE", "invalid"
+NO_VERDICT = "no verdict"
+NO_RELATION, RELATION = "no relation", "relation?"
+OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, NO_VERDICT, INVALID)
+CURRENT, NEW = "today's checker", "the new checker"
 TIMEOUT_SECONDS = 60
 # A process that passes either limit has crashed; it has given no verdict.
 MEMORY_BYTES = 4 << 30
@@ -74,6 +125,10 @@ class Verdict:
     kind: str
     codes: list[str] = field(default_factory=list)
     message: str = ""
+    # rustc only misses a relation in the signature of a function.
+    relation: bool = False
+    # What rustc blames: variables of `main`, and "a function" for any other function.
+    blamed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -84,10 +139,25 @@ class Result:
     rust: Verdict
     # Exit status by optimization level, for accepted programs that were run.
     runs: dict[str, int] = field(default_factory=dict)
+    # The new checker's verdict and how it compares.
+    new: Verdict | None = None
+    new_outcome: str = ""
+    # What the memory check found in the program, and in its twin with raw pointers.
+    memory: Finding | None = None
+    twin: Finding | None = None
+    # Why the Rust program seems to have more than one fault.
+    second_fault: str = ""
 
     @property
     def misbehaves(self) -> bool:
-        return any(status != 0 for status in self.runs.values())
+        return any(status != 0 for status in self.runs.values()) or wrong(self.memory)
+
+    def judged(self, checker: str) -> tuple[Verdict, str]:
+        return (self.gti, self.outcome) if checker == CURRENT else (self.new, self.new_outcome)
+
+
+def wrong(finding: Finding | None) -> bool:
+    return finding is not None and finding.kind in (BAD_ACCESS, WRONG_VALUE)
 
 
 def classify_gti(status: int, output: str) -> Verdict:
@@ -103,10 +173,40 @@ def classify_gti(status: int, output: str) -> Verdict:
         return Verdict(ICE, codes, crash)
     if set(codes) <= GTI_BORROW:
         return Verdict(REJECT, codes, message)
-    return Verdict(OTHER, codes, next(t for c, t in errors if c not in GTI_BORROW))
+    foreign = [text for code, text in errors if code not in GTI_BORROW]
+    if all(text.startswith(RESTRICTIONS) for text in foreign):
+        return Verdict(RESTRICTED, codes, foreign[0])
+    return Verdict(OTHER, codes, foreign[0])
 
 
-def classify_rust(status: int, output: str) -> Verdict:
+def judge_new(status: int, output: str, source: str, mir: str | None
+              ) -> tuple[Verdict, region_check.Report | None]:
+    """The new checker's verdict, from its own report only.
+
+    `output` is that of `gti` with `region_check.ENVIRONMENT`. What today's checker says in
+    it is never a verdict; only an internal error counts, since it ends the compilation.
+    """
+    outcome = classify_gti(status, output)
+    if outcome.kind == ICE:
+        return outcome, None
+    try:
+        report = region_check.read(output)
+        region_check.check_coverage(report, source, mir)
+    except region_check.NotJudged as problem:
+        return Verdict(NOT_JUDGED, message=str(problem)), None
+    if not report.reached:
+        return Verdict(NOT_REACHED), report
+    if report.counts["rejected"]:
+        return Verdict(REJECT, sorted({r.kind for r in report.rejections})), report
+    kind = UNSUPPORTED if report.counts["unsupported"] else ACCEPT
+    # Without MIR nothing but the report says that every body was checked. A rejection
+    # needs no more, because the caller looks at its place or at rustc's verdict.
+    if mir is None:
+        kind = UNCONFIRMED_ACCEPT if kind == ACCEPT else f"{kind}, {UNCONFIRMED}"
+    return Verdict(kind), report
+
+
+def classify_rust(status: int, output: str, source: str = "") -> Verdict:
     if status == 0:
         return Verdict(ACCEPT)
     if status < 0:
@@ -116,10 +216,18 @@ def classify_rust(status: int, output: str) -> Verdict:
               if not text.startswith(("aborting due to", "could not compile"))]
     codes = sorted({code or "lifetime" for code, _ in errors})
     foreign = [text for code, text in errors
-               if code not in RUST_BORROW and not (not code and RUST_LIFETIME in text)]
+               if code not in RUST_BORROW and not (not code and RUST_LIFETIME in text)
+               and not (text == RUST_OVERRIDE and "lifetime mismatch" in output)]
     if foreign or not errors:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
-    return Verdict(REJECT, codes, errors[0][1])
+    before_main = source.count("\n", 0, max(source.find("fn main()"), 0))
+    blamed = set()
+    for text, line in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):\d+$",
+                                 output, re.M):
+        name = re.search(r"`\*?(\w+)", text)
+        blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
+    return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed),
+                   relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 
 
 def outcome(gti: Verdict, rust: Verdict) -> str:
@@ -129,6 +237,15 @@ def outcome(gti: Verdict, rust: Verdict) -> str:
         return CRASH
     if gti.kind == OTHER:
         return INVALID
+    if gti.kind == RESTRICTED:
+        return RESTRICTED
+    # An acceptance that nothing confirms agrees with nothing, but it can still be wrong.
+    if gti.kind == UNCONFIRMED_ACCEPT and rust.kind == REJECT:
+        return RELATION if rust.relation else UNSOUND
+    if gti.kind not in (ACCEPT, REJECT):
+        return NO_VERDICT
+    if rust.relation:
+        return RELATION if gti.kind == ACCEPT else NO_RELATION
     if gti.kind == rust.kind:
         return AGREE
     return UNSOUND if gti.kind == ACCEPT else STRICT
@@ -170,21 +287,74 @@ def invoke(command: list[str], cwd: Path) -> tuple[int, str]:
         return process.returncode, output.read().decode("utf-8", "replace")
 
 
-def compare(case: Case, compiler: str, rustc: str, work: Path) -> Result:
-    program, name = render(case), case.key.replace("/", "-")
-    gti_file, rust_file = work / f"{name}.gti", work / f"{name}.rs"
+@dataclass
+class Tools:
+    compiler: str
+    rustc: str
+    work: Path
+    new: str = ""
+    memory: MemoryCheck | None = None
+
+
+# The variables whose end the memory check has to be told about.
+WATCHED = ("o", "p", "local", "c", "x")
+
+
+def judge_rust(name: str, source: str, tools: Tools) -> Verdict:
+    file, metadata = tools.work / f"{name}.rs", tools.work / f"{name}.rmeta"
+    file.write_text(source, encoding="utf-8")
+    verdict = classify_rust(*invoke(
+        [tools.rustc, "--edition", "2021", "--crate-name", "pair", "--emit",
+         f"metadata={metadata}", file.name], tools.work), source)
+    metadata.unlink(missing_ok=True)
+    return verdict
+
+
+def second_fault(case: Case, rust: Verdict, tools: Tools) -> str:
+    """Why the program seems to have more than one fault, or "".
+
+    Two faults may be about one variable, so the names that rustc gives do not tell. Two
+    kinds of error do, and so does an error that is there without the event.
+    """
+    if rust.kind != REJECT:
+        return ""
+    if len(rust.blamed) > 1:
+        return f"rustc blames {', '.join(rust.blamed)}"
+    if len(rust.codes) > 1:
+        return f"rustc reports {', '.join(rust.codes)}"
+    route = find_route(case.route)
+    if case.event == "none" or route.inner or route.never or route.unrelated:
+        return ""
+    quiet = replace(case, event="none")
+    alone = judge_rust(quiet.key.replace("/", "-") + "-quiet-" + case.event,
+                       render(quiet).rust, tools)
+    if alone.kind == REJECT:
+        return f"rustc reports {', '.join(alone.codes)} without the event"
+    return ""
+
+
+def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
+    program, name, work = render(case), case.key.replace("/", "-"), tools.work
+    gti_file = work / f"{name}.gti"
     gti_file.write_text(program.gti, encoding="utf-8")
-    rust_file.write_text(program.rust, encoding="utf-8")
-    gti = classify_gti(*invoke([compiler, gti_file.name, "--emit-mir", "-o", os.devnull], work))
-    metadata = work / f"{name}.rmeta"
-    rust = classify_rust(*invoke(
-        [rustc, "--edition", "2021", "--crate-name", "pair", "--emit", f"metadata={metadata}",
-         rust_file.name], work))
-    result = Result(case.key, outcome(gti, rust), gti, rust)
+    gti = classify_gti(*invoke([tools.compiler, gti_file.name, "--emit-mir", "-o", os.devnull],
+                               work))
+    rust = judge_rust(name, program.rust, tools)
+    result = Result(case.key, outcome(gti, rust), gti, rust,
+                    second_fault=second_fault(case, rust, tools))
+    if tools.new:
+        mir = work / f"{name}.mir"
+        status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, tools.new,
+                                 gti_file.name, "--emit-mir", "-o", mir.name], work)
+        result.new, _ = judge_new(status, output, program.gti,
+                                  mir.read_text(encoding="utf-8") if mir.exists() else None)
+        result.new_outcome = outcome(result.new, rust)
+        mir.unlink(missing_ok=True)
     if result.outcome == UNSOUND:
         for level in ("-O0", "-O3"):
             binary = work / f"{name}{level}"
-            status, output = invoke([compiler, gti_file.name, level, "-o", str(binary)], work)
+            status, output = invoke([tools.compiler, gti_file.name, level, "-o", str(binary)],
+                                    work)
             if status != 0:
                 # Borrow checking passed and a later stage did not.
                 result.gti = classify_gti(status, output)
@@ -193,7 +363,18 @@ def compare(case: Case, compiler: str, rustc: str, work: Path) -> Result:
                 break
             result.runs[level] = invoke([str(binary)], work)[0]
             binary.unlink(missing_ok=True)
-    metadata.unlink(missing_ok=True)
+    if tools.memory and run_memory:
+        if result.gti.kind == ACCEPT:
+            result.memory = tools.memory.run(name, program.gti, WATCHED)
+            if wrong(result.memory):
+                result.outcome = UNSOUND
+                if result.new and result.new.kind.startswith(ACCEPT):
+                    result.new_outcome = UNSOUND
+        # A shape's own use may be only the container, which reads nothing that ended.
+        # A missing relation makes a function wrong for another caller, not this program.
+        unsafe = rust.kind == REJECT and not rust.relation
+        if unsafe and case.use == "value" and (raw := render_raw(case)):
+            result.twin = tools.memory.run(f"{name}-raw", raw, WATCHED)
     return result
 
 
@@ -209,7 +390,7 @@ class Entry:
 def load_reviewed(path: Path) -> list[Entry]:
     entries = [Entry(**item) for item in json.loads(path.read_text(encoding="utf-8"))]
     for entry in entries:
-        if entry.outcome not in (UNSOUND, STRICT, CRASH):
+        if entry.outcome not in (UNSOUND, RELATION, STRICT, CRASH):
             raise ValueError(f"{entry.match}: unknown outcome {entry.outcome!r}")
         if not entry.reason.strip():
             raise ValueError(f"{entry.match}: a reviewed difference needs a reason")
@@ -224,35 +405,203 @@ def explain(result: Result, entries: list[Entry]) -> Entry | None:
     return None
 
 
+AXES = ("owner", "holder", "control", "use")
+
+
+def one_sided(results: list[Result], checker: str) -> list[tuple[str, str]]:
+    """What lacks one of the two kinds: (where, kind).
+
+    With `rustc` the programs themselves are judged; otherwise what a checker and rustc
+    agree on. A dimension with one kind would pass a checker that never looks at it.
+    """
+    seen: dict[str, set[str]] = defaultdict(set)
+    for result in results:
+        case = parse_key(result.key)
+        shape, route = shape_of(case), find_route(case.route)
+        if route.unrelated:  # wrong for any caller, so it says nothing about the others
+            continue
+        verdict, agreement = ((result.rust, AGREE) if checker == "rustc"
+                              else result.judged(checker))
+        # The full product varies everything, so there the variant is no shape.
+        level = shape if checker == "rustc" else group_of(shape)
+        for where in (shape, *(f"{level}: {axis} {getattr(case, axis)}" for axis in AXES)):
+            seen[where] |= {verdict.kind} if agreement == AGREE else set()
+        if checker == "rustc":  # a caller that is right and one that is wrong
+            seen[f"route {case.route}"] |= {verdict.kind} | (
+                {ACCEPT} if route.never or route.inner else set())
+    return [(where, kind) for where, kinds in seen.items()
+            for kind in (ACCEPT, REJECT) if kind not in kinds]
+
+
+@dataclass
+class OneSided:
+    """A reviewed reason why `where` has no program of this kind."""
+    where: str
+    checker: str
+    missing: str
+    reason: str
+    issue: int | None = None
+
+
+def load_one_sided(path: Path) -> list[OneSided]:
+    entries = [OneSided(**item) for item in json.loads(path.read_text(encoding="utf-8"))]
+    for entry in entries:
+        if entry.checker not in ("rustc", CURRENT, NEW) or entry.missing not in (ACCEPT, REJECT) \
+                or not entry.reason.strip():
+            raise ValueError(f"{entry.where}: names no checker, kind or reason")
+    return entries
+
+
+def check_kinds(results: list[Result], checkers: list[str], complete: bool) -> list[str]:
+    """The failures of the rule that everything needs both kinds."""
+    reviewed = {(e.where, e.missing, e.checker): e for e in load_one_sided(ONE_SIDED)}
+    failures, used = [], set()
+    for checker in ("rustc", *checkers):
+        for where, kind in one_sided(results, checker):
+            if (where, kind, checker) in reviewed:
+                used.add((where, kind, checker))
+                continue
+            what = "rustc" if checker == "rustc" else f"{checker} and rustc both"
+            failures.append(f"one-sided: {where}: no program that {what} {kind}")
+    if complete:
+        failures += [f"stale one-sided entry: {where} ({checker}, {kind})"
+                     for where, kind, checker in reviewed
+                     if checker in ("rustc", *checkers) and (where, kind, checker) not in used]
+    return failures
+
+
+def check_undetected(results: list[Result], complete: bool, all_ran: bool = False) -> list[str]:
+    """Failures of the rule that whatever the memory check misses has a written reason.
+
+    An entry covers the `routes` that it names with one of its `events`. A name may be
+    a glob for routes that the reason is equally true for. Every name has to be needed,
+    which for a route of the first set shows only if all its cases ran.
+    """
+    entries = json.loads(UNDETECTED.read_text(encoding="utf-8"))
+    if any(not entry["reason"].strip() for entry in entries):
+        raise ValueError("an undetected shape needs a reason")
+    missed = [r for r in results if r.twin and r.twin.kind != NOT_RUN and not wrong(r.twin)]
+    failures, used = [], set()
+    for result in missed:
+        event = parse_key(result.key).event
+        found = next(((index, name) for index, e in enumerate(entries) if event in e["events"]
+                      for name in e["routes"] if fnmatchcase(parse_key(result.key).route, name)),
+                     None)
+        used.add(found)
+        if found is None:
+            failures.append(f"the memory check misses {result.key} and nothing says why")
+    if complete:
+        failures += [f"stale undetected entry: {name} ({', '.join(entry['events'])})"
+                     for index, entry in enumerate(entries) for name in entry["routes"]
+                     if (index, name) not in used and (all_ran or name not in ROUTES)]
+    return failures
+
+
+def table(results: list[Result], checker: str) -> None:
+    by_shape: dict[str, list[Result]] = defaultdict(list)
+    for result in results:
+        by_shape[shape_of(parse_key(result.key))].append(result)
+    print(f"\n{checker}:\n  {'':<24}{'both':>7}{'both':>8}" + "".join(
+        f"{name.split()[0]:>12}" for name in OUTCOMES[1:]))
+    print(f"  {'shape':<24}{'accept':>7}{'reject':>8}")
+    for shape, approximate in shapes().items():
+        members = by_shape.get(shape, [])
+        if not members:
+            continue
+        counts = Counter(m.judged(checker)[1] for m in members)
+        agreed = Counter(m.rust.kind for m in members if m.judged(checker)[1] == AGREE)
+        print(f"  {shape + (' ~' if approximate else ''):<24}{agreed[ACCEPT]:>7}"
+              f"{agreed[REJECT]:>8}" + "".join(f"{counts[name]:>12}" for name in OUTCOMES[1:]))
+    if any(shapes()[shape] for shape in by_shape):
+        print("  ~ the Rust program has another structure; agreement there proves nothing")
+
+
+def memory_table(results: list[Result]) -> None:
+    print("\nmemory check:\n"
+          "  accepted programs that ran, those that were wrong, and those not run; then the twins\n"
+          "  with raw pointers of rejected programs: caught, not run, and the missed by event")
+    print(f"  {'shape':<24}{'ran':>5}{'wrong':>7}{'not run':>9}{'caught':>12}{'not run':>9}  missed")
+    for shape in shapes():
+        members = [r for r in results if shape_of(parse_key(r.key)) == shape]
+        ran = [r.memory for r in members if r.memory and r.memory.kind != NOT_RUN]
+        skipped = sum(r.memory is not None and r.memory.kind == NOT_RUN for r in members)
+        twins = [r for r in members if r.twin]
+        built = [r for r in twins if r.twin.kind != NOT_RUN]
+        if not ran and not twins and not skipped:
+            continue
+        caught = sum(wrong(r.twin) for r in built)
+        missed = Counter(parse_key(r.key).event for r in built if not wrong(r.twin))
+        print(f"  {shape:<24}{len(ran):>5}{sum(map(wrong, ran)):>7}{skipped:>9}"
+              f"{f'{caught} of {len(built)}' if built else 'unknown':>12}{len(twins) - len(built):>9}"
+              f"  {', '.join(f'{event} {count}' for event, count in missed.most_common())}"
+              + ("" if caught else "  CANNOT SEE THIS SHAPE"))
+    partly = sum(bool(r.memory and r.memory.detail and r.memory.kind == CLEAN) for r in results)
+    if partly:
+        print(f"  {partly} accepted programs ran without watching every variable")
+
+
+def find_clang(args: argparse.Namespace) -> str | None:
+    """clang of the LLVM that `gti` was built with; another one may not read its IR."""
+    if args.clang:
+        return shutil.which(args.clang)
+    cache = Path(args.compiler).resolve().parent / "CMakeCache.txt"
+    if cache.exists() and (found := re.search(r"^LLVM_DIR:\w+=(.*)$",
+                                               cache.read_text(encoding="utf-8"), re.M)):
+        return shutil.which(str(Path(found[1]).parents[2] / "bin" / "clang"))
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
     rustc = shutil.which(args.rustc)
     if rustc is None:
         print(f"{args.rustc} not found; this comparison needs rustc", file=sys.stderr)
         return 2
     compiler = str(Path(args.compiler).resolve())
+    clang = find_clang(args) if args.memory != "none" else None
+    if clang is None and args.memory != "none":
+        print("no clang of the LLVM that built the compiler; give --clang, or --memory none",
+              file=sys.stderr)
+        return 2
     selected = [case for case in cases()
                 if any(fnmatchcase(case.key, pattern) for pattern in args.only)]
+    if args.sample:
+        chosen = sample(selected)
+        selected = [case for case in selected if case in chosen]
     if not selected:
         print("no case matches", file=sys.stderr)
         return 2
     keep = Path(args.keep).resolve() if args.keep else None
     if keep:
         keep.mkdir(parents=True, exist_ok=True)
+    checkers = [CURRENT, *([NEW] if args.new else [])]
     with tempfile.TemporaryDirectory(prefix="gti-rust-") as temporary:
         work = keep or Path(temporary)
+        tools = Tools(compiler, rustc, work, str(Path(args.new).resolve()) if args.new else "",
+                      MemoryCheck(compiler, clang, work, invoke) if clang else None)
+        checked = set(selected) if args.memory == "all" else sample(selected)
         with ThreadPoolExecutor(args.jobs) as pool:
-            results = list(pool.map(lambda c: compare(c, compiler, rustc, work), selected))
+            results = list(pool.map(lambda c: compare(c, tools, c in checked), selected))
 
     entries = load_reviewed(REVIEWED) if REVIEWED.exists() else []
-    differences = [r for r in results if r.outcome in (UNSOUND, STRICT, CRASH)]
+    differences = [r for r in results if r.outcome in (UNSOUND, RELATION, STRICT, CRASH)]
     explained = {id(r): explain(r, entries) for r in differences}
     unexplained = [r for r in differences if explained[id(r)] is None]
     counts = Counter(r.outcome for r in results)
     print(f"{len(results)} pairs; {invoke([rustc, '--version'], ROOT)[1].strip()}")
-    for name in (AGREE, UNSOUND, STRICT, CRASH, INVALID):
-        print(f"  {name:<11}{counts[name]:>6}")
+    print(f"  {'':<14}" + "".join(f"{checker:>18}" for checker in checkers))
+    for name in OUTCOMES:
+        print(f"  {name:<14}" + "".join(
+            f"{sum(r.judged(checker)[1] == name for r in results):>18}" for checker in checkers))
     proven = sum(r.misbehaves for r in results)
-    print(f"  {proven} accepted programs returned a wrong value")
+    print(f"  {proven} accepted programs misbehave when they run")
+    for checker in checkers:
+        table(results, checker)
+    if clang:
+        memory_table(results)
+        print(f"  {len(checked)} of {len(selected)} cases are in the sample")
+        for r in results:
+            if wrong(r.memory):
+                print(f"  {r.memory.kind} ({r.memory.detail}): {r.key}")
     known = Counter((r.outcome, e.issue, e.reason) for r in differences
                     if (e := explained[id(r)]) is not None)
     if known:
@@ -267,9 +616,9 @@ def run(args: argparse.Namespace) -> int:
     for (kind, route, event), members in sorted(
             groups.items(), key=lambda item: (item[0][0] != UNSOUND, item[0])):
         holders = Counter(m.key.split("/")[1] for m in members)
-        wrong = sum(m.misbehaves for m in members)
+        failed = sum(m.misbehaves for m in members)
         print(f"\n{kind}: {route} / {event}: {len(members)} pairs"
-              + (f", {wrong} returned a wrong value" if wrong else ""))
+              + (f", {failed} misbehave" if failed else ""))
         print("   holders: " + ", ".join(f"{k} {v}" for k, v in sorted(holders.items())))
         first = members[0]
         print(f"   {first.key}\n   GTI  {' '.join(first.gti.codes) or 'accepts'} "
@@ -280,23 +629,44 @@ def run(args: argparse.Namespace) -> int:
                           for r in results if r.outcome == INVALID)
         print("\nnot compared:")
         for reason, count in reasons.most_common(12):
-            sample = next(r.key for r in results if r.outcome == INVALID and reason in
+            example = next(r.key for r in results if r.outcome == INVALID and reason in
                           (r.gti.message[:100], ("rust: " + r.rust.message)[:100]))
-            print(f"  {count:>5}  {reason}\n         {sample}")
+            print(f"  {count:>5}  {reason}\n         {example}")
     if args.json:
         Path(args.json).write_text(
             json.dumps([asdict(r) for r in results], indent=1) + "\n", encoding="utf-8")
     print(f"\n{len(differences)} differences, {len(unexplained)} unexplained")
+    complete = args.only == ["*"]
+    # A selection of cases may lack a kind that the shape has, and so may a sample of the
+    # first set.
+    whole = [r for r in results if not args.sample or shape_of(parse_key(r.key)) != FIRST_SET]
+    kinds = check_kinds(whole, checkers, complete) if complete or args.kinds else []
+    if clang:
+        kinds += check_undetected(results, complete, args.memory == "all" and not args.sample)
+    # The reviewed list is about today's checker. The new one may accept none of these.
+    kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
+              if r.new_outcome in (UNSOUND, RELATION)]
+    kinds += [f"required: {NEW} says {r.new.kind} and rustc {r.rust.kind}: {r.key}"
+              for r in results if r.new and r.new.kind != r.rust.kind
+              and find_route(parse_key(r.key).route).required]
+    # A checker that sees only one of two faults would still be right about the program.
+    kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
+    kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
+              if r.rust.relation and not find_route(parse_key(r.key).route).unrelated]
+    if kinds:
+        print("\n".join(kinds))
     if args.check is None:
-        return 0
-    failing = [r for r in unexplained if args.check == "all" or r.outcome == UNSOUND]
+        return 1 if kinds else 0
+    failing = [r for r in unexplained if args.check == "all"
+               or r.outcome in (UNSOUND, RELATION)]
     print(f"{len(failing)} of them fail --check {args.check}")
     # Only a full run can tell that an entry has become unnecessary.
-    stale = [e for e in entries if not e.used and (args.check == "all" or e.outcome == UNSOUND)
-             ] if args.only == ["*"] else []
+    stale = [e for e in entries
+             if not e.used and (args.check == "all" or e.outcome in (UNSOUND, RELATION))
+             ] if complete and not args.sample else []
     for entry in stale:
         print(f"stale reviewed entry: {entry.match} ({entry.outcome})")
-    return 1 if failing or stale else 0
+    return 1 if failing or stale or kinds else 0
 
 
 def show(args: argparse.Namespace) -> int:
@@ -311,7 +681,15 @@ def main() -> int:
     runner = commands.add_parser("run", help="compile the pairs and report differences")
     runner.add_argument("--compiler", default=str(ROOT / "build-release" / "gti"))
     runner.add_argument("--rustc", default="rustc")
+    runner.add_argument("--new", help="a gti with RFC 0021's checker; it is reported separately")
+    runner.add_argument("--memory", choices=("sample", "all", "none"), default="sample",
+                        help="which accepted programs run under AddressSanitizer")
+    runner.add_argument("--clang", help="clang for the memory check")
     runner.add_argument("--only", action="append", help="glob over case keys; repeatable")
+    runner.add_argument("--sample", action="store_true",
+                        help="of the first set only the cases that cover each pair of choices")
+    runner.add_argument("--kinds", action="store_true",
+                        help="check for both kinds although --only leaves cases out")
     runner.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     runner.add_argument("--keep", help="write the programs to this directory")
     runner.add_argument("--json", help="write every result to this file")

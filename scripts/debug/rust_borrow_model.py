@@ -24,7 +24,10 @@ therefore show itself by returning something else.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
+from itertools import combinations
+import re
 from typing import Callable, Iterator, NamedTuple
 
 
@@ -46,6 +49,7 @@ class Leaf:
     local: Pair   # declares an owner `local` holding the value 1
     borrow_local: Pair
     read: Pair    # an int from a leaf named `{}`
+    shared: Pair  # the leaf of a `mut` reference named `{}`
 
 
 INT = Leaf(
@@ -58,6 +62,7 @@ INT = Leaf(
     Pair("int local = 1;", "let local = 1i32;"),
     Pair("local", "&local"),
     Pair("{}", "*{}"),
+    Pair("{}", "&*{}"),
 )
 TEXT = Leaf(
     "text",
@@ -70,6 +75,7 @@ TEXT = Leaf(
          'let local = String::from("abcdefghijklmnopqrstuvwxyz0123456789");'),
     Pair("local.view()", "&local"),
     Pair("({}[0u64] == 'a' ? 1 : 7)", "(if {}.as_bytes()[0] == b'a' {{ 1 }} else {{ 7 }})"),
+    Pair("{}.view()", "{}.as_str()"),
 )
 
 
@@ -84,18 +90,47 @@ class Owner:
     decls: Pair = Pair("", "")
     # The leaf alone does not keep the whole owner's other parts borrowed.
     sibling: Pair | None = None
+    peek: Pair = Pair("", "")        # reads the borrowed part
+    mut_borrow: Pair = Pair("", "")  # a `mut` reference to the borrowed part of `o`
+    # What the owner itself borrows for as long as it lives; `@` in `declare`.
+    held: Owner | None = None
+    # Declarations that follow the holder's; `@METHODS@` stands for the route's `methods`.
+    late: Pair = Pair("", "")
+
+    def mut_type(self, region: str) -> Pair:
+        gti, rust = ("std::string", "String") if self.leaf is TEXT else ("int", "i32")
+        return Pair(f"mut {gti}&" + ("" if region == "e" else f"<{region}>"),
+                    f"&'{'a' if region == 'e' else region} mut {rust}")
+
+    @property
+    def mut_read(self) -> Pair:
+        """An int from a `mut` reference named `{}`."""
+        if self.leaf is TEXT:
+            return Pair("({}.view()[0u64] == 'a' ? 1 : 7)",
+                        "(if {}.as_bytes()[0] == b'a' {{ 1 }} else {{ 7 }})")
+        return Pair("{}", "*{}")
+
+    @property
+    def mut_write(self) -> Pair:
+        """A write through a `mut` reference that leaves the same value."""
+        if self.leaf is TEXT:
+            value = '"abcdefghijklmnopqrstuvwxyz0123456789"'
+            return Pair(f"{{}} = std::string({value});", f"*{{}} = String::from({value});")
+        return Pair("{} = 1;", "*{} = 1;")
 
 
 OWNERS = {owner.name: owner for owner in (
     Owner("int", INT, Pair("mut int {} = 1;", "let mut {} = 1i32;"),
-          Pair("{}", "&{}"), Pair("{} = 2;", "{} = 2;"), None),
+          Pair("{}", "&{}"), Pair("{} = 2;", "{} = 2;"), None,
+          peek=Pair("int peek = {};", "let peek = {};"), mut_borrow=Pair("o", "&mut o")),
     Owner("field", INT, Pair("mut Box {}{{}};", "let mut {} = Box2 {{ n: 1, m: 5 }};"),
           Pair("{}.n", "&{}.n"), Pair("{}.n = 2;", "{}.n = 2;"),
           Pair("take_box(std::move({}));", "take_box({});"),
           Pair("struct Box { mut int n = 1; mut int m = 5; Box() = default; };\n"
                "void take_box(Box value) {}",
                "struct Box2 { n: i32, m: i32 }\nfn take_box(_: Box2) {}"),
-          Pair("{}.m = 6;", "{}.m = 6;")),
+          Pair("{}.m = 6;", "{}.m = 6;"),
+          Pair("int peek = {}.n;", "let peek = {}.n;"), Pair("o.n", "&mut o.n")),
     Owner("element", INT,
           Pair("mut std::vector<int> {}{{}};\n  {}.push_back(1);",
                "let mut {}: Vec<i32> = Vec::new();\n  {}.push(1);"),
@@ -104,7 +139,9 @@ OWNERS = {owner.name: owner for owner in (
                "{}.reserve(4096);\n  {}[0] = 2;"),
           Pair("take_vector(std::move({}));", "take_vector({});"),
           Pair("void take_vector(std::vector<int> value) {}",
-               "fn take_vector(_: Vec<i32>) {}")),
+               "fn take_vector(_: Vec<i32>) {}"),
+          peek=Pair("int peek = {}[0u64];", "let peek = {}[0];"),
+          mut_borrow=Pair("o[0u64]", "&mut o[0]")),
     Owner("string", TEXT,
           Pair('mut std::string {} = std::string("abcdefghijklmnopqrstuvwxyz0123456789");',
                'let mut {} = String::from("abcdefghijklmnopqrstuvwxyz0123456789");'),
@@ -113,8 +150,71 @@ OWNERS = {owner.name: owner for owner in (
                '{} = String::from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");'),
           Pair("take_string(std::move({}));", "take_string({});"),
           Pair("void take_string(std::string value) {}",
-               "fn take_string(_: String) {}")),
+               "fn take_string(_: String) {}"),
+          peek=Pair("int peek = int({}.size());", "let peek = {}.len();"),
+          mut_borrow=Pair("o", "&mut o")),
 )}
+
+
+def _object(name: str, held: Owner, type_: Pair, view: Pair, peek: Pair) -> Owner:
+    """An object with own parts, `n` and `inner.n`, that also holds a borrow of `held`."""
+    leaf = held.leaf
+    value, written = (Pair(*(re.sub(r"^.*? = |;$", "", text) for text in pair))
+                      for pair in (held.declare, held.write))
+    result = Pair("int&", "&i32") if leaf is INT else Pair("std::string_view", "&str")
+    return Owner(
+        name, leaf, Pair("mut Own<_> {}{{@}};", "let mut {} = Own::new(@);"),
+        Pair(*(f"{{}}.{part}" for part in view)) if leaf is TEXT else Pair("{}.n", "&{}.n"),
+        Pair(f"{{}}.n = {written.gti};", f"{{}}.n = {written.rust};"),
+        Pair("take_own(std::move({}));", "take_own({});"),
+        late=Pair(f"struct Inner {{ mut {type_.gti} n = {value.gti}; Inner() = default; }};\n"
+             f"class Own<lifetime a> {{\npublic:\n  mut Inner inner{{}};\n"
+             f"  mut {type_.gti} n = {value.gti};\n  mut int m = 5;\n  {leaf.param.gti} link;\n"
+             f"  Own({leaf.param.gti} link) : link(link) {{}}\n"
+             f"  {result.gti} part() {{ return this.{view.gti}; }}\n@METHODS@}};\n"
+             "void take_own<lifetime a>(Own<a> value) {}",
+             f"struct Inner {{ n: {type_.rust} }}\n"
+             f"struct Own<'a> {{ inner: Inner, n: {type_.rust}, m: i32, link: {leaf.param.rust} }}\n"
+             f"impl<'a> Own<'a> {{\n  fn new(link: {leaf.param.rust}) -> Self {{\n"
+             f"    Own {{ inner: Inner {{ n: {value.rust} }}, n: {value.rust}, m: 5, link }}\n  }}\n"
+             f"  fn part(&self) -> {result.rust} {{ &self.n }}\n@METHODS@}}\nfn take_own(_: Own) {{}}"),
+        sibling=Pair("{}.m = 6;", "{}.m = 6;"), peek=peek, held=held)
+
+
+# Only for routes that name them in `owners`.
+OBJECTS = {owner.name: owner for owner in (
+    _object("object", OWNERS["int"], Pair("int", "i32"), Pair("n", "n"),
+            Pair("int peek = {}.n;", "let peek = {}.n;")),
+    _object("text_object", OWNERS["string"], Pair("std::string", "String"),
+            Pair("n.view()", "n.as_str()"),
+            Pair("int peek = int({}.n.size());", "let peek = {}.n.len();")),
+)}
+ALL_OWNERS = OWNERS | OBJECTS
+
+
+# The same programs with raw pointers in place of references. No checker looks at those,
+# so they show what the memory check sees of a program that is really wrong.
+RAW = replace(INT, param=Pair("const int*", ""), elided=Pair("const int*", ""),
+              other=Pair("const int*", ""), borrow_local=Pair("&local", ""),
+              read=Pair("raw_read({})", ""), shared=Pair("raw_shared({})", ""))
+RAW_DECLS = Pair("int raw_read(const int* p) { unsafe { return *p; } }\n"
+                 "const int* raw_shared(int* p) { return p; }\n"
+                 "const int* raw_leaf(const int* p) { return p; }\n"
+                 "void raw_write(int* p) { unsafe { *p = 1; } }", "")
+
+
+class RawOwner(Owner):
+    def mut_type(self, region: str) -> Pair:
+        return Pair("int*", "")
+
+    mut_read = Pair("raw_read({})", "")
+    mut_write = Pair("raw_write({});", "")
+
+
+def raw_owner(owner: Owner) -> Owner:
+    return RawOwner(**{**owner.__dict__, "leaf": RAW, "borrow": Pair(f"raw_leaf(&{owner.borrow.gti})", ""),
+                       "mut_borrow": Pair("&" + owner.mut_borrow.gti, ""),
+                       "decls": _join(owner.decls, RAW_DECLS)})
 
 
 @dataclass(frozen=True)
@@ -238,6 +338,33 @@ class Route:
     whole: Pair | None = None
     owners: tuple[str, ...] = ()
     holders: tuple[str, ...] = ()
+    # Placed between the event and the last read.
+    finish: Callable[["Context"], Pair] = lambda _: Pair("", "")
+    imports: tuple[str, ...] = ()
+    # No choice on the other axes makes the program valid.
+    never: bool = False
+    # The signature leaves out a relation that the body needs, on purpose. Rust then
+    # rejects the function whatever its caller does.
+    unrelated: bool = False
+    # The fault is inside: what ends is not `o`. An event that also ends or changes `o`
+    # would give the program a second reason to be rejected and hide the first.
+    inner: bool = False
+    # The stored borrow is a `mut` one, so a loop that stores it twice is wrong without any
+    # event, and an event that is wrong too would be a second fault.
+    exclusive: bool = False
+    # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
+    # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
+    second: str = ""
+    # The new checker has to judge every program of the route as rustc does.
+    required: bool = False
+    # The route whose text the raw twin uses. Written lifetimes would still be checked there.
+    raw: str = ""
+    # Methods of the object `Own`, each on a line.
+    methods: Callable[["Context"], Pair] = lambda _: Pair("", "")
+    # The part of an object that the store borrows.
+    part: str = ""
+    # Owner and holder pairs that GTI cannot write in this shape.
+    excludes: Callable[[Owner, str], bool] = lambda owner, holder: False
 
 
 class Context:
@@ -245,7 +372,7 @@ class Context:
         self.owner, self.holder, self.leaf = owner, holder, owner.leaf
 
     def type(self, region: str = "_") -> Pair:
-        rust = {"_": "'_", "a": "'a", "b": "'b", "c": "'_"}[region]
+        rust = {"_": "'_", "c": "'_"}.get(region, f"'{region}")
         return Pair(self.holder.type.gti.format(region), self.holder.type.rust.format(rust))
 
     def elided_type(self) -> Pair:
@@ -367,21 +494,23 @@ def _paired(swapped: bool, way: str) -> Callable[[Context], Pair]:
         args = "y, x" if swapped else "x, y"
         first, second = args.split(", ")
         enum = c.holder.name == "enum"
-        both = Pair(c.leaf.read.gti.format("left"), c.leaf.read.rust.format("left"))
+        left, right = "left" if enum else "c.left", "right" if enum else "c.right"
+        # 1 when both still have their first value.
+        both = Pair(*(f"{read.format(left)} + {read.format(right)} - 1" for read in c.leaf.read))
         if enum:
             two = Pair(f"enum class Two<lifetime a, lifetime b> {{ none, both({a.gti} left, {b.gti} right) }};\n"
                        "int read_two(Two& c) {\n  switch (c) {\n    case Two::none: return 9;\n"
                        f"    case Two::both(auto& left, auto& right): return {both.gti};\n  }}\n}}",
                        f"enum Two<'a, 'b> {{ None, Both({a.rust}, {b.rust}) }}\n"
-                       "fn read_two(c: &Two) -> i32 { match c { Two::None => 9, Two::Both(left, _) => "
-                       f"{both.rust.replace('*left', '**left')} }} }}")
+                       "fn read_two(c: &Two) -> i32 { match c { Two::None => 9, Two::Both(left, right) => "
+                       f"{both.rust.replace('*', '**')} }} }}")
             made = Pair(f"Two<_, _>::both({args})", f"Two::Both({args})")
         else:
             two = Pair(f"struct Two<lifetime a, lifetime b> {{\n  {a.gti} left;\n  {b.gti} right;\n"
                        f"  Two({a.gti} left, {b.gti} right) : left(left), right(right) {{}}\n}};\n"
-                       f"int read_two(Two& c) {{ return {c.leaf.read.gti.format('c.left')}; }}",
+                       f"int read_two(Two& c) {{ return {both.gti}; }}",
                        f"struct Two<'a, 'b> {{ left: {a.rust}, right: {b.rust} }}\n"
-                       f"fn read_two(c: &Two) -> i32 {{ {c.leaf.read.rust.format('c.left')} }}")
+                       f"fn read_two(c: &Two) -> i32 {{ {both.rust} }}")
             made = Pair(f"Two<_, _>({args})", f"Two {{ left: {first}, right: {second} }}")
         if way == "returned":
             use = Pair(f"Two<a, b> build<lifetime a, lifetime b>({a.gti} x, {b.gti} y) {{\n"
@@ -396,8 +525,12 @@ def _paired(swapped: bool, way: str) -> Callable[[Context], Pair]:
     return build
 
 
+def _inner(name: str, *arguments, **options) -> Route:
+    return Route(name, *arguments, inner=True, **options)
+
+
 def _other(c: Context) -> Pair:
-    """A holder of `p`, a second owner that outlives everything."""
+    """A holder of `p`, a second owner."""
     return _held(c, c.make(c.borrow("p")))
 
 
@@ -411,7 +544,7 @@ ROUTES = {route.name: route for route in (
           Pair("read(d)", "read(&d)"), repeatable=False),
     Route("assign", _none, _other,
           lambda c: Pair(f"c = {c.make(c.borrow()).gti};", f"c = {c.make(c.borrow()).rust};"),
-          Pair("read(c)", "read(&c)"), assigns=True),
+          Pair("read(c)", "read(&c)"), assigns=True, second="replaces"),
     Route("push", _none, _boxes, lambda c: _push(c, c.borrow()),
           Pair("read(out[0u64])", "read(&out[0])"), whole=OUT),
     Route("push_moved", _none, _boxes,
@@ -423,7 +556,7 @@ ROUTES = {route.name: route for route in (
     Route("returned", _returned(lambda c: _return(c, "x")), _none,
           lambda c: _held(c, Pair(f"build({c.borrow().gti})", f"build({c.borrow().rust})")),
           Pair("read(c)", "read(&c)"), repeatable=False),
-    Route("returned_local", _returned(lambda c: _then(_local(c), _return(c, c.leaf.borrow_local))),
+    _inner("returned_local", _returned(lambda c: _then(_local(c), _return(c, c.leaf.borrow_local))),
           _none, lambda c: _held(c, Pair(f"build({c.borrow().gti})", f"build({c.borrow().rust})")),
           Pair("read(c)", "read(&c)"), repeatable=False),
     # Kept by a function in its caller's container.
@@ -433,17 +566,17 @@ ROUTES = {route.name: route for route in (
     Route("kept_unwritten", _pushes(lambda c: _push(c, "x"),
                                     _keep_signature("elided", "", "<'a>", "")),
           _boxes, _call, Pair("read(out[0u64])", "read(&out[0])"), whole=OUT),
-    Route("kept_local", _pushes(lambda c: _then(_local(c), _push(c, c.leaf.borrow_local)),
+    _inner("kept_local", _pushes(lambda c: _then(_local(c), _push(c, c.leaf.borrow_local)),
                                 _keep_signature("param", "<lifetime a>", "<'a>")),
           _boxes, _call, Pair("read(out[0u64])", "read(&out[0])"), whole=OUT),
-    Route("kept_local_unwritten",
+    _inner("kept_local_unwritten",
           _pushes(lambda c: _then(_local(c), _push(c, c.leaf.borrow_local)),
                   _keep_signature("elided", "", "<'a>", "")),
           _boxes, _call, Pair("read(out[0u64])", "read(&out[0])"), whole=OUT),
     Route("kept_unrelated", _pushes(lambda c: _push(c, "x"),
                                     _keep_signature("other", "<lifetime a, lifetime b>",
                                                     "<'a, 'b>")),
-          _boxes, _call, Pair("read(out[0u64])", "read(&out[0])"), whole=OUT),
+          _boxes, _call, Pair("read(out[0u64])", "read(&out[0])"), whole=OUT, unrelated=True),
     Route("kept_list",
           lambda c: Pair(
               f"void keep(mut std::vector<std::vector<{c.elided_type().gti}>>& out, "
@@ -454,7 +587,7 @@ ROUTES = {route.name: route for route in (
           lambda c: Pair(f"mut std::vector<std::vector<{c.type().gti}>> out{{}};",
                          "let mut out = Vec::new();"),
           _call, Pair("read(out[0u64][0u64])", "read(&out[0][0])"), whole=OUT),
-    Route("kept_list_local",
+    _inner("kept_list_local",
           lambda c: Pair(
               f"void keep(mut std::vector<std::vector<{c.elided_type().gti}>>& out, "
               f"{c.leaf.elided.gti} x) {{\n  {c.leaf.local.gti}\n"
@@ -478,7 +611,7 @@ ROUTES = {route.name: route for route in (
           lambda c: Pair("mut Sink<_> sink{};", "let mut sink = Sink::new();"),
           lambda c: Pair(f"sink.add({c.borrow().gti});", f"sink.add({c.borrow().rust});"),
           Pair("read(sink.items[0u64])", "read(&sink.items[0])"), whole=SINK),
-    Route("method_local",
+    _inner("method_local",
           _sink(lambda c: Pair(
               f"Sink() = default;\n  void add({c.leaf.param.gti} x) mut {{ {c.leaf.local.gti} "
               f"this.items.push_back({c.make(c.leaf.borrow_local).gti}); }}",
@@ -507,7 +640,7 @@ ROUTES = {route.name: route for route in (
               f"  *out = {c.make('x').rust};\n}}"),
           _other,
           lambda c: Pair(f"keep(c, {c.borrow().gti});", f"keep(&mut c, {c.borrow().rust});"),
-          Pair("read(c)", "read(&c)"), assigns=True),
+          Pair("read(c)", "read(&c)"), assigns=True, second="replaces"),
     # Captured by a closure.
     Route("captured", _none, _none,
           lambda c: _then(_held(c, c.make(c.borrow())),
@@ -523,7 +656,8 @@ ROUTES = {route.name: route for route in (
             (lambda c: _held(c, Pair("build(Growing<_>(o))", "build(Growing { values: &mut o })"))),
             Pair("read(out[0u64])", "read(&out[0])") if way == "kept"
             else Pair("read(c)", "read(&c)"),
-            repeatable=False, whole=OUT if way == "kept" else None, owners=("element",))
+            repeatable=False, whole=OUT if way == "kept" else None, owners=("element",),
+            inner=destructor)
       for name, destructor in (("guarded", True), ("unguarded", False))
       for way in ("returned", "kept")),
     # Two lifetimes the wrong way round, and the same program the right way.
@@ -537,11 +671,12 @@ ROUTES = {route.name: route for route in (
                             f"keep(&mut out, {c.borrow().rust}, {c.borrow('p').rust});")),
             Pair("read_two(c)", "read_two(&c)") if way == "returned"
             else Pair("read_two(out[0u64])", "read_two(&out[0])"),
-            repeatable=False, whole=OUT if way == "kept" else None, holders=("class", "enum"))
+            repeatable=False, whole=OUT if way == "kept" else None, holders=("class", "enum"),
+            unrelated=swapped, second="keeps")
       for name, swapped in (("swapped", True), ("ordered", False))
       for way in ("returned", "kept")),
     # A reference to a by-value parameter that itself holds a borrow.
-    Route("kept_parameter",
+    _inner("kept_parameter",
           lambda c: Pair(
               f"struct Ref<lifetime a, lifetime b> {{\n  {c.type('b').gti}&<a> item;\n"
               f"  Ref({c.type('b').gti}&<a> item) : item(item) {{}}\n}};\n"
@@ -559,7 +694,12 @@ ROUTES = {route.name: route for route in (
 
 # Each event is (name, text placed after the store). `ends` declares the owner in
 # an inner scope that closes before the last read.
-EVENTS = ("none", "write", "write_after_use", "write_sibling", "move", "ends")
+# `write_second` and `ends_second` do the same to `p`, and leave `o` alone.
+EVENTS = ("none", "write", "write_after_use", "write_sibling", "move", "ends",
+          "write_second", "ends_second")
+# `read` reads the owner, which only a `mut` borrow forbids. `write_held` writes what the
+# object `o` borrows. (That cannot end before `o`, which holds it.)
+SHAPE_EVENTS = (*EVENTS, "read", "write_held")
 CONTROLS = ("once", "if", "loop")
 USES = ("value", "whole")
 
@@ -590,8 +730,10 @@ def _fill(pair: Pair, name: str) -> Pair:
 
 
 def admissible(case: Case) -> bool:
-    owner, holder, route = OWNERS[case.owner], HOLDERS[case.holder], ROUTES[case.route]
-    if route.owners and case.owner not in route.owners:
+    owner, holder, route = ALL_OWNERS[case.owner], HOLDERS[case.holder], find_route(case.route)
+    if route.excludes(owner, case.holder):
+        return False
+    if case.owner not in (route.owners or OWNERS):
         return False
     if route.holders and case.holder not in route.holders:
         return False
@@ -608,16 +750,51 @@ def admissible(case: Case) -> bool:
     if case.event == "write_sibling" and owner.sibling is None:
         return False
     # The destination must exist before an owner that ends early.
-    if case.event == "ends" and not route.repeatable:
+    if case.event in ("ends", "ends_second") and not route.repeatable and not (
+            route.second == "keeps" and route.whole):
         return False
-    return True
+    if case.event == "write_held" and owner.held is None:
+        return False
+    if case.event == "write_second" and not route.second:
+        return False
+    if case.event == "ends_second" and route.second != "keeps":
+        return False
+    # A function that is wrong in itself needs no wrong caller beside it.
+    alone = route.inner or route.unrelated
+    if route.exclusive and case.control == "loop" and case.event != "none":
+        return False
+    return not alone or case.event in ("none", "write_after_use")
 
 
-def render(case: Case) -> Pair:
-    owner, holder, route = OWNERS[case.owner], HOLDERS[case.holder], ROUTES[case.route]
+def render_raw(case: Case) -> str | None:
+    """The GTI program with raw pointers in place of the borrows, if it has one.
+
+    Text becomes an element of a list, which is also on the heap. `list` has a function
+    whose result needs a borrow, and a payload enum with a raw pointer is an internal
+    error today, so a class takes their place.
+    """
+    owner = {"string": "element", "text_object": "object"}.get(case.owner, case.owner)
+    case = replace(case, owner=owner,
+                   holder="class" if case.holder in ("list", "enum") else case.holder)
+    case = replace(case, route=find_route(case.route).raw or case.route)
+    if find_route(case.route).holders and case.holder not in find_route(case.route).holders:
+        return None
+    owner = raw_owner(ALL_OWNERS[case.owner])
+    # A pointer field needs a first value.
+    return re.sub(r"^( *)((?:const )?int\* \w+);", r"\1mut \2 = nullptr;",
+                  render(case, owner).gti, flags=re.M)
+
+
+def render(case: Case, owner: Owner | None = None) -> Pair:
+    owner = owner or ALL_OWNERS[case.owner]
+    holder, route = HOLDERS[case.holder], find_route(case.route)
     c = Context(owner, holder)
-    declare = _fill(owner.declare, "o")
-    second = _fill(owner.declare, "p")
+    held, declare, second = [], _fill(owner.declare, "o"), _fill(owner.declare, "p")
+    if owner.held:  # `o` borrows `x`, and `p` borrows `y`
+        held = [_fill(owner.held.declare, name) for name in "xy"]
+        declare, second = (Pair(*(text.replace("@", part.format(name)) for text, part
+                                  in zip(made, owner.held.borrow)))
+                           for made, name in ((declare, "x"), (second, "y")))
     before, store, functions = route.before(c), route.store(c), route.functions(c)
     if case.control == "if":
         store = Pair("if (yes()) {\n    " + store.gti + "\n  }",
@@ -626,28 +803,43 @@ def render(case: Case) -> Pair:
         store = Pair("for (mut int i = 0; i < 2; ++i) {\n    " + store.gti + "\n  }",
                      "for _ in 0..2 {\n    " + store.rust + "\n  }")
     last = route.read if case.use == "value" else route.whole
+    if callable(last):
+        last = last(c)
     read = Pair(f"int seen = {last.gti};", f"let seen = {last.rust};")
-    write = _fill(owner.write, "o")
-    parts: list[Pair] = [second]
-    if case.event == "ends":
-        parts += [before, Pair("{", "{"), declare, store, Pair("}", "}"), read]
+    changed = f"o.{route.part}" if route.part else "o"
+    write = _fill(owner.write, changed)
+    finish = route.finish(c)
+    parts: list[Pair] = [*held, second]
+    if case.event == "ends_second":
+        parts = [*held, declare, before, Pair("{", "{"), second, store, Pair("}", "}"), finish, read]
+    elif case.event == "ends":
+        parts += [before, Pair("{", "{"), declare, store, Pair("}", "}"), finish, read]
     else:
         parts += [declare, before, store]
         if case.event == "none":
-            parts += [read]
+            parts += [finish, read]
         elif case.event == "write":
-            parts += [write, read]
+            parts += [write, finish, read]
+        elif case.event == "write_held":
+            parts += [_fill(owner.held.write, "x"), finish, read]
+        elif case.event == "write_second":
+            parts += [_fill(owner.write, "p"), finish, read]
         elif case.event == "write_after_use":
-            parts += [read, write]
+            parts += [finish, read, write]
         elif case.event == "write_sibling":
-            parts += [_fill(owner.sibling, "o"), read]
+            parts += [_fill(owner.sibling, "o"), finish, read]
         elif case.event == "move":
-            parts += [_fill(owner.consume, "o"), read]
+            parts += [_fill(owner.consume, "o"), finish, read]
+        elif case.event == "read":
+            parts += [_fill(owner.peek, changed), finish, read]
     body = Pair("\n".join(_indent(p.gti) for p in parts if p.gti),
                 "\n".join(_indent(p.rust) for p in parts if p.rust))
-    decls = _join(owner.decls, holder.decls(owner.leaf), functions)
+    methods = route.methods(c)
+    late = Pair(*(text.replace("@METHODS@", method) for text, method in zip(owner.late, methods)))
+    decls = _join(owner.decls, holder.decls(owner.leaf), late, functions)
     gti = ("import std.string;\nimport std.string_view;\nimport std.utility;\n"
-           "import std.vector;\n\nbool yes() { return true; }\n"
+           "import std.vector;\n" + "".join(f"import {name};\n" for name in route.imports)
+           + "\nbool yes() { return true; }\n"
            f"{decls.gti}\n\nint main() {{\n{body.gti}\n  return seen - 1;\n}}\n")
     rust = ("#![allow(warnings)]\nfn yes() -> bool { true }\n"
             f"{decls.rust}\n\nfn main() {{\n{body.rust}\n"
@@ -665,12 +857,92 @@ def cases() -> Iterator[Case]:
                             case = Case(owner, holder, route, control, event, use)
                             if admissible(case):
                                 yield case
+    yield from shape_cases()
+
+
+def sample(selected: list[Case]) -> set[Case]:
+    """The cases that also run under the memory check.
+
+    That is every shape case, and of the full product the cases that cover each pair of
+    choices once.
+    """
+    crossed = [case for case in selected if case.route in ROUTES]
+    return set(cover(crossed, 2)) | {case for case in selected if case.route not in ROUTES}
+
+
+FIRST_SET = "first set"
+
+
+def shape_of(case: Case) -> str:
+    return FIRST_SET if case.route in ROUTES else case.route.split(".")[0]
+
+
+def group_of(shape: str) -> str:
+    return next((name for name, group in _shapes().GROUPS.items()
+                 if any(shape == member.name for member in group.shapes)), FIRST_SET)
+
+
+def shapes() -> dict[str, str]:
+    """Every shape, and how its Rust programs differ in structure, if they do."""
+    return {FIRST_SET: ""} | {shape.name: shape.approximate for shape in _shapes().SHAPES}
+
+
+def _shapes():
+    from debug import rust_borrow_shapes  # it uses the classes above
+    return rust_borrow_shapes
+
+
+def find_route(name: str) -> Route:
+    """A route of this module, or `shape.variant` of a group."""
+    return ROUTES[name] if name in ROUTES else _shapes().VARIANTS[name]
+
+
+@cache
+def shape_cases() -> tuple[Case, ...]:
+    """Few cases of each shape that still contain every pair of choices.
+
+    The pairs are covered by programs that some choice could make valid. A variant
+    that is never valid would hide what the others do, so each choice appears with it
+    once.
+    """
+    chosen: list[Case] = []
+    for shape in _shapes().SHAPES:
+        live = [f"{shape.name}.{v.name}" for v in shape.variants if not v.never]
+        chosen += cover(_choices(live), 2)
+        for variant in shape.variants:
+            if variant.never:
+                chosen += cover(_choices([f"{shape.name}.{variant.name}"]), 1)
+        chosen += (Case(*key.split("/")) for key in shape.also)
+    return tuple(chosen)
+
+
+def _choices(routes: list[str]) -> list[Case]:
+    return [case for route in routes for owner in ALL_OWNERS for holder in HOLDERS
+            for control in CONTROLS for event in SHAPE_EVENTS for use in USES
+            if admissible(case := Case(owner, holder, route, control, event, use))]
+
+
+def cover(possible: list[Case], size: int) -> list[Case]:
+    """Greedily picks cases until every admissible choice of `size` axes occurs."""
+    wanted = {case: set(combinations(enumerate(case.key.split("/")), size)) for case in possible}
+    missing = set().union(*wanted.values()) if wanted else set()
+    chosen = []
+    while missing:
+        # `max` keeps the first of equals, so the selection never changes by itself.
+        best = max(possible, key=lambda case: len(wanted[case] & missing))
+        chosen.append(best)
+        missing -= wanted[best]
+    return chosen
 
 
 def parse_key(key: str) -> Case:
     case = Case(*key.split("/"))
-    if (case.owner not in OWNERS or case.holder not in HOLDERS or case.route not in ROUTES
-            or case.control not in CONTROLS or case.event not in EVENTS
-            or case.use not in USES or not admissible(case)):
+    try:
+        known = (case.owner in ALL_OWNERS and case.holder in HOLDERS and case.control in CONTROLS
+                 and case.event in (EVENTS if case.route in ROUTES else SHAPE_EVENTS)
+                 and case.use in USES and admissible(case))
+    except KeyError:
+        known = False
+    if not known:
         raise ValueError(f"no such case: {key}")
     return case

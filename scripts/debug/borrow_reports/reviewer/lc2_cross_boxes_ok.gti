@@ -17,4 +17,4 @@ public:
   T get() { return this.item; }
 };
 void mix<lifetime a>(mut Box<View<a>>& dst, mut Box<View<a>>& src) { dst.set(src.get()); }
-int main() { return 0; }
+int main() { int x = 3; int y = 4; mut Box<View<_>> p = Box<View<_>>(View<_>(x)); mut Box<View<_>> q = Box<View<_>>(View<_>(y)); mix(p, q); return p.get().get() - 4; }

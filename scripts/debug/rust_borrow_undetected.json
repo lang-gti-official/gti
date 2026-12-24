@@ -1,0 +1,108 @@
+[
+  {
+    "routes": [
+      "drop_on_replace.ignores"
+    ],
+    "events": [
+      "ends",
+      "move",
+      "write"
+    ],
+    "reason": "Not detectable at run time: this destructor does not read the borrow. RFC 0021 (LC-8) and Rust still need the owner, because the class does not promise that."
+  },
+  {
+    "routes": [
+      "drop_reads.in_field"
+    ],
+    "events": [
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: only the destructor reads the changed value, after the program has computed its result."
+  },
+  {
+    "routes": [
+      "drop_through_mut.plain",
+      "drop_through_mut.reads",
+      "drop_through_mut.writes"
+    ],
+    "events": [
+      "none",
+      "read",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "stored_function.in_vector",
+      "stored_function.local"
+    ],
+    "events": [
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: the owner changes after the last call. Only destroying the callable still needs the borrow, and that reads nothing."
+  },
+  {
+    "routes": [
+      "mut_reference.reborrow",
+      "mut_reference.returned",
+      "mut_reference.shared_again"
+    ],
+    "events": [
+      "read"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "mut_in_object.in_vector",
+      "mut_in_object.through_function",
+      "mut_in_object.written"
+    ],
+    "events": [
+      "none",
+      "read"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "assign",
+      "base_field.inherited_method",
+      "base_field.own_method",
+      "base_field.read_through_base",
+      "out_parameter",
+      "own_*.assign_*"
+    ],
+    "events": [
+      "write_second"
+    ],
+    "reason": "Not detectable at run time: the last store replaced the borrow of the second owner, so nothing reads it any more. Rust still counts the borrow after a store through a call or in a branch."
+  },
+  {
+    "routes": [
+      "own_*.*_accessor",
+      "own_*.*_field",
+      "own_*.*_helper",
+      "own_*.*_method",
+      "own_*.*_nested"
+    ],
+    "events": [
+      "write_sibling"
+    ],
+    "reason": "Not detectable at run time: the function borrows the whole object, and the caller changes a part that the stored borrow does not refer to."
+  },
+  {
+    "routes": [
+      "own_*.*_accessor",
+      "own_*.*_field",
+      "own_*.*_helper",
+      "own_*.*_method",
+      "own_*.*_nested"
+    ],
+    "events": [
+      "write_held"
+    ],
+    "reason": "Not detectable at run time: the stored borrow refers to the storage of the object and not to what the object holds. A live borrow of an object keeps what the object borrows unchanged as well."
+  }
+]

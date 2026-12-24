@@ -625,6 +625,43 @@
    "verdict": "accept"
   }
  },
+ "lc9_override_demands_more": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0308"
+   ]
+  },
+  "place": {"in": "Keeper::put", "lines": [12], "origin": "source"}
+ },
+ "lc9_override_keeps_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_override_keeps_unwritten": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "Keeper::put", "lines": [12], "origin": "source"}
+ },
+ "lc9_override_result_from_param": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "Echo::pick", "lines": [9], "origin": "source"}
+ },
+ "lc9_override_result_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
  "lc9_stored_callable_member": {
   "rust": {
    "verdict": "reject",
@@ -642,5 +679,49 @@
    ]
   },
   "differs": "RFC 0021 (LC-8): destroying an erased callable needs only its own slot, which covers everything its target holds. Rust's drop check requires every lifetime in the type, also one that is only in the parameter types."
+ },
+ "lc7_own_storage_unwritten_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_own_storage_unwritten_ok": {
+  "rust": {
+   "verdict": "accept",
+   "codes": []
+  }
+ },
+ "lc7_own_storage_written_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_own_storage_written_ok": {
+  "rust": {
+   "verdict": "accept",
+   "codes": []
+  }
+ },
+ "lc6_method_text_from_param": {
+  "rust": {"verdict": "reject", "codes": ["lifetime"]},
+  "place": {"in": "Book::pick", "lines": [10], "origin": "source"}
+ },
+ "lc6_method_text_from_param_written_ok": {
+  "rust": {"verdict": "accept", "codes": []}
+ },
+ "lc6_method_text_receiver_changed": {
+  "rust": {"verdict": "reject", "codes": ["E0502"]},
+  "place": {"in": "main", "lines": [13], "origin": "source"}
+ },
+ "lc6_method_text_receiver_ok": {
+  "rust": {"verdict": "accept", "codes": []}
  }
 }

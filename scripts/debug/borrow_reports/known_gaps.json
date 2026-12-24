@@ -431,6 +431,11 @@
    "report": "#935"
   },
   {
+   "name": "reviewer/lc2_cross_boxes_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
    "name": "reviewer/lc2_generic_move_ok",
    "got": "ice",
    "report": "#1339"
@@ -502,12 +507,12 @@
   },
   {
    "name": "reviewer/lc1_unique_holder_dead",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
   },
   {
    "name": "reviewer/lc1_unique_holder_ok",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
   },
   {
@@ -584,6 +589,26 @@
    "name": "reviewer/lc8_erased_looker_ok",
    "got": "ice",
    "report": "#1363"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_unwritten_dead",
+   "got": "accept",
+   "report": "#1369"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_written_ok",
+   "got": "reject",
+   "report": "#1329"
+  },
+  {
+   "name": "reviewer/lc6_method_text_from_param",
+   "got": "accept",
+   "report": "#1372"
+  },
+  {
+   "name": "reviewer/lc6_method_text_from_param_written_ok",
+   "got": "reject",
+   "report": "#1372"
   }
  ],
  "new": [
@@ -616,6 +641,11 @@
    "name": "reviewer/lc1_optional_holder_ok",
    "got": "not reached",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc6_method_text_from_param_written_ok",
+   "got": "not reached",
+   "report": "#1372, today's false error stops it before the checker"
   }
  ]
 }
