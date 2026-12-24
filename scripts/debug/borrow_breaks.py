@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+
+"""Break the checker of RFC 0021 on purpose. Which pair or past report notices?
+
+    python3 scripts/debug/borrow_breaks.py build --tree ../checker-copy
+    python3 scripts/debug/borrow_breaks.py run --tree ../checker-copy [--only N ...] [--json FILE]
+
+`TREE` is a checkout of the checker's branch with a configured `build-release`. Its own
+`scripts/region_check_breaks.py` lists the breaks and says which unit case notices each one.
+This script asks the other question: would the programs of `rust_borrow_comparison.py` and
+`borrow_reports.py` show the fault? It adds the breaks in `OWN`, for mistakes that reviewers
+found in earlier versions.
+
+`build` compiles every break into one `gti` and restores the sources. Use a tree that nobody
+else builds in: its build directory keeps the broken objects. After the program is lowered,
+that `gti` runs the check once in a new process for each break that the program reaches, so
+that a break costs little more than the check itself.
+
+A break is caught only by a wrong verdict: a program accepted that must be rejected, or the
+reverse, where the whole checker does not make the same mistake. A body reported as
+unsupported, a refusal of the verifier, a crash or a rejection at another place is no wrong
+verdict. Those are listed apart. A break that nothing catches is a shape that is missing, or
+a rule that makes no difference.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import borrow_reports, region_check
+from debug import rust_borrow_model as model
+from debug.rust_borrow_comparison import (ACCEPT, REJECT, RELATION, STRICT, UNSOUND, Tools,
+                                          Verdict, invoke, judge_new, judge_rust, outcome)
+
+BODY, CHECK = "src/compiler/regions/body.cpp", "src/compiler/regions/check.cpp"
+
+# Name, and the edits it needs: file, anchor, replacement. Some rules have a second one
+# behind them that reports the body as unsupported, and that has to be off as well.
+OWN = [
+    ("an object passed as a value is not borrowed", [
+        (BODY, '      if (operand.kind != MirOperandKind::Value)\n'
+               '        return unsupported("a reference to a value without storage");',
+         '      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n'
+         '      if (operand.kind != MirOperandKind::Value)\n'
+         '        return unsupported("a reference to a value without storage");')]),
+    ("a payload gets a read-only borrow from a `mut` reference", [
+        (BODY, "      return slot && slot->kind == Kind::Reference ? slot->referenceAccess",
+         "      return !BROKEN && slot && slot->kind == Kind::Reference ? slot->referenceAccess"),
+        (BODY, "assign(at, payload, evaluate(instruction.operands[i], at, payload.type),",
+         "assign(at, payload, BROKEN ? unstarted(instruction.operands[i], at) : "
+         "evaluate(instruction.operands[i], at, payload.type),"),
+        (BODY, "  Typed evaluateFor(const MirOperand &operand, Point at,",
+         "  Typed unstarted(const MirOperand &operand, Point at) {\n"
+         "    if (operand.kind != MirOperandKind::Value) return evaluate(operand, at);\n"
+         "    ++evaluated;\n    const std::uint32_t storage = valueStorage(operand.value);\n"
+         "    use(storage, at);\n    owe(storages[storage].typed);\n"
+         "    return storages[storage].typed;\n  }\n\n"
+         "  Typed evaluateFor(const MirOperand &operand, Point at,"),
+        (BODY, "    if (strengthens(from.type, to.type))", "    if (!BROKEN && strengthens(from.type, to.type))"),
+        (BODY, "    if (waiting)\n", "    if (waiting && !BROKEN)\n")]),
+    ("a body that lacks a part is judged by the rest", [
+        (CHECK, "    if (incomplete.contains(&body) &&\n        report.verdict",
+         "    if (!BROKEN && incomplete.contains(&body) &&\n        report.verdict")]),
+]
+
+PRELUDE = """#ifndef GTI_REGION_BREAK_SELECTED
+#define GTI_REGION_BREAK_SELECTED
+inline int regionBreakSelected = 0;
+inline unsigned char regionBreakReached[1024] = {};
+[[maybe_unused]] static bool regionBroken(int number) {
+  regionBreakReached[number] = 1;
+  return regionBreakSelected == number;
+}
+#endif
+"""
+
+RUN_ONCE = "    report = checkRegions(hir, mir, schemes);\n"
+# Every check runs in a process of its own, before the whole checker's: none can see what
+# another one has cached. The first only finds out which breaks this program reaches.
+RUN_ALL = """
+#include <csignal>
+#include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
+namespace lang {
+static void tryRegionBreaks(const HirProgram &hir, const MirProgram &mir,
+                            RegionSchemeProvider &schemes) {
+  const char *list = std::getenv("GTI_REGION_BREAK");
+  if (!list)
+    return;
+  std::cerr.flush();
+  int channel[2];
+  if (pipe(channel) != 0)
+    std::abort();
+  if (const pid_t scout = fork(); scout == 0) {
+    alarm(30);
+    std::memset(regionBreakReached, 0, sizeof regionBreakReached);
+    (void)checkRegions(hir, mir, schemes);
+    _exit(write(channel[1], regionBreakReached, sizeof regionBreakReached) < 0);
+  } else {
+    close(channel[1]);
+    unsigned char reached[sizeof regionBreakReached] = {};
+    for (std::size_t have = 0; have < sizeof reached;) {
+      const ssize_t more = read(channel[0], reached + have, sizeof reached - have);
+      if (more <= 0)
+        break;
+      have += static_cast<std::size_t>(more);
+    }
+    close(channel[0]);
+    waitpid(scout, nullptr, 0);
+    std::istringstream numbers(list);
+    for (int number = 0; numbers >> number;) {
+      if (number != 0 && !reached[number])
+        continue;
+      const pid_t child = fork();
+      if (child == 0) {
+        alarm(30);
+        regionBreakSelected = number;
+        const std::string text =
+            "region-break begin " + std::to_string(number) + "\\n" +
+            formatRegionReport(checkRegions(hir, mir, schemes), false, nullptr) +
+            "region-break end\\n";
+        for (std::size_t done = 0; done < text.size();) {
+          const ssize_t more = write(2, text.data() + done, text.size() - done);
+          if (more <= 0)
+            _exit(1);
+          done += static_cast<std::size_t>(more);
+        }
+        _exit(0);
+      }
+      int status = 0;
+      waitpid(child, &status, 0);
+      if (status != 0)
+        std::cerr << "\\nregion-break died " << number << std::endl;
+    }
+  }
+}
+} // namespace lang
+"""
+SECTION = re.compile(r"^region-break begin (\d+)\n(.*?)^region-break end\n", re.M | re.S)
+DIED = re.compile(r"^region-break died (\d+)\n", re.M)
+
+UNSUPPORTED, VERIFIER = "unsupported", "refused by the verifier"
+DEAD, ELSEWHERE = "crash", "rejected at another place"
+
+
+@dataclass(frozen=True)
+class Break:
+    name: str
+    edits: list[tuple[str, str, str]]
+
+
+def breaks_of(tree: Path, lists: list[str]) -> list[Break]:
+    sys.path.insert(0, str(tree / "scripts"))
+    found = []
+    for name in lists:
+        for title, path, anchor, replacement in importlib.import_module(name).breaks:
+            # Ask for the break last: then only what it changes counts as reached.
+            replacement = re.sub(r'BROKEN && (what == "[^"]*")', r"\1 && BROKEN", replacement)
+            found.append(Break(title, [(path.replace(".cpp|h", ".h"), anchor, replacement)]))
+    return found + [Break(title, edits) for title, edits in OWN]
+
+
+def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
+    """The changed sources, and the breaks that do not apply to this version."""
+    texts: dict[str, str] = {}
+    missing = set()
+
+    def text(path: str) -> str:
+        return texts.get(path) or (tree / path).read_text(encoding="utf-8")
+
+    for number, item in enumerate(breaks, 1):
+        if any(anchor not in text(path) for path, anchor, _ in item.edits):
+            missing.add(number)
+            continue
+        for path, anchor, replacement in item.edits:
+            texts[path] = text(path).replace(
+                anchor, replacement.replace("BROKEN", f"regionBroken({number})"), 1)
+    if RUN_ONCE not in text(CHECK):
+        raise SystemExit(f"error: {CHECK} no longer runs the check where this script expects it")
+    start = "void printRegionCheck("
+    before, after = text(CHECK).replace(
+        RUN_ONCE, "    tryRegionBreaks(hir, mir, schemes);\n" + RUN_ONCE, 1).split(start, 1)
+    texts[CHECK] = before + "} // namespace lang\n" + RUN_ALL + "namespace lang {\n" + start + after
+    return {path: PRELUDE + changed for path, changed in texts.items()}, missing
+
+
+def build(args: argparse.Namespace) -> int:
+    tree = args.tree.resolve()
+    changed, missing = broken(tree, breaks_of(tree, args.lists))
+    kept = {path: (tree / path).read_bytes() for path in changed}
+    try:
+        for path, text in changed.items():
+            (tree / path).write_text(text, encoding="utf-8")
+        status = subprocess.run(
+            [sys.executable, "scripts/build_window.py", "--kind", "build", "--", "cmake", "--build",
+             str(tree / "build-release"), "-j", str(args.jobs), "--target", "gti"],
+            cwd=Path(__file__).resolve().parents[2]).returncode
+    finally:
+        for path, data in kept.items():
+            (tree / path).write_bytes(data)
+    print(f"{len(missing)} breaks do not apply to this version")
+    return status
+
+
+@dataclass
+class Program:
+    name: str
+    source: str
+    # What the program must get, once it is known.
+    expect: str = ""
+    case: model.Case | None = None
+
+
+@dataclass
+class Outcome:
+    reached: int = 0
+    caught: str = ""
+    order: int = 0
+    # The programs whose report changed without a wrong verdict, by what happened.
+    noticed: Counter = field(default_factory=Counter)
+    first: dict[str, str] = field(default_factory=dict)
+
+
+def programs(only: list[str] | None, quick: bool) -> list[Program]:
+    """Past reports, then for each route a program of each event, then all others."""
+    found = [Program(f"report/{entry.name}", entry.program.read_text(encoding="utf-8"), entry.expect)
+             for entry in borrow_reports.load()]
+    seen, first, second, rest = Counter(), [], [], []
+    for case in model.cases():
+        used = seen[case.route]
+        event = seen[case.route, case.event]
+        seen[case.route] += 1
+        seen[case.route, case.event] += 1
+        early = not event and case.event in ("none", "write", "ends")
+        (first if early else second if not event or used < 12 else rest).append(case)
+    chosen = first + second + ([] if quick else rest)
+    found += [Program(f"pair/{case.key}", model.render(case).gti, case=case) for case in chosen]
+    return [p for p in found if not only or any(
+        fnmatchcase(p.name, pattern) for pattern in only)]
+
+
+def places(report: region_check.Report) -> set[tuple]:
+    return {(r.kind, r.function, r.line) for r in report.rejections}
+
+
+def judged(section: str) -> tuple[str, region_check.Report | None]:
+    if "region-check internal error" in section:
+        return VERIFIER, None
+    try:
+        report = region_check.read(section)
+    except region_check.NotJudged:
+        return DEAD, None
+    counts = report.counts
+    return (REJECT if counts["rejected"] else UNSUPPORTED if counts["unsupported"] else ACCEPT), report
+
+
+class Harness:
+    def __init__(self, compiler: Path, breaks: list[Break], numbers: list[int], rustc: str,
+                 work: Path) -> None:
+        self.compiler, self.breaks, self.work = compiler, breaks, work
+        self.tools = Tools(str(compiler), rustc, work)
+        self.results = {number: Outcome() for number in numbers}
+        self.lock = threading.Lock()
+        self.base = Counter()
+
+    def alive(self) -> list[int]:
+        with self.lock:
+            return [n for n, result in self.results.items() if not result.caught]
+
+    def wrong(self, program: Program, kind: str) -> bool:
+        if program.expect:
+            return kind != program.expect
+        rust = judge_rust(re.sub(r"\W", "-", program.name), program.case and
+                          model.render(program.case).rust, self.tools)
+        return outcome(Verdict(kind), rust) in (UNSOUND, STRICT, RELATION)
+
+    def ask(self, order: int, program: Program) -> None:
+        name = re.sub(r"\W", "-", program.name)
+        file, mir = self.work / f"{name}.gti", self.work / f"{name}.mir"
+        file.write_text(program.source, encoding="utf-8")
+        alive = self.alive()
+        if not alive:
+            return
+        # Break 0 is none: the whole checker, reported in the same way.
+        status, output = invoke(
+            ["/usr/bin/env", region_check.ENVIRONMENT, "GTI_REGION_BREAK=" + " ".join(map(str, [0, *alive])),
+             str(self.compiler), file.name, *borrow_reports.profile(program.source),
+             "--emit-mir", "-o", mir.name], self.work)
+        # A program can be lowered more than once; the last time counts.
+        sections = {int(number): text for number, text in SECTION.findall(output)}
+        dead = {int(number) for number in DIED.findall(output)}
+        plain = DIED.sub("", SECTION.sub("", output))
+        whole, _ = judge_new(status, plain, program.source,
+                             mir.read_text(encoding="utf-8") if mir.exists() else None)
+        mir.unlink(missing_ok=True)
+        file.unlink()
+        with self.lock:
+            self.base[whole.kind] += 1
+        if 0 not in sections or whole.kind not in (ACCEPT, REJECT, UNSUPPORTED):
+            return
+        kind, report = judged(sections[0])
+        if kind != whole.kind:
+            raise RuntimeError(f"{program.name}: {kind} in a process of its own and {whole.kind} otherwise")
+        faults: dict[str, bool] = {}
+        for number in alive:
+            if number not in sections and number not in dead:
+                continue
+            now, broken_report = (DEAD, None) if number in dead else judged(sections[number])
+            if now in (ACCEPT, REJECT) and now != kind and now not in faults:
+                faults[now] = self.wrong(program, now)
+            with self.lock:
+                result = self.results[number]
+                result.reached += 1
+                if faults.get(now) and now != kind:
+                    if not result.caught or order < result.order:
+                        result.caught, result.order = f"{program.name} {now}ed", order
+                    continue
+                changed = f"{now} after {kind}" if now != kind and kind == UNSUPPORTED else \
+                    now if now != kind else ELSEWHERE if (
+                    broken_report and report and places(report) != places(broken_report)) else ""
+                if changed:
+                    result.noticed[changed] += 1
+                    result.first.setdefault(changed, program.name)
+
+
+def unit_cases(file: Path | None) -> dict[str, str]:
+    """What `region_check_breaks.py` printed: a number, the name and the unit case."""
+    if not file:
+        return {}
+    rows = [line.split("\t") for line in file.read_text(encoding="utf-8").splitlines()]
+    return {row[1]: row[2] for row in rows if len(row) == 3 and row[2] != "NOT CAUGHT"
+            and not row[2].startswith("nothing")}
+
+
+def verdict_of(result: Outcome, unit: str) -> str:
+    if result.caught:
+        return result.caught
+    apart = ", ".join(f"{kind} in {count}" for kind, count in result.noticed.most_common())
+    return ("only a unit test" if unit else "nothing") + (
+        f" ({apart})" if apart else "" if result.reached else " (no program reaches it)")
+
+
+def run(args: argparse.Namespace) -> int:
+    tree = args.tree.resolve()
+    breaks = breaks_of(tree, args.lists)
+    _, missing = broken(tree, breaks)
+    numbers = [n for n in (args.only or range(1, len(breaks) + 1)) if n not in missing]
+    rustc = args.rustc or shutil.which("rustc")
+    if not rustc:
+        raise SystemExit("error: rustc is not on PATH")
+    chosen, units = programs(args.programs, args.quick), unit_cases(args.unit)
+    with tempfile.TemporaryDirectory(prefix="gti-borrow-breaks-") as scratch:
+        harness = Harness(tree / "build-release/gti", breaks, numbers, rustc, Path(scratch))
+        with ThreadPoolExecutor(args.jobs) as pool:
+            for done, _ in enumerate(pool.map(harness.ask, range(len(chosen)), chosen), 1):
+                if done % 200 == 0:
+                    print(f"{done} of {len(chosen)} programs, {len(harness.alive())} breaks left",
+                          file=sys.stderr, flush=True)
+    print(f"{len(chosen)} programs; the whole checker: "
+          + ", ".join(f"{kind} {count}" for kind, count in harness.base.most_common()))
+    uncaught = 0
+    for number in numbers:
+        result = harness.results[number]
+        uncaught += not result.caught
+        print(f"{number}\t{breaks[number - 1].name}\t"
+              f"{verdict_of(result, units.get(breaks[number - 1].name, ''))}")
+    for number in sorted(missing):
+        print(f"{number}\t{breaks[number - 1].name}\tdoes not apply to this version")
+    print(f"{len(numbers)} breaks, {uncaught} not caught by a program, {len(missing)} do not apply")
+    if args.json:
+        args.json.write_text(json.dumps(
+            {number: {"name": breaks[number - 1].name, **vars(result)}
+             for number, result in harness.results.items()}, indent=1) + "\n", encoding="utf-8")
+    return 1 if uncaught else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, action in (("build", build), ("run", run)):
+        command = commands.add_parser(name)
+        command.set_defaults(action=action)
+        command.add_argument("--tree", type=Path, required=True, help="a checkout with the checker")
+        command.add_argument("--lists", nargs="*", default=["region_check_breaks"],
+                             help="scripts of the tree that list breaks; the same for build and run")
+        command.add_argument("--jobs", type=int, default=6 if name == "build" else 4)
+    command.add_argument("--only", type=int, nargs="+", metavar="N", help="these breaks")
+    command.add_argument("--programs", action="append", metavar="GLOB",
+                         help="over report/NAME and pair/KEY; repeatable")
+    command.add_argument("--quick", action="store_true", help="a few programs of each route")
+    command.add_argument("--unit", type=Path, help="the output of region_check_breaks.py")
+    command.add_argument("--rustc")
+    command.add_argument("--json", type=Path)
+    args = parser.parse_args()
+    return args.action(args)
+
+
+if __name__ == "__main__":
+    os.environ.pop("GTI_REGION_BREAK", None)
+    sys.exit(main())

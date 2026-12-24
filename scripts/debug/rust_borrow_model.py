@@ -358,7 +358,8 @@ class Route:
     # The same with the bodies that the judged program leaves out. Only this one can run.
     linked: "Route | None" = None
     # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
-    # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
+    # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time. Only a
+    # store that makes the borrow of `p` itself, "keeps", works with a `p` that ends early.
     second: str = ""
     # The route that has the other kind, accepted or rejected, when one function or statement
     # cannot be both. Together they need both kinds.

@@ -1614,13 +1614,153 @@ ASYNC = Group(
               approximate="a Rust future starts later and may be dropped"),
     ))
 
+# Control flow --------------------------------------------------------------------
+
+def flow(name: str, store: tuple[str, str], functions: tuple[str, str] = ("", ""),
+         whole: Pair | None = UNUSED, **options) -> Route:
+    """`c` borrows the second owner, and then the store decides what it borrows."""
+    return variant(name, T(*functions), T("mut $H(_) c = $M($V;_);", "let mut c = $M($V;_);"),
+                   T(*store), Pair("read(c)", "read(&c)"), whole, assigns=True, **options)
+
+
+def inside(name: str, body: tuple[str, str], never: bool, twin: str) -> Route:
+    """The program changes the owner itself, at a point where that is right or wrong."""
+    return flow(name, body, whole=None, repeatable=False, inner=True, never=never, owners=("int",),
+                twin=f"flow_order.{twin}")
+
+
+COUNT = ("for (mut int i = 0; i < 2; ++i) {", "for i in 0..2 {")
+PICK = ("enum class Side { left, right };\nSide side() { return Side::right; }",
+        "enum Side { Left, Right }\nfn side() -> Side { Side::Right }")
+
+
+def picks(name: str, last: tuple[str, str], never: bool) -> Route:
+    return variant(name, T(
+        "$H(a) pick<lifetime a>($P x, $P y) {\n  " + ("$L\n  " if never else "")
+        + f"if (yes()) {{ return $M(x;a); }}\n  return {last[0]};\n}}",
+        "fn pick<'a>(x: $P, y: $P) -> $H(a) {\n  " + ("$L\n  " if never else "")
+        + f"if yes() {{ return $M(x;a); }}\n  {last[1]}\n}}"),
+        vector("$H(_)"), T("out.push_back(pick($O, $V));", "out.push(pick($O, $V));"), FIRST, OUT,
+        never=never, inner=never, second="" if never else "keeps", twin="flow.early_return")
+
+
+FLOW = Group(
+    "Branches, loops, `break`, `continue` and early returns are the same. A `for (;;)` is a "
+    "`loop`; a `while (true)` could end at its condition, in both. A borrow that is assigned again no longer holds the first owner.", (
+        Shape("flow", (
+            flow("both_arms", ("if (yes()) { c = $M($O;_); } else { c = $M($V;_); }",
+                               "if yes() { c = $M($O;_); } else { c = $M($V;_); }"), second="replaces"),
+            flow("conditional", ("c = $M(yes() ? $O : $V;_);",
+                                 "c = $M(if yes() { $O } else { $V };_);"), second="replaces",
+                 owners=("string",)),  # of references, GTI selects the value
+            flow("while_break", ("while (true) { c = $M($O;_); if (yes()) { break; } }",
+                                 "while true { c = $M($O;_); if yes() { break; } }"), second="replaces"),
+            flow("continued", (COUNT[0] + " if (i == 1) { continue; } c = $M($O;_); }",
+                               COUNT[1] + " if i == 1 { continue; } c = $M($O;_); }")),
+            flow("switched", ("switch (side()) { case Side::left: c = $M($V;_); break; "
+                              "case Side::right: c = $M($O;_); break; }",
+                              "match side() { Side::Left => c = $M($V;_), Side::Right => c = $M($O;_) }"),
+                 PICK, second="replaces"),
+            flow("overwritten", ("c = $M($O;_);\n  c = $M($V;_);", "c = $M($O;_);\n  c = $M($V;_);"),
+                 second="replaces"),
+            picks("early_return", ("$M(y;a)", "$M(y;a)"), never=False),
+            picks("early_return_local", ("$M($l;a)", "$M($l;a)"), never=True))),
+        Shape("flow_order", (
+            # The borrow of the last round is read before the owner changes, or after.
+            inside("carried_read_first",
+                   (COUNT[0] + "\n  if (i == 1) { [[discard]] read(c); }\n  o = 1;\n  c = $M($O;_);\n  }",
+                    COUNT[1] + "\n  if i == 1 { read(&c); }\n  o = 1;\n  c = $M($O;_);\n  }"),
+                   False, "carried_read_last"),
+            inside("carried_read_last",
+                   (COUNT[0] + "\n  o = 1;\n  if (i == 1) { [[discard]] read(c); }\n  c = $M($O;_);\n  }",
+                    COUNT[1] + "\n  o = 1;\n  if i == 1 { read(&c); }\n  c = $M($O;_);\n  }"),
+                   True, "carried_read_first"),
+            # The owner changes on the path that does not read the borrow again, or that does.
+            inside("other_path",
+                   ("c = $M($O;_);\n  if (yes()) { [[discard]] read(c); } else { o = 1; }\n  c = $M($V;_);",
+                    "c = $M($O;_);\n  if yes() { read(&c); } else { o = 1; }\n  c = $M($V;_);"),
+                   False, "same_path"),
+            inside("same_path",
+                   ("c = $M($O;_);\n  if (yes()) { [[discard]] read(c); } else { o = 1; }",
+                    "c = $M($O;_);\n  if yes() { read(&c); } else { o = 1; }"),
+                   True, "other_path"),
+            inside("changed_then_left",
+                   ("for (;;) { c = $M($O;_); if (yes()) { break; } o = 1; }",
+                    "loop { c = $M($O;_); if yes() { break; } o = 1; }"), False, "left_then_changed"),
+            inside("changed_in_while",
+                   ("while (true) { c = $M($O;_); if (yes()) { break; } o = 1; }",
+                    "while true { c = $M($O;_); if yes() { break; } o = 1; }"), True, "changed_then_left"),
+            inside("left_then_changed",
+                   ("for (;;) { c = $M($O;_); if (yes()) { o = 1; break; } }",
+                    "loop { c = $M($O;_); if yes() { o = 1; break; } }"), True, "changed_then_left"))),
+    ))
+
+# Other constructs ----------------------------------------------------------------
+
+LIST = vector("$H(_)")
+PARCEL = ("class Parcel<lifetime a> {\n  mut $H(a) item;\npublic:\n  Parcel(mut $H(a) item) : item(std::move(item)) {}\n"
+        "  $H(a) take() && { return std::move(this.item); }\n"
+        "  static $H(a) of($P x) { return $M(x;a); }\n};",
+        "struct Parcel<'a> { item: $H(a) }\nimpl<'a> Parcel<'a> {\n  fn new(item: $H(a)) -> Self { Parcel { item } }\n"
+        "  fn take(self) -> $H(a) { self.item }\n  fn of(x: $P) -> $H(a) { $M(x;a) }\n}")
+BAG = ("class Bag<lifetime a> {\npublic:\n  mut std::vector<$H(a)> items{};\n  Bag() = default;\n"
+       "  void operator+=(mut $H(a) x) mut { this.items.push_back(std::move(x)); }\n"
+       "  $H(a)&<this> operator*() { return this.items[0u64]; }\n};",
+       "struct Bag<'a> { items: Vec<$H(a)> }\n"
+       "impl<'a> std::ops::AddAssign<$H(a)> for Bag<'a> { fn add_assign(&mut self, x: $H(a)) { self.items.push(x); } }\n"
+       "impl<'a> std::ops::Deref for Bag<'a> { type Target = $H(a); fn deref(&self) -> &$H(a) { &self.items[0] } }")
+
+
+def stored(name: str, functions: tuple[str, str], store: tuple[str, str], **options) -> Route:
+    return variant(name, T(*functions), LIST, T(*store), FIRST, OUT, **options)
+
+
+def named(name: str, store: tuple[str, str], read: tuple[str, str],
+          functions: tuple[str, str] = ("", ""), **options) -> Route:
+    return variant(name, T(*functions), NONE, T(*store), Pair(*read), repeatable=False, **options)
+
+
+OTHERS = Group(
+    "A capture with an initializer is a local and a `move` closure. A parameter pack is as "
+    "many type parameters. An iterator is `iter()`, and a span a slice.", (
+        Shape("construct", (
+            stored("consumed", PARCEL, ("out.push_back(Parcel<_>($M($O;_)).take());",
+                                      "out.push(Parcel::new($M($O;_)).take());")),
+            stored("static_method", PARCEL, ("out.push_back(Parcel<_>::of($O));", "out.push(Parcel::of($O));")),
+            stored("parameter_pack",
+                   ("T first_of<T, Rest...>(T first, Rest... rest) { return first; }",
+                    "fn first_of<T, R, S>(first: T, _: R, _: S) -> T { first }"),
+                   ("out.push_back(first_of($M($O;_), 1, true));", "out.push(first_of($M($O;_), 1, true));"),
+                   holders=COPYABLE),
+            stored("constexpr_function",
+                   ("constexpr $P same<lifetime a>($P x) { return x; }", "const fn same<'a>(x: $P) -> $P { x }"),
+                   ("out.push_back($M(same($O);_));", "out.push($M(same($O);_));")),
+            named("auto_reference", ("$H(_) c = $M($O;_);\n  auto& r = c;", "let c = $M($O;_);\n  let r = &c;"),
+                  ("read(r)", "read(r)")),
+            named("array", ("$H(_) items[2] = {$M($O;_), $M($V;_)};", "let items = [$M($O;_), $M($V;_)];"),
+                  ("read(items[0])", "read(&items[0])"), second="replaces"),
+            named("compound_operator", ("mut Bag<_> bag{};\n  bag += $M($O;_);",
+                                        "let mut bag = Bag { items: Vec::new() };\n  bag += $M($O;_);"),
+                  ("read(*bag)", "read(&*bag)"), BAG),
+            named("iterator", ("mut std::vector<$H(_)> out{};\n  out.push_back($M($O;_));\n  auto it = out.begin();",
+                               "let mut out = Vec::new();\n  out.push($M($O;_));\n  let mut it = out.iter();"),
+                  ("read(*it)", "read(it.next().unwrap())")),
+            named("span", ("mut std::vector<$H(_)> out{};\n  out.push_back($M($O;_));\n  auto part = out.as_span();",
+                           "let mut out = Vec::new();\n  out.push($M($O;_));\n  let part = &out[..];"),
+                  ("read(part[0u64])", "read(&part[0])"), imports=("std.span",)))),
+        Shape("initialized_capture", (
+            named("lambda", ("auto call = [c = $M($O;_)]() -> int { return read(c); };",
+                                  "let c = $M($O;_);\n  let call = move || read(&c);"), ("call()", "call()")),)),
+    ))
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
     "generics": GENERICS, "method results": RESULTS,
     "hidden borrows": HIDDEN_BORROWS, "missing bodies": ELSEWHERE,
     "library owners": LIBRARY, "globals": GLOBALS,
-    "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC}
+    "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC,
+    "control flow": FLOW, "other constructs": OTHERS}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

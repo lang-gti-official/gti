@@ -20,8 +20,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import borrow_breaks as breaks
 from debug import memory_check
 from debug import rust_borrow_comparison as comparison
+from debug.rust_borrow_comparison import REJECT, Verdict
 from debug import rust_borrow_model as model
 from debug import rust_borrow_shapes as shapes
 from debug.borrow_reports_selftest import MIR, SOURCE, report
@@ -530,6 +532,55 @@ class RunTest(unittest.TestCase):
         for entry in comparison.load_reviewed(comparison.REVIEWED):
             self.assertTrue(any(comparison.fnmatchcase(key, entry.match) for key in keys),
                             f"{entry.match} matches no case")
+
+
+class Breaks(unittest.TestCase):
+    """The harness that breaks the checker on purpose."""
+
+    def tree(self, files: dict[str, str]) -> Path:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        return root
+
+    def test_a_break_without_its_anchor_is_named_and_leaves_no_half(self) -> None:
+        check = "void f() {\n" + breaks.RUN_ONCE + "}\nvoid printRegionCheck() {\n}\n"
+        tree = self.tree({breaks.CHECK: check, "a.cpp": "one two"})
+        texts, missing = breaks.broken(tree, [
+            breaks.Break("applies", [("a.cpp", "one", "BROKEN")]),
+            breaks.Break("half", [("a.cpp", "two", "2"), ("a.cpp", "three", "3")])])
+        self.assertEqual(missing, {2})
+        self.assertTrue(texts["a.cpp"].endswith("regionBroken(1) two"))
+
+    def test_only_a_wrong_verdict_catches_a_break(self) -> None:
+        def report(accepted: int, rejected: int, unsupported: int, more: str = "") -> str:
+            counts = f"accepted={accepted} rejected={rejected} unsupported={unsupported}"
+            total = accepted + rejected + unsupported
+            lines = [f"region-check summary: mir=yes checked={total} {counts}"]
+            for number in range(rejected):
+                lines += [f"region-check body main [3 {number}]: rejected a=1 b=2",
+                          f"region-check reject: kind={more or 'k'} function=main line=4 file=x"]
+            lines += [f"region-check body f [3 {9 + n}]: unsupported a=1 b=2" for n in range(unsupported)]
+            return "\n".join([*lines, f"region-check total: program={total} bodies={total} {counts} "
+                              "skipped-empty=0 skipped-startup=0 verify-us=1"]) + "\n"
+
+        # The program must be rejected, and it is without a break.
+        sections = {0: report(1, 1, 0), 1: report(2, 0, 0), 2: report(1, 0, 1), 3: report(1, 1, 0, "other"),
+                    4: report(1, 1, 0)}
+        text = "".join(f"region-break begin {n}\n{body}region-break end\n" for n, body in sections.items())
+        text += "region-break died 5\n" + sections[0]
+        kinds = [breaks.Break(str(n), []) for n in range(1, 7)]
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        harness = breaks.Harness(Path("gti"), kinds, list(range(1, 7)), "rustc", work)
+        with mock.patch.object(breaks, "invoke", return_value=(1, text)), \
+                mock.patch.object(breaks, "judge_new", return_value=(Verdict(REJECT), None)):
+            harness.ask(0, breaks.Program("report/x", "", REJECT))
+        said = {n: breaks.verdict_of(result, "") for n, result in harness.results.items()}
+        self.assertEqual(said, {
+            1: "report/x accepted", 2: "nothing (unsupported in 1)",
+            3: "nothing (rejected at another place in 1)", 4: "nothing", 5: "nothing (crash in 1)",
+            6: "nothing (no program reaches it)"})
 
 
 if __name__ == "__main__":

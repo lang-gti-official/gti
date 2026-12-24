@@ -359,7 +359,9 @@ behind an untyped address. Where the type does not show the borrow, only a borro
 data is right, and Rust says so with `'static`. A last group calls functions whose bodies are
 not in the program, only their declarations. A copy with the bodies is what runs. Further
 groups cover library wrappers, containers and exchanges, globals, borrows from temporaries,
-`mut` borrows put into payloads, fields and elements, and borrows of borrows.
+`mut` borrows put into payloads, fields and elements, borrows of borrows, async functions,
+control flow, and constructs that no other shape needs, for example iterators, spans, arrays,
+parameter packs and consuming methods.
 Its cases cover each pair of choices once instead of every combination.
 Each group says how its GTI constructs are written in Rust. Where the Rust program has
 another structure, the shape is marked `approximate`, and agreement there is no evidence
@@ -398,6 +400,9 @@ caller ends or changes each while the others stay alive, and rustc judges each c
 Rust text writes every relation a store needs. A few routes leave one out on purpose; Rust
 rejects those functions for any caller, which is reported as `no relation` and never as
 unsafe. A run fails if a program breaks one of these rules.
+
+Some elements crash today's compiler when they are read directly. For those, a second case
+reads the result in a function, `called`, so that the pair gets a verdict.
 
 A long run prints its progress and every unsafe acceptance or second fault when it finds them,
 and `--json FILE` writes each result to `FILEl` at once.
@@ -441,13 +446,31 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
   most types with a borrow, so those shapes compare few verdicts;
 - C functions. They are in the past reports below, not in a shape, since Rust's `extern`
   functions follow the same rules as its other functions;
-- async functions, which have no shape yet;
+- threads and tasks that run beside the code that started them. The async shapes await in one
+  function, and passing an argument to a task is only approximate;
+- default captures and structured bindings, which GTI does not accept for borrows today;
 - globals that are destroyed at exit, whose order Rust does not have;
 - variables that the memory check could not follow. The run counts the accepted programs
   that ran without every variable watched;
 - `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
+
+## Breaking the checker on purpose
+
+`scripts/debug/borrow_breaks.py` asks which program would show a mistake in the checker. It
+takes the breaks that `scripts/region_check_breaks.py` tries against the unit tests, and adds
+some for mistakes that reviewers found. One build holds all of them:
+
+```sh
+python3 scripts/debug/borrow_breaks.py build --tree ../checker-copy
+python3 scripts/debug/borrow_breaks.py run --tree ../checker-copy --unit unit.txt
+```
+
+For each break it names the first past report or generated pair that gets a wrong verdict.
+Unsupported bodies, crashes and rejections at another place do not count and are listed apart.
+A break that no program catches is a missing shape, a rule with a second one behind it, or a
+rule that makes no difference; `--unit` marks those that a unit case catches.
 
 ## Ways to build a program
 
