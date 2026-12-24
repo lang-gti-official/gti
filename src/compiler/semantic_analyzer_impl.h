@@ -297,8 +297,9 @@ public:
                         const RegionSubstitution &substitution,
                         const std::unordered_set<SchemeRegion> &repeated,
                         const RegionSource &fresh);
-  RegionTypes
-  freshRegionType(const SemanticType &type, const RegionSource &fresh);
+  RegionTypes freshRegionType(const SemanticType &type,
+                              const RegionSource &fresh);
+  const RegionScheme &lambdaScheme(const SemanticType &type);
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
 
   [[nodiscard]] bool rawAuditEnabled() const {

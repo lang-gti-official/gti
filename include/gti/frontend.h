@@ -85,7 +85,8 @@ struct FrontendOptions {
   FrontendPhase stopAfter = FrontendPhase::Mir;
   // Developer inspection of a program that passed analysis, before its
   // semantic state is released. No build, check or editor request sets it.
-  std::function<void(SemanticVisitor &, const SourceGraph &)> inspectSemantics;
+  std::function<void(SemanticVisitor &, const FrontendResult &)>
+      inspectSemantics;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;
