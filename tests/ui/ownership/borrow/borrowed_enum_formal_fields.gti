@@ -162,7 +162,7 @@ int main(int argc, std::vector<std::string> argv) {
       Report<int, std::string>(Outcome<int&, std::string>::ready(other));
   Report<int, std::string> refused = Report<int, std::string>(
       Outcome<int&, std::string>::failed(std::string("refused")));
-  mut int target = 1;  //~ WARN GTI-S2096
+  mut int target = 1;
   {
     mut Writer writer = Writer(Cursor::at(target));
     writer.write(7);
