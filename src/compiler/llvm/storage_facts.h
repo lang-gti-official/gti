@@ -1,9 +1,10 @@
 #pragma once
 
 #include "gti/llvm_backend.h"
-#include "gti/semantic_model.h"
+#include "gti/mir.h"
 
 #include <map>
+#include <vector>
 
 namespace llvm {
 class GlobalVariable;
