@@ -112,6 +112,15 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 [[nodiscard]] bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
                                                  const MirClassInstance &model);
 
+// The instruction that makes the closure whose captures `loan` borrows, if it
+// is a closure's own loan.
+[[nodiscard]] const MirInstruction *mirClosureOf(const MirBody &body,
+                                                 const MirLoan &loan);
+// Whether every borrow that a value of this type can hold is text, so that it
+// holds no reference and no closure. False if some part is unknown.
+[[nodiscard]] bool mirHoldsOnlyText(const MirProgram &program,
+                                    const SemanticType *type);
+
 // A known empty set is ownerless; unknown must never be treated as empty.
 // These are MIR loan groups, not runtime state or lifetime parameter names.
 using MirCarriedLoans = std::optional<std::vector<MirLoanId>>;
@@ -396,6 +405,10 @@ public:
   constructorTargets(HirConstructorInstanceId constructor);
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
+  // The parameters whose contents a function is known to store nowhere outside
+  // itself.
+  [[nodiscard]] std::vector<std::size_t>
+  unkeptParameters(HirFunctionInstanceId function);
   // Every destructor that cleanup of `recipe` may run, or nullopt if that is
   // unknown.
   [[nodiscard]] std::optional<std::vector<HirDestructorInstanceId>>

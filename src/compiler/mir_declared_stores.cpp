@@ -837,6 +837,15 @@ private:
                   closure ? KeptInputs::closure : KeptInputs::receiver);
         if (destinations.empty())
           continue;
+        // Beside a destination of its own, a callee may also be passed an
+        // object that this body pointed at another one. Callers answer for
+        // their own text, as for a mutable receiver.
+        for (std::size_t index = 0; index < instruction.operands.size();
+             ++index)
+          for (const auto &root :
+               keptInputs.connectedTo(body, instruction.operands[index]))
+            destinations.push_back(
+                {.input = index, .root = root, .storage = {root}});
         // Text whose owner may be this body's: not a literal, and not text
         // the caller supplied (an entry loan or a formal).
         const auto bodyText = [&](const auto &self, const MirOperand &operand,

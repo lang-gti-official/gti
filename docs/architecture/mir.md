@@ -2766,6 +2766,11 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   names no input of its own, so it leaves the summary incomplete. A caller
   maps it to what the inputs' references reach, and to each mutable reference
   it passes. A callable passed to a generic function is covered this way.
+  The caller leaves out text of a parameter that the callee's own flow shows
+  it stores nowhere outside itself. It also leaves out the loan of a closure
+  it passes, where the destination can hold neither a reference nor a closure:
+  a lambda may not store a borrow it makes of a capture, and what the captures
+  hold is counted on its own.
   An unknown read cannot involve an input before
   its first possible use. The check follows binding and loan accesses,
   including the current operation and incoming paths through failure edges

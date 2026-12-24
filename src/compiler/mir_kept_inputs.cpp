@@ -511,6 +511,28 @@ KeptInputs::routesTo(const MirBody &body, const MirInstruction &call,
   return routes;
 }
 
+std::vector<MirCarrierRoot> KeptInputs::connectedTo(const MirBody &body,
+                                                    const MirOperand &operand) {
+  const auto node = namedNode(body, operand);
+  if (!node || !leads(operand.type))
+    return {};
+  auto &joined = links(body);
+  // A staged operand is a value; its storage is what it was staged from.
+  const auto own = mirOperandRoot(body, operand);
+  const auto group = joined.find(*node);
+  std::set<MirCarrierRoot> roots;
+  for (const auto &place : body.places)
+    if (place.projections.empty() &&
+        (place.root == MirPlaceRootKind::Binding ||
+         place.root == MirPlaceRootKind::This) &&
+        joined.find({place.root, place.binding}) == group &&
+        mirTypeMayCarryTextOrReference(program, place.type))
+      roots.insert({place.root, place.binding});
+  if (own)
+    roots.erase(*own);
+  return {roots.begin(), roots.end()};
+}
+
 bool KeptInputs::callKeeps(const MirInstruction &call, std::size_t input,
                            How how) {
   if (call.kind == MirInstructionKind::Construct)

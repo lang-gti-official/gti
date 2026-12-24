@@ -43,6 +43,10 @@ public:
   // it, and those that something in the body connected to it.
   [[nodiscard]] Routes routesTo(const MirBody &body, const MirInstruction &call,
                                 const std::vector<MirCarrierRoot> &storage);
+  // The other locals and inputs of `body` that something in it connected to
+  // `operand`, such as one whose address the operand's object holds.
+  [[nodiscard]] std::vector<MirCarrierRoot>
+  connectedTo(const MirBody &body, const MirOperand &operand);
   // Whether text can point into storage that a value of this type owns.
   [[nodiscard]] bool lendsText(const SemanticType &type);
 

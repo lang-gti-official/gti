@@ -103,6 +103,7 @@ std::string joined(const std::set<std::string> &rows) {
 std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
                   const MirRetainingStoreEffects &effects,
                   const std::optional<std::vector<MirCarrierRoot>> &targets,
+                  const std::vector<std::size_t> &unkept,
                   mir_detail::KeptInputs &kept, std::set<std::string> rows) {
   const auto input = [&](MirCarrierRoot root) {
     if (root.kind == MirPlaceRootKind::This && !root.packElement)
@@ -128,6 +129,8 @@ std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
       for (const auto root : *targets)
         rows.insert(root == mirCallerReach ? "stores through an input"
                                            : "stores in " + input(root));
+    for (const auto index : unkept)
+      rows.insert("stores nothing of " + std::to_string(index));
     const bool method = function.owner && !function.staticMember;
     const auto keeps = [&](std::size_t source, const std::string &name,
                            bool direct) {
@@ -943,6 +946,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     row.facts =
         facts(mir, *function, effects,
               effects.complete ? std::nullopt : carriers.functionTargets(f.id),
+              effects.complete ? std::vector<std::size_t>{}
+                               : carriers.unkeptParameters(f.id),
               kept, std::move(*known));
     // Keep conditional application functions visible when reached. An
     // immutable dependency may be bound only with the ordinary complete
