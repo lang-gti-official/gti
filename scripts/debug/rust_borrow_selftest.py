@@ -90,6 +90,42 @@ class VerdictTest(unittest.TestCase):
             self.assertEqual(comparison.outcome(verdict(gti), verdict(rust)), outcome)
 
 
+class LimitTest(unittest.TestCase):
+    """A process that passes a limit has crashed. It never gives a verdict."""
+
+    def outcome(self, program: str) -> tuple[int, str]:
+        return comparison.invoke([sys.executable, "-c", program], Path("/"))
+
+    def limit(self, name: str, value: int) -> None:
+        original = getattr(comparison, name)
+        self.addCleanup(setattr, comparison, name, original)
+        setattr(comparison, name, value)
+
+    def test_within_the_limits(self) -> None:
+        self.assertEqual(self.outcome("import sys; print('x' * 9); sys.exit(3)"),
+                         (3, "x" * 9 + "\n"))
+
+    def test_memory(self) -> None:
+        self.limit("MEMORY_BYTES", 200 << 20)
+        status, output = self.outcome(
+            "import time; print('error[GTI-S2017]: no', flush=True); x = bytearray(400 << 20)\n"
+            "for i in range(0, len(x), 4096): x[i] = 1\ntime.sleep(60)")
+        self.assertEqual((status, output), (-1, "stopped above 200 MB"))
+        self.assertEqual(comparison.classify_gti(status, output).kind, comparison.ICE)
+        self.assertEqual(comparison.classify_rust(status, output).kind, comparison.OTHER)
+
+    def test_time(self) -> None:
+        self.limit("TIMEOUT_SECONDS", 1)
+        status, output = self.outcome("import time; time.sleep(60)")
+        self.assertEqual((status, output), (-1, "stopped after 1 s"))
+
+    def test_a_crash_after_a_diagnostic_is_no_rejection(self) -> None:
+        output = "error[GTI-S2017]: no\n"
+        self.assertEqual(comparison.classify_gti(1, output).kind, comparison.REJECT)
+        self.assertEqual(comparison.classify_gti(-6, output).kind, comparison.ICE)
+        self.assertEqual(comparison.classify_rust(-6, "error[E0597]: no").kind, comparison.OTHER)
+
+
 class RunTest(unittest.TestCase):
     """Whole runs with stand-in compilers over a few cases."""
 

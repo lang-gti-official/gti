@@ -67,6 +67,8 @@ class DataTest(unittest.TestCase):
 class CheckTest(unittest.TestCase):
     def entry(self, name="a", expect="reject", **kwargs):
         kwargs.setdefault("rust", {"none": "no equivalent"})
+        if expect == "reject":
+            kwargs.setdefault("place", {"in": "main", "lines": [2]})
         return tool.Entry(name, expect, "why", Path(f"{name}.gti"), **kwargs)
 
     def test_a_rejected_program_needs_a_valid_pair(self):
@@ -75,6 +77,13 @@ class CheckTest(unittest.TestCase):
         for pair in (None, "missing", "a"):
             with self.assertRaisesRegex(ValueError, "valid pair"):
                 tool.check([self.entry(pair=pair), good])
+
+    def test_a_rejected_program_needs_a_place(self):
+        good = self.entry("b", "accept")
+        with self.assertRaisesRegex(ValueError, "place"):
+            tool.check([self.entry(pair="b", place=None), good])
+        with self.assertRaisesRegex(ValueError, "place"):
+            tool.check([self.entry("b", "accept", place={"in": "main", "lines": [2]})])
 
     def test_a_verdict_unlike_rustc_needs_a_reason(self):
         with self.assertRaisesRegex(ValueError, "differs"):
@@ -91,18 +100,6 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(got("other", ["GTI-S2003"]), "other")
         self.assertEqual(got("other", ["GTI-S2019"], codes=["GTI-S2019"]), "reject")
         self.assertEqual(got("accept", status=3, expect="accept"), tool.WRONG_RESULT)
-
-    def test_the_new_checker_is_read_from_its_own_report(self):
-        def got(mir, rejected, unsupported):
-            return tool.shadow_verdict(
-                f"region-check summary: mir={mir} checked=2 accepted=0 rejected=9 unsupported=9\n"
-                f"region-check total: bodies=2 accepted=1 rejected={rejected} "
-                f"unsupported={unsupported} checks=2\nerror[GTI-S2017]: today's checker\n").kind
-        self.assertEqual(got("yes", 0, 0), "accept")
-        self.assertEqual(got("yes", 1, 1), "reject")
-        self.assertEqual(got("yes", 0, 1), tool.UNSUPPORTED)
-        self.assertEqual(got("no", 0, 0), tool.NOT_REACHED)
-        self.assertIsNone(tool.shadow_verdict("Diagnostics: 0 errors"))
 
     def test_a_rejection_shared_with_the_valid_pair_is_pointed_out(self):
         entries = [self.entry(pair="b"), self.entry("b", "accept")]
@@ -177,15 +174,168 @@ class RunTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "names no entry"):
             self.run_tool("accept", gaps=[("removed", "accept")])
 
-    def test_another_checker_must_prove_that_it_ran(self):
-        with self.assertRaisesRegex(ValueError, "needs --proof"):
-            self.run_tool("accept", "--checker", "new")
-        chosen = ("--checker", "new", "--proof", "checker: new")
+    def test_a_selected_checker_must_prove_that_it_ran(self):
         with self.assertRaisesRegex(ValueError, "lacks"):
-            self.run_tool("accept", *chosen, "--compiler-arg=--proev")
+            self.run_tool("accept", "--proof", "checker: new", "--compiler-arg=--proev")
         gaps = [(name, "accept") for name in self.names("reject")]
-        status, _ = self.run_tool("accept", *chosen, "--compiler-arg=--prove", gaps=gaps)
+        status, _ = self.run_tool("accept", "--proof", "checker: new", "--compiler-arg=--prove",
+                                  gaps=gaps)
         self.assertEqual(status, 0)
+
+
+SOURCE = "int helper(int x) {\n  return x;\n}\nint main() {\n  return helper(0);\n}\n"
+MIR = ("body kind=3 owner=1 x\n    i1 op\nbody kind=3 owner=2 x\n    term 1 value=v1 a\n"
+       "body kind=3 owner=3 x\n    term 1 value=- a\n")
+
+
+def report(bodies=(("helper", "accepted"), ("main", "accepted")), mir="yes", errors=(5,),
+           **changes):
+    """What the new checker prints, with some numbers replaced."""
+    verdicts = [verdict for _, verdict in bodies]
+    counts = {name: verdicts.count(name) for name in tool.region_check.VERDICTS}
+    numbers = {"bodies": len(bodies), **counts, "program-bodies": len(bodies),
+               "verify-us": "1.5", **changes}
+    lines = [f"region-check summary: mir={mir} checked={len(bodies)} "
+             + " ".join(f"{name}={count}" for name, count in counts.items())]
+    for number, (name, verdict) in enumerate(bodies, 1):
+        lines.append(f"region-check body {name} [3 {number}]: {verdict} points=1")
+        if verdict == "rejected":
+            lines += ["  error" + (f" at line {line}" if line else "") + ": x" for line in errors]
+    total = " ".join(f"{name}={count}" for name, count in numbers.items() if count is not None)
+    return "\n".join([*lines, f"region-check total: {total}", ""])
+
+
+class NewCheckerTest(unittest.TestCase):
+    """The new checker has a verdict only if its own report says so."""
+
+    ENTRY = tool.Entry("a", "reject", "why", Path("a.gti"), place={"in": "main", "lines": [5]})
+
+    def verdict(self, output, status=0, mir=MIR, entry=ENTRY, **options):
+        found, at_place = tool.shadow_verdict(entry, status, output, SOURCE, mir, **options)
+        return found.kind, at_place
+
+    def got(self, output, **options):
+        return self.verdict(output, **options)[0]
+
+    def rejected(self, **changes):
+        return report((("helper", "accepted"), ("main", "rejected")), **changes)
+
+    def test_a_complete_report_is_the_verdict(self):
+        today = "error[GTI-S2017]: today's checker\n"
+        self.assertEqual(self.got(report() + today, status=1, mir=None), "accept")
+        self.assertEqual(self.verdict(self.rejected()), ("reject", True))
+        self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted")))),
+                         tool.UNSUPPORTED)
+        self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
+                         tool.NOT_REACHED)
+
+    def test_a_missing_partial_or_unreadable_report_judges_nothing(self):
+        whole = report()
+        for output in ("", "region-check summary: mir=yes\n", whole.split("region-check total")[0],
+                       whole[whole.index("region-check total"):], whole + whole,
+                       whole.replace("mir=yes", "mir=maybe"), whole[:-10],
+                       report(accepted="two"), report(rejected=None), report(unsupported=1),
+                       report((), mir="yes"), report(mir="no"),
+                       whole.replace("region-check body main [3 2]", "region-check body main [3 1]"),
+                       whole.replace("region-check body main", "note main")):
+            self.assertEqual(self.got(output), tool.NOT_JUDGED, output)
+            # Nor does today's rejection stand in for it.
+            self.assertEqual(self.got(output + "\nerror[GTI-S2017]: no\n", status=1),
+                             tool.NOT_JUDGED, output)
+
+    def test_a_report_that_leaves_out_a_body_judges_nothing(self):
+        only_main = report((("main", "accepted"),))
+        self.assertEqual(self.got(only_main), tool.NOT_JUDGED)
+        # Without MIR the functions of the source are known.
+        self.assertEqual(self.got(only_main, mir=None), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(**{"program-bodies": 3})), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(**{"program-bodies": None})), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(**{"program-bodies": None}), need_count=False), "accept")
+        self.assertEqual(self.got(report(), mir=MIR + "body kind=4 owner=9 x\n    i1 op\n"),
+                         tool.NOT_JUDGED)
+        self.assertEqual(self.got(report((), mir="no")), tool.NOT_JUDGED)
+
+    def test_an_internal_error_wins_over_a_rejection(self):
+        ice = "error[GTI-B0001]: Internal compiler error\n"
+        for output, status in ((self.rejected() + ice, 1), (ice + self.rejected(), 0),
+                               (self.rejected(), -6), (self.rejected(), 1)):
+            self.assertEqual(self.got(output, status=status), "ice")
+
+    def test_a_rejection_must_be_where_the_rule_is_broken(self):
+        self.assertEqual(self.verdict(self.rejected(errors=(4,))), (tool.WRONG_PLACE, False))
+        self.assertEqual(self.verdict(self.rejected(errors=(4, 5))), ("reject", True))
+        self.assertEqual(self.verdict(self.rejected(errors=(None,))), ("reject", False))
+        helper = report((("helper", "rejected"), ("main", "accepted")))
+        self.assertEqual(self.got(helper), tool.WRONG_PLACE)
+        unknown = tool.Entry("reviewer/a", "reject", "why", Path("a.gti"))
+        self.assertEqual(self.verdict(helper, entry=unknown), ("reject", False))
+
+
+# Today's checker rejects everything; the first argument says what the new one prints.
+SHADOW = """#!{python}
+import os, pathlib, sys
+sys.path.insert(0, {scripts!r})
+from debug import region_check
+from debug.borrow_reports_selftest import report
+source = pathlib.Path(next(a for a in sys.argv if a.endswith(".gti"))).read_text()
+mode = sys.argv[1]
+assert os.environ["GTI_REGION_CHECK"] == "all"
+names = sorted({{"main", *region_check.FUNCTION.findall(source)}})
+if mode == "silent":
+    print("region-check summary: mir=yes checked=1 accepted=1 rejected=0 unsupported=0")
+elif mode == "partial":
+    print(report([("other", "accepted")]))
+elif mode != "nothing":
+    line = 0 if mode == "reject" else 1
+    print(report([(name, "rejected") for name in names], errors=(line,)))
+print("error[GTI-S2017]: today's checker rejects it")
+sys.exit(1)
+"""
+
+
+class NewCheckerRunTest(unittest.TestCase):
+    """The whole command with stand-ins that must never pass."""
+
+    def run_tool(self, mode, *options):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder, "gti")
+            compiler.write_text(SHADOW.format(
+                python=sys.executable, scripts=str(Path(__file__).resolve().parents[1])))
+            compiler.chmod(0o755)
+            real = tool.invoke
+            # The mode takes the place of the source file, as above.
+            def invoke(command, cwd):
+                at = command.index(str(compiler.resolve())) + 1
+                return real([*command[:at], mode, *command[at:]], cwd)
+            output = io.StringIO()
+            with mock.patch.object(tool, "invoke", invoke), \
+                    mock.patch.object(tool, "gaps", lambda _: {}), \
+                    contextlib.redirect_stdout(output):
+                status = tool.main(["run", "--checker", "new", "--compiler", str(compiler),
+                                    "--no-run", *options])
+        return status, output.getvalue()
+
+    def count(self, *globs):
+        return sum(any(e.name.startswith(g) for g in globs) for e in tool.reported())
+
+    def test_a_checker_that_judged_nothing_is_right_for_no_program(self):
+        for mode in ("nothing", "silent", "partial"):
+            status, output = self.run_tool(mode, "--only", "i46_*")
+            self.assertEqual(status, 1)
+            self.assertEqual(output.count("did not judge it"), self.count("i46_"), output)
+            self.assertNotIn("1 right", output)
+
+    def test_a_rejection_with_its_pair_proves_nothing(self):
+        # Selecting the rejected program measures its valid pair as well.
+        status, output = self.run_tool("reject", "--only", "i46_view_field_returned")
+        self.assertEqual(status, 1)
+        self.assertIn("got: rejected with its pair", output)
+        self.assertIn("must reject: 0 right", output)
+
+    def test_a_rejection_at_another_place_fails(self):
+        status, output = self.run_tool("elsewhere", "--only", "i46_view_field_returned")
+        self.assertIn("got: wrong place", output)
+        self.assertEqual(status, 1)
 
 
 if __name__ == "__main__":

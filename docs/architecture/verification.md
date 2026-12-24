@@ -382,8 +382,7 @@ everything fails too.
 ```sh
 python3 scripts/debug/borrow_reports.py run --compiler build-release/gti
 python3 scripts/debug/borrow_reports.py run --only 'i1101_*' --gaps
-python3 scripts/debug/borrow_reports.py run --checker new \
-  --compiler-env GTI_REGION_CHECK=1 --proof 'region-check summary: mir='
+python3 scripts/debug/borrow_reports.py run --checker new
 python3 scripts/debug/borrow_reports.py rust
 ```
 
@@ -391,11 +390,24 @@ Programs that today's checker gets right are tests in `tests/ui/borrow/reports`.
 others are in `scripts/debug/borrow_reports/gaps` and are listed in `known_gaps.json`,
 with what the checker does instead. The list fails when an entry is fixed or changes.
 Then remove its line and move the program to `tests/ui`; `gti-test --bless` adds the
-annotations. `--checker new` uses the second list and reads the new checker's own
-report. It needs `--proof`, a pattern in the output that shows which checker ran.
+annotations. `--checker new` uses the second list.
+
+While the new checker runs beside today's, its verdict comes only from its own report.
+A report that is missing, incomplete, contradicts itself or leaves out a body of the
+program is `not judged`, which is a failure for every program. The outcome of the
+compilation belongs to today's checker and is never used instead. The total must state
+the number of bodies in the program as `program-bodies=N`; `--no-body-count` accepts a
+build that does not print it yet and still compares the bodies with the MIR.
+
+A rejection by the new checker counts only if its valid pair is not rejected too, and
+only at the `place` in the entry: the function and the lines where the rule is broken.
+An error in another place fails. One without a line is counted as `place not checked`.
+A compiler that runs longer than a minute or uses more than 4 GB has crashed.
 
 Each program has a Rust equivalent where one exists. `rust` checks the recorded
-verdicts and needs `rustc` on `PATH`. Where GTI's rule differs from Rust's, the entry
+verdicts and needs `rustc` on `PATH`. The Rust program writes the lifetimes that GTI
+elides or infers; `approximate` marks an entry whose Rust program relates more than the
+GTI signature does. Where GTI's rule differs from Rust's, the entry
 says why. A new report adds its program, the nearest valid one and both Rust programs
 to `entries.json`. Only the reviewer changes an `EXPECT` line in `reviewer/`.
 

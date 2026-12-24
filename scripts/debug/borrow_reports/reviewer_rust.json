@@ -5,6 +5,13 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "grow",
+   "lines": [
+    20,
+    21
+   ]
   }
  },
  "lc2_base_caller": {
@@ -12,6 +19,12 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    27
    ]
   }
  },
@@ -21,6 +34,12 @@
    "codes": [
     "lifetime"
    ]
+  },
+  "place": {
+   "in": "mix",
+   "lines": [
+    19
+   ]
   }
  },
  "lc2_generic_move_caller": {
@@ -28,6 +47,14 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    26,
+    27,
+    28
    ]
   }
  },
@@ -42,6 +69,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    25
+   ]
   }
  },
  "lc3_enum_local": {
@@ -50,6 +83,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "bad",
+   "lines": [
+    6
+   ]
   }
  },
  "lc3_join_local": {
@@ -57,6 +96,14 @@
    "verdict": "reject",
    "codes": [
     "E0515"
+   ]
+  },
+  "place": {
+   "in": "pick",
+   "lines": [
+    22,
+    23,
+    24
    ]
   }
  },
@@ -71,6 +118,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "bad",
+   "lines": [
+    19
+   ]
   }
  },
  "lc3_other_lifetime_into_box": {
@@ -78,6 +131,12 @@
    "verdict": "reject",
    "codes": [
     "lifetime"
+   ]
+  },
+  "place": {
+   "in": "keep",
+   "lines": [
+    19
    ]
   }
  },
@@ -97,6 +156,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    20
+   ]
   }
  },
  "lc4_mut_ref_invariant": {
@@ -104,6 +169,12 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    20
    ]
   }
  },
@@ -122,6 +193,12 @@
    "verdict": "reject",
    "codes": [
     "E0502"
+   ]
+  },
+  "place": {
+   "in": "f",
+   "lines": [
+    22
    ]
   }
  },
@@ -145,6 +222,12 @@
    "codes": [
     "E0502"
    ]
+  },
+  "place": {
+   "in": "f",
+   "lines": [
+    21
+   ]
   }
  },
  "lc6_implied_bound_ok": {
@@ -158,6 +241,12 @@
    "codes": [
     "E0515"
    ]
+  },
+  "place": {
+   "in": "f",
+   "lines": [
+    4
+   ]
   }
  },
  "lc6_unrelated_return": {
@@ -166,6 +255,12 @@
    "codes": [
     "lifetime"
    ]
+  },
+  "place": {
+   "in": "f",
+   "lines": [
+    4
+   ]
   }
  },
  "lc7_class_add_caller_dead": {
@@ -173,6 +268,12 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    12
    ]
   }
  },
@@ -187,6 +288,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "bad",
+   "lines": [
+    11
+   ]
   }
  },
  "lc7_enum_add_caller_dead": {
@@ -194,6 +301,12 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    7
    ]
   }
  },
@@ -203,6 +316,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    7
+   ]
   }
  },
  "lc7_swap_caller_dead": {
@@ -210,6 +329,12 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    6
    ]
   }
  },
@@ -219,6 +344,13 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    11,
+    12
+   ]
   }
  },
  "lc7_transitive_caller_dead": {
@@ -227,6 +359,12 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    8
+   ]
   }
  },
  "lc7_view_add_caller_write": {
@@ -234,6 +372,12 @@
    "verdict": "reject",
    "codes": [
     "E0502"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    7
    ]
   }
  },
@@ -248,6 +392,14 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    15,
+    16,
+    17
+   ]
   }
  },
  "lc8_dropck_reject": {
@@ -255,6 +407,12 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    11
    ]
   }
  },
@@ -269,6 +427,13 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    10,
+    11
+   ]
   }
  },
  "lc9_capture_store_ok": {
@@ -282,6 +447,13 @@
    "codes": [
     "E0521"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    11,
+    12
+   ]
   }
  },
  "lc9_generic_run_type_args": {
@@ -289,6 +461,13 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    12,
+    13
    ]
   }
  },
@@ -303,6 +482,13 @@
    "codes": [
     "E0597"
    ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    24,
+    25
+   ]
   }
  },
  "lc9_stored_callable_member": {
@@ -310,6 +496,13 @@
    "verdict": "reject",
    "codes": [
     "E0597"
+   ]
+  },
+  "place": {
+   "in": "main",
+   "lines": [
+    19,
+    20
    ]
   }
  }

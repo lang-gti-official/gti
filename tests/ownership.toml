@@ -1864,6 +1864,7 @@ paths = [
   "scripts/debug/borrow_checker_budget.py",
   "scripts/debug/borrow_checker_budget_selftest.py",
   "scripts/debug/borrow_reports.py",
+  "scripts/debug/region_check.py",
   "scripts/debug/borrow_reports_selftest.py",
   "scripts/debug/borrow_reports/",
   "scripts/debug/container_element_matrix.py",
