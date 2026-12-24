@@ -11,11 +11,13 @@
 
 #include "gti/mir.h"
 #include "gti/region_check.h"
+#include "gti/region_intrinsic_flow.h"
 #include "problem.h"
 
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -81,6 +83,24 @@ struct SignatureShape {
   }
 };
 
+// What one compiler operation does with the borrows of its inputs, for one set
+// of concrete types (LC-3). Number n is the n-th slot of the parameters, in
+// order, and then of the result; 0 is `static`.
+struct IntrinsicShape {
+  std::vector<Typed> parameters;
+  Typed result;
+  // Of the declaration, where the operation has one that says something.
+  std::optional<SignatureShape> signature;
+  std::vector<std::pair<Region, Region>> relations;
+  // The object made from the inputs that follow the first `firstArgument`.
+  std::optional<Typed> construction;
+  std::size_t firstArgument = 0;
+  // Slots of the result that come from an untyped address.
+  std::vector<Region> unverified;
+  // Why its borrows cannot be described. It may still take and give none.
+  std::optional<std::string> incomplete;
+};
+
 class TypeTable {
 public:
   // `report` receives why a type or scheme is not supported (LC-10).
@@ -97,6 +117,29 @@ public:
     return layout(type).count;
   }
 
+  // LC-4: what a value of one type requires when it enters a place of a type
+  // with the same slots. False when they differ.
+  template <class Relate>
+  [[nodiscard]] bool flows(const Typed &from, const Typed &to,
+                           const Relate &relate) {
+    const TypeLayout &outer = layout(to.type);
+    if (from.regions.size() != to.regions.size() ||
+        outer.count != to.regions.size())
+      return false;
+    for (std::size_t i = 0; i < to.regions.size(); ++i) {
+      const RegionVariance variance = outer.variance[i];
+      if (variance != RegionVariance::Contravariant)
+        relate(from.regions[i], to.regions[i]);
+      if (variance != RegionVariance::Covariant)
+        relate(to.regions[i], from.regions[i]);
+    }
+    return true;
+  }
+
+  // What a class's own clauses say about the slots of an object.
+  [[nodiscard]] std::vector<std::pair<Region, Region>>
+  bounds(const Typed &object);
+
   // The signature of one instance; null when it cannot be described.
   [[nodiscard]] const SignatureShape *
   signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
@@ -104,6 +147,10 @@ public:
             const std::vector<SemanticType> &typeArguments,
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
+
+  [[nodiscard]] const IntrinsicShape &
+  intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
+            const SemanticType &result);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
@@ -156,6 +203,8 @@ private:
   // Why a cached signature or member list is not supported.
   std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
       signatureFailures;
+  // By the parameters' types, then the result's, as one pack.
+  std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;
   ByType<std::set<std::string>> layoutFailures;
   ByType<std::set<std::string>> observationFailures;
@@ -197,6 +246,11 @@ private:
                 const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
                 const SemanticType *result);
+  [[nodiscard]] IntrinsicShape
+  makeIntrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
+                const SemanticType &result);
+  [[nodiscard]] std::optional<SignatureShape>
+  declarationShape(const RegionScheme &declared, const IntrinsicUse &use);
   // The regions of `type` in slot order.
   void flatten(const RegionType &type, std::vector<Region> &regions) const;
   [[nodiscard]] std::optional<Typed> concrete(const RegionType &type,

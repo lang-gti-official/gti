@@ -1,0 +1,200 @@
+#include "override.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+
+namespace lang::regions {
+namespace {
+
+using Kind = SemanticType::Kind;
+
+// One override against one method it overrides. The lifetimes of the
+// overridden signature are any that a caller chooses. The override's own must
+// then exist such that its parameters take what the caller passes, its result
+// is what the caller expects, and everything it takes for granted holds.
+class Comparison {
+public:
+  Comparison(TypeTable &types, const SignatureShape &own,
+             const SignatureShape &base, OverrideResult &result)
+      : types(types), own(own), base(base), result(result) {
+    problem.regions.push_back({.universal = true});
+    problem.blocks.push_back({.first = 0, .last = 1, .successors = {}});
+    problem.pointCount = 2;
+  }
+
+  // `inner` is the base as the object of the override's class has it, with
+  // that object's positions.
+  void run(const Typed &inner) {
+    if (!base.receiver || own.receiver->type.kind != base.receiver->type.kind ||
+        own.parameters.size() != base.parameters.size() ||
+        own.result.has_value() != base.result.has_value())
+      return fail("an override whose signature has another form");
+    // The object's lifetimes and the borrow of it are the caller's too.
+    mine.assign(own.unwritten.size() + 1, staticRegion);
+    for (const Region position : own.receiver->regions)
+      if (position != staticRegion && mine[position] == staticRegion)
+        mine[position] = caller(own, position);
+    const bool reference = own.receiver->type.kind == Kind::Reference;
+    const Typed object = renamed(
+        reference ? types.referent(*own.receiver) : *own.receiver, numbers());
+    if (reference)
+      for (const Region region : object.regions)
+        problem.known.emplace_back(region, mine[own.receiver->regions[0]]);
+    for (const auto &relation : types.bounds(object))
+      problem.known.push_back(relation);
+
+    theirs.assign(base.unwritten.size() + 1, staticRegion);
+    std::vector<Region> seen;
+    if (reference)
+      seen.push_back(mine[own.receiver->regions[0]]);
+    for (const Region region : renamed(inner, numbers()).regions)
+      seen.push_back(region);
+    if (seen.size() != base.receiver->regions.size())
+      return fail("an override whose base has other lifetimes");
+    std::set<Region> met;
+    for (std::size_t i = 0; i < seen.size(); ++i) {
+      const Region position = base.receiver->regions[i];
+      if (position == staticRegion
+              ? seen[i] != staticRegion
+              : !met.insert(position).second && theirs[position] != seen[i])
+        return fail("an override whose base joins two lifetimes");
+      theirs[position] = seen[i];
+    }
+    for (Region position = 1; position < theirs.size(); ++position)
+      if (!met.contains(position))
+        theirs[position] = caller(base, position);
+    for (Region position = 1; position < mine.size(); ++position)
+      if (mine[position] == staticRegion) {
+        problem.regions.push_back({});
+        mine[position] = static_cast<Region>(problem.regions.size() - 1);
+      }
+    for (const auto &[longer, shorter] : base.declared)
+      problem.known.emplace_back(theirs[longer], theirs[shorter]);
+    for (const auto &[longer, shorter] : own.declared)
+      flow(mine[longer], mine[shorter]);
+    for (std::size_t i = 0; i < own.parameters.size(); ++i)
+      relate(renamed(base.parameters[i], numbers(theirs)),
+             renamed(own.parameters[i], numbers()));
+    if (own.result)
+      relate(renamed(*own.result, numbers()),
+             renamed(*base.result, numbers(theirs)));
+
+    const Solution solution = solve(problem);
+    if (auto wrong = verifySolution(problem, solution))
+      result.verification = std::move(wrong);
+    for (const MissingRelation &missing : solution.missing)
+      result.missing.push_back({name(missing.longer), name(missing.shorter)});
+  }
+
+private:
+  TypeTable &types;
+  const SignatureShape &own;
+  const SignatureShape &base;
+  OverrideResult &result;
+  Problem problem;
+  // The region of each position; 0 is `static`.
+  std::vector<Region> mine;
+  std::vector<Region> theirs;
+  std::map<Region, std::string> names;
+
+  void fail(std::string reason) {
+    result.unsupported.push_back(std::move(reason));
+  }
+
+  [[nodiscard]] std::vector<Region> numbers() const { return numbers(mine); }
+  [[nodiscard]] static std::vector<Region>
+  numbers(const std::vector<Region> &all) {
+    return {all.begin() + 1, all.end()};
+  }
+
+  Region caller(const SignatureShape &shape, Region position) {
+    problem.regions.push_back({.universal = true});
+    const auto region = static_cast<Region>(problem.regions.size() - 1);
+    names[region] =
+        position <= shape.names.size() && !shape.names[position - 1].empty()
+            ? "'" + shape.names[position - 1] + "'"
+            : "lifetime #" + std::to_string(position - 1);
+    return region;
+  }
+  [[nodiscard]] std::string name(Region region) const {
+    const auto found = names.find(region);
+    return found == names.end() ? "static" : found->second;
+  }
+
+  void flow(Region longer, Region shorter) {
+    if (longer != shorter && longer != staticRegion)
+      problem.flows.push_back({0, longer, shorter});
+  }
+  void relate(const Typed &from, const Typed &to) {
+    if (!sameShape(from.type, to.type) ||
+        !types.flows(from, to, [&](Region longer, Region shorter) {
+          flow(longer, shorter);
+        }))
+      fail("an override whose types are not those of its base");
+  }
+};
+
+} // namespace
+
+OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
+                               const MirFunctionInstance &function) {
+  OverrideResult result;
+  const std::set<FunctionId> roots(function.virtualRoots.begin(),
+                                   function.virtualRoots.end());
+  std::set<FunctionId> open = roots;
+  open.erase(function.declaration);
+  const MirClassInstance *owner =
+      function.owner ? program.findClassInstance(*function.owner) : nullptr;
+  if (open.empty() || !owner)
+    return result;
+  types.setReport([&](std::string reason) {
+    result.unsupported.push_back(std::move(reason));
+  });
+  const auto signature = [&](const MirFunctionInstance &method,
+                             const SemanticType &object) {
+    return types.signature({SchemeOwner::Kind::Function, method.declaration},
+                           MirBodyKind::Function, method.id, &object,
+                           method.typeArguments, method.parameterTypes,
+                           &method.returnType);
+  };
+  const SignatureShape *own = signature(function, owner->type);
+  if (own && own->receiver) {
+    std::vector<Typed> pending{own->receiver->type.kind == Kind::Reference
+                                   ? types.referent(*own->receiver)
+                                   : *own->receiver};
+    while (!pending.empty()) {
+      const Typed object = std::move(pending.back());
+      pending.pop_back();
+      for (const auto &[member, inner] : types.members(object)) {
+        if (member.kind != SchemeMember::Kind::Base)
+          continue;
+        pending.push_back(inner);
+        const auto declaring = program.findClassByType(inner.type);
+        if (declaring == program.classInstances().end())
+          continue;
+        // Every overridden method counts, not only the first one: a call can
+        // name any of them.
+        for (const MirFunctionInstance &method : program.functionInstances()) {
+          if (method.owner != declaring->id ||
+              (!roots.contains(method.declaration) &&
+               std::none_of(
+                   method.virtualRoots.begin(), method.virtualRoots.end(),
+                   [&](FunctionId root) { return roots.contains(root); })))
+            continue;
+          open.erase(method.declaration);
+          for (const FunctionId root : method.virtualRoots)
+            open.erase(root);
+          if (const SignatureShape *base = signature(method, inner.type))
+            Comparison(types, *own, *base, result).run(inner);
+        }
+      }
+    }
+  }
+  if (!open.empty())
+    result.unsupported.push_back("an override without the method it overrides");
+  types.setReport({});
+  return result;
+}
+
+} // namespace lang::regions

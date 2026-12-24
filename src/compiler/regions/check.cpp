@@ -7,6 +7,7 @@
 // fixed point.
 
 #include "body.h"
+#include "override.h"
 
 #include "gti/hir.h"
 #include "gti/mir_printer.h"
@@ -63,11 +64,16 @@ public:
         if (queued.insert(caller).second)
           pending.push_back(caller);
     }
+    std::vector<Key> listed = order;
+    checkOverrides(listed);
     doubtCallers();
     RegionCheckReport result;
-    for (const Key &key : order)
+    for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
+    // An empty override is listed only for its signature.
+    if (listed.size() != order.size())
+      result.skipped["empty"] -= listed.size() - order.size();
     return result;
   }
 
@@ -103,6 +109,50 @@ private:
         }
         if (seen.insert(caller).second)
           doubted.push_back(caller);
+      }
+    }
+  }
+
+  // An override's signature is judged whatever its body does.
+  void checkOverrides(std::vector<Key> &listed) {
+    for (const MirFunctionInstance &function : program.functionInstances()) {
+      if (function.virtualRoots.empty())
+        continue;
+      const auto start = Clock::now();
+      OverrideResult found = compareOverride(program, types, function);
+      const double time = since(start);
+      const Key key{MirBodyKind::Function, function.id};
+      auto known = reports.find(key);
+      if (known == reports.end()) {
+        if ((found.missing.empty() && found.unsupported.empty() &&
+             !found.verification) ||
+            function.definitionKind != MirDefinitionKind::Source)
+          continue;
+        known = reports.emplace(key, RegionBodyReport{}).first;
+        known->second.address = {.kind = key.first, .owner = key.second};
+        known->second.name = describe(key);
+        listed.push_back(key);
+      }
+      RegionBodyReport &report = known->second;
+      report.solveMicroseconds += time;
+      for (std::string &reason : found.unsupported)
+        ++report.unsupported[std::move(reason)];
+      if (found.verification)
+        report.verification = std::move(found.verification);
+      if (!report.unsupported.empty() || report.verification) {
+        report.verdict = RegionVerdict::Unsupported;
+        // Those of the body can come from what stands in for a part of it.
+        report.errors.clear();
+      }
+      for (const OverrideResult::Missing &missing : found.missing) {
+        report.verdict = RegionVerdict::Rejected;
+        report.errors.push_back(
+            {.kind = missing.shorter == "static" ? "not-static"
+                                                 : "relation-missing",
+             .message = "the override needs " + missing.longer +
+                        " to outlive " + missing.shorter +
+                        ", and the method it overrides does not say so",
+             .source = declarationOf(key)});
       }
     }
   }
@@ -691,7 +741,17 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
+  out << regionInternalErrors(report);
   return out.str();
+}
+
+std::string regionInternalErrors(const RegionCheckReport &report) {
+  std::string out;
+  for (const RegionBodyReport &body : report.bodies)
+    if (body.verification)
+      out += "region-check internal error: " + body.name + ": " +
+             *body.verification + '\n';
+  return out;
 }
 
 namespace {

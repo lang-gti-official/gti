@@ -1,10 +1,12 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -23,14 +25,31 @@ constexpr RegionVerdict accepted = RegionVerdict::Accepted;
 constexpr RegionVerdict rejected = RegionVerdict::Rejected;
 constexpr RegionVerdict unsupported = RegionVerdict::Unsupported;
 
+// Changes the MIR before the check, for what today's compiler never makes.
+using Edit = std::function<void(MirProgram &)>;
+
+void remove(MirProgram &program, MirInstructionKind kind) {
+  for (const MirFunctionInstance &function : program.functionInstances())
+    for (const MirBlock &block : function.body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (instruction.kind == kind)
+          const_cast<MirInstruction &>(instruction).tombstone = true;
+}
+
 int check(std::string_view what, const std::string &source,
-          const std::vector<Expected> &expected) {
+          const std::vector<Expected> &expected, const Edit &edit = {}) {
   RegionCheckReport report;
   FrontendOptions options;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    report = checkRegions(hir, mir, schemes);
+    if (!edit) {
+      report = checkRegions(hir, mir, schemes);
+      return;
+    }
+    MirProgram changed = mir;
+    edit(changed);
+    report = checkRegions(hir, changed, schemes);
   };
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
@@ -51,6 +70,9 @@ int check(std::string_view what, const std::string &source,
       std::cerr << "  " << diagnostic.message << '\n';
     return failures;
   }
+  // Whatever was expected, the verifier has to agree with the solver.
+  if (const std::string wrong = regionInternalErrors(report); !wrong.empty())
+    fail("the check", wrong);
   for (const Expected &one : expected) {
     bool found = false;
     for (const RegionBodyReport &body : report.bodies) {
@@ -726,7 +748,52 @@ int main() {
   return k.first();
 }
 )",
-                         {{"Keeper::put", unsupported}});
+                         {{"Keeper::put", rejected, "the override needs"}});
+  // A call can name the method in the middle, whose signature is wider.
+  const int middle = check("an override of a wider override", keeper + R"(
+interface Sink<lifetime a> { void put(int&<a> x) mut; int first(); };
+class Any<lifetime a> : public Sink<a> {
+public:
+  Any() = default;
+  void put(int& x) mut override { int seen = x; }
+  int first() override { return 0; }
+};
+class Keeper<lifetime a> : public Any<a> {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
+)",
+                           {{"Any::put", accepted},
+                            {"Keeper::put", rejected, "the override needs"}});
+  // A signature counts whatever the body does, and may ask for less.
+  const int empty = check("overrides that keep nothing", keeper + R"(
+interface Pair { int& pick(int& left, int& right); void put(int& x) mut; };
+class First<lifetime a> : public Pair {
+  int&<a> own;
+public:
+  First(int&<a> own) : own(own) {}
+  int& pick(int& left, int& right) override { return this.own; }
+  void put(int&<a> x) mut override {}
+};
+class Second<lifetime a> : public Pair {
+  int&<a> own;
+public:
+  Second(int&<a> own) : own(own) {}
+  int&<a> pick(int& left, int& right) override { return this.own; }
+  void put(int& x) mut override {}
+};
+int main() {
+  int n = 4; First<_> one{n}; Second<_> two{n};
+  return one.pick(n, n) + two.pick(n, n);
+}
+)",
+                          {{"First::pick", accepted},
+                           {"First::put", rejected, "the override needs"},
+                           {"Second::pick", accepted}});
   const int unwritten = check("an override that keeps silently", keeper + R"(
 interface Sink { void put(int& x) mut; int first(); };
 class Keeper<lifetime a> : public Sink {
@@ -739,7 +806,7 @@ public:
 int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
 )",
                               {{"Keeper::put", rejected, "does not say so"}});
-  return kept + dangling + more + unwritten;
+  return kept + dangling + more + middle + empty + unwritten;
 }
 
 // LC-5 and LC-8: replacing a whole object destroys the old value and ends its
@@ -965,12 +1032,12 @@ int main() {
          handledTyped();
 }
 )",
-               {{"hide", unsupported},
+               {{"hide", rejected, "does not say so"},
                 // An unwritten result that no parameter gives is `static`.
                 {"handled", rejected, "conflicts with a borrow"},
                 {"handledTyped", unsupported},
-                {"hiddenPut", unsupported},
-                {"hiddenInit", unsupported},
+                {"hiddenPut", rejected, "conflicts"},
+                {"hiddenInit", rejected, "conflicts"},
                 {"hiddenNumber", accepted},
                 {"shownPut", rejected, "conflicts with a borrow"},
                 {"shownInit", rejected, "conflicts with a borrow"},
@@ -1687,4 +1754,91 @@ GTI_UNIT_TEST(region_check_summary) {
     return 1;
   }
   return 0;
+}
+
+// An object that is replaced is destroyed then, whether or not the MIR spells
+// the destruction out.
+GTI_UNIT_TEST(region_check_replaced_object_is_destroyed) {
+  const std::string source = R"(
+import std.string;
+class Loud<lifetime a> {
+  mut std::string_view<a> seen;
+public:
+  Loud(std::string_view<a> seen) : seen(seen) {}
+  Loud(Loud<a>&& other) = default;
+  ~Loud() { std::size_t last = this.seen.size(); }
+};
+int replaced() {
+  std::string y = "y"; mut Loud<_> loud{y.view()};
+  { std::string x = "x"; loud = Loud<_>(x.view()); }
+  loud = Loud<_>(y.view());
+  return 0;
+}
+int main() { return replaced(); }
+)";
+  const std::vector<Expected> expected{{"replaced", rejected, "conflicts"}};
+  return check("as lowered", source, expected) +
+         check("without its cleanup", source, expected,
+               [](MirProgram &program) {
+                 remove(program, MirInstructionKind::CleanupBeforeAssign);
+               });
+}
+
+// A borrowed value that is used and that no instruction made is noticed.
+GTI_UNIT_TEST(region_check_value_without_origin) {
+  const std::string source = classes + R"(
+int seen() { int x = 1; View<_> view{x}; return view.get(); }
+int main() { return seen(); }
+)";
+  return check("as lowered", source, {{"seen", accepted}}) +
+         check("without its construction", source, {{"seen", unsupported}},
+               [](MirProgram &program) {
+                 remove(program, MirInstructionKind::Construct);
+               });
+}
+
+// LC-8: another class can stand behind an owner of an interface, and its
+// destructor may look at what the interface borrows.
+GTI_UNIT_TEST(region_check_owned_interface) {
+  int failures = 1;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    regions::TypeTable types(mir, schemes);
+    for (const MirClassInstance &instance : mir.classInstances()) {
+      if (!instance.abstract || types.slots(instance.type) != 1)
+        continue;
+      SemanticType owner(SemanticType::UniqueOwner);
+      owner.arguments.push_back(instance.type);
+      const std::vector<bool> exact = types.observed(instance.type);
+      const std::vector<bool> owned = types.observed(owner);
+      failures =
+          exact != std::vector<bool>{false} || owned != std::vector<bool>{true};
+    }
+  };
+  (void)Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", R"(
+interface Look<lifetime a> { int look(int&<a> at); };
+class Plain<lifetime a> : public Look<a> {
+public:
+  Plain() = default;
+  int look(int&<a> at) override { return at; }
+};
+int main() { int x = 1; Plain<_> plain{}; return plain.look(x); }
+)",
+      {}, {}, {});
+  if (failures != 0)
+    std::cerr << "an owned interface is judged like an exact object\n";
+  return failures;
+}
+
+// A mistake of the check itself is reported as one.
+GTI_UNIT_TEST(region_check_internal_errors) {
+  RegionCheckReport report;
+  report.bodies.push_back({.name = "fine"});
+  const bool quiet = regionInternalErrors(report).empty();
+  report.bodies.push_back({.name = "wrong", .verification = "a flow is lost"});
+  const bool told = regionInternalErrors(report) ==
+                    "region-check internal error: wrong: a flow is lost\n";
+  return quiet && told ? 0 : 1;
 }

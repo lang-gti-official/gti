@@ -260,9 +260,15 @@ private:
            kind == HirCallInputKind::MutableTemporaryBorrow;
   }
 
-  // Which intrinsic results are references although MIR types them as the
-  // object.
-  static std::optional<AccessMode> intrinsicReference(IntrinsicKind kind) {
+  // What an intrinsic does that neither its types nor its flow say.
+  struct IntrinsicEffect {
+    // Its result is a reference, although MIR types it as the object.
+    std::optional<AccessMode> reference;
+    // It destroys or fills the object in the storage its first input names.
+    bool replaces = false;
+  };
+  static IntrinsicEffect effectOf(IntrinsicKind kind) {
+    // No default: a new intrinsic must say which it is.
     switch (kind) {
     case IntrinsicKind::UniqueOwnerBorrow:
     case IntrinsicKind::SharedOwnerBorrow:
@@ -273,7 +279,7 @@ private:
     case IntrinsicKind::MetaFieldGet:
     case IntrinsicKind::ObjectBorrowOwned:
     case IntrinsicKind::RestoreReference:
-      return AccessMode::ReadOnly;
+      return {.reference = AccessMode::ReadOnly};
     case IntrinsicKind::UniqueOwnerBorrowMut:
     case IntrinsicKind::OptionalStorageReadMut:
     case IntrinsicKind::PolymorphicStorageReadMut:
@@ -282,10 +288,221 @@ private:
     case IntrinsicKind::MetaFieldGetMut:
     case IntrinsicKind::ObjectBorrowOwnedMut:
     case IntrinsicKind::RestoreReferenceMut:
-      return AccessMode::Mutable;
-    default:
-      return std::nullopt;
+      return {.reference = AccessMode::Mutable};
+    case IntrinsicKind::OptionalStorageReset:
+    case IntrinsicKind::PolymorphicStorageReset:
+    case IntrinsicKind::OptionalStorageConstruct:
+    case IntrinsicKind::PolymorphicStorageConstruct:
+      return {.replaces = true};
+    case IntrinsicKind::None:
+    case IntrinsicKind::SyntaxSize:
+    case IntrinsicKind::SyntaxText:
+    case IntrinsicKind::SyntaxKind:
+    case IntrinsicKind::SyntaxAdjacent:
+    case IntrinsicKind::SyntaxRawText:
+    case IntrinsicKind::SyntaxInterpolations:
+    case IntrinsicKind::SyntaxLex:
+    case IntrinsicKind::SyntaxRawSpan:
+    case IntrinsicKind::SyntaxSlice:
+    case IntrinsicKind::SyntaxGroup:
+    case IntrinsicKind::SyntaxSpan:
+    case IntrinsicKind::SyntaxLiteral:
+    case IntrinsicKind::SyntaxStringLiteral:
+    case IntrinsicKind::SyntaxPunctuation:
+    case IntrinsicKind::SyntaxIdentifier:
+    case IntrinsicKind::SyntaxKeyword:
+    case IntrinsicKind::SyntaxFresh:
+    case IntrinsicKind::SyntaxReference:
+    case IntrinsicKind::SyntaxJoin:
+    case IntrinsicKind::SyntaxParse:
+    case IntrinsicKind::SyntaxSplice:
+    case IntrinsicKind::SyntaxFail:
+    case IntrinsicKind::SyntaxFailRelated:
+    case IntrinsicKind::SyntaxReadStringLiteral:
+    case IntrinsicKind::SyntaxStringValue:
+    case IntrinsicKind::SyntaxSourceSpan:
+    case IntrinsicKind::MacroCaller:
+    case IntrinsicKind::MacroDefinition:
+    case IntrinsicKind::MacroPackageName:
+    case IntrinsicKind::MacroHasDependency:
+    case IntrinsicKind::MacroDependency:
+    case IntrinsicKind::MacroRead:
+    case IntrinsicKind::MacroFileFound:
+    case IntrinsicKind::MacroFileContents:
+    case IntrinsicKind::MacroFilePath:
+    case IntrinsicKind::MacroFileSpan:
+    case IntrinsicKind::NumericTypeParameterConversion:
+    case IntrinsicKind::NumericAliasConversion:
+    case IntrinsicKind::DefaultTypeParameterConstruction:
+    case IntrinsicKind::Move:
+    case IntrinsicKind::AllocateUniqueOwner:
+    case IntrinsicKind::UniqueOwnerIsNull:
+    case IntrinsicKind::UniqueOwnerSwap:
+    case IntrinsicKind::UniqueOwnerUpcast:
+    case IntrinsicKind::IntegerWrappingAdd:
+    case IntrinsicKind::IntegerWrappingSubtract:
+    case IntrinsicKind::IntegerWrappingMultiply:
+    case IntrinsicKind::IntegerSaturatingAdd:
+    case IntrinsicKind::IntegerSaturatingSubtract:
+    case IntrinsicKind::IntegerSaturatingMultiply:
+    case IntrinsicKind::IntegerAddOverflows:
+    case IntrinsicKind::IntegerSubtractOverflows:
+    case IntrinsicKind::IntegerMultiplyOverflows:
+    case IntrinsicKind::StorageBoundsCheck:
+    case IntrinsicKind::OptionalStorageHasValue:
+    case IntrinsicKind::PolymorphicStorageHasValue:
+    case IntrinsicKind::EraseReference:
+    case IntrinsicKind::EraseReferenceMut:
+    case IntrinsicKind::FunctionPointerFromItem:
+    case IntrinsicKind::FunctionPointerInvoke:
+    case IntrinsicKind::StringViewSize:
+    case IntrinsicKind::StringViewEmpty:
+    case IntrinsicKind::ArrayRangeBegin:
+    case IntrinsicKind::ArraySize:
+    case IntrinsicKind::ThreadHandleEmpty:
+    case IntrinsicKind::ThreadSpawn:
+    case IntrinsicKind::ThreadJoinable:
+    case IntrinsicKind::ThreadJoin:
+    case IntrinsicKind::ThreadResultTake:
+    case IntrinsicKind::ThreadAutoJoin:
+    case IntrinsicKind::AtomicLoad:
+    case IntrinsicKind::AtomicStore:
+    case IntrinsicKind::AtomicExchange:
+    case IntrinsicKind::AtomicCompareExchange:
+    case IntrinsicKind::AtomicWait:
+    case IntrinsicKind::AtomicNotifyOne:
+    case IntrinsicKind::AtomicNotifyAll:
+    case IntrinsicKind::MutexLock:
+    case IntrinsicKind::MutexUnlock:
+    case IntrinsicKind::MutexGuardActive:
+    case IntrinsicKind::MutexLockFailure:
+    case IntrinsicKind::ExactTypeParameterConstruction:
+    case IntrinsicKind::RequireKey:
+    case IntrinsicKind::RequireContainerArgument:
+    case IntrinsicKind::Panic:
+    case IntrinsicKind::FailEmptyOwner:
+    case IntrinsicKind::FailInactiveValue:
+    case IntrinsicKind::FailInactiveError:
+    case IntrinsicKind::SharedOwnerEmpty:
+    case IntrinsicKind::SharedOwnerFromUnique:
+    case IntrinsicKind::SharedOwnerClone:
+    case IntrinsicKind::SharedOwnerIsNull:
+    case IntrinsicKind::SharedOwnerUseCount:
+    case IntrinsicKind::SharedOwnerSwap:
+    case IntrinsicKind::SharedOwnerUpcast:
+    case IntrinsicKind::SourceFileName:
+    case IntrinsicKind::SourceFunctionName:
+    case IntrinsicKind::SourceLine:
+    case IntrinsicKind::SourceColumn:
+    case IntrinsicKind::SourceExpressionText:
+    case IntrinsicKind::MetaFieldCount:
+    case IntrinsicKind::MetaFieldName:
+    case IntrinsicKind::MetaFieldIsPublic:
+    case IntrinsicKind::MetaFieldHasDefault:
+    case IntrinsicKind::MetaTypeName:
+    case IntrinsicKind::MetaTypeIdentity:
+    case IntrinsicKind::MetaTypeKind:
+    case IntrinsicKind::MetaFieldAttributeCount:
+    case IntrinsicKind::MetaFieldHasAttribute:
+    case IntrinsicKind::MetaTypeAttributeCount:
+    case IntrinsicKind::MetaTypeHasAttribute:
+    case IntrinsicKind::MetaTypeTrait:
+    case IntrinsicKind::MetaTypeRelation:
+    case IntrinsicKind::MetaEnumeratorCount:
+    case IntrinsicKind::MetaEnumeratorName:
+    case IntrinsicKind::MetaEnumeratorValue:
+    case IntrinsicKind::MetaPayloadCount:
+    case IntrinsicKind::MetaPayloadName:
+    case IntrinsicKind::MetaBaseCount:
+    case IntrinsicKind::MetaArgumentCount:
+    case IntrinsicKind::MetaMethodCount:
+    case IntrinsicKind::MetaMethodName:
+    case IntrinsicKind::MetaMethodTrait:
+    case IntrinsicKind::MetaMethodParameterCount:
+    case IntrinsicKind::MetaParameterName:
+    case IntrinsicKind::MetaConstructorCount:
+    case IntrinsicKind::MetaConstructorParameterCount:
+    case IntrinsicKind::MetaConstructorParameterName:
+    case IntrinsicKind::MetaDeclarationLine:
+    case IntrinsicKind::MetaDeclarationFile:
+    case IntrinsicKind::MetaTypePrimaryName:
+    case IntrinsicKind::MetaFieldAttribute:
+    case IntrinsicKind::MetaTypeAttribute:
+    case IntrinsicKind::MetaFieldDefault:
+    case IntrinsicKind::MetaConstruct:
+    case IntrinsicKind::SimdAdd:
+    case IntrinsicKind::SimdSubtract:
+    case IntrinsicKind::SimdMultiply:
+    case IntrinsicKind::SimdDivide:
+    case IntrinsicKind::SimdEqual:
+    case IntrinsicKind::SimdLess:
+    case IntrinsicKind::RestoringExchange:
+    case IntrinsicKind::RestoringSwap:
+    case IntrinsicKind::RestoringIndexedSwap:
+    case IntrinsicKind::EnumUnderlyingValue:
+    case IntrinsicKind::RawPointerConversion:
+    case IntrinsicKind::ObjectSize:
+    case IntrinsicKind::ObjectAlignment:
+    case IntrinsicKind::ObjectDestroy:
+    case IntrinsicKind::ObjectConstruct:
+    case IntrinsicKind::ObjectRelocate:
+    case IntrinsicKind::ObjectRelocateRange:
+    case IntrinsicKind::ObjectTake:
+    case IntrinsicKind::RequireVacantStorage:
+    case IntrinsicKind::RequireLiveStorage:
+    case IntrinsicKind::RequireRelocationCapacity:
+    case IntrinsicKind::RequireRelocationSource:
+    case IntrinsicKind::RequireRelocationDestination:
+    case IntrinsicKind::TextViewFromAddress:
+    case IntrinsicKind::CStringFromAddress:
+    case IntrinsicKind::RequireAllocation:
+    case IntrinsicKind::ThreadScope:
+    case IntrinsicKind::AtomicFetchAddWrapping:
+    case IntrinsicKind::AtomicFetchSubWrapping:
+    case IntrinsicKind::ObjectInitializeOwned:
+    case IntrinsicKind::ObjectRelocateOwned:
+    case IntrinsicKind::ObjectConstructOwned:
+    case IntrinsicKind::ConstantEvaluation:
+    case IntrinsicKind::ConstantAllocate:
+    case IntrinsicKind::ConstantRelease:
+    case IntrinsicKind::TextViewNarrow:
+    case IntrinsicKind::AsyncTaskReady:
+    case IntrinsicKind::AsyncTaskFrame:
+    case IntrinsicKind::AsyncTaskTake:
+    case IntrinsicKind::AsyncTaskRelease:
+    case IntrinsicKind::AsyncTaskAdopt:
+    case IntrinsicKind::AsyncGroupMake:
+    case IntrinsicKind::AsyncGroupSlot:
+    case IntrinsicKind::AsyncGroupRelease:
+    case IntrinsicKind::AsyncWakerNone:
+    case IntrinsicKind::AsyncWakerIsNone:
+    case IntrinsicKind::AsyncWakerDone:
+    case IntrinsicKind::AsyncWakerNext:
+    case IntrinsicKind::AsyncWakerSetNext:
+    case IntrinsicKind::AsyncWakerWaiter:
+    case IntrinsicKind::AsyncWakerSetWaiter:
+    case IntrinsicKind::AsyncWakerWait:
+    case IntrinsicKind::AsyncWakerSetWait:
+    case IntrinsicKind::AsyncWakerSibling:
+    case IntrinsicKind::AsyncWakerSetSibling:
+    case IntrinsicKind::AsyncWakerFlags:
+    case IntrinsicKind::AsyncWakerSetFlags:
+    case IntrinsicKind::AsyncWakerPark:
+    case IntrinsicKind::AsyncWakerSetPark:
+    case IntrinsicKind::AsyncWakerWaitToken:
+    case IntrinsicKind::AsyncWakerSetWaitToken:
+    case IntrinsicKind::AsyncWakerGroup:
+    case IntrinsicKind::AsyncWakerSetGroup:
+    case IntrinsicKind::AsyncWakerResume:
+    case IntrinsicKind::AsyncReportBegin:
+    case IntrinsicKind::AsyncWakerReport:
+    case IntrinsicKind::AsyncFailureCleanupActive:
+    case IntrinsicKind::ConstantConstructText:
+    case IntrinsicKind::ConstantDestroyChars:
+    case IntrinsicKind::Count:
+      return {};
     }
+    return {};
   }
 
   // The type a value has in the check, and whether MIR hid its reference.
@@ -308,7 +525,7 @@ private:
                            : AccessMode::ReadOnly);
     if (definition->kind == MirInstructionKind::Call) {
       if (definition->intrinsic != IntrinsicKind::None) {
-        if (const auto access = intrinsicReference(definition->intrinsic))
+        if (const auto access = effectOf(definition->intrinsic).reference)
           return reference(*access);
         return {plain, false};
       }
@@ -728,19 +945,10 @@ private:
 
   void relate(Point at, const Typed &from, const Typed &to,
               std::string_view what) {
-    const TypeLayout &layout = types.layout(to.type);
-    if (from.regions.size() != to.regions.size() ||
-        layout.count != to.regions.size()) {
+    if (!types.flows(from, to, [&](Region longer, Region shorter) {
+          flow(at, longer, shorter, what);
+        }))
       unsupported("a flow between types with different slots");
-      return;
-    }
-    for (std::size_t i = 0; i < to.regions.size(); ++i) {
-      const RegionVariance variance = layout.variance[i];
-      if (variance != RegionVariance::Contravariant)
-        flow(at, from.regions[i], to.regions[i], what);
-      if (variance != RegionVariance::Covariant)
-        flow(at, to.regions[i], from.regions[i], what);
-    }
   }
 
   // A class value seen as one of its bases. The slots that disappear from
@@ -940,21 +1148,6 @@ private:
     }
     }
     return {};
-  }
-
-  // The owner of raw storage holds what is put there. Its type has to show the
-  // element: the address may have lost it on the way through an untyped one.
-  void keepIn(Point at, Typed owner, const Typed &object) {
-    if (types.slots(object.type) == 0)
-      return;
-    if (owner.type.kind == Kind::Reference)
-      owner = types.referent(owner);
-    for (std::size_t i = 0; i < owner.type.arguments.size(); ++i)
-      if (sameShape(owner.type.arguments[i], object.type)) {
-        assign(at, types.argument(owner, i), object, "its owner");
-        return;
-      }
-    unsupported("an owner whose type does not show what it keeps");
   }
 
   // Keeps an operand from one point to the next.
@@ -1348,10 +1541,6 @@ private:
     if (!shape)
       return;
     output.signature = shape;
-    if (address.kind == MirBodyKind::Function)
-      if (const MirFunctionInstance *function =
-              program.findFunctionInstance(address.owner))
-        checkOverride(*function, owner, *shape);
     std::vector<Region> positions;
     for (std::size_t i = 0; i < shape->unwritten.size(); ++i) {
       positions.push_back(callerRegion());
@@ -1773,108 +1962,6 @@ private:
     }
   }
 
-  // LC-9: callers through a base see only the signature there. An override is
-  // covered where each of its lifetimes is one that the base's signature has.
-  void checkOverride(const MirFunctionInstance &function,
-                     const SemanticType *owner, const SignatureShape &own) {
-    for (const FunctionId root : function.virtualRoots) {
-      if (root == function.declaration)
-        continue;
-      if (!owner || !own.receiver || !matchesBase(root, *own.receiver, own))
-        return unsupported(
-            "an override whose signature is not that of its base");
-    }
-  }
-
-  bool matchesBase(FunctionId root, const Typed &receiver,
-                   const SignatureShape &own) {
-    if (receiver.type.kind != Kind::Reference)
-      return false;
-    bool found = false;
-    std::vector<Typed> pending{types.referent(receiver)};
-    while (!pending.empty()) {
-      const Typed object = pending.back();
-      pending.pop_back();
-      for (const auto &[member, inner] : types.members(object)) {
-        if (member.kind != SchemeMember::Kind::Base)
-          continue;
-        pending.push_back(inner);
-        const auto declaring = program.findClassByType(inner.type);
-        if (declaring == program.classInstances().end())
-          continue;
-        for (const MirFunctionInstance &candidate :
-             program.functionInstances()) {
-          if (candidate.declaration != root || candidate.owner != declaring->id)
-            continue;
-          const SignatureShape *base = types.signature(
-              {SchemeOwner::Kind::Function, root}, MirBodyKind::Function,
-              candidate.id, &inner.type, candidate.typeArguments,
-              candidate.parameterTypes, &candidate.returnType);
-          if (!base || !sameSignature(*base, inner, receiver, own))
-            return false;
-          found = true;
-        }
-      }
-    }
-    return found;
-  }
-
-  bool sameSignature(const SignatureShape &base, const Typed &object,
-                     const Typed &receiver, const SignatureShape &own) {
-    if (!base.receiver || base.receiver->type.kind != Kind::Reference ||
-        base.parameters.size() != own.parameters.size() ||
-        base.result.has_value() != own.result.has_value())
-      return false;
-    // The base's lifetimes as the override's: the receiver's are known, and
-    // the others are taken by the first of the override's that meets them.
-    std::map<Region, Region> asOwn{{staticRegion, staticRegion}};
-    std::map<Region, Region> asBase{{staticRegion, staticRegion}};
-    std::vector<Region> held{receiver.regions.front()};
-    held.insert(held.end(), object.regions.begin(), object.regions.end());
-    if (held.size() != base.receiver->regions.size())
-      return false;
-    for (std::size_t i = 0; i < held.size(); ++i)
-      if (!asOwn.emplace(base.receiver->regions[i], held[i]).second)
-        return false;
-    // Every lifetime of the object is its own, whether the base shows it.
-    const std::set<Region> fixed(receiver.regions.begin(),
-                                 receiver.regions.end());
-    const auto match = [&](const Typed &ours, const Typed &theirs) {
-      if (!sameShape(ours.type, theirs.type) ||
-          ours.regions.size() != theirs.regions.size())
-        return false;
-      for (std::size_t i = 0; i < ours.regions.size(); ++i) {
-        const Region mine = ours.regions[i];
-        const Region other = theirs.regions[i];
-        if (const auto known = asOwn.find(other); known != asOwn.end()) {
-          if (known->second != mine)
-            return false;
-          continue;
-        }
-        if (fixed.contains(mine) || !asBase.emplace(mine, other).second)
-          return false;
-        asOwn.emplace(other, mine);
-      }
-      return true;
-    };
-    for (std::size_t i = 0; i < own.parameters.size(); ++i)
-      if (!match(own.parameters[i], base.parameters[i]))
-        return false;
-    if (own.result && !match(*own.result, *base.result))
-      return false;
-    // What the override's signature takes for granted, the base's must say.
-    std::set<std::pair<Region, Region>> given;
-    for (const auto &[longer, shorter] : base.declared)
-      if (asOwn.contains(longer) && asOwn.contains(shorter))
-        given.emplace(asOwn.at(longer), asOwn.at(shorter));
-    for (const auto &relation : own.declared)
-      if (relation.first != relation.second && relation.first != staticRegion &&
-          !given.contains(relation) &&
-          !(fixed.contains(relation.first) && fixed.contains(relation.second)))
-        return false;
-    return true;
-  }
-
   void finishResult(const MirInstruction &instruction, const Typed &value,
                     Point at) {
     defineResult(instruction, at, value, "the result of a call");
@@ -1959,11 +2046,10 @@ private:
   }
 
   // The place of an owner or storage class that an intrinsic reads or changes.
-  std::optional<Resolved> holderPlace(const MirInstruction &instruction) {
-    if (instruction.operands.empty() ||
-        instruction.operands.front().kind != MirOperandKind::Value)
+  std::optional<Resolved> holderPlace(const MirOperand &operand) {
+    if (operand.kind != MirOperandKind::Value)
       return std::nullopt;
-    MirValueId id = instruction.operands.front().value;
+    MirValueId id = operand.value;
     for (const MirInstruction *made = definitionOf(id);
          made && made->operands.size() == 1 &&
          (made->kind == MirInstructionKind::Load ||
@@ -1994,252 +2080,98 @@ private:
   const MirInstruction *definitionOf(MirValueId id) const {
     return id < definitions.size() ? definitions[id] : nullptr;
   }
-  // Steps from a holder to the object it keeps.
-  void inside(Resolved &holder) {
-    if (holder.typed.type.kind == Kind::UniqueOwner ||
-        holder.typed.type.kind == Kind::SharedPointer) {
-      stepThrough(holder);
-      return;
-    }
-    holder.typed = types.argument(holder.typed, 0);
-    holder.place.projections.push_back({.kind = Projection::Kind::Owner});
-  }
 
-  void intrinsic(const MirInstruction &instruction,
-                 const std::vector<Typed> &values, Point at) {
+  void intrinsic(const MirInstruction &instruction, std::vector<Typed> values,
+                 Point at) {
     const IntrinsicKind kind = instruction.intrinsic;
-    const auto stored = [](const Typed &pointer) {
-      return pointer.type.kind == Kind::RawPointer &&
-             !pointer.type.arguments.empty();
+    const IntrinsicEffect effect = effectOf(kind);
+    std::vector<SemanticType> parameters;
+    for (const Typed &value : values)
+      parameters.push_back(value.type);
+    const IntrinsicShape &shape = types.intrinsic(
+        kind, parameters,
+        instruction.result ? valueType(*instruction.result).first
+                           : SemanticType(Kind::Void));
+    // MIR passes some holders by value where a reference is declared. The
+    // reference is to the place the holder was read from.
+    if (shape.signature)
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        const Typed &declared = shape.signature->parameters[i];
+        if (declared.type.kind != Kind::Reference ||
+            values[i].type.kind == Kind::Reference)
+          continue;
+        const std::size_t operand = i - (instruction.receiver ? 1 : 0);
+        const auto holder = operand < instruction.operands.size()
+                                ? holderPlace(instruction.operands[operand])
+                                : std::nullopt;
+        if (!holder) {
+          if (!values[i].regions.empty())
+            unsupported("an operation on storage without its place");
+          continue;
+        }
+        if (effect.replaces && i == 0) {
+          access(at, *holder, AccessKind::Exclusive, "a construction");
+          destroyPart(*holder, at);
+          values[i].regions.insert(values[i].regions.begin(),
+                                   temporaryRegion());
+          values[i].type = declared.type;
+        } else {
+          values[i] = borrow(at, *holder, declared.type.referenceAccess);
+        }
+      }
+    if (borrowsNothing(values, instruction))
+      return;
+    if (shape.incomplete) {
+      unsupported("the intrinsic " + std::string(name(kind)) + ": " +
+                  *shape.incomplete);
+      return;
+    }
+
+    // The regions of this use, by number.
+    std::vector<Region> regions;
+    for (const Typed &value : values) {
+      // A holder that was passed by value has its reference's own as well.
+      const std::size_t own =
+          shape.parameters[&value - values.data()].regions.size();
+      regions.insert(regions.end(),
+                     value.regions.end() - static_cast<std::ptrdiff_t>(own),
+                     value.regions.end());
+    }
+    Typed result{.type = shape.result.type};
+    if (shape.signature) {
+      if (shape.signature->callable) {
+        unsupported("a call through a callable");
+        return;
+      }
+      const std::vector<Region> positions =
+          applySignature(*shape.signature, {MirBodyKind::Function, 0}, at);
+      for (std::size_t i = 0; i < values.size(); ++i)
+        pass(at, renamed(shape.signature->parameters[i], positions), values[i]);
+      if (shape.signature->result)
+        result = renamed(*shape.signature->result, positions);
+    } else {
+      for (std::size_t i = types.slots(result.type); i > 0; --i)
+        result.regions.push_back(temporaryRegion());
+    }
+    regions.insert(regions.end(), result.regions.begin(), result.regions.end());
+    const auto region = [&](Region number) {
+      return number == staticRegion ? staticRegion : regions[number - 1];
     };
-    switch (kind) {
-    case IntrinsicKind::Move:
-      if (values.size() == 1) {
-        finishResult(instruction, values[0], at);
-        return;
-      }
-      break;
-    case IntrinsicKind::AllocateUniqueOwner:
-      if (const SemanticType &type = instruction.info.type;
-          type.kind == Kind::UniqueOwner && !type.arguments.empty()) {
-        if (auto made = make(instruction, values, type.arguments[0], at)) {
-          made->type = type;
-          finishResult(instruction, *made, at);
-        }
-        return;
-      }
-      break;
-    // Raw storage: the slots of the pointer's pointee stand for those of what
-    // is kept there. The address itself is the unsafe caller's obligation.
-    case IntrinsicKind::ObjectConstruct:
-    case IntrinsicKind::ObjectConstructOwned: {
-      const std::ptrdiff_t first =
-          kind == IntrinsicKind::ObjectConstructOwned ? 2 : 1;
-      if (values.size() < static_cast<std::size_t>(first) || !stored(values[0]))
-        break;
-      const Typed object = types.argument(values[0], 0);
-      if (const auto made =
-              make(instruction, {values.begin() + first, values.end()},
-                   object.type, at))
-        assign(at, object, *made, "a construction in raw storage");
-      if (kind == IntrinsicKind::ObjectConstructOwned)
-        keepIn(at, values[1], object);
-      return;
+    for (const auto &[longer, shorter] : shape.relations)
+      flow(at, region(longer), region(shorter), "an operation");
+    for (const Region number : shape.unverified)
+      regained.push_back(region(number));
+    if (shape.construction) {
+      const Typed object = renamed(*shape.construction, regions);
+      if (const auto made = make(instruction,
+                                 {values.begin() + static_cast<std::ptrdiff_t>(
+                                                       shape.firstArgument),
+                                  values.end()},
+                                 object.type, at))
+        assign(at, object, *made, "a construction");
     }
-    case IntrinsicKind::ObjectInitializeOwned:
-      if (values.size() != 3 || !stored(values[0]))
-        break;
-      assign(at, types.argument(values[0], 0), values[2],
-             "a store in raw storage");
-      keepIn(at, values[1], types.argument(values[0], 0));
-      return;
-    case IntrinsicKind::ObjectRelocate:
-    case IntrinsicKind::ObjectRelocateRange:
-    case IntrinsicKind::ObjectRelocateOwned: {
-      const std::size_t source =
-          kind == IntrinsicKind::ObjectRelocateOwned ? 2 : 1;
-      if (values.size() <= source || !stored(values[0]) ||
-          !stored(values[source]))
-        break;
-      assign(at, types.argument(values[0], 0),
-             types.argument(values[source], 0), "a move in raw storage");
-      if (kind == IntrinsicKind::ObjectRelocateOwned)
-        keepIn(at, values[1], types.argument(values[0], 0));
-      return;
-    }
-    case IntrinsicKind::ObjectTake:
-      if (values.size() != 1 || !stored(values[0]))
-        break;
-      finishResult(instruction, types.argument(values[0], 0), at);
-      return;
-    case IntrinsicKind::ObjectDestroy:
-      if (values.size() == 1 && stored(values[0]))
-        return;
-      break;
-    case IntrinsicKind::ObjectBorrowOwned:
-    case IntrinsicKind::ObjectBorrowOwnedMut: {
-      // The library states that the owner's borrow keeps the object.
-      if (values.size() != 2 || !stored(values[0]) ||
-          values[1].type.kind != Kind::Reference)
-        break;
-      const Typed object = types.argument(values[0], 0);
-      Typed result{.type = SemanticType::referenceTo(object.type,
-                                                     *intrinsicReference(kind)),
-                   .regions = {values[1].regions.front()}};
-      result.regions.insert(result.regions.end(), object.regions.begin(),
-                            object.regions.end());
+    if (instruction.result)
       finishResult(instruction, result, at);
-      return;
-    }
-    case IntrinsicKind::TextViewNarrow:
-      if (!values.empty()) {
-        Typed view = values[0];
-        if (view.type.kind == Kind::Reference)
-          view = types.referent(view);
-        finishResult(instruction, view, at);
-        return;
-      }
-      break;
-    case IntrinsicKind::TextViewFromAddress:
-    case IntrinsicKind::CStringFromAddress:
-      if (!values.empty() && values.back().type.kind == Kind::Reference &&
-          instruction.result) {
-        finishResult(instruction,
-                     {.type = valueType(*instruction.result).first,
-                      .regions = {values.back().regions.front()}},
-                     at);
-        return;
-      }
-      break;
-    case IntrinsicKind::UniqueOwnerBorrow:
-    case IntrinsicKind::UniqueOwnerBorrowMut:
-    case IntrinsicKind::SharedOwnerBorrow:
-    case IntrinsicKind::OptionalStorageRead:
-    case IntrinsicKind::OptionalStorageReadMut:
-    case IntrinsicKind::PolymorphicStorageRead:
-    case IntrinsicKind::PolymorphicStorageReadMut:
-      // MIR passes the holder by value; the object is borrowed from the place
-      // it was read from.
-      if (auto holder = holderPlace(instruction)) {
-        inside(*holder);
-        finishResult(instruction,
-                     borrow(at, *holder, *intrinsicReference(kind)), at);
-        return;
-      }
-      break;
-    case IntrinsicKind::OptionalStorageHasValue:
-    case IntrinsicKind::PolymorphicStorageHasValue:
-    case IntrinsicKind::UniqueOwnerIsNull:
-    case IntrinsicKind::SharedOwnerIsNull:
-    case IntrinsicKind::SharedOwnerUseCount:
-      return;
-    case IntrinsicKind::OptionalStorageReset:
-    case IntrinsicKind::PolymorphicStorageReset:
-      if (const auto holder = holderPlace(instruction)) {
-        access(at, *holder, AccessKind::Exclusive, "a reset");
-        destroyPart(*holder, at);
-        return;
-      }
-      break;
-    case IntrinsicKind::OptionalStorageConstruct:
-    case IntrinsicKind::PolymorphicStorageConstruct:
-      if (auto holder = holderPlace(instruction)) {
-        access(at, *holder, AccessKind::Exclusive, "a construction");
-        inside(*holder);
-        const std::vector<Typed> inputs(values.begin() + 1, values.end());
-        if (kind == IntrinsicKind::OptionalStorageConstruct) {
-          if (const auto made =
-                  make(instruction, inputs, holder->typed.type, at))
-            assign(at, holder->typed, *made, "a construction");
-          return;
-        }
-        if (inputs.size() == 1) {
-          assign(at, holder->typed, inputs.front(), "a construction");
-          return;
-        }
-      }
-      break;
-    case IntrinsicKind::UniqueOwnerUpcast:
-    case IntrinsicKind::SharedOwnerUpcast:
-    case IntrinsicKind::SharedOwnerFromUnique:
-    case IntrinsicKind::SharedOwnerClone:
-      if (values.size() == 1 && instruction.result) {
-        Typed owner = values[0];
-        if (owner.type.kind == Kind::Reference)
-          owner = types.referent(owner);
-        const SemanticType result = valueType(*instruction.result).first;
-        if ((owner.type.kind != Kind::UniqueOwner &&
-             owner.type.kind != Kind::SharedPointer) ||
-            (result.kind != Kind::UniqueOwner &&
-             result.kind != Kind::SharedPointer))
-          break;
-        // Both owners list the slots of their object.
-        owner.type.kind = result.kind;
-        finishResult(instruction, owner, at);
-        return;
-      }
-      break;
-    case IntrinsicKind::RawBorrow:
-    case IntrinsicKind::RawBorrowMut:
-      if (!values.empty() && values[0].type.kind == Kind::RawPointer) {
-        // Unsafe code vouches for the lifetime; the slots of the object are
-        // still known.
-        const Typed object = types.argument(values[0], 0);
-        Typed result{.type = SemanticType::referenceTo(
-                         object.type, *intrinsicReference(kind))};
-        result.regions.push_back(staticRegion);
-        result.regions.insert(result.regions.end(), object.regions.begin(),
-                              object.regions.end());
-        finishResult(instruction, result, at);
-        return;
-      }
-      break;
-    case IntrinsicKind::RawPointerConversion:
-      if (values.size() == 1 && instruction.result) {
-        const auto [type, implicit] = valueType(*instruction.result);
-        if (types.slots(type) == 0 || sameShape(type, values[0].type)) {
-          finishResult(instruction, values[0], at);
-          return;
-        }
-      }
-      break;
-    // These read their inputs and keep nothing.
-    case IntrinsicKind::StringViewSize:
-    case IntrinsicKind::StringViewEmpty:
-    case IntrinsicKind::ArraySize:
-    // The first index of a fixed array, not a pointer to it.
-    case IntrinsicKind::ArrayRangeBegin:
-    // Copies the text into storage of its own.
-    case IntrinsicKind::ConstantConstructText:
-    case IntrinsicKind::Panic:
-      if (!instruction.result ||
-          types.slots(valueType(*instruction.result).first) == 0)
-        return;
-      break;
-    // These read or change objects behind references, and do not keep the
-    // references. What the objects borrow would have to be related.
-    case IntrinsicKind::AtomicLoad:
-    case IntrinsicKind::AtomicStore:
-    case IntrinsicKind::AtomicExchange:
-    case IntrinsicKind::AtomicCompareExchange:
-    case IntrinsicKind::AtomicFetchAddWrapping:
-    case IntrinsicKind::AtomicFetchSubWrapping:
-    case IntrinsicKind::RestoringExchange:
-    case IntrinsicKind::RestoringSwap:
-    case IntrinsicKind::RestoringIndexedSwap: {
-      std::vector<Typed> objects;
-      for (const Typed &value : values)
-        objects.push_back(
-            value.type.kind == Kind::Reference ? types.referent(value) : value);
-      if (borrowsNothing(objects, instruction))
-        return;
-      break;
-    }
-    default:
-      break;
-    }
-    if (!borrowsNothing(values, instruction))
-      unsupported("the intrinsic " + std::string(name(kind)));
   }
 
   void compute(const MirInstruction &instruction, Point at) {

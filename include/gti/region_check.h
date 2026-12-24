@@ -82,6 +82,11 @@ struct RegionCheckReport {
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes);
 
+// One line for each body whose solution the verifier refuses: a mistake in the
+// check itself, never in the program. Empty when there is none. A report ends
+// with them, and tools treat such a line as a failure.
+[[nodiscard]] std::string regionInternalErrors(const RegionCheckReport &report);
+
 // One line that shows the check ran, whatever it found. Tools read it, so its
 // fields keep their names and order.
 [[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
