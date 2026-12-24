@@ -1,0 +1,21 @@
+// A caller-owned field cannot rescue a local second owner in a returned payload.
+import std.utility;
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Pair<a, b>(x, y);
+}
+Choice<a, a> escape<lifetime a>(int&<a> external) {
+  int local = 2;
+  auto view = make(external, local);
+  return Choice<a, a>::some(std::move(view)); //~ ERROR GTI-S2045
+}
+int main() {
+  int external = 40;
+  auto value = escape(external);
+  return 0;
+}

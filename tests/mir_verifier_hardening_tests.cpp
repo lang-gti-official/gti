@@ -730,6 +730,179 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
   expect(false, "#1273 the fixture contains the exact fresh two-region stage");
 }
 
+// Whether verification blames the source for a payload with unknown owners.
+bool blamesPayload(const lang::MirProgram &program) {
+  const auto verified = lang::verifyMirProgram(program);
+  return std::any_of(
+      verified.errors.begin(), verified.errors.end(), [](const auto &error) {
+        return error.borrow.kind ==
+               lang::MirBorrowRejectionKind::PayloadUnresolvedBorrows;
+      });
+}
+
+// A text store that the whole object's replacement overwrites cannot excuse a
+// malformed payload: that failure stays an internal error.
+void checkOverwrittenTextStoreIsNotBlamed() {
+  const auto frontend =
+      analyzeWithStandardLibrary("overwritten-text-payload.gti", R"(
+import std.utility;
+class One {
+public:
+  int& first; mut std::string_view text;
+  One(int& x) : first(x), text("a") {}
+};
+enum Choice { none, some(One value) };
+Choice wrap(int& x) {
+  mut auto view = One(x);
+  view.text = "b";
+  view = One(x);
+  return Choice::some(std::move(view));
+}
+int main() { int x=2; auto c=wrap(x);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.first-2; }
+}
+)");
+  expect(frontend.canGenerateCode(),
+         "#1274 an object replaced after a text store verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  auto malformed = frontend.mir;
+  bool changed = false;
+  for (auto &function : malformed.functionInstances()) {
+    auto &body = writable(function).body;
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.operation == lang::MirOperation::PayloadConstruct &&
+            instruction.loan) {
+          body.loans[*instruction.loan - 1].designatedFields.pop_back();
+          changed = true;
+        }
+  }
+  expect(changed && !lang::verifyMirProgram(malformed).valid(),
+         "#1274 a payload with a truncated owner path is rejected");
+  expect(!blamesPayload(malformed),
+         "#1274 an overwritten text store does not excuse a malformed payload");
+}
+
+// A named two-region object hands each owner to the payload with that owner's
+// own parent, and a store into one of its fields keeps the object's proven
+// owners only while the field holds no borrow or receives literal text.
+void checkNamedCarrierPayloadAncestry() {
+  const auto frontend =
+      analyzeWithStandardLibrary("named-carrier-payload.gti", R"(
+import std.utility;
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first; int&<b> second; mut int count; mut std::string_view text;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y), count(0), text("a") {}
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a,b> value) };
+Choice<a,b> wrap<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  mut auto view = Pair<a,b>(x,y);
+  view.count = 3;
+  view.text = "b";
+  return Choice<a,b>::some(std::move(view));
+}
+int main() { int x=40; int y=2; auto c=wrap(x,y);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.first+p.second-42; }
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1273 a named two-region payload verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    const lang::MirInstruction *payload = nullptr;
+    const lang::MirInstruction *literal = nullptr;
+    const lang::MirInstruction *count = nullptr;
+    const lang::MirInstruction *text = nullptr;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.operation == lang::MirOperation::PayloadConstruct &&
+            instruction.loan &&
+            body.findLoan(*instruction.loan)->additionalDependencies.size() ==
+                1)
+          payload = &instruction;
+        if (instruction.kind != lang::MirInstructionKind::Assign)
+          continue;
+        if (instruction.info.type.kind == lang::SemanticType::StringView)
+          text = &instruction;
+        else
+          count = &instruction;
+      }
+    if (!payload || !text || !count)
+      continue;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (instruction.result == text->operands.front().value)
+          literal = &instruction;
+    const auto &group = *body.findLoan(*payload->loan);
+    const auto rejects =
+        [&](const std::function<void(lang::MirBody &)> &change) {
+          auto malformed = frontend.mir;
+          change(writable(malformed.functionInstances()[function]).body);
+          return !lang::verifyMirProgram(malformed).valid();
+        };
+    const auto instruction =
+        [](lang::MirBody &copy,
+           lang::MirInstructionId id) -> lang::MirInstruction & {
+      for (auto &block : copy.blocks)
+        for (auto &candidate : block.instructions)
+          if (candidate.id == id)
+            return candidate;
+      std::abort();
+    };
+    const auto &second = group.additionalDependencies.front();
+    expect(group.source != second.source,
+           "#1273 the fixture retains two independent owners");
+    expect(rejects([&](auto &copy) {
+             copy.loans[group.id - 1].additionalDependencies.clear();
+           }),
+           "#1273 a named payload missing its second owner is rejected");
+    expect(rejects([&](auto &copy) {
+             copy.loans[group.id - 1].additionalDependencies.front().source =
+                 group.source;
+           }),
+           "#1273 a named payload repeating its first owner is rejected");
+    expect(
+        rejects([&](auto &copy) {
+          std::swap(
+              copy.loans[group.id - 1].source,
+              copy.loans[group.id - 1].additionalDependencies.front().source);
+        }),
+        "#1273 a named payload with exchanged owners is rejected");
+    expect(rejects([&](auto &copy) {
+             copy.loans[group.id - 1].additionalDependencies.front().parent =
+                 group.id;
+           }),
+           "#1273 a named payload with an invented parent is rejected");
+    expect(literal && literal->operation == lang::MirOperation::Literal,
+           "#1274 the fixture stores literal text");
+    if (literal)
+      expect(rejects([&](auto &copy) {
+               instruction(copy, literal->id).operation =
+                   lang::MirOperation::Identity;
+             }),
+             "#1274 stored text without a literal producer is rejected");
+    // The same malformed owner set is the source's borrow error only when a
+    // store that can hold a borrow reaches the payload.
+    if (literal) {
+      auto stored = frontend.mir;
+      auto &copy = writable(stored.functionInstances()[function]).body;
+      instruction(copy, literal->id).operation = lang::MirOperation::Identity;
+      expect(blamesPayload(stored),
+             "#1274 a reaching text store is reported as the source's error");
+    }
+    return;
+  }
+  expect(false, "#1273 the fixture contains the named two-region payload");
+}
+
 // A pack element that is an enum storing a reference is a formal of its own,
 // and a reference result naming such an enum borrows the enum object.
 void checkPayloadEnumCarrierReferences() {
@@ -2114,6 +2287,8 @@ int main() {
   checkConstructorFieldCopies();
   checkFreshFactoryPayloadAncestry();
   checkPayloadEnumCarrierReferences();
+  checkNamedCarrierPayloadAncestry();
+  checkOverwrittenTextStoreIsNotBlamed();
   checkMixedEnumResultContracts();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
