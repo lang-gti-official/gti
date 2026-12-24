@@ -11368,15 +11368,17 @@ private:
             return canonicalBorrowSource(call.receiver->place);
         }
         // A compact receiver result that stores a reference to opaque owning
-        // storage borrows the physical receiver. A single element dependency
-        // must not substitute its referent for that storage.
+        // storage, or views text there, borrows the physical receiver. A single
+        // element dependency must not substitute its referent for that storage.
         const bool borrowsOwningReceiver =
             receiverInfo &&
             receiverInfo->info.type.kind == SemanticType::Class &&
             !receiverInfo->info.traits.containsBorrowedState &&
             value.info.category == ValueCategory::Value &&
-            value.info.type.kind == SemanticType::Class &&
-            value.info.traits.containsBorrowedState &&
+            (value.info.type.kind == SemanticType::StringView ||
+             value.info.type.kind == SemanticType::CString ||
+             (value.info.type.kind == SemanticType::Class &&
+              value.info.traits.containsBorrowedState)) &&
             value.borrowFields.empty();
         const bool heldStoredGroup =
             receiverLoan != nullptr &&
@@ -17911,19 +17913,31 @@ private:
                            const Callable &target, Targets targets) {
     if (!retainingAnalysis)
       return;
-    auto inputs = arguments;
-    if (const auto receiver = receiverValue(value))
-      inputs.push_back(*receiver);
-    BindingLoanSet held;
-    for (const auto input : inputs) {
-      const auto groups = loansForValue(input).groups;
-      held.groups.insert(groups.begin(), groups.end());
-    }
-    if (held.groups.empty())
-      return;
-    const auto stores = targets();
+    const auto stores = [&]() -> std::optional<std::vector<MirCarrierRoot>> {
+      const auto receiver = receiverValue(value);
+      if ((!receiver || loansForValue(*receiver).groups.empty()) &&
+          std::all_of(arguments.begin(), arguments.end(), [&](auto argument) {
+            return loansForValue(argument).groups.empty();
+          }))
+        return std::nullopt;
+      return targets();
+    }();
     if (!stores)
       return;
+    // Text that the callee stores nowhere outlives nothing.
+    std::vector<std::size_t> unkept;
+    if constexpr (std::is_same_v<Callable, MirFunctionInstance>)
+      if (std::find(stores->begin(), stores->end(), mirCallerReach) !=
+          stores->end())
+        unkept = retainingAnalysis->unkeptParameters(target.id);
+    BindingLoanSet held;
+    for (std::size_t index = 0; index < arguments.size(); ++index)
+      if (std::find(unkept.begin(), unkept.end(), index) == unkept.end() ||
+          (target.parameterTypes[index].kind != SemanticType::StringView &&
+           target.parameterTypes[index].kind != SemanticType::CString))
+        held.groups.merge(loansForValue(arguments[index]).groups);
+    if (const auto receiver = receiverValue(value))
+      held.groups.merge(loansForValue(*receiver).groups);
     std::set<HirBindingId> destinations;
     const auto owners = [&](const MirLoan &loan) {
       std::vector<HirBindingId> found;
@@ -17939,6 +17953,21 @@ private:
     };
     for (const auto &root : *stores) {
       if (root == mirCallerReach) {
+        for (std::size_t index = 0;
+             index < arguments.size() && index < target.parameterTypes.size();
+             ++index) {
+          const auto &type = target.parameterTypes[index];
+          const auto *place =
+              type.kind == SemanticType::Reference &&
+                      type.referenceAccess == AccessMode::Mutable &&
+                      type.arguments.front().kind != SemanticType::Lambda
+                  ? output.findPlace(placeForValue(arguments[index]))
+                  : nullptr;
+          if (place && place->root == MirPlaceRootKind::Binding) {
+            const auto stored = storedLocal(*place, StoredPart::Any);
+            destinations.insert(stored ? stored->binding : place->binding);
+          }
+        }
         for (const auto id : held.groups)
           if (const auto *loan = output.findLoan(id))
             for (const auto owner : owners(*loan))
@@ -17974,6 +18003,10 @@ private:
         const auto sources = loan ? owners(*loan) : std::vector<HirBindingId>{};
         if (loan && loan->kind == MirLoanKind::Stored &&
             loan->access == AccessMode::ReadOnly && !loan->escapes &&
+            // As in the carrier flow, a closure's own loan stays with it.
+            !(!std::is_same_v<Callable, MirLambdaInstance> &&
+              mirClosureOf(output, *loan) &&
+              mirHoldsOnlyText(*retainingProgram, &binding->info.type)) &&
             std::find(sources.begin(), sources.end(), destination) ==
                 sources.end())
           retained.groups.insert(id);
@@ -18070,6 +18103,8 @@ private:
         retainAssumedStores(value, arguments, *target, [&] {
           return retainingAnalysis->lambdaTargets(target->id);
         });
+    if (value.constructorTarget)
+      retainConstructorStores(value, arguments);
     if (!value.functionTarget)
       return;
     const auto *target =
@@ -18123,10 +18158,58 @@ private:
     // Partial summaries only add obligations. They never grant storage or
     // return permission, but an unrelated unknown effect cannot erase a
     // witnessed transfer into caller-owned storage.
-    if (!effects.complete && effects.effects.empty())
+    retainSummarizedStores(effects.effects, actual);
+  }
+
+  // A constructor transfers dependencies into its other arguments as a call
+  // does. The new object is the construction's own result.
+  void retainConstructorStores(const HirValue &value,
+                               const std::vector<HirValueId> &arguments) {
+    const auto *target = retainingAnalysis
+                             ? retainingProgram->findConstructorInstance(
+                                   *value.constructorTarget)
+                             : nullptr;
+    if (!target ||
+        std::none_of(arguments.begin(), arguments.end(), [&](auto argument) {
+          return !loansForValue(argument).groups.empty();
+        }))
       return;
-    std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
+    const auto effects = retainingAnalysis->constructorStores(target->id);
+    if (!effects.complete)
+      retainAssumedStores(value, arguments, *target, [&] {
+        return retainingAnalysis->constructorTargets(target->id);
+      });
+    // What the constructor reads back from the new object is what it put
+    // there.
+    constexpr MirCarrierRoot object{MirPlaceRootKind::This, 0};
+    std::vector<MirRetainingStoreEffect> stores;
     for (const auto &effect : effects.effects) {
+      if (effect.destination == object)
+        continue;
+      if (effect.source != object)
+        stores.push_back(effect);
+      else
+        for (const auto &kept : effects.effects)
+          if (kept.destination == object && kept.source != object)
+            stores.push_back({effect.destination, kept.source});
+    }
+    retainSummarizedStores(
+        stores, [&](MirCarrierRoot root) -> std::optional<HirValueId> {
+          const auto index =
+              mirRetainingParameterIndex(target->body, target->parameterTypes,
+                                         target->parameterBindings, root);
+          return index && *index < arguments.size()
+                     ? std::optional<HirValueId>{arguments[*index]}
+                     : std::nullopt;
+        });
+  }
+
+  template <class Actual>
+  void
+  retainSummarizedStores(const std::vector<MirRetainingStoreEffect> &effects,
+                         const Actual &actual) {
+    std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
+    for (const auto &effect : effects) {
       // A receiver keeping what it holds writes nothing new. Through a
       // reference, the receiver's value is the reference, not its contents.
       if (effect.source.kind == MirPlaceRootKind::This &&
@@ -19016,6 +19099,7 @@ private:
                operandValue->info.type.kind == SemanticType::CString) &&
               source->type == operandValue->info.type &&
               shell->source != sourcePlace) {
+            const bool holdsReferences = source->traits.containsBorrowedState;
             const auto prefixed = [&](const std::vector<SymbolId> &fields) {
               std::vector<SymbolId> result{capture.bindingSymbol};
               result.insert(result.end(), fields.begin(), fields.end());
@@ -19024,6 +19108,10 @@ private:
             dependencies.push_back({.source = sourcePlace,
                                     .designatedFields = {capture.bindingSymbol},
                                     .access = capture.type.referenceAccess});
+            // The carrier flow follows text that an ordinary object holds,
+            // through the storage the closure borrows.
+            if (!holdsReferences)
+              continue;
             dependencies.push_back(
                 {.source = shell->source,
                  .parent = shell->id,

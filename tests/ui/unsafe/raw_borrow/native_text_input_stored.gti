@@ -1,0 +1,26 @@
+// Passing text to a native function does not excuse a store beside it.
+import std.string;
+
+extern "C" { void consume(std::string_view text); }
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+
+void keep(mut Slot& slot, std::string_view text) {
+  Slot* place = &slot;
+  unsafe {
+    consume(text);
+    place->label = text;
+  }
+}
+
+int main() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    keep(slot, title.view());  //~ ERROR GTI-S2017
+  }
+  return int(slot.label.size());
+}

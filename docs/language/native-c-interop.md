@@ -1057,6 +1057,12 @@ NUL-terminated and may contain zero bytes. Native code must not read beyond
 after the call returns. GTI guarantees this conversion only as a non-retained
 input argument; string-view returns and ownership transfer are not supported.
 
+The borrow check relies on this rule. A function that passes its caller's text
+to native code is not taken to keep that text, even if it also passes a raw
+pointer to storage that could hold it. Native code that stores the view
+through such a pointer breaks the contract, and the compiler does not report
+it. A store that the GTI function itself makes is still checked.
+
 For example:
 
 ```gti
