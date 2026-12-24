@@ -370,7 +370,8 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
     case IntrinsicKind::RestoreReferenceMut:
       // Erasure put what the object borrows into the reference's region. This
       // holds as well where the object's type is the caller's: a function that
-      // restores a `T` requires it of its callers (LC-7).
+      // restores a `T` requires it of its callers (LC-7). See the header for
+      // what it does not cover.
       for (const SchemeOutlives::Term &term :
            freeTerms(use.result.arguments.at(0)))
         if (const auto *region = std::get_if<SchemeRegion>(&term))
