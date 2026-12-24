@@ -1,0 +1,2 @@
+// Replacing a part of a pointer's referent cleans up and stops where the evaluator does in both macro engines.
+$ python3 replacements.py "$GTI"

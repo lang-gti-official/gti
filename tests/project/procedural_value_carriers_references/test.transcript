@@ -1,0 +1,2 @@
+// As procedural_value_carriers: text reached through references, a vector and an optional.
+$ python3 run.py "$GTI" --only enum_ref.label enum_mut_ref.text_static vector_enum.text_static optional_value.text_static

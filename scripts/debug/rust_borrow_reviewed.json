@@ -1,0 +1,38 @@
+[
+  {
+    "match": "*/*/kept_list*/*",
+    "outcome": "UNSOUND?",
+    "issue": 1317,
+    "reason": "A container of borrowing objects moved into the caller's container keeps borrows nothing ties to their owners."
+  },
+  {
+    "match": "*/enum*/kept_local*/*",
+    "outcome": "UNSOUND?",
+    "issue": 1315,
+    "reason": "A payload enum may keep a borrow of a local in the caller's container; the class form is rejected."
+  },
+  {
+    "match": "*/enum*/method_local/*",
+    "outcome": "UNSOUND?",
+    "issue": 1315,
+    "reason": "The same store into a container the receiver owns."
+  },
+  {
+    "match": "*/enum*/kept_unwritten/*",
+    "outcome": "UNSOUND?",
+    "issue": 1315,
+    "reason": "A payload enum may keep a borrow the signature does not mention, so the caller does not protect the owner."
+  },
+  {
+    "match": "*/*/swapped_*/*",
+    "outcome": "UNSOUND?",
+    "issue": 1303,
+    "reason": "Two lifetimes swapped inside a payload enum are not compared."
+  },
+  {
+    "match": "*/*/guarded_kept/*",
+    "outcome": "UNSOUND?",
+    "issue": 1321,
+    "reason": "A view stored in the caller's container outlives the destructor of the object it was made through."
+  }
+]

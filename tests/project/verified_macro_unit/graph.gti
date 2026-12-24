@@ -1,0 +1,32 @@
+export module graph;
+import std.syntax;
+import "leaf.gti";
+
+constexpr int unused() { return 32; }
+constexpr int classify<T>() { return leaf_value(); }
+constexpr int odd(int n);
+constexpr int even(int n) {
+  if (n == 0) return 1;
+  return odd(n - 1);
+}
+constexpr int odd(int n) {
+  if (n == 0) return 0;
+  return even(n - 1);
+}
+struct Guard {
+  int n;
+  constexpr Guard(int n) : n(n) {}
+  ~Guard() { if (this.n < 0) { int zero = 0; int failure = 22 / zero; } }
+};
+export constexpr int shared(int n) { return even(n); }
+constexpr int hidden() { return 1; }
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens t) {
+  Guard guard{3};
+  if (shared(2) == 0 || classify<int>() < 2)
+    return std::syntax::fail(std::syntax::location(t,1u64,2u64), "bad execution");
+  if (std::syntax::size(t) > 3u64) {
+    if (classify<uint64_t>() > hidden())
+      return std::syntax::fail(std::syntax::location(t,1u64,2u64), "untaken");
+  }
+  return std::syntax::parse(std::syntax::slice(t,1u64,2u64));
+}

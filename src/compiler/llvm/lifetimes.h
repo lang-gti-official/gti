@@ -57,8 +57,32 @@ public:
   // cleanup. Callers must already possess MIR authority for relocation to fresh
   // storage.
   [[nodiscard]] llvm::Function *generatedRelocation(const SemanticType &type);
+  // Application and constant cleanup share object activation, selection,
+  // ABI and retirement. The caller supplies its channel and failure policy.
+  // Both profiles select the live payload fields and visit fixed arrays
+  // in reverse order. The caller owns the child call and failure policy.
+  using ChildCleanup = std::function<void(const MirDropType &, llvm::Value *)>;
+  // keepTag: a constant cleanup of an object an assignment then replaces
+  // leaves its tag, as the evaluator leaves the replaced value in place
+  // until the write measures it.
+  void aggregateCleanup(llvm::IRBuilder<> &, const MirDropType &, llvm::Value *,
+                        const ChildCleanup &, bool keepTag = false);
+  using DestructorCall = std::function<llvm::CallBase *(
+      llvm::Function *, std::vector<llvm::Value *> &, bool)>;
+  void sourceDestructor(llvm::IRBuilder<> &, const MirDropType &,
+                        const SemanticType &, llvm::Value *address,
+                        llvm::Value *channel, const DestructorCall &,
+                        const std::function<void(llvm::Value *)> &observe);
+  llvm::Value *childAddress(llvm::IRBuilder<> &, const MirDropType &,
+                            const MirDropType &, llvm::Value *);
   void active(llvm::IRBuilder<> &ir, llvm::Value *address,
               const SemanticType &type, bool value);
+  [[nodiscard]] bool needsMoveState(const SemanticType &type) const;
+  // Whether an object still holds anything a cleanup would end: an owner, a
+  // selected payload variant, or an armed destructor, in any part. moved()
+  // clears all of them, so a whole object that was moved out holds nothing.
+  llvm::Value *holdsCleanup(llvm::IRBuilder<> &ir, llvm::Value *address,
+                            const SemanticType &type);
   void moved(llvm::IRBuilder<> &ir, llvm::Value *address,
              const SemanticType &type);
   // Native identity cannot be transported by an aggregate byte copy.
@@ -114,7 +138,6 @@ private:
   std::vector<std::pair<SemanticType, llvm::Function *>> relocations;
   std::vector<std::pair<MirDropType, llvm::Function *>> observations;
   [[nodiscard]] llvm::Function *cleanupObservation(const MirDropType &recipe);
-  [[nodiscard]] bool needsMoveState(const SemanticType &type) const;
   [[nodiscard]] llvm::Function *moveHelper(const SemanticType &type);
 };
 
