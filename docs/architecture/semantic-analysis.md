@@ -4641,8 +4641,15 @@ isolated semantic provider rather than reentering the unfinished caller. Its
 request-local worker copies the sealed catalog and flow state, preserves
 declaration IDs, and shares the sealed callable registry. During synchronous
 instance analysis the worker reads the suspended caller's canonical semantic
-model and writes to its own delta. A derived base or one carrying an active
-demand probe or reuse journal uses a private snapshot. Ordinary instance analysis
+model and writes to its own delta. The reads belong to the constant, not to the
+caller, so an active demand sink of that model is paused for the worker, and the
+returned delta passes over it when HIR looks functions up through the delta.
+Only a model with a base or a reuse journal, which has further marks, gives the
+worker a private snapshot (`SemanticModel::onlyDemandObservesReads`). An
+immediate expression is staged the same way: its synthesized entry function is
+lent to the readers of the caller's model for the lowering and never recorded.
+`constexprStagedModelCopies` counts the snapshots; a constant required by an
+ordinary body needs none. Ordinary instance analysis
 produces each typed delta. The requesting analysis validates each returned delta against any
 retained invalid effect query before staged HIR can execute it. The adapter uses
 non-owning argument views and materializes a lookup key only when such failures
