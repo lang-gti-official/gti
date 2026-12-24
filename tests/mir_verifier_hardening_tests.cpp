@@ -1,8 +1,10 @@
 // MIR verification is the authority on what reaches a backend. Each check
 // forges one verified program the way its issue describes and requires
 // verification to reject it, so no backend admits the malformed MIR.
+#include "../src/compiler/mir_carrier_flow.h"
 #include "mir_test_fixture.h"
 
+#include <cstdlib>
 #include <functional>
 
 namespace {
@@ -176,6 +178,183 @@ int main() {
          "#339 fixture has this.<field>.<field>.* places");
 }
 
+// A fresh two-region factory result is moved through its exact prepared
+// argument into an enum. Neither the staged value nor a secondary owner may
+// be substituted merely because another live loan has the same type.
+void checkFreshFactoryPayloadAncestry() {
+  const auto frontend =
+      analyzeWithStandardLibrary("fresh-factory-payload.gti", R"(
+class Pair<lifetime a, lifetime b> {
+  int&<a> first; int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a,b> value) };
+Pair<a,b> make<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  return Pair<a,b>(x,y);
+}
+Choice<a,b> wrap<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  return Choice<a,b>::some(make(x,y));
+}
+int main() { int x=40; int y=2; auto c=wrap(x,y);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.sum()-42; }
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1273 the exact fresh factory payload verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    for (const auto &block : body.blocks)
+      for (const auto &stage : block.instructions) {
+        if (stage.kind != lang::MirInstructionKind::CallInput ||
+            stage.callInputKind !=
+                lang::HirCallInputKind::MoveBorrowedTemporary ||
+            !stage.result || stage.operands.size() != 1)
+          continue;
+        const lang::MirInstruction *payload = nullptr;
+        const lang::MirInstruction *producer = nullptr;
+        for (const auto &b : body.blocks)
+          for (const auto &i : b.instructions) {
+            if (i.result == stage.operands.front().value)
+              producer = &i;
+            if (i.enumVariant && i.operands.size() == 1 &&
+                i.operands.front().value == *stage.result)
+              payload = &i;
+          }
+        if (!producer || !payload || !producer->loan || !payload->loan)
+          continue;
+        const auto *source = body.findLoan(*producer->loan);
+        const auto *result = body.findLoan(*payload->loan);
+        if (!source || !result || source->additionalDependencies.size() != 1 ||
+            result->additionalDependencies.size() != 1)
+          continue;
+        const auto rejects =
+            [&](const std::function<void(lang::MirBody &)> &change) {
+              auto malformed = frontend.mir;
+              auto &copy =
+                  writable(malformed.functionInstances()[function]).body;
+              change(copy);
+              return !lang::verifyMirProgram(malformed).valid();
+            };
+        const auto instruction =
+            [&](lang::MirBody &copy,
+                lang::MirInstructionId id) -> lang::MirInstruction & {
+          for (auto &b : copy.blocks)
+            for (auto &i : b.instructions)
+              if (i.id == id)
+                return i;
+          std::abort();
+        };
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1].additionalDependencies.clear();
+               }),
+               "#1273 a missing secondary payload owner is rejected");
+        expect(
+            rejects([&](auto &copy) {
+              copy.loans[result->id - 1].additionalDependencies.front().source =
+                  result->source;
+            }),
+            "#1273 substituting the primary owner for the secondary is "
+            "rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1]
+                     .additionalDependencies.front()
+                     .designatedFields = result->designatedFields;
+               }),
+               "#1273 a secondary owner mapped to the wrong field is rejected");
+        expect(
+            rejects([&](auto &copy) {
+              copy.loans[result->id - 1].additionalDependencies.front().access =
+                  lang::AccessMode::Mutable;
+            }),
+            "#1273 a secondary access upgrade is rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1].parent =
+                     source->additionalDependencies.front().parent;
+               }),
+               "#1273 the wrong primary parent is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).hirValue = payload->hirValue;
+               }),
+               "#1273 a stage claiming another producer is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).lifecycle.clear();
+               }),
+               "#1273 a missing reparent event is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id).lifecycle.clear();
+               }),
+               "#1273 a missing prepared argument transfer is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, producer->id).loan.reset();
+               }),
+               "#1273 an unknown factory supplier is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id)
+                     .operands.push_back(payload->operands.front());
+               }),
+               "#1273 a duplicate staged payload input is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id).operands.clear();
+               }),
+               "#1273 a missing staged payload input is rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1]
+                     .additionalDependencies.front()
+                     .conditions.clear();
+               }),
+               "#1273 a missing secondary variant guard is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).preparedParameterDrop =
+                     producer->successResultDrop;
+               }),
+               "#1273 a stage naming the source drop as its prepared drop is "
+               "rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[source->id - 1].additionalDependencies.clear();
+               }),
+               "#1273 an incomplete factory dependency set is rejected");
+        expect(rejects([&](auto &copy) {
+                 std::optional<lang::MirInstruction> ended;
+                 for (auto &b : copy.blocks) {
+                   const auto found = std::find_if(
+                       b.instructions.begin(), b.instructions.end(),
+                       [&](const auto &i) {
+                         return i.kind == lang::MirInstructionKind::EndBorrow &&
+                                i.loan == source->parent;
+                       });
+                   if (found != b.instructions.end()) {
+                     ended = *found;
+                     b.instructions.erase(found);
+                     break;
+                   }
+                 }
+                 expect(ended.has_value(),
+                        "#1273 the fixture ends its primary parent");
+                 if (ended)
+                   for (auto &b : copy.blocks) {
+                     const auto found = std::find_if(
+                         b.instructions.begin(), b.instructions.end(),
+                         [&](const auto &i) { return i.id == payload->id; });
+                     if (found != b.instructions.end()) {
+                       b.instructions.insert(found, *ended);
+                       break;
+                     }
+                   }
+               }),
+               "#1273 a parent ended before payload publication is rejected");
+        return;
+      }
+  }
+  expect(false, "#1273 the fixture contains the exact fresh two-region stage");
+}
+
 // Issue #340: a stage-publishing field initializer cannot be completed by an
 // untagged Initialize, including lexical fields whose stage is optional.
 void checkConstructorFieldStages() {
@@ -272,6 +451,332 @@ void checkProvenanceOnlyCarrierOwners() {
   expect(forged >= 10, "#341 fixture exercises the carrier selections");
 }
 
+// Issue #1280: a hidden conditional descriptor is not its retained text owner.
+// The result must preserve the complete current group, not the descriptor or
+// another same-typed owner, and the staged read must remain exact and live.
+void checkJoinedTextSupplierOwners() {
+  const auto frontend =
+      analyzeWithStandardLibrary("joined-text-suppliers.gti", R"(
+import std.string;
+int inspect(std::string_view& value) { return int(value.size()); }
+int selected(bool choose) {
+  std::string owner{"hello"};
+  std::string other{"world"};
+  return inspect((choose ? owner.view() : "world").substr(0, 2)) + int(other.size());
+}
+int main() { return selected(true) + selected(false) - 14; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1280 joined owner/literal supplier verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    for (const auto &block : body.blocks)
+      for (const auto &call : block.instructions) {
+        if (call.kind != lang::MirInstructionKind::Call || !call.loan ||
+            call.parameterTypes.empty() ||
+            call.parameterTypes.front().kind !=
+                lang::SemanticType::StringView ||
+            call.borrowOrigin != lang::BorrowOriginKind::Argument ||
+            call.operands.empty() ||
+            call.operands.front().kind != lang::MirOperandKind::Value)
+          continue;
+        const auto instruction =
+            [&](lang::MirBody &value,
+                lang::MirInstructionId id) -> lang::MirInstruction & {
+          for (auto &candidateBlock : value.blocks)
+            for (auto &candidate : candidateBlock.instructions)
+              if (candidate.id == id)
+                return candidate;
+          std::abort();
+        };
+        auto &original = writable(body);
+        const auto *stage = &instruction(
+            original, body.findValue(call.operands.front().value)->definition);
+        if (stage->operands.size() != 1 ||
+            stage->operands.front().kind != lang::MirOperandKind::Value)
+          continue;
+        const auto *copy = &instruction(
+            original,
+            body.findValue(stage->operands.front().value)->definition);
+        while (copy->kind == lang::MirInstructionKind::Compute &&
+               copy->operation == lang::MirOperation::Identity &&
+               copy->operands.size() == 1 &&
+               copy->operands.front().kind == lang::MirOperandKind::Value)
+          copy = &instruction(
+              original,
+              body.findValue(copy->operands.front().value)->definition);
+        if (copy->kind != lang::MirInstructionKind::Load ||
+            copy->operands.size() != 1)
+          continue;
+        const auto *join = body.findPlace(copy->operands.front().place);
+        const auto *result = body.findLoan(*call.loan);
+        const auto *owner = result ? body.findPlace(result->source) : nullptr;
+        if (!join || join->root != lang::MirPlaceRootKind::Temporary ||
+            !owner || result->kind != lang::MirLoanKind::Stored)
+          continue;
+        const auto other = std::find_if(
+            body.places.begin(), body.places.end(), [&](const auto &place) {
+              return place.root == lang::MirPlaceRootKind::Binding &&
+                     place.projections.empty() && place.type == owner->type &&
+                     place.binding != owner->binding;
+            });
+        expect(other != body.places.end(),
+               "#1280 has another same-typed owner");
+        if (other == body.places.end())
+          return;
+        const auto rejects = [&](const auto &mutate, std::string_view message) {
+          auto malformed = frontend.mir;
+          auto &changed =
+              writable(malformed.functionInstances()[function]).body;
+          mutate(changed);
+          expect(!lang::verifyMirProgram(malformed).valid(), message);
+        };
+        rejects(
+            [&](auto &changed) {
+              changed.loans[result->id - 1].source = other->id;
+            },
+            "#1280 another same-typed owner cannot replace the joined owner");
+        rejects(
+            [&](auto &changed) {
+              changed.loans[result->id - 1].source = join->id;
+            },
+            "#1280 the descriptor cannot replace its retained owner");
+        rejects(
+            [&](auto &changed) {
+              changed.loans[result->id - 1].additionalDependencies.push_back(
+                  {.source = other->id, .access = lang::AccessMode::ReadOnly});
+            },
+            "#1280 an unrelated extra owner is not the selected group set");
+        rejects(
+            [&](auto &changed) {
+              changed.loans[result->id - 1].access = lang::AccessMode::Mutable;
+            },
+            "#1280 a joined text result cannot upgrade access");
+        rejects(
+            [&](auto &changed) {
+              instruction(changed, stage->id).callInputIndex = 1;
+            },
+            "#1280 a joined supplier must have its exact input index");
+        rejects(
+            [&](auto &changed) {
+              instruction(changed, stage->id).callSite = call.callSite + 1;
+            },
+            "#1280 a joined supplier must belong to this call");
+        rejects(
+            [&](auto &changed) {
+              instruction(changed, call.id).borrowArgument = 1;
+            },
+            "#1280 a joined supplier cannot replace the declared origin");
+        rejects(
+            [&](auto &changed) {
+              changed.places[join->id - 1].sourceValue = copy->hirValue + 1;
+            },
+            "#1280 a joined slot needs its exact materialization witness");
+        rejects(
+            [&](auto &changed) {
+              instruction(changed, copy->id).operands.front().kind =
+                  lang::MirOperandKind::Move;
+            },
+            "#1280 a joined supplier's load must copy its exact slot");
+        rejects(
+            [&](auto &changed) {
+              instruction(changed, copy->id).operands.front().type =
+                  lang::SemanticType::Int32;
+            },
+            "#1280 a joined supplier's copied operand must retain its exact "
+            "type");
+        rejects(
+            [&](auto &changed) {
+              auto &input = instruction(changed, stage->id);
+              input.operands.front() = call.operands.front();
+            },
+            "#1280 a cyclic supplier cannot prove current contents");
+        rejects(
+            [&](auto &changed) {
+              auto &changedCall = instruction(changed, call.id);
+              changedCall.borrowOrigin = lang::BorrowOriginKind::None;
+            },
+            "#1280 a joined supplier needs the callee's declared return "
+            "origin");
+        rejects(
+            [&](auto &changed) {
+              const auto held = std::find_if(
+                  changed.loans.begin(), changed.loans.end(),
+                  [&](const auto &loan) {
+                    return loan.id != result->id &&
+                           loan.kind == lang::MirLoanKind::Stored &&
+                           loan.source == owner->id;
+                  });
+              expect(held != changed.loans.end(),
+                     "#1280 has the owner arm's stored group");
+              if (held == changed.loans.end())
+                return;
+              lang::MirInstructionId fresh = 0;
+              for (const auto &candidateBlock : changed.blocks)
+                for (const auto &candidate : candidateBlock.instructions)
+                  fresh = std::max(fresh, candidate.id);
+              for (auto &candidateBlock : changed.blocks) {
+                const auto read =
+                    std::find_if(candidateBlock.instructions.begin(),
+                                 candidateBlock.instructions.end(),
+                                 [&](const auto &candidate) {
+                                   return candidate.id == copy->id;
+                                 });
+                if (read != candidateBlock.instructions.end()) {
+                  lang::MirInstruction end;
+                  end.id = fresh + 1;
+                  end.kind = lang::MirInstructionKind::EndBorrow;
+                  end.loan = held->id;
+                  candidateBlock.instructions.insert(read, std::move(end));
+                  break;
+                }
+              }
+            },
+            "#1280 a group ended before the joined read is not available "
+            "authority");
+        for (bool additional : {false, true})
+          rejects(
+              [&](auto &changed) {
+                const auto held = std::find_if(
+                    changed.loans.begin(), changed.loans.end(),
+                    [&](const auto &candidate) {
+                      return candidate.id != result->id &&
+                             candidate.kind == lang::MirLoanKind::Stored &&
+                             candidate.source == owner->id;
+                    });
+                expect(held != changed.loans.end(),
+                       "#1280 has its joined supplier's group");
+                if (held == changed.loans.end())
+                  return;
+                if (additional)
+                  held->additionalDependencies.push_back(
+                      {.source = owner->id,
+                       .access = lang::AccessMode::ReadOnly,
+                       .conditions = {{}}});
+                else
+                  held->conditions.push_back({});
+              },
+              additional ? "#1280 a guarded additional dependency cannot use "
+                           "the unguarded join proof"
+                         : "#1280 a guarded primary dependency cannot use the "
+                           "unguarded join proof");
+        // Turn the owner arm into the existing literal arm, leaving the
+        // claimed result owner intact. Known-empty is not a nonempty proof.
+        rejects(
+            [&](auto &changed) {
+              const lang::MirInstruction *literal = nullptr;
+              for (const auto &candidateBlock : changed.blocks)
+                for (const auto &candidate : candidateBlock.instructions)
+                  if (candidate.destination == join->id &&
+                      candidate.operands.size() == 1 &&
+                      candidate.operands.front().kind ==
+                          lang::MirOperandKind::Value) {
+                    const auto *value =
+                        changed.findValue(candidate.operands.front().value);
+                    if (value &&
+                        instruction(changed, value->definition).operation ==
+                            lang::MirOperation::Literal)
+                      literal = &candidate;
+                  }
+              expect(literal != nullptr, "#1280 has an ownerless literal arm");
+              if (literal)
+                for (auto &candidateBlock : changed.blocks)
+                  for (auto &candidate : candidateBlock.instructions)
+                    if (candidate.destination == join->id &&
+                        candidate.id != literal->id)
+                      candidate.operands = literal->operands;
+            },
+            "#1280 known-empty joined contents cannot certify a retained "
+            "owner");
+        return;
+      }
+  }
+  expect(false, "#1280 fixture has an exact joined text producer");
+}
+
+// A join with two owners keeps both; the single-owner extension must not
+// introduce a way to drop or redirect an alternative's dependency.
+void checkJoinedTextAlternativeOwners() {
+  const auto frontend =
+      analyzeWithStandardLibrary("joined-text-alternatives.gti", R"(
+import std.string;
+int inspect(std::string_view& value) { return int(value.size()); }
+int selected(bool choose) {
+  std::string a{"hello"};
+  std::string b{"world"};
+  return inspect((choose ? a.view() : b.view()).substr(0, 2));
+}
+int main() { return selected(true) + selected(false) - 4; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1280 two-owner joined control verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t index = 0; index < frontend.mir.functionInstances().size();
+       ++index) {
+    const auto &body = frontend.mir.functionInstances()[index].body;
+    for (const auto &loan : body.loans) {
+      if (loan.entry || loan.kind != lang::MirLoanKind::Stored ||
+          loan.additionalDependencies.size() != 1)
+        continue;
+      auto malformed = frontend.mir;
+      auto &changed = writable(malformed.functionInstances()[index]).body;
+      changed.loans[loan.id - 1].additionalDependencies.clear();
+      expect(!lang::verifyMirProgram(malformed).valid(),
+             "#1280 a joined result cannot omit its secondary owner");
+      changed.loans[loan.id - 1] = loan;
+      changed.loans[loan.id - 1].additionalDependencies.front().source =
+          loan.source;
+      expect(
+          !lang::verifyMirProgram(malformed).valid(),
+          "#1280 duplicating the primary owner cannot stand for the secondary");
+      changed.loans[loan.id - 1] = loan;
+      const auto secondary =
+          std::find_if(changed.loans.begin(), changed.loans.end(),
+                       [&](const auto &candidate) {
+                         return candidate.id != loan.id &&
+                                candidate.kind == lang::MirLoanKind::Stored &&
+                                candidate.source ==
+                                    loan.additionalDependencies.front().source;
+                       });
+      expect(secondary != changed.loans.end(),
+             "#1280 has its second owner's group");
+      if (secondary != changed.loans.end()) {
+        lang::MirInstructionId fresh = 0;
+        for (const auto &block : changed.blocks)
+          for (const auto &instruction : block.instructions)
+            fresh = std::max(fresh, instruction.id);
+        for (auto &block : changed.blocks) {
+          const auto call = std::find_if(
+              block.instructions.begin(), block.instructions.end(),
+              [&](const auto &instruction) {
+                return instruction.kind == lang::MirInstructionKind::Call &&
+                       instruction.loan == loan.id;
+              });
+          if (call != block.instructions.end()) {
+            lang::MirInstruction end;
+            end.id = fresh + 1;
+            end.kind = lang::MirInstructionKind::EndBorrow;
+            end.loan = secondary->id;
+            block.instructions.insert(call, std::move(end));
+            break;
+          }
+        }
+        expect(!lang::verifyMirProgram(malformed).valid(),
+               "#1280 a secondary supplier ended before invocation cannot be "
+               "retained");
+      }
+      return;
+    }
+  }
+  expect(false, "#1280 two-owner control has a secondary dependency");
+}
+
 // A lambda's borrowing capture of a text view is a reference to the enclosing
 // body's view, as a reference formal is to its caller's: its shell loan keeps
 // that capture's own abstract text entry, never another capture's.
@@ -321,6 +826,50 @@ void checkBorrowCaptureTextEntries() {
     }
   }
   expect(forged == 4, "the fixture forges both capture text shells");
+}
+
+// A fresh text result borrows the selected view binding and retains exactly
+// its stored owner, even if another parameter has the same type.
+void checkTextReferenceOwners() {
+  const auto frontend = analyzeWithStandardLibrary(
+      "text-reference-owners.gti",
+      "import std.memory;\n"
+      "bool inspect(std::string_view a, std::string_view b) {\n"
+      "  unsafe {\n"
+      "    auto x = std::assume_string_view(nullptr, std::size_t(0), a);\n"
+      "    auto y = std::assume_string_view(nullptr, std::size_t(0), b);\n"
+      "    return x.empty() && y.empty();\n"
+      "  }\n"
+      "}\n"
+      "int main() { return inspect(\"a\", \"b\") ? 0 : 1; }\n");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "text reference owners verify");
+  if (!frontend.canGenerateCode())
+    return;
+  std::size_t forged = 0;
+  for (std::size_t i = 0; i < frontend.mir.functionInstances().size(); ++i) {
+    const auto &body = frontend.mir.functionInstances()[i].body;
+    std::vector<const lang::MirLoan *> shells;
+    for (const auto &loan : body.loans)
+      if (loan.kind == lang::MirLoanKind::Stored && loan.storedDependency &&
+          !loan.entry && !loan.escapes)
+        shells.push_back(&loan);
+    if (shells.size() != 2)
+      continue;
+    for (std::size_t j = 0; j < shells.size(); ++j) {
+      for (auto dependency :
+           {lang::MirLoanId{0}, shells[1 - j]->storedDependency}) {
+        auto malformed = frontend.mir;
+        auto &copy = writable(malformed.functionInstances()[i]).body;
+        copy.loans[shells[j]->id - 1].storedDependency = dependency;
+        ++forged;
+        expect(!lang::verifyMirProgram(malformed).valid(),
+               "a text reference owner cannot be dropped or swapped");
+      }
+    }
+  }
+  expect(forged == 4, "both text reference owners were forged");
 }
 
 // A lambda's borrowing capture of a local view of an owner borrows the view
@@ -375,6 +924,197 @@ void checkBorrowedShellCaptureOwners() {
     }
   }
   expect(forged == 3, "the fixture forges the closure's owner dependency");
+}
+
+void checkNamedEnumPayloadOrigins() {
+  const auto frontend = analyzeWithStandardLibrary("named-enum-payload.gti", R"(
+import std.utility;
+enum Inner<lifetime a> { none, pair(int&<a> first, int&<a> second) };
+enum Outer<lifetime a> { none, wrapped(Inner<a> value) };
+Inner<a> two<lifetime a>(int&<a> first, int&<a> second) {
+  return Inner<a>::pair(first, second);
+}
+Outer<a> nested<lifetime a>(int&<a> first, int&<a> second) {
+  auto inner = two(first, second);
+  return Outer<a>::wrapped(std::move(inner));
+}
+int main() { int first = 3; int second = 7; auto outer = nested(first, second); return 0; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1272 a named two-owner enum moves into a nested payload");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::HirFunctionInstanceId owner = 0;
+  lang::MirInstructionId move = 0;
+  lang::MirInstructionId stage = 0;
+  lang::MirLoanId named = 0;
+  lang::MirLoanId result = 0;
+  lang::MirValueId payload = 0;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto *info = frontend.semantics.findFunction(function.declaration);
+    if (!info || info->qualifiedName != "nested")
+      continue;
+    owner = function.id;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.kind == lang::MirInstructionKind::Move)
+          move = instruction.id;
+        if (instruction.kind == lang::MirInstructionKind::CallInput &&
+            instruction.info.type.kind == lang::SemanticType::Enum)
+          stage = instruction.id;
+        if (instruction.operation == lang::MirOperation::PayloadConstruct) {
+          result = instruction.loan.value_or(0);
+          payload = instruction.result.value_or(0);
+        }
+      }
+    for (const auto &loan : function.body.loans)
+      if (loan.kind == lang::MirLoanKind::Stored && !loan.entry &&
+          !loan.carriers.empty())
+        named = loan.id;
+  }
+  expect(owner && move && stage && named && result && payload,
+         "#1272 fixture has the exact named Move and payload group");
+  if (!owner || !move || !stage || !named || !result || !payload)
+    return;
+  const auto instruction =
+      [](lang::MirBody &body,
+         lang::MirInstructionId id) -> lang::MirInstruction & {
+    for (auto &block : body.blocks)
+      for (auto &candidate : block.instructions)
+        if (candidate.id == id)
+          return candidate;
+    std::abort();
+  };
+  const auto reject = [&](auto mutate, const char *message) {
+    auto malformed = frontend.mir;
+    auto &body = writable(malformed.findFunctionInstance(owner)->body);
+    mutate(body);
+    expect(lang::rebuildMirValueUses(body),
+           "#1272 a forged origin keeps a coherent value-use index");
+    expect(!lang::verifyMirProgram(malformed).valid(), message);
+  };
+  reject([&](auto &body) { writable(*body.findLoan(named)).carriers.clear(); },
+         "#1272 missing named carrier identity is rejected");
+  reject(
+      [&](auto &body) {
+        auto duplicate = *body.findLoan(named);
+        duplicate.id = body.loans.size() + 1;
+        body.loans.push_back(std::move(duplicate));
+      },
+      "#1272 ambiguous retained groups are rejected");
+  reject(
+      [&](auto &body) {
+        auto &group = writable(*body.findLoan(named));
+        group.source = group.additionalDependencies.front().source;
+      },
+      "#1272 the primary owner must match reconstructed contents");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.clear();
+      },
+      "#1272 an omitted secondary owner is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.front().parent =
+            0;
+      },
+      "#1272 a substituted secondary authority is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.front().access =
+            lang::AccessMode::Mutable;
+      },
+      "#1272 a secondary permission upgrade is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named))
+            .additionalDependencies.front()
+            .conditions.clear();
+      },
+      "#1272 a missing secondary tag condition is rejected");
+  reject(
+      [&](auto &body) { writable(*body.findLoan(named)).storedDependency = 1; },
+      "#1272 a hidden retained dependency is rejected");
+  reject([&](auto &body) { writable(*body.findLoan(named)).storedField = 1; },
+         "#1272 a stored-field group is not a named whole-enum group");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(result)).additionalDependencies.clear();
+        writable(*body.findValue(payload))
+            .borrowDependencies->dependencies.resize(1);
+      },
+      "#1272 the outer payload cannot omit its secondary owner");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(result)).conditions.front().variant = 0;
+        writable(*body.findValue(payload))
+            .borrowDependencies->dependencies.front()
+            .conditions.front()
+            .variant = 0;
+      },
+      "#1272 the exact outer active alternative is retained");
+  reject(
+      [&](auto &body) {
+        auto &fields = writable(*body.findLoan(result)).designatedFields;
+        fields.erase(fields.begin());
+        auto &annotated = writable(*body.findValue(payload))
+                              .borrowDependencies->dependencies.front()
+                              .designatedFields;
+        annotated.erase(annotated.begin());
+      },
+      "#1272 the outer payload field prefix cannot disappear");
+  reject([&](auto &body) { ++instruction(body, move).hirValue; },
+         "#1272 the stage must identify its exact Move producer");
+  reject(
+      [&](auto &body) {
+        auto projected =
+            *body.findPlace(instruction(body, move).operands.front().place);
+        projected.id = body.places.size() + 1;
+        projected.projections.push_back(
+            {.kind = lang::MirProjectionKind::Field,
+             .field = body.findLoan(named)->designatedFields.front()});
+        body.places.push_back(std::move(projected));
+        instruction(body, move).operands.front().place = body.places.back().id;
+      },
+      "#1272 a projected place cannot substitute for the whole named enum");
+  reject(
+      [&](auto &body) {
+        lang::MirValue missing;
+        missing.id = body.values.size() + 1;
+        missing.sourceValue = instruction(body, stage).hirValue;
+        missing.info = instruction(body, stage).info;
+        body.values.push_back(missing);
+        instruction(body, stage).operands.front().value = missing.id;
+      },
+      "#1272 unknown staged contents cannot be replaced by retained claims");
+  reject(
+      [&](auto &body) {
+        instruction(body, stage).callInputKind =
+            lang::HirCallInputKind::MoveValue;
+      },
+      "#1272 owned transfer staging cannot borrow the passive named exception");
+  reject(
+      [&](auto &body) {
+        lang::MirInstructionId next = 1;
+        for (const auto &block : body.blocks)
+          for (const auto &item : block.instructions)
+            next = std::max(next, item.id + 1);
+        for (auto &block : body.blocks) {
+          const auto at =
+              std::find_if(block.instructions.begin(), block.instructions.end(),
+                           [&](const auto &item) { return item.id == move; });
+          if (at == block.instructions.end())
+            continue;
+          lang::MirInstruction end;
+          end.id = next;
+          end.kind = lang::MirInstructionKind::EndBorrow;
+          end.loan = named;
+          block.instructions.insert(at, end);
+          break;
+        }
+      },
+      "#1272 historical matching claims cannot revive an ended source group");
 }
 
 // A borrowed carrier returned through a reference formal's stored reference
@@ -472,13 +1212,296 @@ void checkStoredCarrierReferenceReturns() {
          "the fixture publishes a direct and an aliased carrier return");
 }
 
+void checkByValueStoredFieldAliasReturn() {
+  const auto frontend = analyzeWithStandardLibrary("stored-field-alias.gti", R"(
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+int&<a> relay<lifetime a, lifetime b>(Pair<a, b> pair) {
+  int& kept = pair.first;
+  int other = pair.second;
+  if (other != 0) { return kept; }
+  return kept;
+}
+int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1221 a local alias publishes its by-value formal's stored field");
+  if (!frontend.canGenerateCode())
+    return;
+
+  auto malformed = frontend.mir;
+  for (const auto &function : malformed.functionInstances()) {
+    auto &body = writable(function).body;
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Borrow ||
+            !instruction.loan || instruction.operands.size() != 1)
+          continue;
+        const auto *loan = body.findLoan(*instruction.loan);
+        auto &operand = instruction.operands.front();
+        const auto *parent = body.findLoan(operand.loan);
+        const auto *source = body.findPlace(operand.place);
+        if (!loan || loan->kind != lang::MirLoanKind::Local || !source ||
+            !parent || !parent->entry ||
+            parent->kind != lang::MirLoanKind::Stored ||
+            parent->additionalDependencies.size() != 1)
+          continue;
+        const auto &secondary = parent->additionalDependencies.front();
+        const auto other = std::find_if(
+            body.places.begin(), body.places.end(), [&](const auto &place) {
+              return place.binding == source->binding &&
+                     place.type == source->type &&
+                     place.projections.size() == 2 &&
+                     secondary.designatedFields.size() == 1 &&
+                     place.projections.front().field ==
+                         secondary.designatedFields.front() &&
+                     place.projections.back().kind ==
+                         lang::MirProjectionKind::Dereference;
+            });
+        if (other == body.places.end())
+          continue;
+
+        operand.place = other->id;
+        expect(
+            !lang::verifyMirProgram(malformed).valid(),
+            "#1221 the alias activation must use its declared field address");
+        return;
+      }
+  }
+  expect(false, "#1221 the fixture has both same-typed stored field addresses");
+}
+
+void checkOwnerlessTextTemporaryArguments() {
+  const auto frontend =
+      analyzeWithStandardLibrary("ownerless-text-argument.gti", R"(
+import std.string_view;
+int inspect(std::string_view& value) { return int(value.size()); }
+std::string_view relay(std::string_view first, std::string_view second) {
+  return first;
+}
+int ignore(std::string_view value) { return 0; }
+int selected(bool choose, std::string_view external) {
+  int size = int(external.size());
+  [[discard]] ignore(external);
+  return inspect(relay(choose ? "he" : "hi", "wo")) + size;
+}
+int main() {
+  mut std::string_view external = "other";
+  return selected(true, external) - 7;
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1268 an independently ownerless text producer verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  auto baseline = frontend.mir;
+  // Broaden this relay's conservative declaration contract to both inputs.
+  // Keep effects coherent so the positive MIR control independently verifies.
+  lang::HirFunctionInstanceId relay = 0;
+  for (const auto &function : baseline.functionInstances())
+    if (function.returnType == lang::SemanticType::StringView &&
+        function.parameterTypes ==
+            std::vector<lang::SemanticType>{lang::SemanticType::StringView,
+                                            lang::SemanticType::StringView}) {
+      relay = function.id;
+      writable(function).returnBorrowParameters = {0, 1};
+    }
+  forEachInstruction(baseline, [&](const auto &instruction) {
+    if (instruction.functionTarget == relay)
+      writable(instruction).borrowArguments = {0, 1};
+  });
+  const auto effects = lang::deriveMirProgramEffectSummaries(baseline);
+  for (std::size_t index = 0; index < baseline.functionInstances().size();
+       ++index)
+    writable(baseline.functionInstances()[index]).effectSummary =
+        effects.functions[index];
+  const auto baselineVerification = lang::verifyMirProgram(baseline);
+  expect(relay && baselineVerification.valid(),
+         "#1268 a conservative two-supplier contract verifies");
+  if (!baselineVerification.valid()) {
+    for (const auto &error : baselineVerification.errors)
+      std::cerr << error.message << '\n';
+    return;
+  }
+  lang::HirFunctionInstanceId selected = 0;
+  lang::MirInstructionId producer = 0;
+  lang::MirInstructionId supplier = 0;
+  lang::MirValueId external = 0;
+  lang::MirLoanId entry = 0;
+  for (const auto &function : baseline.functionInstances()) {
+    if (function.parameterTypes.size() != 2 ||
+        function.parameterTypes[0] != lang::SemanticType::Bool ||
+        function.parameterTypes[1] != lang::SemanticType::StringView)
+      continue;
+    selected = function.id;
+    const auto &body = function.body;
+    for (const auto &loan : body.loans)
+      if (loan.entry && loan.kind == lang::MirLoanKind::Stored)
+        entry = loan.id;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.info.type == lang::SemanticType::StringView &&
+            instruction.operands.size() == 1) {
+          const auto *place = body.findPlace(instruction.operands[0].place);
+          if (instruction.kind == lang::MirInstructionKind::Load && place &&
+              place->root == lang::MirPlaceRootKind::Binding &&
+              place->binding == function.parameterBindings[1])
+            external = instruction.result.value_or(0);
+        }
+        if (instruction.kind == lang::MirInstructionKind::Call &&
+            instruction.info.type == lang::SemanticType::StringView &&
+            !instruction.loan && !instruction.operands.empty()) {
+          producer = instruction.id;
+          const auto index = instruction.borrowArguments.empty()
+                                 ? instruction.borrowArgument
+                                 : instruction.borrowArguments.back();
+          const auto value = instruction.operands[index].value;
+          for (const auto &inputBlock : body.blocks)
+            for (const auto &input : inputBlock.instructions)
+              if (input.result == value)
+                supplier = input.id;
+        }
+      }
+  }
+  expect(selected && producer && supplier && external && entry,
+         "#1268 fixture has an exact producer and an external supplier");
+  if (!selected || !producer || !supplier || !external || !entry) {
+    std::cerr << "#1268 fixture ids: function=" << selected
+              << " producer=" << producer << " supplier=" << supplier
+              << " external=" << external << " entry=" << entry << '\n';
+    return;
+  }
+  const auto reject = [&](auto mutate, const char *message) {
+    auto malformed = baseline;
+    auto *function = const_cast<lang::MirFunctionInstance *>(
+        malformed.findFunctionInstance(selected));
+    mutate(malformed, function->body);
+    expect(lang::rebuildMirValueUses(function->body),
+           "#1268 a mutation preserves its value-use index");
+    const auto result = lang::verifyMirProgram(malformed);
+    const bool rejected = std::any_of(
+        result.errors.begin(), result.errors.end(), [](const auto &error) {
+          return error.message.find(
+                     "temporary argument input does not match") !=
+                 std::string::npos;
+        });
+    expect(rejected, message);
+    if (!rejected) {
+      std::cerr << "#1268 mutation valid=" << result.valid() << '\n';
+      for (const auto &error : result.errors)
+        std::cerr << error.message << '\n';
+    }
+  };
+  const auto input = [&](lang::MirBody &body) -> lang::MirInstruction & {
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.id == supplier)
+          return instruction;
+    std::abort();
+  };
+  reject(
+      [&](auto &program, auto &body) {
+        input(body).operands[0].value = external;
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the external supplier has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.reads.find(supplier);
+        expect(fact != flow.reads.end() && fact->second &&
+                   !fact->second->empty(),
+               "#1268 only the secondary supplier carries an external owner");
+      },
+      "#1268 a nonempty external supplier is not ownerless");
+  reject(
+      [&](auto &program, auto &body) {
+        lang::MirValue missing;
+        missing.id = body.values.size() + 1;
+        missing.info = input(body).info;
+        missing.sourceValue = input(body).hirValue;
+        body.values.push_back(missing);
+        input(body).operands[0].value = missing.id;
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the typed missing producer has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.reads.find(supplier);
+        expect(fact != flow.reads.end() && !fact->second,
+               "#1268 the secondary supplier independently has unknown facts");
+      },
+      "#1268 an unknown secondary supplier is not ownerless");
+  reject(
+      [&](auto &program, auto &body) {
+        input(body).operands[0].value = external;
+        lang::MirInstructionId next = 1;
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            next = std::max(next, instruction.id + 1);
+        for (auto &block : body.blocks) {
+          const auto at =
+              std::find_if(block.instructions.begin(), block.instructions.end(),
+                           [&](const auto &instruction) {
+                             return instruction.id == supplier;
+                           });
+          if (at != block.instructions.end()) {
+            lang::MirInstruction end;
+            end.id = next;
+            end.kind = lang::MirInstructionKind::EndBorrow;
+            end.loan = entry;
+            block.instructions.insert(at, end);
+            break;
+          }
+        }
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the expired supplier has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.unavailableReads.find(supplier);
+        expect(fact != flow.unavailableReads.end() && fact->second &&
+                   !fact->second->empty(),
+               "#1268 the secondary supplier independently has expired facts");
+      },
+      "#1268 an expired supplier is not ownerless");
+  reject([&](auto &, auto &body) { ++input(body).callInputIndex; },
+         "#1268 the supplier must have its exact argument index");
+  reject([&](auto &, auto &body) { ++input(body).callSite; },
+         "#1268 the supplier must belong to its exact producing call");
+  reject(
+      [&](auto &, auto &body) {
+        for (auto &block : body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.id == producer)
+              instruction.borrowArguments.clear();
+      },
+      "#1268 a mismatched declared supplier set cannot certify ownerlessness");
+  reject(
+      [&](auto &program, auto &body) {
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            if (instruction.id == producer) {
+              auto *target = const_cast<lang::MirFunctionInstance *>(
+                  program.findFunctionInstance(*instruction.functionTarget));
+              target->definitionKind = lang::MirDefinitionKind::Declaration;
+            }
+      },
+      "#1268 an unresolved producer cannot certify ownerlessness");
+}
+
 } // namespace
 
 int main() {
+  checkOwnerlessTextTemporaryArguments();
+  checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
+  checkNamedEnumPayloadOrigins();
+  checkTextReferenceOwners();
+  checkJoinedTextSupplierOwners();
+  checkJoinedTextAlternativeOwners();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
+  checkFreshFactoryPayloadAncestry();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
   checkIntegerLiteralRange();

@@ -1,0 +1,6 @@
+// A possible local owner cannot be lost when its selected subview returns.
+import std.string;
+std::string_view selected(bool choose) {
+  std::string owner{"hello"};
+  return (choose ? owner.view() : "world").substr(0, 2); //~ ERROR GTI-S2045
+}

@@ -89,6 +89,7 @@ struct Run {
   int exitCode = -1;
   int signal = 0;
   bool timedOut = false;
+  bool wallTimedOut = false;
   std::string out;
   std::string err;
 };
@@ -220,6 +221,7 @@ Run runCommand(const std::vector<std::string> &argv, const fs::path &cwd,
       kill(pid, SIGKILL);
       waitpid(pid, &status, 0);
       run.timedOut = true;
+      run.wallTimedOut = true;
       break;
     }
     if (controller >= 0)
@@ -435,6 +437,7 @@ ProjectResult runProjectTest(const TestFile &test, const ProjectTools &tools,
   };
 
   const double cpuStart = childCpu();
+  bool wallTimedOut = false;
   fs::path cwd = canonical;
   // `env`/`unset` lines, in order; `$PATH` in a value is the PATH later
   // commands would otherwise see.
@@ -493,8 +496,14 @@ ProjectResult runProjectTest(const TestFile &test, const ProjectTools &tools,
                                changes, command.terminal);
     if (run.timedOut) {
       result.timedOut = true;
-      result.failure += where + shown + ": over the CPU limit (" +
-                        std::to_string(limit) + " s for the transcript)\n";
+      wallTimedOut = run.wallTimedOut;
+      if (run.wallTimedOut)
+        result.failure +=
+            where + shown + ": no result after " + std::to_string(4 * limit) +
+            " s wall time (4 x the transcript CPU limit); killed\n";
+      else
+        result.failure += where + shown + ": over the CPU limit (" +
+                          std::to_string(limit) + " s for the transcript)\n";
       break;
     }
     const std::string out = normalize(run.out);
@@ -542,6 +551,12 @@ ProjectResult runProjectTest(const TestFile &test, const ProjectTools &tools,
     }
   }
   result.cpu = childCpu() - cpuStart;
+  if (!wallTimedOut && result.cpu > limit) {
+    result.timedOut = true;
+    result.failure += "over the CPU limit: " + std::to_string(result.cpu) +
+                      " s of CPU > " + std::to_string(limit) +
+                      " s for the transcript\n";
+  }
   if (bless && !result.timedOut) {
     std::map<int, const ProjectCommand *> byLine;
     for (const ProjectCommand &command : commands)

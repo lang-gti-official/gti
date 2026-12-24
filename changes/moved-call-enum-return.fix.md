@@ -1,0 +1,1 @@
+- Preserve complete caller-owned reference dependencies when moving a named factory result into an enum payload, allowing the same checked return as direct construction.

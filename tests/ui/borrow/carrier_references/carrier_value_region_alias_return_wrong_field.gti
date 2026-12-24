@@ -1,0 +1,14 @@
+// A local alias cannot relay a stored field from the wrong declared region.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+
+int&<a> wrong_field<lifetime a, lifetime b>(Pair<a, b> pair) {
+  int& selected = pair.second; //~ ERROR GTI-S2127
+  return selected;
+}
+
+int main() { return 0; }

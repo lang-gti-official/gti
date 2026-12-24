@@ -1,0 +1,63 @@
+// A by-value carrier parameter's parts may reach the result through an
+// inferred, typed or reference local, or a generic relay, as when the
+// result expression is returned directly.
+//@ run-pass
+//@ exit-code: 0
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+  int&<a> get_first() { return this.first; }
+  int&<b> get_second() { return this.second; }
+};
+T gid<T>(T v) { return v; }
+Pair<a, b> relayed<lifetime a, lifetime b>(Pair<a, b> q) {
+  return gid(Pair<a, b>(q.first, q.second));
+}
+Pair<a, b> relayed_z<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  return gid(Pair<a, b>(q.first, q.second));
+}
+Pair<a, b> relayed_whole<lifetime a, lifetime b>(Pair<a, b> q) {
+  return gid(q);
+}
+Pair<a, b> inferred<lifetime a, lifetime b>(Pair<a, b> q) {
+  Pair<_, _> t = Pair<_, _>(q.first, q.second);
+  return t;
+}
+Pair<a, b> inferred_z<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  Pair<_, _> t = Pair<_, _>(q.first, q.second);
+  return t;
+}
+Pair<a, b> typed_z<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  Pair<a, b> t = Pair<a, b>(q.first, q.second);
+  return t;
+}
+Pair<a, b> aliased_z<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  int& u = q.first;
+  int& w = q.second;
+  return Pair<_, _>(u, w);
+}
+Pair<a, b> relayed_param_z<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  Pair<a, b> m = gid(q);
+  return Pair<a, b>(m.first, m.get_second());
+}
+Pair<a, b> direct_z<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  return Pair<a, b>(q.first, q.second);
+}
+int main() {
+  int x = 1;
+  int y = 20;
+  int z = 300;
+  int total = relayed(Pair<_, _>(x, y)).sum() +
+              relayed_z(Pair<_, _>(x, y), z).sum() +
+              relayed_whole(Pair<_, _>(x, y)).sum() +
+              inferred(Pair<_, _>(x, y)).sum() +
+              inferred_z(Pair<_, _>(x, y), z).sum() +
+              typed_z(Pair<_, _>(x, y), z).sum() +
+              aliased_z(Pair<_, _>(x, y), z).sum() +
+              relayed_param_z(Pair<_, _>(x, y), z).sum() +
+              direct_z(Pair<_, _>(x, y), z).sum();
+  return total == 9 * 21 ? 0 : 1;
+}

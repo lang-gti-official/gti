@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "base": "8d8c6b7045a411ebac9a5f8cbdcc905e8ec0b2a1",
+  "members": [
+    {
+      "pr": 1253,
+      "head": "fd524a87c675576ac2a4cfced63a3f50959c6efe",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1253: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui",
+          "mir_verifier_hardening"
+        ],
+        "owning": [
+          "borrow_carrier_receivers",
+          "cleanup_bound_borrow_mutations",
+          "mir_loan_normalization",
+          "reference_parameter_pack_mir",
+          "lowered_program_contract",
+          "llvm_scalar_execution",
+          "llvm_class_execution"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1253; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "borrow_carrier_receivers",
+          "cleanup_bound_borrow_mutations",
+          "mir_loan_normalization",
+          "reference_parameter_pack_mir",
+          "lowered_program_contract",
+          "llvm_scalar_execution",
+          "llvm_class_execution"
+        ]
+      }
+    },
+    {
+      "pr": 1248,
+      "head": "3ca1478443cab65cc55c4d21207f013f586c7b62",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1248: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui",
+          "gti_unit_tests",
+          "release_version_policy",
+          "native_union_bindgen",
+          "native_record_c_oracle",
+          "llvm_native_c_abi",
+          "llvm_native_c_aggregate_execution",
+          "llvm_native_c_storage_execution"
+        ],
+        "owning": [
+          "gti_test_ui",
+          "gti_unit_tests",
+          "release_version_policy",
+          "native_union_bindgen",
+          "native_record_c_oracle",
+          "llvm_native_c_abi",
+          "llvm_native_c_aggregate_execution",
+          "llvm_native_c_storage_execution"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1248; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_test_ui",
+          "gti_unit_tests",
+          "release_version_policy",
+          "native_union_bindgen",
+          "native_record_c_oracle",
+          "llvm_native_c_abi",
+          "llvm_native_c_aggregate_execution",
+          "llvm_native_c_storage_execution"
+        ]
+      }
+    }
+  ]
+}

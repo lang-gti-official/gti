@@ -1,0 +1,43 @@
+// A constructor cannot hand a view of its local to a mut field's method.
+//@ check-fail
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut View<a> item;
+  Holder(View<a> item) : item(item) {}
+  void put(View<a> v) mut { this.item = v; }
+  int get() { return this.item.get(); }
+};
+
+class Direct<lifetime a> {
+public:
+  mut Holder<a> inner;
+  Direct(int&<a> x) : inner(Holder<a>(View<a>(x))) {
+    int t = 3;
+    this.inner.put(View<a>(t));  //~ ERROR GTI-S2045
+  }
+};
+
+class Local<lifetime a> {
+public:
+  mut Holder<a> inner;
+  Local(int&<a> x) : inner(Holder<a>(View<a>(x))) {
+    int t = 3;
+    View<a> v = View<a>(t);
+    this.inner.put(v);  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  int x = 1;
+  Direct<_> direct{x};
+  Local<_> local{x};
+  return direct.inner.get() + local.inner.get();
+}

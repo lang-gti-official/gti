@@ -1,0 +1,19 @@
+// An observing destructor reads an element's replacement while its owners are alive.
+//@ run-pass
+import std.string;
+import std.string_view;
+mut int observed = 0;
+struct ObservedCells {
+  mut std::string_view[2] values;
+  ObservedCells(std::string_view text) : values({text, text}) {}
+  ~ObservedCells() {
+    observed += (this.values[1][0] == 'n' ? 1 : 10);
+    observed += (this.values[0][0] == 'o' ? 0 : 100);
+  }
+};
+int main() {
+  std::string first{"old"};
+  std::string second{"new"};
+  { mut ObservedCells cells{first.view()}; cells.values[1] = second.view(); }
+  return observed == 1 ? 0 : 1;
+}

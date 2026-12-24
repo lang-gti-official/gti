@@ -1,0 +1,27 @@
+// MIR follows each part of a wrapped two-region result through locals and a
+// generic relay to the owner it came from.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+class Wrap<lifetime a, lifetime b> {
+public:
+  Pair<a, b> p;
+  Wrap(Pair<a, b> q) : p(q) {}
+};
+T gid<T>(T v) { return v; }
+// Each puts `q.second`, of region `b`, in part `a` of the wrapper.
+Wrap<a, b> local_crossed<lifetime a, lifetime b>(Pair<a, b> q) {
+  Pair<_, _> t = Pair<_, _>(q.second, q.first);
+  return Wrap<_, _>(t);  //~ ERROR GTI-S2127
+}
+Wrap<a, b> wrapper_local_crossed<lifetime a, lifetime b>(Pair<a, b> q) {
+  Wrap<_, _> t = Wrap<_, _>(Pair<_, _>(q.second, q.first));
+  return t;  //~ ERROR GTI-S2127
+}
+Wrap<a, b> relayed_crossed<lifetime a, lifetime b>(Pair<a, b> q) {
+  return gid(Wrap<_, _>(Pair<_, _>(q.second, q.first)));  //~ ERROR GTI-S2127
+}
+int main() { return 0; }

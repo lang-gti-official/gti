@@ -1,0 +1,18 @@
+// Closed concept defaults reject at their declaration, including bodyless and overridden functions.
+concept Small<T> = std::meta::is_bool<T>();
+class Tiny<Small T> { public: Tiny() = default; };
+class Implied<T, Small U = T> { public: Implied() = default; };
+void unused<T, U = Tiny<double>>(T input); //~ ERROR GTI-S2029
+void overridden<T, U = Tiny<double>>(T input) {} //~ ERROR GTI-S2029
+void direct<T, Small U = double>(T input) {} //~ ERROR GTI-S2029
+void nested<T, U = Tiny<Tiny<double>>>(T input) {} //~ ERROR GTI-S2029
+void chained<T, U = Implied<int>>(T input) {} //~ ERROR GTI-S2029
+namespace scoped {
+  void invalid<T, U = Tiny<double>>(T input); //~ ERROR GTI-S2029
+}
+class Catalog<C> {
+public:
+  Catalog() = default;
+  void invalid<T, U = Tiny<double>>(T input); //~ ERROR GTI-S2029
+};
+int main() { overridden<int, bool>(1); return 0; }

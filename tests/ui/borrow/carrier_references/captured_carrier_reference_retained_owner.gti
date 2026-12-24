@@ -1,0 +1,17 @@
+// A closure holding a reference to a carrier keeps the carrier owner borrowed.
+struct Holder { mut int n = 1; Holder() = default; };
+struct C1 {
+  mut int tag = 0;
+  mut Holder& r;
+  C1(mut Holder& r) : r(r) {}
+  mut Holder& get() mut { return this.r; }
+  Holder& peek() { return this.r; }
+};
+int main() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut C1& rc = c1;
+  auto f = [&rc]() -> int { return rc.peek().n; };
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return f() - 1;
+}

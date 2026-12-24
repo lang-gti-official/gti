@@ -1,0 +1,18 @@
+// An exclusive capture cannot reborrow a carrier reference with a live child.
+struct Holder { mut int n = 1; Holder() = default; };
+struct C1 {
+  mut int tag = 0;
+  mut Holder& r;
+  C1(mut Holder& r) : r(r) {}
+  mut Holder& get() mut { return this.r; }
+  Holder& peek() { return this.r; }
+};
+int main() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut C1& rc = c1;
+  int& n = rc.peek().n;
+  mut auto f = [mut &rc]() -> void { rc.get().n = 5; };  //~ ERROR GTI-S2017
+  f();
+  return n - 1;
+}

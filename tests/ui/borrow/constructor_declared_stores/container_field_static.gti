@@ -1,0 +1,17 @@
+// A constructor argument stored in the object must live as long as the object's region.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+int main() {
+  int x = 1;
+  Idx<static> forever{x};  //~ ERROR GTI-S2127
+  return 0;
+}

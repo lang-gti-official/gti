@@ -1,0 +1,32 @@
+// Mutable constructor parameters select mutable access, independently at each position.
+//@ run-pass
+struct Shelf {
+  mut int shared = 3;
+  mut int exclusive = 9;
+  Shelf() = default;
+  int& get() { return this.shared; }
+  mut int& get() mut { return this.exclusive; }
+};
+
+struct Edit {
+  int e;
+  Edit(mut int& e) : e(e) { e += 1; }
+};
+
+struct Both {
+  int read;
+  int write;
+  Both(int& read, mut int& write) : read(read), write(write) { write += 1; }
+};
+
+int main() {
+  mut Shelf shelf{};
+  {
+    Edit edit{shelf.get()};
+    if (edit.e != 9) return 1;
+  }
+  mut Shelf other{};
+  Both both{shelf.get(), other.get()};
+  if (both.read != 3 || both.write != 9) return 3;
+  return 0;
+}

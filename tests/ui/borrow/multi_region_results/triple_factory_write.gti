@@ -1,0 +1,21 @@
+// A three-region result keeps its third region's supplier borrowed.
+class Triple<lifetime a, lifetime b, lifetime c> {
+  int&<a> x;
+  int&<b> y;
+  int&<c> z;
+public:
+  Triple(int&<a> x, int&<b> y, int&<c> z) : x(x), y(y), z(z) {}
+  int sum() { return this.x + this.y + this.z; }
+};
+Triple<a, b, c> make<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<b> y,
+                                                         int&<c> z) {
+  return Triple<a, b, c>(x, y, z);
+}
+int main() {
+  int x = 100;
+  int y = 20;
+  mut int z = 3;
+  Triple<_, _, _> triple = make(x, y, z);
+  z = 4;  //~ ERROR GTI-S2017
+  return triple.sum();
+}

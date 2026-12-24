@@ -1,0 +1,42 @@
+// An array-element replacement cannot outlive the owner of the stored view.
+//@ check-fail
+import std.string;
+import std.string_view;
+struct Cells {
+  mut std::string_view[2] values;
+  Cells(std::string_view text) : values({text, text}) {}
+};
+int expired() {
+  std::string first{"old"};
+  mut Cells cells{first.view()};
+  { std::string second{"new"}; cells.values[1] = second.view(); }
+  return int(cells.values[1].size()); //~ ERROR GTI-S2017
+}
+int branch_expired(bool choose) {
+  std::string first{"old"};
+  mut Cells cells{first.view()};
+  if (choose) { std::string second{"new"}; cells.values[1] = second.view(); }
+  return int(cells.values[1].size()); //~ ERROR GTI-S2017
+}
+
+mut int observed = 0;
+struct ObservedCells {
+  mut std::string_view[2] values;
+  ObservedCells(std::string_view text) : values({text, text}) {}
+  ~ObservedCells() {
+    observed += (this.values[1][0] == 'n' ? 1 : 10);
+    observed += (this.values[0][0] == 'o' ? 0 : 100);
+  }
+};
+void expired_cleanup() { //~ ERROR GTI-S2017
+  std::string first{"old"};
+  mut ObservedCells cells{first.view()};
+  { std::string second{"new"}; cells.values[1] = second.view(); }
+}
+
+void expired_old_cleanup() { //~ ERROR GTI-S2017
+  std::string second{"new"};
+  mut ObservedCells cells{"literal"};
+  { std::string first{"old"}; cells.values[0] = first.view(); }
+  cells.values[1] = second.view();
+}

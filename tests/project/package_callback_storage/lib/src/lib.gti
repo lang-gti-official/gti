@@ -1,0 +1,23 @@
+export module gears;
+
+import std.functional;
+
+export namespace gears {
+    using Step = std::function_ptr<int(int)>;
+
+    int apply(Step step, int value) { return step(value); }
+
+    int forward(Step step, int value) { return apply(step, value); }
+
+    int quiet(int value) { return value; }
+    Step default_step() { return Step(quiet); }
+
+    mut int package_total = 0;
+
+    int hold(Step step, int value) {
+        mut int& live = package_total;
+        int result = forward(step, value);
+        live = live + result;
+        return live;
+    }
+}

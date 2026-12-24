@@ -832,6 +832,29 @@ def project_self_test(runner):
            "missing and forbidden output fail", out)
     expect("over the CPU limit" in block(out, "TIMEOUT", "spin/test.transcript"),
            "a spinning command exceeds the CPU budget", out)
+    # These Python children are not instrumented, so their half-second CPU
+    # budget stays absolute under a sanitized runner, like the shell loop below.
+    code, out = run(runner, FIXTURES / "project/budget", "--jobs", "1",
+                    env={"GTI_TEST_TIME_SCALE": "0.025"})
+    expect(code == 1 and "1 passed, 0 failed, 0 ice, 3 timeout" in out,
+           "project budgets include final commands and completed descendants", out)
+    for case in ("children", "commands"):
+        expect("s of CPU > 0.500000 s for the transcript" in
+               block(out, "TIMEOUT", case + "/test.transcript"),
+               "aggregate CPU timeout reports the measured transcript total", out)
+    wall = block(out, "TIMEOUT", "wall/test.transcript")
+    expect("2.000000 s wall time" in wall and "killed" in wall and
+           "over the CPU limit" not in wall,
+           "a project wall backstop does not claim a CPU timeout", out)
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory) / "project"
+        shutil.copytree(FIXTURES / "project/budget/children", work)
+        before = (work / "test.transcript").read_text()
+        code, out = run(runner, work, "--bless",
+                        env={"GTI_TEST_TIME_SCALE": "0.025"})
+        expect(code == 1 and "TIMEOUT" in out and "BLESSED" not in out and
+               (work / "test.transcript").read_text() == before,
+               "an aggregate CPU timeout cannot bless a transcript", out)
     expect(not list((FIXTURES / "project").rglob("build")),
            "transcripts never write into the source tree")
     with tempfile.TemporaryDirectory() as directory:

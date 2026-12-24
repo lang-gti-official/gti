@@ -1,4 +1,5 @@
-// Array element text: a local owner's text in an array keeps its owner; a use after the owner ends is rejected.
+// Publishing a view into one owned array element preserves its literal sibling.
+//@ run-pass
 import std.string;
 struct Shelf {
   std::string_view titles[2];
@@ -62,4 +63,9 @@ uint64_t guard() {
   slots[0] = "guarded";
   return slots[0].size() + copy.size();
 }
-int main() { std::string owner{"dynamic"}; mut std::string_view names[2] = {"a", "x"}; names[0] = owner.view(); return names[1].size() == uint64_t(1) ? 0 : 1; }  //~ ERROR GTI-S2017
+int main() {
+  std::string owner{"dynamic"};
+  mut std::string_view names[2] = {"a", "x"};
+  names[0] = owner.view();
+  return names[0] == "dynamic" && names[1] == "x" ? 0 : 1;
+}

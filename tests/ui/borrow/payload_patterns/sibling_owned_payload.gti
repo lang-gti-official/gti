@@ -1,0 +1,31 @@
+// A borrowed owning payload stays in the enum beside a shared scalar sibling.
+//@ run-pass
+import std.string;
+
+enum class Message { none, text(std::string body, int number) };
+
+int edit(mut Message& message) {
+  switch (message) {
+  case Message::text(mut auto& body, auto& number):
+    body.append("!");
+    if (body != "note!" || number != 7)
+      return 1;
+    break;
+  default: return 2;
+  }
+  return 0;
+}
+
+int main() {
+  mut Message message = Message::text(std::string("note"), 7);
+  if (edit(message) != 0)
+    return 3;
+  switch (message) {
+  case Message::text(auto& body, auto& number):
+    if (body != "note!" || number != 7)
+      return 4;
+    break;
+  default: return 5;
+  }
+  return 0;
+}

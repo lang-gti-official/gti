@@ -3740,6 +3740,8 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const std::vector<GenericParameterInfo> &genericParameters =
       genericParametersFor(stmt);
   beginTypeParameterScope(genericParameters);
+  if (!instanceAnalysisActive)
+    validateNominalGenericDefaults(stmt.genericParameters(), genericParameters);
   const FunctionInfo *functionInfo = semanticModel.findFunction(stmt);
   const bool staticMethod =
       functionInfo != nullptr && functionInfo->staticMember;
@@ -6529,6 +6531,16 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
            "GTI-S2021");
     return;
   }
+  // Runs once the returned value has been analyzed and checked.
+  struct WrittenReturnRegions {
+    Impl &impl;
+    const ReturnStmt &stmt;
+    std::size_t before;
+    ~WrittenReturnRegions() {
+      if (impl.diagnostics.size() == before)
+        impl.validateWrittenReturnRegions(stmt.value());
+    }
+  } writtenReturnRegions{*this, stmt, diagnostics.size()};
   if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && currentClass)
     validateReturnedFieldRegion(*currentFunctionDeclaration, *currentClass,
                                 stmt.value());
@@ -6584,15 +6596,28 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       requireInitializedReceiver(stmt.keyword());
       return;
     }
+    const auto regionErrors = [&] {
+      return std::count_if(diagnostics.begin(), diagnostics.end(),
+                           [](const auto &diagnostic) {
+                             return diagnostic.code == "GTI-S2127";
+                           });
+    };
+    const auto regionErrorsBeforeValue = regionErrors();
     const SemanticType valueType =
         analyzeInitializer(stmt.value(), currentReturnType);
     if (currentReturnType.referenceAccess == AccessMode::Mutable) {
       recordMutableBindingUse(stmt.value());
     }
     forceProgramStorageBoundaryAccess(stmt.value());
+    // A region error inside the returned expression (an argument that does
+    // not outlive its parameter's written region) already reports the
+    // supplier the returned call would name.
     const bool regionValid =
         lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
-        validateReturnedCallRegion(*currentFunctionDeclaration, stmt.value());
+        (regionErrors() == regionErrorsBeforeValue
+             ? validateReturnedCallRegion(*currentFunctionDeclaration,
+                                          stmt.value())
+             : false);
     validateReferenceReturn(currentReturnType, valueType, stmt.value(),
                             regionValid);
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
@@ -7870,7 +7895,12 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   struct WrittenRegions {
     Impl &impl;
     const VariableDecl &stmt;
-    ~WrittenRegions() { impl.validateWrittenConstructionRegions(stmt); }
+    ~WrittenRegions() {
+      const std::size_t before = impl.diagnostics.size();
+      impl.validateWrittenConstructionRegions(stmt);
+      if (impl.diagnostics.size() == before)
+        impl.validateWrittenDeclarationRegions(stmt);
+    }
   } writtenRegions{*this, stmt};
   const SourceDebugRegionGuard sourceRegion{*this, stmt};
   const std::size_t declarationDiagnosticStart = diagnostics.size();
@@ -8302,8 +8332,9 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
-      const auto complete = completeBorrowDependencySet(initializer);
-      if (complete && !complete->possibleAlternatives.empty())
+      const auto complete =
+          retainedValueBorrowDependencySet(declaredType, initializer);
+      if (complete)
         target->completeBorrowSet = complete;
     }
   }
@@ -8764,12 +8795,10 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
                      .after = ValueState::Available});
         }
         reinitializePlace(placeForSymbol(*target));
-        const auto complete = completeBorrowDependencySet(expr.value());
         target->completeBorrowSet =
             target->type.kind != SemanticType::Reference &&
-                    targetType == valueType && complete &&
-                    !complete->possibleAlternatives.empty()
-                ? complete
+                    targetType == valueType
+                ? retainedValueBorrowDependencySet(targetType, expr.value())
                 : std::nullopt;
       }
     }
@@ -9383,8 +9412,9 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
       return;
     }
 
-    ContextualCallArguments argumentAnalysis =
-        analyzeContextualCallArguments(expr.arguments());
+    ContextualCallArguments argumentAnalysis = analyzeContextualCallArguments(
+        expr.arguments(),
+        constructorArgumentResultUses(alias->type, expr.arguments().size()));
     std::vector<SemanticType> &argumentTypes = argumentAnalysis.types;
     if (alias->type.kind == SemanticType::Class) {
       // An alias constructs exactly as its class's own name does.
@@ -9471,16 +9501,24 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   // An argument is used as the parameters at its position declare. Only an
   // argument that can be an accessor's result needs them.
   std::vector<std::optional<ResultUseStep>> argumentUses;
-  if ((calleeType == SemanticType::Function ||
-       calleeType.kind == SemanticType::Lambda ||
-       calleeType.kind == SemanticType::FunctionItem ||
-       calleeType.kind == SemanticType::NativeFunction) &&
-      std::any_of(expr.arguments().begin(), expr.arguments().end(),
-                  [&](const ExprPtr &argument) {
-                    return consultsResultUse(argument.get()) ||
-                           (calleeType == SemanticType::Function &&
-                            isDesignatedArgument(argument));
-                  }))
+  std::optional<ResolvedClassArguments> constructorArguments;
+  if (calleeType.kind == SemanticType::TypeName) {
+    constructorArguments = resolveClassArguments(
+        calleeType.classId, expr.typeArguments(), expr.paren());
+    argumentUses = constructorArgumentResultUses(
+        SemanticType::classType(calleeType.classId, constructorArguments->types,
+                                constructorArguments->values),
+        expr.arguments().size());
+  } else if ((calleeType == SemanticType::Function ||
+              calleeType.kind == SemanticType::Lambda ||
+              calleeType.kind == SemanticType::FunctionItem ||
+              calleeType.kind == SemanticType::NativeFunction) &&
+             std::any_of(expr.arguments().begin(), expr.arguments().end(),
+                         [&](const ExprPtr &argument) {
+                           return consultsResultUse(argument.get()) ||
+                                  (calleeType == SemanticType::Function &&
+                                   isDesignatedArgument(argument));
+                         }))
     argumentUses = argumentResultUses(
         expr, calleeType,
         calleeType != SemanticType::Function ? std::nullopt
@@ -9666,8 +9704,7 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   }
 
   if (calleeType.kind == SemanticType::TypeName) {
-    const ResolvedClassArguments genericArguments = resolveClassArguments(
-        calleeType.classId, expr.typeArguments(), expr.paren());
+    const ResolvedClassArguments &genericArguments = *constructorArguments;
     // A computed compiler type (`std::meta::field_type<T, I>`) may denote a
     // scalar once its arguments are concrete; the call is then the explicit
     // conversion that scalar's own name would spell.
@@ -10697,7 +10734,8 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
 
 auto SemanticVisitor::Impl::isCharacterCodeConversion(
     const SemanticType &source, const SemanticType &target) -> bool {
-  return (source == SemanticType::Char && target == SemanticType::UInt8) ||
+  return (source == SemanticType::Char &&
+          (target == SemanticType::UInt8 || target == SemanticType::UInt32)) ||
          (source == SemanticType::UInt8 && target == SemanticType::Char);
 }
 
@@ -10764,7 +10802,9 @@ auto SemanticVisitor::Impl::analyzeTypeParameterCall(
     // Retaining both would publish a callable intrinsic and a constructor
     // selection for one expression, with incompatible HIR/MIR contracts.
     semanticModel.suppressInheritedCall(expr);
-    auto arguments = analyzeContextualCallArguments(expr.arguments());
+    auto arguments = analyzeContextualCallArguments(
+        expr.arguments(),
+        constructorArgumentResultUses(targetType, expr.arguments().size()));
     if (expr.arguments().size() == 1 &&
         analyzeExplicitConversion(expr, expr.arguments().front(),
                                   arguments.types.front(), targetType,
@@ -11549,11 +11589,22 @@ auto SemanticVisitor::Impl::visitDirectInitializerExpr(
   }
   std::vector<SemanticType> argumentTypes;
   argumentTypes.reserve(expr.arguments().size());
+  const auto argumentUses =
+      contextualInitializerType
+          ? constructorArgumentResultUses(*contextualInitializerType,
+                                          expr.arguments().size())
+          : std::vector<std::optional<ResultUseStep>>{};
   bool deferredCallableTail = false;
-  for (const ExprPtr &argument : expr.arguments()) {
+  for (std::size_t index = 0; index < expr.arguments().size(); ++index) {
+    const ExprPtr &argument = expr.arguments()[index];
     deferredCallableTail = deferredCallableTail ||
                            isDesignatedArgument(argument) ||
                            isContextualCallableResultArgument(argument);
+    std::optional<ResultUseScope> argumentUse;
+    if (index < argumentUses.size() && argumentUses[index])
+      argumentUse.emplace(*this, argument.get(),
+                          std::vector{*argumentUses[index]},
+                          ResultUseAccess::Unknown);
     argumentTypes.emplace_back(deferredCallableTail ? SemanticType::Unknown
                                                     : analyze(argument));
   }
@@ -19078,9 +19129,9 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
     target->rawPointerFields = rawFields;
     if (local && target->type.kind != SemanticType::Reference &&
         inferredType == initializerType) {
-      const auto complete =
-          completeBorrowDependencySet(declaration.initializer());
-      if (complete && !complete->possibleAlternatives.empty())
+      const auto complete = retainedValueBorrowDependencySet(
+          inferredType, declaration.initializer());
+      if (complete)
         target->completeBorrowSet = complete;
     }
   }

@@ -39,6 +39,9 @@ struct MirBorrowAuditFinding {
   std::optional<MirBodyAddress> accessBody;
   MirBlockId accessBlock = 0;
   MirInstructionId accessInstruction = 0;
+  // Bodyless package leaves contributing to the rejected invocation.
+  std::vector<MirBodyAddress> packageSourceCandidates;
+  bool packageCandidateCoverageComplete = false;
   // Task consumption: the HIR value that created the task, and the value of
   // the return the destroying path takes (a `?` propagation, say).
   HirValueId taskOrigin = 0;

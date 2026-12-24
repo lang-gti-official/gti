@@ -487,6 +487,42 @@ suppliers. An alias of a local, or of a part the reference's own region does
 not cover, supplies no named region (GTI-S2127). A method relays a stored reference or receiver
 storage through a local alias the same way.
 
+A by-value result may name several regions, as
+`Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y)` does. Each
+region supplies only the parts that the result's type stores in it: `first`
+holds `x` and `second` holds `y`, as with Rust's
+`fn make<'a, 'b>(x: &'a i32, y: &'b i32) -> Pair<'a, 'b>`. Callers keep every
+named supplier borrowed while the result is live, so writing `x` or `y` then
+is GTI-S2017. An argument for a region that the result does not name, such
+as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,
+int&<b> y, int&<c> z)`, stays free. A body may fill each part with any of
+that part's suppliers, directly, through a helper or a local, or on any
+branch. Filling a part with another region's parameter, or with a parameter
+in no result region, is GTI-S2127. MIR checks each return against the parts it
+reconstructs. When it cannot follow them, as through another constructor's
+by-value parameter (`Wrap<a, b>(Pair<a, b>(x, y))`), it refuses the return
+(GTI-S2127). Each region needs a supplier of its own: in
+`Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<a> y)` nothing
+supplies `b` (GTI-S2127). A result that names a region of its class, `this`,
+`static` or `_` beside its other regions keeps the single-region rule, as does
+a result holding a `mut` reference: its first region alone supplies it.
+
+A value whose written type names regions flows only into places whose written
+regions it outlives, as in Rust. A constructor or call argument, a field
+assignment in a constructor, a local initialized from a value of its own type,
+and a returned value are each checked against the destination's written
+regions. A call's receiver fixes its class's regions only when the method is
+`mut`; a shared receiver may be read at shorter regions. What a function or
+method body stores in a `mut` place is checked against its declared stores
+instead (GTI-S2045).
+`Pair<a, b>(y, x)` with `x` in `a` and `y` in `b`, `View<a>(y)` pushed into a
+`std::vector<View<a>>` field, and `View<a> v = View<a>(y);` are each GTI-S2127
+unless `requires outlives<b, a>` says so. A by-value parameter's parts keep
+their written regions: in `f(Pair<a, b> q)`, both `q.second` and
+`q.get_second()` are in `b`, so `Pair<a, b>(q.second, z)` is GTI-S2127. A
+region the source does not spell out (elided, `_`, `auto`, a function value or
+a parameter pack) is left to the borrow checker.
+
 For the same reason, returning a local reference returns whatever its
 initializer may designate. `int& k = either(keep, other); return k;` may
 return `other`, so it is checked exactly as `return either(keep, other);`:
@@ -764,6 +800,13 @@ What the list then holds stays tied to that owner. Moving the list, or an
 element of it, into a global, a capture, the caller's storage or the receiver is
 refused (`GTI-S2045`) unless the caller's own lifetimes declare that store.
 
+A constructor may set its object's fields from what its reference parameters
+refer to, or from what a by-value parameter it leaves unchanged carries,
+because its caller sees those borrows. A field cannot keep a borrow of the
+constructor's own local or of a by-value parameter itself (`GTI-S2045`): that
+storage ends when the constructor returns. Using such a borrow only while the
+constructor runs is allowed.
+
 An override may keep what it is passed, or a borrow of what a reference
 argument refers to, only if its own lifetimes and those of every base method
 that can reach it declare that store.
@@ -775,8 +818,57 @@ An input written without a lifetime cannot be stored in a destination written
 with one. A destination written without lifetimes is unconstrained, and its
 callers still rely on the body.
 
-This does not yet cover constructors, parameter packs, or operations whose
-stores the borrow checker does not model. A call of unknown effect is refused
+A constructor's lifetimes declare stores into the object it constructs the
+same way:
+
+```gti
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+```
+
+`x` lives as long as the object, so the body may keep a borrow of what it
+refers to, directly or through a `mut` method with that declared store. Each
+construction keeps every such argument borrowed while the object is live,
+so writing it then is GTI-S2017, and the object cannot outlive a local it
+borrows. A parameter with no written region cannot be stored this way
+(GTI-S2045), and storing one in another region is GTI-S2127 where the
+element is built (`View<a>(y)` for `y` in `b`). Each argument must be the
+caller's own reference: an element of a local container
+(`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method.
+Package builds check the same declared stores even when the only calls
+to the constructor are in a consuming application.
+
+Some constructor stores are still refused:
+
+- A class that holds a reference field directly takes its constructor's
+  suppliers from its field initializers, so its constructor body cannot store
+  further borrows (GTI-S2045).
+- A constructor cannot store a `mut` reference parameter.
+- A constructor cannot store an element whose destructor reads the borrow,
+  such as a `std::vector<Guard<a>>` element (GTI-S2017). A `mut` method may
+  store one.
+- A function cannot yet return such an object (`return Idx<a>(x);` is
+  GTI-S2017).
+- A borrow cannot yet be read through an element such an object stores
+  (`idx.items[0].ref()`, or `v.ref()` after `View<a> v = idx.items[0];`, is
+  GTI-S2045). Reading a value through it (`idx.items[0].get()`) is accepted.
+- Such an object cannot yet go into a container through a call whose
+  stores the borrow checker cannot follow, because its borrows would end
+  there: `v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` and
+  `v.insert(0, Idx<_>(x));` are GTI-S2045. So is assigning it to an
+  existing element or to a field reached through one (`v[0] = Idx<_>(x);`,
+  `o.value() = Idx<_>(x);`), or passing it to a `mut` reference parameter
+  (`std::swap(t, v[0]);`), because `std::exchange` or `std::swap` can then
+  move it out of the container without its borrows. Allocating it
+  (`std::make_unique<Idx<_>>(x)`, `std::make_shared<Idx<_>>(x)`) is
+  GTI-S2045 too. This lifts once a value moved into a container hands its
+  borrows to the container.
+
+This does not yet cover parameter packs, or operations whose stores the
+borrow checker does not model. A call of unknown effect is refused
 (`GTI-S2127`) only when it receives both a destination and an input that may not
 be stored there. An input naming several lifetimes is accepted if any one of
 them qualifies. For text, a call whose stores are unknown and that receives both
@@ -802,9 +894,23 @@ accepts are still rejected, never the reverse:
   owners borrowed for the result, even when the result names only one region
   (`int&<b> f(Pair<a, b> p)`); a temporary receiver keeps only the selected
   region's owner.
-- A record factory with two distinct regions
-  (`Two<f, s> make<lifetime f, lifetime s>(int&<f>, int&<s>)`) is rejected;
-  one shared region over every supplier is accepted.
+- A result naming several regions is rejected when it is relayed through a
+  recursive call or a virtual call (`return m.make(x, y);`, GTI-S2127): MIR
+  has no summary of the self-call or of the dispatched call to check the
+  result's parts against. The virtual method itself is accepted. Relaying
+  it through a generic by-value function (`return id(Pair<a, b>(x, y));`)
+  or wrapping it in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`) is
+  accepted: MIR follows each part through the callee's own shown flow. A method result naming its class's region
+  beside one of its own (`Pair<a, b> both<lifetime b>(int&<b> y)` in `C<a>`)
+  is rejected too (GTI-S2085), and so is a result whose `mut` reference
+  fields have different regions (`MutPair<a, b>`).
+- A carrier whose second part borrows a container element keeps the
+  container borrowed while the carrier's binding is in scope, even when the
+  carrier is not used again: `Pair<_, _> p = make(x, ys[0]);` or
+  `Pair<_, _> p{x, ys[0]};` followed by `ys.push_back(3);` is GTI-S2017.
+  With the element in the first part (`make(ys[0], x)`) it is accepted.
+- A reference taken from one part of a local carrier with several regions
+  (`int& f = pair.first_ref();`) keeps all of the carrier's owners borrowed.
 - A borrow conflict inside a generic body is reported for each concrete
   instance, not at the definition.
 
@@ -910,9 +1016,10 @@ use, such as `read(make_owner().get())` or `parse(make_text().view())`.
 The returned loan ends before the temporary is destroyed, including when a
 later argument or the consuming call fails. Binding that result beyond the
 full expression or returning it remains rejected; no temporary lifetime is
-extended. One mutable borrowed result is part of this capability: a mutable
-`operator->` on a fresh temporary reaches the member it names, as in
-`cell.borrow_mut()->add(1)`. Other mutable borrowed results remain outside it.
+extended. Mutable `operator->` and `operator*` on a fresh temporary may project
+receiver-tied references, as in `cell.borrow_mut()->add(1)` and
+`(*cell.borrow_mut())[0].push_back('s')`. The projected borrow keeps the
+materialized receiver alive through its enclosing full expression.
 
 A fresh class or struct containing a statically proven set of stored owner
 dependencies may also supply one immediate ordinary read-only or mutable method
@@ -926,8 +1033,10 @@ user-defined services and views, not a special case for any library type.
 
 The compiler retains two distinct kinds of borrows: the carrier's stored
 dependencies on its external owners, and the immediate receiver borrow of its own
-storage. The receiver borrow ends after invocation. The carrier is destroyed
-at the full-expression boundary, then its stored owner dependencies end. The
+storage. A call yielding an owned result ends its receiver borrow after
+invocation; projected borrowed results retain the carrier through their checked
+loan ancestry. The carrier is destroyed at the full-expression boundary after
+its dependent loans end, then its stored owner dependencies end. The
 same ordering applies to argument failure, method failure, and propagated
 errors. Consequently, a later argument of the same call cannot read an
 exclusively borrowed owner merely because the immediate service method already
@@ -938,10 +1047,13 @@ scalar-operand rule later in this section describes.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
 
-The same rule covers a member that such a carrier's `operator->` reaches. The
-method it calls must also return `void`, a scalar or an owned value, and the
-call `make_guard(owner)->view()` that borrows the temporary is
-`GTI-S2081`. A mutable projection can be an assignment target, including
+References projected by `operator->` or `operator*` can supply further checked
+member and element accesses. A method on that projected place may return a
+reference or view for use within the full expression, such as
+`cell.borrow()->at(0u64).view().size()`. A reference or view tied to the guard
+cannot be stored or returned beyond that boundary. A read guard continues to
+supply read-only access. A mutable projection can be an assignment target,
+including
 `make_guard(owner)->field = value`. The checked access runs once before the
 right operand. The guard stays alive through the write and the remainder
 of the full expression. A failure unwinds it without committing the store.
@@ -1736,10 +1848,11 @@ compiler recognition: its checked iterators and reference proxies use the same
 general stored-dependency and range protocols as application-defined carriers.
 Whole-carrier by-value forwarding is supported. A by-value borrowed carrier
 may return one of its externally stored references under its declared lifetime
-contract, including selection between multiple stored fields. It cannot return
-a reference to its own local shell. The result retains every supplier permitted
-by the declaration; receiver-based accessors also preserve their complete
-published owner set.
+contract, including selection between multiple stored fields. A local reference
+bound to such a field can return the same referent under that contract. The
+carrier's own local storage cannot supply a returned reference. The result
+retains every supplier permitted by the declaration, and receiver-based
+accessors also preserve their complete published owner set.
 
 An ordinary local, parameter, or returned reference may refer to one of these
 borrowed-state objects. It protects two distinct things: the object's physical
@@ -3202,8 +3315,10 @@ retain this same contract. MIR records active-variant/field cleanup selectors
 and finite recursion through concrete class cleanup; a failing destructor does
 not skip remaining sibling cleanup. Borrowed payload patterns introduce
 arm-scoped shared (`auto&`) or exclusive (`mut auto&`) loans into stable enum
-storage. Their conflict root is conservatively the whole enum, and a checked
-return derived from the receiver or a reference parameter retains its
+storage. Distinct fields of the selected alternative may be borrowed together,
+including mutable bindings before or after shared siblings. Every such borrow
+prevents replacement or movement of the whole enum while it remains live.
+A checked return derived from the receiver or a reference parameter retains its
 original owner dependency. A switch over
 a consumed enum, a prvalue or an explicit `std::move`, instead owns the enum
 until the selected arm's entry: by-value bindings take its fields by move and
@@ -3235,6 +3350,14 @@ factories establish that complete fact through their return expressions; a bare
 declaration or missing dependency metadata does not establish an empty proof.
 A shared-reference enum may be copied when its other fields permit copying. An exclusive-reference field makes
 the complete enum move-only, including when nested in another enum.
+
+A named local class with unconditional checked-reference fields retains its
+initializer's complete field-to-owner map when every stored reference path and
+access mode is known. Moving that local into an enum payload preserves the
+same external owners as constructing the payload directly from the call.
+Whole-value assignment replaces the map; field writes, mutable calls and
+uncertain control flow invalidate it. A partial map or local owner cannot
+prove a caller-owned return.
 
 A source class can retain that conditional dependency set in a field. The
 current structural slice requires every retained dependency and alternative

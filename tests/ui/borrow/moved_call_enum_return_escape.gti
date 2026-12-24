@@ -1,0 +1,16 @@
+// A complete field map cannot make a local owner's storage escape in a returned payload.
+//@ check-fail
+import std.utility;
+class Cell { public: int value = 3; Cell() = default; View view() { return View(this); } };
+class View { public: Cell& cell; View(Cell& cell) : cell(cell) {} int get() { return this.cell.value; } };
+enum Maybe { none, some(View view) };
+Maybe local() {
+  Cell cell{}; auto view = cell.view();
+  return Maybe::some(std::move(view)); //~ ERROR GTI-S2045
+}
+Maybe branch(Cell& cell, bool good) {
+  if (good) { auto view = cell.view(); return Maybe::some(std::move(view)); }
+  Cell local{}; auto view = local.view();
+  return Maybe::some(std::move(view)); //~ ERROR GTI-S2045
+}
+int main() { return 0; }

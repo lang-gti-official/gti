@@ -922,6 +922,8 @@ struct HirConstructorInstance {
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
+  // Input 0 is the object under construction.
+  std::vector<DeclaredStore> declaredStores;
   std::vector<HirConstructorInitializer> initializers;
   std::vector<HirValueId> initializerValues;
   HirBody body;
@@ -1395,6 +1397,9 @@ struct HirLoweringScope {
   HirExpressionCache *expressionCache = nullptr;
   class LoweringReuse *reuse = nullptr;
   const class SourceGraph *packageGraph = nullptr;
+  // A package's whole-symbol storage access overlapped a loan. Lower these
+  // definitions from source to verify their actual projected accesses.
+  const std::unordered_set<const FunctionDecl *> *packageSources = nullptr;
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;

@@ -1,0 +1,20 @@
+export module indices;
+import std.vector;
+
+export namespace indices {
+    class View<lifetime a> {
+        int&<a> value;
+    public:
+        View(int&<a> value) : value(value) {}
+        int get() { return this.value; }
+    };
+    class Index<lifetime a> {
+        mut std::vector<View<a>> items;
+    public:
+        Index(int&<a> first, int&<a> second) {
+            this.items.push_back(View<a>(first));
+            this.items.push_back(View<a>(second));
+        }
+        int sum() { return this.items[0].get() + this.items[1].get(); }
+    };
+}

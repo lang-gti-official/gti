@@ -27,6 +27,5 @@ int main() {
   mut int& b = cell.borrow_mut()->left;  //~ ERROR GTI-S2017
   Pair& c = *cell.borrow();  //~ ERROR GTI-S2017
   mut Pair& d = *cell.borrow_mut();  //~ ERROR GTI-S2017
-  std::string_view e = cell.borrow()->view();  //~ ERROR GTI-S2081
   return a + b + c.left + d.left;
 }

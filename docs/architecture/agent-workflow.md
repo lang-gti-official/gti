@@ -575,8 +575,18 @@ creates links after all files, so nothing is written through one. It then confir
 that each link resolves, through the kernel, to the expected file inside the
 run directory. Submodules, special files and
 snapshots above 512 MiB are rejected rather than silently building different
-sources. The runner detects edits during snapshot
-creation; retry once edits settle. Evidence records original HEAD, working-tree
+sources. Snapshot reads pin the root and traverse every directory relative to
+checked descriptors without following symlinks. A regular file is read only
+after its descriptor matches the recorded device, inode, type, size, mode and
+timestamps; reads stop at the recorded size plus one byte to detect growth.
+One checked lexical parent descriptor is reused for adjacent entries; eviction
+closes it, while expected directory identities remain available for final
+namespace checks. Descriptor use stays bounded independently of tree depth.
+The root, directories, files, symlink targets and tracked deletions are
+revalidated after creating the Git bundle. Unsupported nofollow primitives
+fail closed. This detects identity and metadata changes, rather than promising
+an atomic view of arbitrary concurrent same-inode writes. Retry once edits
+settle. Evidence records original HEAD, working-tree
 status, a hash of the exact snapshot, commands, elapsed time and exit status.
 Submitting an uncommitted snapshot is useful during iteration but does not
 replace the lifecycle's exact head/base validation before integration.
@@ -1010,6 +1020,16 @@ Enterprise concurrency distributes work across machines, not extra compiler
 threads on one machine. The queue retains its six concurrent candidate builds,
 leaving headroom for PRs, full validation and daily jobs within the 50-macOS-job
 capacity. Publication concurrency remains serialized to protect channel state.
+
+Full-validation concurrency is grouped by commit SHA, with no three- or five-run
+cap. Each main head can validate concurrently within the organization's runner
+quota: up to 500 standard jobs total, including at most 50 macOS jobs. One full
+matrix uses up to 13 Linux and 7 macOS workers for packaging and integration,
+plus lightweight planning and reporting jobs. Packaging starts one complete,
+resource-budgeted build so Ninja can schedule the native driver alongside other
+dependencies; a separate driver-object preflight would serialize that work
+before the rest of the build. Installed-toolchain tests and all integration
+shards still gate publication.
 
 `validation_checks.py shard` executes one cost-balanced shard of a test set.
 The frozen C++ backend is separated from default builds, tests and CI
