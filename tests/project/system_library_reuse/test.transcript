@@ -3,8 +3,10 @@ $ gti run --verbose
 stdout: 2
 $ sh -c "$GTI build --verbose 2>&1 | grep -q 'gti: cache hit' || test $(uname) != Darwin"
 $ sh -c "sed -i.bak 's/floor/ceil/' native/round.c"
-$ gti run
+$ gti run --verbose
 stdout: 3
+stderr: reused compiled GTI object; relinking
+stderr: gti: work: analysed 0 function bodies
 $ sh -c "$GTI build --verbose 2>&1 | grep -q 'gti: cache hit' || test $(uname) != Darwin"
 $ gti run
 stdout: 3

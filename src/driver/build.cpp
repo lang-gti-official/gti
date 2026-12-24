@@ -5278,6 +5278,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::optional<std::filesystem::path> cacheEntry;
   IdentityBuilder objectIdentity;
   std::optional<std::filesystem::path> objectEntry;
+  // Names the cache entry whose objects this program's GTI sources have.
+  std::optional<std::filesystem::path> objectReference;
   std::string unitProducer;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
@@ -5589,6 +5591,72 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           result.cache.warning = "gti: ignored corrupt build cache entry '" +
                                  cacheEntry->string() + "': " + lookup.detail;
         }
+
+        // A changed native source or library leaves the GTI objects of an
+        // earlier entry valid. Compile the native inputs and link them again.
+        const auto &native = request.nativeInputs();
+        const bool relinks =
+            object && !library && !request.compilation().program().testSuite &&
+            !request.compilation().optimizationOutputs().requested() &&
+            (!native.cSources.empty() || !native.cppSources.empty() ||
+             !native.libraryFiles.empty() || !native.libraries.empty() ||
+             !native.frameworks.empty() ||
+             !native.orderedLinkOperands.empty() ||
+             !native.dependencyGroups.empty());
+        std::string error, policyDetail;
+        const auto objects =
+            relinks ? buildCacheKey(fingerprints, request, compilationInputs,
+                                    *request.cache(), linkIdentityPlan, error,
+                                    policyDetail, &objectIdentity, nullptr,
+                                    nullptr, nullptr, macroInputIdentity)
+                    : std::nullopt;
+        if (objects) {
+          objectReference =
+              request.cache()->root / "object-entry-v1" / *objects;
+          std::error_code missing;
+          const auto producer =
+              !managedPathDiagnostic(*request.managedOutput(), *objectReference,
+                                     false) &&
+                      std::filesystem::is_regular_file(*objectReference,
+                                                       missing)
+                  ? readTextFile(*objectReference, error)
+                  : std::nullopt;
+          std::optional<std::vector<std::string>> earlier;
+          if (producer && *producer != *key && producer->size() == 64 &&
+              producer->find_first_not_of("0123456789abcdef") ==
+                  std::string::npos) {
+            auto entry = lookupCacheEntry(
+                versionRoot / *producer, *producer, object,
+                request.compilation().debugInfo() &&
+                    request.compilation().target().os == "macos",
+                library, codegen.units, keepsRecords);
+            if (entry.status == CacheLookupStatus::Hit)
+              earlier = std::move(entry.objects);
+          }
+          // A build that read other macro files than its key covered kept
+          // only its objects.
+          const auto bare =
+              request.cache()->root / "compile-object-v2" / *objects;
+          if (!earlier &&
+              !managedPathDiagnostic(*request.managedOutput(), bare, false))
+            earlier = readCompilationObjects(bare, *objects, codegen.units,
+                                             result.cache.warning, false,
+                                             keepsRecords);
+          if (earlier) {
+            hasEditObject = earlier->size() != codegen.units;
+            result.compilation.artifact =
+                BackendArtifact{.kind = BackendArtifactKind::Object,
+                                .extension = ".o",
+                                .objects = std::move(*earlier)};
+            result.compilation.sources = std::move(compilationInputs.sources);
+            result.compilation.diagnostics =
+                std::move(compilationInputs.diagnostics);
+            result.compilation.status = CompilationStatus::Success;
+            reusedObject = true;
+            *result.cache.detail += "; reused compiled GTI object; relinking";
+            cacheProgress.update("reused compiled GTI object; relinking");
+          }
+        }
       }
     }
   }
@@ -5866,12 +5934,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           result.cache.warning =
               "gti: could not record procedural macro file inputs: " + error;
           objectEntry.reset();
-        } else if (objectEntry) {
+        } else if (objectEntry || objectReference) {
           // Only the bare object has an independent key. Use the digests of
           // the bytes actually compiled, never a second read after codegen.
           const auto key = compilationObjectKey(
               objectIdentity, observed.empty() ? std::string_view{} : record);
-          objectEntry = objectEntry->parent_path() / key;
+          objectEntry = request.cache()->root / "compile-object-v2" / key;
         }
       }
     }
@@ -6450,6 +6518,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                         *result.compilation.artifact,
                         result.compilation.testCases, hasEditObject,
                         cacheStoreError)) {
+      // Without this row, a later native change only compiles more.
+      if (std::string ignored; objectReference &&
+                               result.compilation.diagnostics.empty() &&
+                               result.compilation.testCases.empty() &&
+                               !managedPathDiagnostic(*request.managedOutput(),
+                                                      *objectReference, true))
+        (void)publishTextAtomically(*objectReference, result.cache.key,
+                                    ignored);
       if (corruptCacheEntry) {
         result.cache.status = BuildCacheStatus::RecoveredCorruption;
         result.cache.detail =

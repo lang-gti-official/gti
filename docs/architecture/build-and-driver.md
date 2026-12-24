@@ -3754,6 +3754,11 @@ daily sanitizer run (`sanitizers.yml`, job `runtime-identity`) runs all three
 against that system LLVM. Release builds bundle LLVM without a Clang binary or
 compiler-rt, so the full-validation integration shards do not register them.
 
+When only a native input changed, the build compiles the native sources and
+links them with the GTI objects of the earlier entry, whose GTI inputs were the
+same. A small `object-entry-v1` row names that entry. Programs with warnings
+are compiled again so that the warnings are shown.
+
 Three narrowings hold by an exact-identity argument, stated here because each
 one moved an input out of the bypass list.
 
