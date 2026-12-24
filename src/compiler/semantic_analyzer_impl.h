@@ -4588,6 +4588,14 @@ private:
 
   void recordMutableBindingUse(const ExprPtr &expression);
 
+  // Records what a mutable access to `place` needs: the binding it is written
+  // through, and every owner in `origins` that it can reach.
+  void recordMutableAccess(const SemanticPlace &place,
+                           std::span<const SemanticLoanPlace> origins);
+
+  // A `mut` reference parameter or payload takes `argument`.
+  void recordMutableArgument(const ExprPtr &argument);
+
   void finalizeAdvisoryDiagnostics();
 
   struct CThreadCallUse {
