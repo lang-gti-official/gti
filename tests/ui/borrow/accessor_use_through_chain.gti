@@ -66,8 +66,10 @@ bool wrote(int32_t steps) {
 int32_t reading(mut Table& table) {
   int32_t copy = table[0]->left;
   if (!read(2)) { return 1; }
-  int32_t& bound = table[0]->left;
-  if (!read(2)) { return 2; }
+  {
+    int32_t& bound = table[0]->left;
+    if (bound != 0 || !read(2)) { return 2; }
+  }
   if (same(table[0]->left) != 0 || !read(2)) { return 3; }
   look(table[0]->left);
   if (!read(2)) { return 4; }
@@ -89,7 +91,7 @@ int32_t reading(mut Table& table) {
   mut Total total{};
   total += *table[0];
   if (total.get() != 0 || !read(2)) { return 13; }
-  return copy + bound + sum;
+  return copy + sum;
 }
 
 int32_t writing(mut Table& table) {
