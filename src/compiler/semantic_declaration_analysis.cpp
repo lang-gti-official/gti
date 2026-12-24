@@ -5319,8 +5319,15 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           return true;
         });
       } else {
-        genericParameters = makeGenericParameters(function->genericParameters(),
-                                                  function->name(), scope);
+        genericParameters = makeGenericParameters(
+            function->genericParameters(), function->name(), scope, false);
+        // Only defaults wait for the completed class/concept catalog. Keep
+        // binder and inline-constraint validation at their ordinary phase.
+        const bool enclosingDeferral = deferringNominalDefaultConstraints;
+        deferringNominalDefaultConstraints = true;
+        resolveGenericParameterDefaults(function->genericParameters(),
+                                        genericParameters, scope);
+        deferringNominalDefaultConstraints = enclosingDeferral;
       }
       functionGenericParameters.insert_or_assign(function, genericParameters);
       const IntrinsicKind intrinsic = trustedIntrinsicKind(
@@ -6747,7 +6754,15 @@ auto SemanticVisitor::Impl::analyzeBaseConstructorInitializer(
   analyzingConstructorInitializer = true;
   std::vector<SemanticType> argumentTypes;
   argumentTypes.reserve(initializer.arguments.size());
-  for (const ExprPtr &argument : initializer.arguments) {
+  const auto argumentUses =
+      constructorArgumentResultUses(baseType, initializer.arguments.size());
+  for (std::size_t index = 0; index < initializer.arguments.size(); ++index) {
+    const ExprPtr &argument = initializer.arguments[index];
+    std::optional<ResultUseScope> argumentUse;
+    if (index < argumentUses.size() && argumentUses[index])
+      argumentUse.emplace(*this, argument.get(),
+                          std::vector{*argumentUses[index]},
+                          ResultUseAccess::Unknown);
     argumentTypes.emplace_back(analyze(argument));
   }
   analyzingConstructorInitializer = enclosingConstructorInitializer;

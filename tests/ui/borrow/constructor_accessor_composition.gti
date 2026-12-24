@@ -1,0 +1,36 @@
+// Constructor use propagates through arrow projections, generic instantiation and deferred arguments.
+//@ run-pass
+struct Node {
+  mut int value = 5;
+  Node() = default;
+};
+struct Shelf {
+  mut int shared = 3;
+  mut int exclusive = 9;
+  mut Node shared_node = Node();
+  mut Node exclusive_node = Node();
+  Shelf() = default;
+  int& get() { return this.shared; }
+  mut int& get() mut { return this.exclusive; }
+  Node& operator->() { return this.shared_node; }
+  mut Node& operator->() mut { return this.exclusive_node; }
+};
+struct Read {
+  int e;
+  Read(int& e) : e(e) {}
+};
+concept reads<T> = requires(int& e) { { T(e) } -> T; };
+T make<T>(mut Shelf& shelf) requires reads<T> { return T(shelf.get()); }
+struct Prefix { int n; };
+struct Tail {
+  int e;
+  Tail(Prefix prefix, int& e) : e(e) {}
+};
+int main() {
+  mut Shelf shelf{};
+  shelf.exclusive_node.value = 11;
+  Read arrow{shelf->value};
+  Read generic = make<Read>(shelf);
+  Tail deferred = Tail({.n = 1}, shelf.get());
+  return arrow.e == 5 && generic.e == 3 && deferred.e == 3 ? 0 : 1;
+}

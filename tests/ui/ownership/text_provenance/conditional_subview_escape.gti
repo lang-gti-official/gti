@@ -1,0 +1,8 @@
+// The descriptor's temporary shell cannot escape through a reference result.
+import std.string;
+std::string_view& retain(std::string_view& value) { return value; }
+int selected(bool choose) {
+  std::string owner{"hello"};
+  std::string_view& held = retain((choose ? owner.view() : "world").substr(0, 2)); //~ ERROR GTI-S2017 //~ ERROR GTI-S2017
+  return int(held.size());
+}

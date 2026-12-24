@@ -728,10 +728,10 @@ explicit `IntegerType(value)` syntax and the checked range/truncation rule in
 `float(value)` and `double(value)` accept integers or either floating width;
 converting to `float` is the required explicit narrowing operation.
 
-`char` remains a distinct nonnumeric unsigned eight-bit code-unit type. Two
-explicit lossless conversions bridge text and byte-oriented code:
-`uint8_t(character)` extracts the code-unit bits and `char(byte)` constructs the
-same code unit from one `uint8_t`. Neither direction requires a range check.
+`char` remains a distinct nonnumeric unsigned eight-bit code-unit type. Explicit
+`uint8_t(character)` extracts the code-unit bits and `uint32_t(character)`
+zero-extends those bits to a value in `0..255` without decoding UTF-8.
+`char(byte)` constructs the same code unit from one `uint8_t`.
 Explicit `char(expression)` also accepts other integer types when the operand
 is a constant expression with a value in `0..255`. This includes named
 constants, constant arithmetic, constexpr calls and concrete value-generic
@@ -1118,7 +1118,7 @@ borrows the receiver as shared. A use is read-only when the result, or a field
 or fixed-array element reached from it, is only read:
 
 - it initializes a read-only reference, including a read-only reference
-  parameter or return;
+  parameter of a function or constructor, or a read-only reference return;
 - it is copied into a value of its own type, or converted between built-in
   types, as a by-value variable, parameter or return;
 - it is a condition, an operand of `!`, `&&` or `||`, or an operand of a
@@ -1136,6 +1136,11 @@ mutating members, and uses the compiler does not classify. While a read-only
 result is live, other reads of the same receiver remain valid, and a mutable
 use conflicts with it as with any shared borrow. The rule is structural: a
 user-defined class, `std::vector` and `expected` behave the same way.
+Constructor arguments follow this rule in both brace and parenthesized
+construction, including through a type alias. Before overload selection, all
+constructor candidates accepting the argument count must agree that the
+parameter at that position only reads the result; disagreement keeps the
+mutable preference.
 
 A concrete self-contained class or struct value produced directly by an
 ordinary constructor or by-value GTI function call is a fresh temporary
@@ -2491,7 +2496,8 @@ constants; earlier constexpr bindings; grouping; supported scalar unary,
 binary, comparison, and short-circuit logical operations; lazy conditional
 expressions; read-only field and fixed-array indexing; literal-backed
 string-view `size()`, `empty()`, and checked indexing; and explicit numeric
-conversions plus lossless `uint8_t(char)`/`char(uint8_t)` code-unit conversion.
+conversions plus lossless `uint8_t(char)`, `uint32_t(char)` and
+`char(uint8_t)` code-unit conversions.
 Integer operations use the language's checked domains.
 Floating literals, arithmetic, comparisons, integer conversions, signed zero,
 infinities, and NaNs use the selected binary32 or binary64 rules in execution

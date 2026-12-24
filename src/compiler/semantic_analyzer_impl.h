@@ -3320,6 +3320,10 @@ private:
   completeBorrowDependencySet(const Expr *expression) const;
 
   [[nodiscard]] std::optional<SemanticBorrowDependencySet>
+  retainedValueBorrowDependencySet(const SemanticType &type,
+                                   const ExprPtr &expression);
+
+  [[nodiscard]] std::optional<SemanticBorrowDependencySet>
   payloadBorrowDependencySet(const Call &call,
                              const EnumeratorRecord &enumerator);
   [[nodiscard]] std::optional<SemanticBorrowDependencySet>
@@ -7500,11 +7504,8 @@ private:
   freshTemporaryMethodSupported(const CallableCandidate &function) const;
 
   [[nodiscard]] bool
-  freshTemporaryMutableArrow(const CallableCandidate &function) const;
+  freshTemporaryMutableIndirection(const CallableCandidate &function) const;
 
-  // `temporary->`, where `operator->` borrows a temporary that itself stores
-  // a reference.
-  [[nodiscard]] bool temporaryCarrierArrow(const Get &member) const;
   // A read-only method that returns one direct text field of its receiver
   // (L-OWN-02).
   [[nodiscard]] bool
@@ -7614,6 +7615,9 @@ private:
   [[nodiscard]] std::vector<std::optional<ResultUseStep>>
   argumentResultUses(const Call &expr, const SemanticType &calleeType,
                      const std::optional<Symbol> &callee) const;
+  [[nodiscard]] std::vector<std::optional<ResultUseStep>>
+  constructorArgumentResultUses(const SemanticType &type,
+                                std::size_t argumentCount) const;
 
   [[nodiscard]] const MemberInfo *findMember(const SemanticType &objectType,
                                              const Token &name) const;

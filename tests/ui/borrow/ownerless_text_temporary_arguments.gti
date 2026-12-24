@@ -1,0 +1,27 @@
+// Conditional literal subviews have independently ownerless producer inputs.
+//@ run-pass
+import std.string;
+import std.string_view;
+int inspect(std::string_view& value) {
+  return value == "he" || value == "wo" ? 0 : 1;
+}
+int generic<T>(std::string_view& value) { return inspect(value); }
+std::string_view relay(std::string_view value) { return value; }
+int pair(int prefix, std::string_view& first, std::string_view& second) {
+  return prefix == 7 && first == "he" && second == "wo" ? 0 : 1;
+}
+int selected(bool choose) {
+  if (inspect((choose ? "hello" : "world").substr(0, 2)) != 0) return 1;
+  if (generic<int>(relay((choose ? "hello" : "world").substr(0, 3)).substr(0, 2)) != 0) return 2;
+  if (pair(7, (choose ? "hello" : "help").substr(0, 2),
+              (choose ? "world" : "word").substr(0, 2)) != 0) return 3;
+  if (inspect((choose ? (choose ? "hello" : "world") : "world").substr(0, 2)) != 0) return 4;
+  return 0;
+}
+int owner_selected(bool choose) {
+  std::string owner{"world"};
+  return inspect(owner.view().substr(0, 2));
+}
+int main() {
+  return selected(true) + selected(false) + owner_selected(true) + owner_selected(false);
+}

@@ -6160,14 +6160,6 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
     return true;
   }
 
-  if (member != nullptr && member->access().kind == TokenKind::ARROW &&
-      function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
-      temporaryCarrierArrow(*member)) {
-    // The result would borrow the temporary, which no result loan can carry.
-    reportMutableReceiverFailure(member->object(), paren, function, "Method");
-    return false;
-  }
-
   if (member != nullptr && receiverMode == CallReceiverMode::Value) {
     const ExpressionInfo *receiver =
         semanticModel.findExpression(*member->object());
@@ -6453,6 +6445,36 @@ auto SemanticVisitor::Impl::argumentResultUses(
                             : signature.parameters[index]);
     uses[index] = bindResultUseStep(std::move(targets));
   }
+  return uses;
+}
+
+auto SemanticVisitor::Impl::constructorArgumentResultUses(
+    const SemanticType &type, std::size_t argumentCount) const
+    -> std::vector<std::optional<ResultUseStep>> {
+  const SemanticType selected = selectExactClassSpecialization(type);
+  const ClassInfo *owner = classInfo(selected);
+  if (owner == nullptr || argumentCount == 0)
+    return {};
+  const GenericSubstitution substitution = classSubstitution(selected);
+  std::vector<std::vector<SemanticType>> targets(argumentCount);
+  for (const ConstructorInfo &constructor : owner->constructors) {
+    if (argumentCount < constructor.requiredParameterCount ||
+        (argumentCount > constructor.parameterTypes.size() &&
+         !(constructor.parameterPack && !constructor.parameterTypes.empty())))
+      continue;
+    for (std::size_t index = 0; index < argumentCount; ++index) {
+      const SemanticType &parameter =
+          constructor.parameterPack &&
+                  index + 1 >= constructor.parameterTypes.size()
+              ? constructor.parameterTypes.back()
+              : constructor.parameterTypes[index];
+      targets[index].push_back(substituteType(parameter, substitution));
+    }
+  }
+  std::vector<std::optional<ResultUseStep>> uses(argumentCount);
+  for (std::size_t index = 0; index < argumentCount; ++index)
+    if (!targets[index].empty())
+      uses[index] = bindResultUseStep(std::move(targets[index]));
   return uses;
 }
 
@@ -7222,6 +7244,7 @@ auto SemanticVisitor::Impl::resolveOperator(
     }
     const bool allowFreshTemporary =
         kind == OverloadedOperator::Call || kind == OverloadedOperator::Arrow ||
+        kind == OverloadedOperator::Dereference ||
         candidate.receiverMutability == ReceiverMutability::ReadOnly;
     const CallReceiverMode receiverMode =
         receiverState

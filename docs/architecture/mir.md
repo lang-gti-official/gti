@@ -764,6 +764,14 @@ argument and cleanup handoff. The enum keeps the owner borrowed through
 destruction. A pattern borrowing the object in place depends on the
 enum's guarded loan. An empty local alternative can omit this dependency
 only when its payload-free construction and absence of writes are proved.
+A passive class result returned by a factory can also move directly into a
+payload through `MoveBorrowedTemporary`. The body proof requires its exact
+call result, materialized value/drop, single executable argument use, prepared
+parameter and unconditional reparent/transfer events in the same full
+expression. Every shared reference field retains its original source,
+parent, access and path under the selected payload field and variant guard.
+The program verifier independently checks the complete ordered field mapping;
+this ancestry adapter supplies no proof for missing or unknown owners.
 
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
@@ -1053,7 +1061,13 @@ forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.
 A temporary carrier borrowed only by argument-role `CallArgument` loans may
 be consumed once those loans end; loan flow still rejects an earlier move. A
-temporary borrowed by a receiver stage or a call result keeps the drop-only
+text call result without a retained group can supply a read-only temporary
+argument when its exact static GTI target declares a by-value text supplier
+contract and every selected staged input independently has known-empty live
+and expired carrier facts. Missing facts, expression traits and absence of a
+result loan do not establish ownerlessness. The ordinary materialization,
+consumer result, argument loan and full-expression cleanup checks still apply.
+A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry
 loan's complete dependency to the key-matched place under its referent.
@@ -1292,6 +1306,17 @@ and immediate producer-loan retirement preserve the entire conditional
 dependency group. The native enum value already carries the selected reference
 payload. Publication emits no separate pointer and never reads an inactive
 alternative to reconstruct provenance.
+A passive enum moved from a whole named binding into another payload may
+retain that binding's local `Stored` authority. Complete-set reconstruction
+recognizes the exact value-stage/`Move` chain and recovers one retained group
+only when all its owners, parents, permissions, field paths and conditions
+match the independently reconstructed input contents. The existing binding
+index bounds this lookup. Field and variant prefixes are then applied by the
+ordinary typed payload mapping. Missing or ambiguous witnesses grant no new
+authority, and ordinary loan activity and retirement checks remain required.
+Owned transfer stages and fresh class results keep their existing proofs.
+Source stored-reference selection still requires its separate complete
+external-dependency and active-carrier proof.
 When another alternative owns cleanup, constructor staging may use the enum's
 private inactive native state: it has no active payload and therefore no borrow
 or cleanup to observe. Containing classes qualify only through recursive exact
@@ -1569,7 +1594,12 @@ including concrete-class recursive back-edges. Program verification independentl
 derives and compares the complete recipe. Borrowed `PayloadExtract` values are
 places, not owning copies: the verifier checks the exact selected switch edge,
 payload type/access, and source loan; backends spell an address into that original
-variant. Loan conflicts conservatively protect the whole matched enum.
+variant. Switch lowering copies value bindings first, then selects all borrowed
+payload addresses before publishing any sibling loan. Address selection uses
+the original subject authority; an exclusive sibling may suspend it once its
+loan is published. Each subsequent `Borrow` still proves its exact parent and
+selected field. Distinct fields of the same checked alternative are disjoint;
+each payload loan conflicts with replacement or movement of the whole enum.
 Projected payload reborrows name their immediate live parent loan as the
 `Borrow` operand, rather than a read of the parent's value. Identity-only
 canonical containment follows place-valued reference forwarding while still
@@ -2572,6 +2602,15 @@ receiver is still the guard, including when short-circuit evaluation places
 it in a hidden slot. Verification checks the exact producer, materialization
 and drop before accepting the reference. A local loan found through the
 guard does not by itself identify a range cursor.
+
+Temporary `operator->` and `operator*` projections use this same tracked
+call-result chain. A further accessor such as `at()` can lend a reference to a
+member or element while retaining the exact materialized guard and its stored
+dependency. Descendant reference and view loans end before full-expression
+guard cleanup, on successful execution and failure paths. The ordinary escape,
+access and overlap checks also apply when a mutable dereference operator is
+selected for a fresh receiver; freshness supplies no permission upgrade to a
+read-only projected place.
 
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
@@ -4059,6 +4098,20 @@ Current limits:
 
 ### Body-local lifetime validity
 
+A store through fields and fixed-array elements of an owned local retains
+the written value's stored groups in that local. Projected writes widen the
+owner's retained groups: untouched elements, sibling fields and existing copies
+keep their dependencies. Indexed-path retention requires an owned binding; an
+indexed write through a reference or raw pointer does not acquire that proof.
+Field-only alias mappings keep their existing local-target requirements. An
+indexed store never replaces the retention obligations of the entire aggregate.
+
+For a directly owned passive text slot, a failed fixed-array bounds guard
+precedes the store. When those guards are the assignment's only failures and
+its SSA input is already evaluated, the failure edge keeps the pre-store
+contents for cleanup. Calls, raw effects, active cleanup and ownership
+transfers retain their conservative failure dependencies.
+
 MIR is the authority for lifetimes inside a body (RFC 0004). As part of the
 ownership and loan fixed-point it assigns a region to every loan and infers
 the outlives relationships between them from its own CFG, places, loans and
@@ -4261,6 +4314,14 @@ several after a join root the result at the local itself. Lowering publishes
 the same source: a text result borrowed from a joined view whose groups are all
 root loans of one owner borrows that owner, so it survives rebinding the local
 or the end of its scope, while any other joined set stays rooted at the local.
+For a hidden conditional text slot copied by value into a text-returning call,
+the verifier identifies the exact load and staging input through same-type
+identity operations. Known nonempty retained groups and known empty expired
+facts must agree at both reads. It compares every retained owner with the
+result loan, including when one arm is ownerless and the other has one owner;
+the descriptor slot itself is not that owner. This lane requires unguarded
+primary and additional dependencies; it does not prove enum guard preservation.
+Unknown or expired contents do not establish this identity.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the

@@ -1,0 +1,5 @@
+// Widening remains explicit and does not admit signed casts or runtime narrowing.
+uint32_t implicit_value(char c) { return c; } //~ ERROR GTI-S2003
+int signed_value(char c) { return int(c); } //~ ERROR GTI-S2014
+char backwards(uint32_t n) { return char(n); } //~ ERROR GTI-S2014
+int main() { return 0; }

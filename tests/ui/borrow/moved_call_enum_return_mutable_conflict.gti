@@ -1,0 +1,27 @@
+// Moving an exclusive factory result transfers its owner loan into the payload.
+//@ check-fail
+import std.utility;
+class MutView {
+  mut int& value;
+public:
+  MutView(mut int& value) : value(value) {}
+  void set(int next) mut { this.value = next; }
+};
+enum Maybe { none, some(MutView view) };
+MutView make(mut int& value) { return MutView(value); }
+Maybe named(mut int& value) {
+  auto view = make(value);
+  return Maybe::some(std::move(view));
+}
+int main() {
+  mut int owner = 1;
+  {
+    mut auto maybe = named(owner);
+    owner = 4; //~ ERROR GTI-S2017
+    switch (maybe) {
+      case Maybe::none: return 1;
+      case Maybe::some(mut auto& view): view.set(42); break;
+    }
+  }
+  return owner - 42;
+}

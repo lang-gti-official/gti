@@ -1325,7 +1325,8 @@ unsigned-integer-type  = "uint" | "uint8_t" | "uint16_t" | "uint32_t"
    from `uint8_t`. It supports initialization, assignment, and equality with
    another `char`; it does not participate in arithmetic or integer
    constraints. Explicit `uint8_t(character)` extraction and `char(uint8_t)`
-   construction preserve the same eight code-unit bits and cannot fail. Neither
+   construction preserve the same eight code-unit bits. Explicit
+   `uint32_t(character)` zero-extends the code unit. No conversion here
    is implicit, makes `char` numeric or performs Unicode conversion. A
    CHARACTER_LITERAL must decode to exactly one code unit.
 
@@ -2057,7 +2058,8 @@ layout-query-operator  = "sizeof" | "alignof" ;
    binary64 destination using round-to-nearest, ties-to-even. `double` to
    `float` requires this explicit conversion form. Integer literals outside
    the destination range are semantic
-   errors. The separate lossless `char`/`uint8_t` code-unit pair is admitted;
+   errors. The lossless `char`/`uint8_t` code-unit pair and explicit
+   `char` to `uint32_t` widening are admitted;
    bool, string-view, class, expected, pointer and reference conversions are
    not provided by this numeric syntax. *)
 
