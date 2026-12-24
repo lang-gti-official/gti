@@ -159,6 +159,29 @@ SemanticType SemanticVisitor::expressionType() const {
 
 const SemanticModel &SemanticVisitor::model() const { return impl->model(); }
 
+const RegionScheme &SemanticVisitor::regionScheme(const SchemeOwner &owner) {
+  return impl->regionScheme(owner);
+}
+
+RegionTypes
+SemanticVisitor::substituteRegionTypes(
+    const std::vector<RegionType> &types,
+    const RegionSubstitution &substitution,
+    const std::unordered_set<SchemeRegion> &repeated,
+    const RegionSource &fresh) {
+  return impl->substituteRegionTypes(types, substitution, repeated, fresh);
+}
+
+RegionTypes
+SemanticVisitor::freshRegionType(const SemanticType &type,
+                                 const RegionSource &fresh) {
+  return impl->freshRegionType(type, fresh);
+}
+
+std::vector<SchemeOwner> SemanticVisitor::regionSchemeOwners(SourceUnitId unit) {
+  return impl->regionSchemeOwners(unit);
+}
+
 SemanticModel SemanticVisitor::takeModel() { return impl->takeModel(); }
 
 void SemanticVisitor::detachBodyQueryContext() {

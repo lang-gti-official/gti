@@ -23,6 +23,12 @@ int writeAdmissionEvidence(const char *self,
                            const std::string &optimization,
                            const std::vector<std::string> &arguments = {});
 
+// Developer inspection of RFC 0021 lifetime schemes: prints those of each
+// source's own declarations, or with --all of the whole program. --incomplete
+// lists only the ones that could not be described, and a count.
+int printRegionSchemes(const char *self,
+                       const std::vector<std::string> &arguments);
+
 enum class Status { Pass, Fail, Ice, Crash, Timeout, Skip };
 
 [[nodiscard]] const char *statusName(Status status);

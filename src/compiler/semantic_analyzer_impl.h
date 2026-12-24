@@ -286,6 +286,21 @@ public:
   // fact, diagnostic, or identity counter survives this operation.
   void resetRequestState(const Program *program);
 
+  // Lifetime schemes (semantic_region_schemes.cpp). Null until one is asked
+  // for.
+  class RegionSchemes;
+  std::shared_ptr<RegionSchemes> regionSchemes;
+  [[nodiscard]] RegionSchemes &regionSchemeBuilder();
+  const RegionScheme &regionScheme(const SchemeOwner &owner);
+  RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh);
+  RegionTypes
+  freshRegionType(const SemanticType &type, const RegionSource &fresh);
+  std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
+
   [[nodiscard]] bool rawAuditEnabled() const {
     return rawPointerAudit != RawPointerAuditMode::Off;
   }

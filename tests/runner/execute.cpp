@@ -15,6 +15,8 @@
 #include "gti/lowered_program.h"
 #include "gti/optimization/report.h"
 #include "gti/parser.h"
+#include "gti/region_scheme_printer.h"
+#include "gti/semantic_analyzer.h"
 #include "gti/semantic_preamble.h"
 #include "gti/standard_library.h"
 #include "gti/target.h"
@@ -1178,6 +1180,82 @@ void buildPackage(Compiled &compiled, const TestFile &test,
 }
 
 } // namespace
+
+int printRegionSchemes(const char *self,
+                       const std::vector<std::string> &arguments) {
+  bool library = false;
+  bool incompleteOnly = false;
+  std::vector<fs::path> sources;
+  for (const std::string &argument : arguments) {
+    if (argument == "--all")
+      library = true;
+    else if (argument == "--incomplete")
+      incompleteOnly = true;
+    else
+      sources.emplace_back(argument);
+  }
+  const auto layout = lang::driver::discoverToolchainLayout(self);
+  const fs::path directory =
+      fs::temp_directory_path() /
+      ("gti-region-schemes-" + std::to_string(::getpid())) / "case";
+  const auto parses = std::make_shared<lang::FrontendCache>();
+  const auto preambles = std::make_shared<lang::SemanticPreambleCache>();
+  std::size_t failures = 0;
+  std::size_t declarations = 0;
+  std::size_t incomplete = 0;
+  for (const fs::path &source : sources) {
+    const TestFile test = parseTestFile(fs::absolute(source), source.string());
+    std::error_code error;
+    fs::create_directories(directory, error);
+    const Materialized files =
+        materialize(test, directory, layout.standardLibrary);
+    const lang::StandardLibraryLayout &standard =
+        files.standardLibrary ? *files.standardLibrary
+                              : layout.standardLibrary;
+    const lang::driver::AnalysisConfiguration configuration(
+        lang::TargetInfo::host(),
+        test.concurrent ? lang::ExecutionProfile::Concurrent
+                        : lang::ExecutionProfile::SingleThreaded,
+        lang::driver::RuntimeProfile::Hosted, test.defines);
+    lang::FrontendOptions options{
+        .target = configuration.target(),
+        .configurationFlags = configuration.configurationFlags(),
+        .stopAfter = lang::FrontendPhase::Semantics,
+        .toolingOccurrences = false};
+    options.cache = parses;
+    options.preambleCache = preambles;
+    bool inspected = false;
+    options.inspectSemantics = [&](lang::SemanticVisitor &semantics,
+                                   const lang::SourceGraph &graph) {
+      inspected = true;
+      for (const lang::SchemeOwner &owner :
+           semantics.regionSchemeOwners(library ? 0 : graph.entryUnit())) {
+        const lang::RegionScheme &scheme = semantics.regionScheme(owner);
+        ++declarations;
+        incomplete += scheme.incomplete.has_value();
+        if (!incompleteOnly || scheme.incomplete)
+          std::cout << lang::printRegionScheme(scheme, semantics.model());
+      }
+    };
+    const auto result = lang::Frontend(options).analyze(
+        files.entry, std::nullopt,
+        test.noPrelude ? std::vector<fs::path>{}
+                       : std::vector<fs::path>{standard.prelude},
+        {}, {standard.root});
+    if (!inspected) {
+      ++failures;
+      std::cerr << source.string() << ": not analyzed\n";
+      for (const auto &diagnostic : result.diagnostics)
+        std::cerr << "  " << diagnostic.code << ": " << diagnostic.message
+                  << '\n';
+    }
+    fs::remove_all(directory.parent_path(), error);
+  }
+  if (incompleteOnly)
+    std::cout << "declarations " << declarations << ", incomplete "
+              << incomplete << '\n';
+  return failures == 0 ? 0 : 1;
+}
 
 // `//@ format-stable`: the formatter reaches a fixed point in one pass and
 // the formatted program checks like the original.
