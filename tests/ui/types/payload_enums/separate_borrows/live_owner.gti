@@ -13,7 +13,7 @@ int main() {
   std::string owner = std::string("abc");
   mut auto held = Hold(number, "static");
   held.text = owner.view();
-  auto result = Maybe::some(std::move(held));  //~ ERROR GTI-S2045 its borrows were stored separately
+  auto result = Maybe::some(std::move(held));  //~ ERROR GTI-S2045 cannot follow all of its borrows
   switch (result) {
     case Maybe::none: return 1;
     case Maybe::some(auto& held): return held.value - 2;

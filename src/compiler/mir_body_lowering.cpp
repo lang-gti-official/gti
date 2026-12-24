@@ -1845,12 +1845,28 @@ private:
   // ends inside it, so carrying it beside a branch-local shared group (a
   // view relayed from the same formal on one path, the formal itself on the
   // other) adds no borrow; the flow verifier still checks every group.
+  // A group that reborrows a formal's own loan is the same case: that loan
+  // also lasts for the whole body.
   [[nodiscard]] bool joinableSharedDependency(MirLoanId id) const {
     const MirLoan *loan = output.findLoan(id);
     if (loan == nullptr)
       return false;
-    if (!loan->entry)
-      return mirPlainStoredDependency(loan);
+    if (!loan->entry) {
+      const auto formalLoan = [&](MirLoanId parent) {
+        const MirLoan *formal = output.findLoan(parent);
+        return parent == 0 ||
+               (formal != nullptr && formal->entry && !formal->escapes &&
+                formal->kind == MirLoanKind::Parameter);
+      };
+      return loan->kind == MirLoanKind::Stored && !loan->escapes &&
+             !loan->storedDependency && !loan->lifecycleBound &&
+             !loan->twoPhase && formalLoan(loan->parent) &&
+             std::all_of(loan->additionalDependencies.begin(),
+                         loan->additionalDependencies.end(),
+                         [&](const auto &dependency) {
+                           return formalLoan(dependency.parent);
+                         });
+    }
     return loan->kind == MirLoanKind::Stored &&
            loan->access == AccessMode::ReadOnly && !loan->escapes &&
            !loan->parent && !loan->storedDependency && !loan->lifecycleBound &&
@@ -2144,10 +2160,11 @@ private:
           bindingLoans.erase(binding);
           continue;
         }
-        if (!std::all_of(held->second->begin(), held->second->end(),
-                         [this](auto id) {
-                           return mirPlainStoredDependency(output.findLoan(id));
-                         }))
+        if (!std::all_of(
+                held->second->begin(), held->second->end(), [this](auto id) {
+                  const auto *loan = output.findLoan(id);
+                  return loan && !loan->entry && joinableSharedDependency(id);
+                }))
           continue;
         if (held->second->empty()) {
           bindingLoans.erase(binding);
@@ -5658,6 +5675,27 @@ private:
             nested.access, nested.parent);
     }
     return result;
+  }
+
+  // Reports the payload argument whose owners a payload cannot name. An object
+  // can hold several groups, as after a store into one of its text fields, or
+  // hold owners that lowering lost track of. The payload names one complete
+  // set, so the rest would be unprotected. A construction whose arguments are
+  // all resolved failed for an internal reason and stays an internal error.
+  void rejectUnresolvedPayloadInput(const HirValue &value) {
+    const auto inputs =
+        value.callPlan ? callArgumentValues(value) : value.operands;
+    for (const HirValueId id : inputs) {
+      const HirValue *input = findValue(id);
+      if (input == nullptr ||
+          !resolvedTraits(input->info.type).containsBorrowedState)
+        continue;
+      if (loansForValue(id).groups.size() != 1 &&
+          !knownDependencyFreeAlternative(id) && !completeSet(id)) {
+        rejectSource(id, MirBorrowRejectionKind::PayloadUnresolvedBorrows);
+        return;
+      }
+    }
   }
 
   // The callee's complete result summary, if the call has one.
@@ -18673,19 +18711,8 @@ private:
       // program verification independently reconstructs them from the
       // ordered inputs.
       const auto complete = payloadConstructionDependencies(*value);
-      if (!complete) {
-        // An object can hold several groups, as after a store into one of its
-        // text fields. The payload names one, so the others would be lost.
-        const auto inputs =
-            stagedPayload ? callArgumentValues(*value) : value->operands;
-        const auto separate =
-            std::find_if(inputs.begin(), inputs.end(), [&](HirValueId input) {
-              return loansForValue(input).groups.size() > 1;
-            });
-        if (separate != inputs.end())
-          rejectSource(*separate,
-                       MirBorrowRejectionKind::PayloadSeparateBorrows);
-      }
+      if (!complete)
+        rejectUnresolvedPayloadInput(*value);
       if (!complete || (!complete->empty() && !stagedPayload)) {
         valid = false;
         return;
@@ -25094,8 +25121,8 @@ MirBody MirLowerer::lowerBody(
                               MirBorrowRejectionKind::SharedConsumedGroup
                           ? "consuming switch moves a shared dependency group"
                       : rejection->second ==
-                              MirBorrowRejectionKind::PayloadSeparateBorrows
-                          ? "enum payload holds separately stored borrows"
+                              MirBorrowRejectionKind::PayloadUnresolvedBorrows
+                          ? "enum payload holds borrows it cannot record"
                           : "returned borrow outlives local storage",
            .borrow = {.kind = rejection->second}});
     } else if (const auto &rejection = lowerer->rejection(); rejection)

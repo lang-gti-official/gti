@@ -22000,7 +22000,9 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
   };
   // A payload's object can have an unknown reference set because text or
   // another borrow was stored in one of its fields. That is the source's
-  // borrow error, not a malformed body.
+  // borrow error, not a malformed body. Only a store that reaches this
+  // construction counts: walk back from it, and stop a path where the whole
+  // object is written, since no earlier store survives there.
   const auto payloadHoldsStoredText = [&](const MirInstruction &payload) {
     if (payload.kind != MirInstructionKind::Compute ||
         payload.operation != MirOperation::PayloadConstruct)
@@ -22019,29 +22021,63 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
       }
       return body.findPlace(input->place);
     };
-    return std::any_of(
-        payload.operands.begin(), payload.operands.end(),
-        [&](const auto &operand) {
-          const auto *object = carrier(operand);
-          if (!object || object->root != MirPlaceRootKind::Binding ||
-              object->type.kind != SemanticType::Class)
-            return false;
-          for (const auto &block : body.blocks)
-            for (const auto &instruction : block.instructions) {
-              const auto *field =
-                  !instruction.tombstone &&
-                          instruction.kind == MirInstructionKind::Assign &&
-                          instruction.destination
-                      ? body.findPlace(*instruction.destination)
-                      : nullptr;
-              if (field && field->root == MirPlaceRootKind::Binding &&
-                  field->binding == object->binding &&
-                  field->projections.size() > object->projections.size() &&
-                  mirTypeMayHoldBorrow(program, field->type))
-                return true;
-            }
-          return false;
-        });
+    enum class Write { None, Whole, Field };
+    const auto writes = [&](const MirInstruction &instruction,
+                            const MirPlace &object) {
+      if (instruction.tombstone || !instruction.destination ||
+          (instruction.kind != MirInstructionKind::Assign &&
+           instruction.kind != MirInstructionKind::Initialize))
+        return Write::None;
+      const auto *place = body.findPlace(*instruction.destination);
+      if (!place || place->root != MirPlaceRootKind::Binding ||
+          place->binding != object.binding)
+        return Write::None;
+      if (place->projections == object.projections)
+        return Write::Whole;
+      return place->projections.size() > object.projections.size() &&
+                     mirTypeMayHoldBorrow(program, place->type)
+                 ? Write::Field
+                 : Write::None;
+    };
+    std::vector<std::vector<MirBlockId>> predecessors(body.blocks.size() + 1);
+    for (const auto &block : body.blocks)
+      for (const auto target : terminatorSuccessors(block.terminator))
+        if (target && target <= body.blocks.size())
+          predecessors[target].push_back(block.id);
+    const auto reached = [&](const MirPlace &object) {
+      std::vector<std::pair<const MirBlock *, std::size_t>> pending;
+      for (const auto &block : body.blocks)
+        for (std::size_t index = 0; index < block.instructions.size(); ++index)
+          if (block.instructions[index].id == payload.id)
+            pending.emplace_back(&block, index);
+      std::unordered_set<MirBlockId> visited;
+      while (!pending.empty()) {
+        const auto [block, end] = pending.back();
+        pending.pop_back();
+        bool overwritten = false;
+        for (std::size_t index = end; index > 0 && !overwritten; --index) {
+          const auto write = writes(block->instructions[index - 1], object);
+          if (write == Write::Field)
+            return true;
+          overwritten = write == Write::Whole;
+        }
+        if (overwritten)
+          continue;
+        for (const auto id : predecessors[block->id])
+          if (visited.insert(id).second)
+            if (const auto *previous = body.findBlock(id))
+              pending.emplace_back(previous, previous->instructions.size());
+      }
+      return false;
+    };
+    return std::any_of(payload.operands.begin(), payload.operands.end(),
+                       [&](const auto &operand) {
+                         const auto *object = carrier(operand);
+                         return object &&
+                                object->root == MirPlaceRootKind::Binding &&
+                                object->type.kind == SemanticType::Class &&
+                                reached(*object);
+                       });
   };
   const auto producerBlock = [&](const MirInstruction &producer) {
     for (const auto &block : body.blocks)
@@ -22085,7 +22121,7 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
         failed.errors.back().block = producerBlock(*found->second);
         failed.errors.back().instruction = found->second->id;
         failed.errors.back().borrow = {
-            .kind = MirBorrowRejectionKind::PayloadSeparateBorrows,
+            .kind = MirBorrowRejectionKind::PayloadUnresolvedBorrows,
             .loan = loan.id};
       }
       return failed;

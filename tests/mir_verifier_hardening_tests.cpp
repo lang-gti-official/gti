@@ -730,6 +730,61 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
   expect(false, "#1273 the fixture contains the exact fresh two-region stage");
 }
 
+// Whether verification blames the source for a payload with unknown owners.
+bool blamesPayload(const lang::MirProgram &program) {
+  const auto verified = lang::verifyMirProgram(program);
+  return std::any_of(
+      verified.errors.begin(), verified.errors.end(), [](const auto &error) {
+        return error.borrow.kind ==
+               lang::MirBorrowRejectionKind::PayloadUnresolvedBorrows;
+      });
+}
+
+// A text store that the whole object's replacement overwrites cannot excuse a
+// malformed payload: that failure stays an internal error.
+void checkOverwrittenTextStoreIsNotBlamed() {
+  const auto frontend =
+      analyzeWithStandardLibrary("overwritten-text-payload.gti", R"(
+import std.utility;
+class One {
+public:
+  int& first; mut std::string_view text;
+  One(int& x) : first(x), text("a") {}
+};
+enum Choice { none, some(One value) };
+Choice wrap(int& x) {
+  mut auto view = One(x);
+  view.text = "b";
+  view = One(x);
+  return Choice::some(std::move(view));
+}
+int main() { int x=2; auto c=wrap(x);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.first-2; }
+}
+)");
+  expect(frontend.canGenerateCode(),
+         "#1274 an object replaced after a text store verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  auto malformed = frontend.mir;
+  bool changed = false;
+  for (auto &function : malformed.functionInstances()) {
+    auto &body = writable(function).body;
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.operation == lang::MirOperation::PayloadConstruct &&
+            instruction.loan) {
+          body.loans[*instruction.loan - 1].designatedFields.pop_back();
+          changed = true;
+        }
+  }
+  expect(changed && !lang::verifyMirProgram(malformed).valid(),
+         "#1274 a payload with a truncated owner path is rejected");
+  expect(!blamesPayload(malformed),
+         "#1274 an overwritten text store does not excuse a malformed payload");
+}
+
 // A named two-region object hands each owner to the payload with that owner's
 // own parent, and a store into one of its fields keeps the object's proven
 // owners only while the field holds no borrow or receives literal text.
@@ -834,6 +889,15 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
                    lang::MirOperation::Identity;
              }),
              "#1274 stored text without a literal producer is rejected");
+    // The same malformed owner set is the source's borrow error only when a
+    // store that can hold a borrow reaches the payload.
+    if (literal) {
+      auto stored = frontend.mir;
+      auto &copy = writable(stored.functionInstances()[function]).body;
+      instruction(copy, literal->id).operation = lang::MirOperation::Identity;
+      expect(blamesPayload(stored),
+             "#1274 a reaching text store is reported as the source's error");
+    }
     return;
   }
   expect(false, "#1273 the fixture contains the named two-region payload");
@@ -2132,6 +2196,7 @@ int main() {
   checkConstructorFieldCopies();
   checkFreshFactoryPayloadAncestry();
   checkNamedCarrierPayloadAncestry();
+  checkOverwrittenTextStoreIsNotBlamed();
   checkMixedEnumResultContracts();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();

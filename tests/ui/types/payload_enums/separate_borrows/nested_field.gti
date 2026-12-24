@@ -17,7 +17,7 @@ Maybe broken(int& value) {
   std::string owner = std::string("abc");
   mut auto held = Hold(value);
   held.inner.text = owner.view();
-  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 its borrows were stored separately
+  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 cannot follow all of its borrows
 }
 int main() {
   int owner = 2;
