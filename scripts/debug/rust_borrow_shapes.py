@@ -1816,7 +1816,14 @@ OTHERS = Group(
                   ("read(part[0u64])", "read(&part[0])"), imports=("std.span",)))),
         Shape("initialized_capture", (
             named("lambda", ("auto call = [c = $M($O;_)]() -> int { return read(c); };",
-                                  "let c = $M($O;_);\n  let call = move || read(&c);"), ("call()", "call()")),)),
+                                  "let c = $M($O;_);\n  let call = move || read(&c);"), ("call()", "call()")),
+            # One capture by value and one by reference.
+            variant("mixed", NONE, NONE,
+                    T("$H(_) d = $M($V;_);\n  auto call = [c = $M($O;_), &d]() -> int { "
+                      "[[discard]] read(d); return read(c); };",
+                      "let d = $M($V;_);\n  let (c, e) = ($M($O;_), &d);\n"
+                      "  let call = move || { read(e); read(&c) };"),
+                    Pair("call()", "call()"), None, repeatable=False, second="keeps"))),
     ))
 
 # Results through a holder that ends -----------------------------------------------
