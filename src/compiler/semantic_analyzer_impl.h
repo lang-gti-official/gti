@@ -110,6 +110,62 @@ struct BindingDependency {
   return next.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Reads a model for a staged constant instead of copying it: while open, no
+// lookup records a demand in the model, and `lent` is the synthesised
+// function its readers see. Only a model whose reads nothing else observes
+// qualifies (SemanticModel::onlyDemandObservesReads). A null model makes the
+// scope inert.
+class StagedModelReading {
+public:
+  StagedModelReading(const SemanticModel *model,
+                     const SemanticModel::LentFunction *lent)
+      : model(model), lent(lent) {
+    if (model == nullptr)
+      return;
+    assert(model->onlyDemandObservesReads());
+    sink = model->setFunctionDemandSink(nullptr);
+    previous = model->lendFunction(lent);
+  }
+  ~StagedModelReading() {
+    if (model != nullptr)
+      restore();
+  }
+  StagedModelReading(const StagedModelReading &) = delete;
+  StagedModelReading &operator=(const StagedModelReading &) = delete;
+
+  // A query the enclosing analyzer answers for itself while the scope is
+  // open: it reads the model exactly as it does outside the scope.
+  class Suspended {
+  public:
+    explicit Suspended(const StagedModelReading *reading)
+        : reading(reading && reading->model ? reading : nullptr) {
+      if (this->reading != nullptr)
+        this->reading->restore();
+    }
+    ~Suspended() {
+      if (reading == nullptr)
+        return;
+      reading->model->setFunctionDemandSink(nullptr);
+      reading->model->lendFunction(reading->lent);
+    }
+    Suspended(const Suspended &) = delete;
+    Suspended &operator=(const Suspended &) = delete;
+
+  private:
+    const StagedModelReading *reading;
+  };
+
+private:
+  void restore() const {
+    model->setFunctionDemandSink(sink);
+    model->lendFunction(previous);
+  }
+  const SemanticModel *model;
+  const SemanticModel::LentFunction *lent;
+  std::unordered_set<FunctionId> *sink = nullptr;
+  const SemanticModel::LentFunction *previous = nullptr;
+};
+
 class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {

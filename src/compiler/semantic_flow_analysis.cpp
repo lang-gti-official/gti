@@ -9797,37 +9797,48 @@ auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
       !field.variableDeclaration->type().arrayExtents.empty() &&
       !semanticModel.findBinding(*field.variableDeclaration)) {
     const auto open = openClassType(field.ownerClass);
-    auto &worker = stagedWorkerFor(requestSession.constexprWork);
-    // This probe publishes the field binding before its worker scope closes.
-    // Keep its read model independent from that write.
-    SemanticModel base = constexprStagingModel();
-    base.setFunctionDemandSink(nullptr);
-    base.setCallJournal(nullptr);
-    const StagedBaseScope stagingBase(worker, base);
-    InstanceAnalysisScope scope(
-        worker, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
-                 .declaration = field.ownerClass,
-                 .classTypes = open.arguments,
-                 .classValues = open.valueArguments});
-    worker.prepareInstanceAnalysis();
-    const auto previousOrder =
-        std::exchange(worker.currentDeclarationOrder, currentDeclarationOrder);
-    if (worker.prepareClassInstanceContext(field.ownerClass, open.arguments,
-                                           open.valueArguments)) {
-      const auto &declaration = *field.variableDeclaration;
-      const auto type =
-          worker.typeOf(declaration.type(), declaration.mutability());
-      worker.finishClassInstanceContext();
-      if (type != SemanticType::Unknown) {
-        auto binding =
-            bindingInfo(type, field.assignable ? AccessMode::Mutable
-                                               : AccessMode::ReadOnly);
-        binding.symbol = toolingSymbolFor(field);
-        semanticModel.record(declaration, std::move(binding));
+    auto type = SemanticType(SemanticType::Unknown);
+    {
+      auto &worker = stagedWorkerFor(requestSession.constexprWork);
+      // The probe's reads are not this analysis's. A model with a base or a
+      // reuse journal has marks that pausing its demand sink does not cover.
+      const SemanticModel &canonical = constexprStagingModel();
+      const bool inPlace = canonical.onlyDemandObservesReads();
+      std::optional<SemanticModel> snapshot;
+      if (!inPlace) {
+        snapshot.emplace(canonical);
+        snapshot->setFunctionDemandSink(nullptr);
+        snapshot->setCallJournal(nullptr);
+        if (workMetrics)
+          ++workMetrics->constexprStagedModelCopies;
       }
+      const StagedModelReading reading(inPlace ? &canonical : nullptr, nullptr);
+      const StagedBaseScope stagingBase(worker,
+                                        inPlace ? canonical : *snapshot);
+      InstanceAnalysisScope scope(
+          worker, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
+                   .declaration = field.ownerClass,
+                   .classTypes = open.arguments,
+                   .classValues = open.valueArguments});
+      worker.prepareInstanceAnalysis();
+      const auto previousOrder = std::exchange(worker.currentDeclarationOrder,
+                                               currentDeclarationOrder);
+      if (worker.prepareClassInstanceContext(field.ownerClass, open.arguments,
+                                             open.valueArguments)) {
+        const auto &declaration = *field.variableDeclaration;
+        type = worker.typeOf(declaration.type(), declaration.mutability());
+        worker.finishClassInstanceContext();
+      }
+      worker.currentDeclarationOrder = previousOrder;
+      (void)scope.finish();
     }
-    worker.currentDeclarationOrder = previousOrder;
-    (void)scope.finish();
+    // Published only after the probe, which reads this model, has closed.
+    if (type != SemanticType::Unknown) {
+      auto binding = bindingInfo(type, field.assignable ? AccessMode::Mutable
+                                                        : AccessMode::ReadOnly);
+      binding.symbol = toolingSymbolFor(field);
+      semanticModel.record(*field.variableDeclaration, std::move(binding));
+    }
   }
   if (!isCompilerTrustedRequester(name) && member->symbol.compilerPrivate) {
     reportCompilerPrivateAccess(name, owner->name.lexeme + "." + name.lexeme);
