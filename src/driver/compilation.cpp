@@ -21,12 +21,14 @@
 #include "gti/mir_backend.h"
 #include "gti/mir_printer.h"
 #include "gti/native_header.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
 #include "verified_units.h"
 
 #include <algorithm>
 #include <exception>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -34,6 +36,33 @@
 
 namespace lang::driver {
 namespace {
+
+// GTI_REGION_CHECK=1 runs the RFC 0021 borrow check for compiler developers
+// and prints what it finds; `all` lists accepted bodies too. It has an
+// analysis of its own, so it cannot change the build.
+void checkRegionsBeside(const CompilationRequest &request,
+                        FrontendOptions options,
+                        const CompilationInputs &inputs, bool everyBody) {
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.progress = nullptr;
+  options.cache = nullptr;
+  options.mirVerificationCache = nullptr;
+  options.hirExpressions = nullptr;
+  options.bodyStore = nullptr;
+  options.preambleCache = nullptr;
+  options.rawPointerAudit = RawPointerAuditMode::Off;
+  bool checked = false;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    checked = true;
+    std::cerr << formatRegionReport(checkRegions(hir, mir, schemes), everyBody);
+  };
+  const FrontendResult result = Frontend(options).analyzeLoaded(
+      request.entry(), inputs.sourceGraph, inputs.sources, inputs.diagnostics,
+      inputs.sourceValid);
+  if (!checked)
+    std::cerr << "region-check: the program has no MIR to check\n";
+}
 
 // `artifact` is set when the result is compiled. `check` reports every
 // declaration's diagnostics, so it lowers library declarations completely.
@@ -131,6 +160,9 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
+  if (const char *requested = std::getenv("GTI_REGION_CHECK"))
+    checkRegionsBeside(request, options, inputs,
+                       std::string_view(requested) == "all");
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete

@@ -26,7 +26,7 @@ using Key = std::pair<MirBodyKind, std::size_t>;
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
-               const RegionSchemeSource &schemes)
+               RegionSchemeProvider &schemes)
       : hir(hir), program(program), types(program, schemes) {}
 
   RegionCheckReport run() {
@@ -61,12 +61,13 @@ private:
   std::map<Key, std::vector<Key>> callers;
   std::map<Key, RegionBodyReport> reports;
 
+  // A declaration and an empty function have nothing to check.
   static bool hasBody(const MirBody &body) {
-    for (const MirBlock &block : body.blocks)
-      if (!block.instructions.empty() ||
-          block.terminator.kind != MirTerminatorKind::Unreachable)
-        return true;
-    return false;
+    return std::any_of(body.blocks.begin(), body.blocks.end(),
+                       [](const MirBlock &block) {
+                         return !block.instructions.empty() ||
+                                block.terminator.value.has_value();
+                       });
   }
 
   std::vector<Key> calleesFirst() {
@@ -137,15 +138,16 @@ private:
     const auto className = [&](HirClassInstanceId id) -> std::string {
       for (const HirClassInstance &instance : hir.classInstances())
         if (instance.id == id && instance.source)
-          return std::string(instance.source->name.lexeme);
+          return std::string(instance.source->name().lexeme);
       return "class";
     };
     switch (key.first) {
     case MirBodyKind::Function: {
-      const HirFunctionInstance *function = hir.findFunctionInstance(key.second);
+      const HirFunctionInstance *function =
+          hir.findFunctionInstance(key.second);
       if (function && function->source)
         return (function->owner ? className(*function->owner) + "::" : "") +
-               std::string(function->source->name.lexeme);
+               std::string(function->source->name().lexeme);
       return numbered("function");
     }
     case MirBodyKind::Constructor: {
@@ -280,7 +282,7 @@ private:
     const bool named = longer != generated.positionOf.end() &&
                        shorter != generated.positionOf.end();
     if (named && publishes(key) &&
-        generated.signature.unwritten[shorter->second]) {
+        generated.signature->unwritten[shorter->second]) {
       const std::pair relation{longer->second, shorter->second};
       if (std::find(report.inferred.begin(), report.inferred.end(), relation) ==
           report.inferred.end())
@@ -297,20 +299,20 @@ private:
     const MirInstructionId at =
         missing.path.empty() ? 0
                              : generated.flows[missing.path.back()].instruction;
-    report.errors.push_back(
-        {.message = name(missing.longer, longer) + " must outlive " +
-                    name(missing.shorter, shorter) +
-                    ", and the signature does not say so",
-         .instruction = at,
-         .source = sourceOf(body, at),
-         .path = explain(generated, missing.path)});
+    report.errors.push_back({.message = name(missing.longer, longer) +
+                                        " must outlive " +
+                                        name(missing.shorter, shorter) +
+                                        ", and the signature does not say so",
+                             .instruction = at,
+                             .source = sourceOf(body, at),
+                             .path = explain(generated, missing.path)});
   }
 };
 
 } // namespace
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
-                               const RegionSchemeSource &schemes) {
+                               RegionSchemeProvider &schemes) {
   return ProgramCheck(hir, mir, schemes).run();
 }
 
@@ -339,8 +341,9 @@ std::string formatRegionReport(const RegionCheckReport &report,
       continue;
     static constexpr const char *verdicts[] = {"accepted", "rejected",
                                                "unsupported"};
-    out << "region-check body " << body.name << ": "
-        << verdicts[static_cast<std::size_t>(body.verdict)]
+    out << "region-check body " << body.name << " ["
+        << static_cast<unsigned>(body.address.kind) << ' ' << body.address.owner
+        << "]: " << verdicts[static_cast<std::size_t>(body.verdict)]
         << " instructions=" << body.instructions << " points=" << body.points
         << " regions=" << body.regions << " flows=" << body.flows
         << " loans=" << body.loans << " accesses=" << body.accesses
@@ -352,7 +355,6 @@ std::string formatRegionReport(const RegionCheckReport &report,
       out << "  error";
       if (error.source)
         out << " at line " << error.source->line;
-            << error.source->start.column;
       out << ": " << error.message << '\n';
       for (const std::string &step : error.path)
         out << "    through " << step << '\n';

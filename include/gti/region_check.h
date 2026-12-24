@@ -3,9 +3,9 @@
 // The RFC 0021 borrow check. It runs beside today's checker only when a
 // developer asks for it, and never changes what the compiler accepts.
 
+#include "gti/diagnostic.h"
 #include "gti/mir.h"
 #include "gti/region_scheme.h"
-#include "gti/diagnostic.h"
 
 #include <cstdint>
 #include <map>
@@ -13,15 +13,6 @@
 #include <vector>
 
 namespace lang {
-
-// Where the check finds the lifetime scheme of a declaration.
-class RegionSchemeSource {
-public:
-  virtual ~RegionSchemeSource() = default;
-  // Null when there is none, which makes every use an unsupported one.
-  [[nodiscard]] virtual const RegionScheme *
-  find(const SchemeOwner &owner) const = 0;
-};
 
 enum class RegionVerdict : std::uint8_t { Accepted, Rejected, Unsupported };
 
@@ -64,9 +55,9 @@ struct RegionCheckReport {
   std::vector<RegionBodyReport> bodies;
 };
 
-[[nodiscard]] RegionCheckReport
-checkRegions(const HirProgram &hir, const MirProgram &mir,
-             const RegionSchemeSource &schemes);
+[[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
+                                             const MirProgram &mir,
+                                             RegionSchemeProvider &schemes);
 
 [[nodiscard]] std::string formatRegionReport(const RegionCheckReport &report,
                                              bool everyBody);

@@ -17,24 +17,11 @@
 
 namespace lang::regions {
 
-// The slots of one use of a declaration's signature.
-struct Signature {
-  std::optional<Typed> receiver;
-  std::vector<Typed> parameters;
-  std::optional<Typed> result;
-  // The signature's lifetimes in a fixed order: the scheme's own, then the
-  // slots of each type argument. Inferred relations name them by position.
-  std::vector<Region> positions;
-  // LC-7: nothing written names the lifetime.
-  std::vector<bool> unwritten;
-  std::vector<std::pair<Region, Region>> declared;
-};
-
 using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
 
 // Inferred relations per declaration instance, by body address.
-using InferredTable = std::map<std::pair<MirBodyKind, std::size_t>,
-                               InferredRelations>;
+using InferredTable =
+    std::map<std::pair<MirBodyKind, std::size_t>, InferredRelations>;
 
 struct FlowOrigin {
   MirInstructionId instruction = 0;
@@ -48,17 +35,14 @@ struct GeneratedBody {
   std::vector<MirInstructionId> loans;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
-  Signature signature;
+  // The body's own signature: a caller lifetime for each position.
+  const SignatureShape *signature = nullptr;
   // Position of each caller lifetime that has one.
   std::map<Region, std::size_t> positionOf;
-  // Bodies whose inferred relations this one read.
-  std::vector<std::pair<MirBodyKind, std::size_t>> callees;
 };
 
-[[nodiscard]] GeneratedBody generateBody(const HirProgram &hir,
-                                         const MirProgram &program,
-                                         TypeTable &types,
-                                         MirBodyAddress address,
-                                         const InferredTable &inferred);
+[[nodiscard]] GeneratedBody
+generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
+             MirBodyAddress address, const InferredTable &inferred);
 
 } // namespace lang::regions

@@ -3463,7 +3463,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         primaryDiagnostics = result.diagnostics;
       const bool cleanSemantics = result.diagnostics.empty();
       std::unordered_set<const FunctionDecl *> candidates;
-      verifyLowering(entryPath, result, hir, semantic.model(), reuse,
+      verifyLowering(entryPath, result, hir, semantic, reuse,
                      candidates);
       applyAuditPolicy();
       if (canConfirm &&
@@ -3765,8 +3765,9 @@ HirLoweringResult Frontend::lowerHir(
 
 void Frontend::verifyLowering(
     const std::filesystem::path &entryPath, FrontendResult &result,
-    HirLoweringResult &hir, const SemanticModel &model, LoweringReuse *reuse,
+    HirLoweringResult &hir, SemanticVisitor &semantics, LoweringReuse *reuse,
     std::unordered_set<const FunctionDecl *> &retrySources) const {
+  const SemanticModel &model = semantics.model();
   result.hirValid = hir.valid();
   if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
       trace && std::string_view(trace) == "1") {
@@ -4033,6 +4034,7 @@ void Frontend::verifyLowering(
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
+  bool inspected = false;
   if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -4047,6 +4049,10 @@ void Frontend::verifyLowering(
                                              completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
+      if (options.inspectMir) {
+        options.inspectMir(semantics, checked, complete.program);
+        inspected = true;
+      }
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))
@@ -4155,6 +4161,8 @@ void Frontend::verifyLowering(
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();
+  if (options.inspectMir && !inspected)
+    options.inspectMir(semantics, result.hir, mir.program);
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :
          mirRawAuditDiagnostics(mir.program, result.hir, entryPath.string()))
