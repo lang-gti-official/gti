@@ -1,0 +1,13 @@
+// Each parameter with the written lifetime stays borrowed.
+import std.string;
+std::string_view<a> either<lifetime a>(std::string&<a> x, std::string&<a> y, bool first) {
+  if (first) { return x.view(); }
+  return y.view();
+}
+int main() {
+  std::string x{"cd"};
+  mut std::string y{"ef"};
+  std::string_view kept = either(x, y, true);
+  y.append("x");  //~ ERROR GTI-S2017
+  return int(kept.size()) - 2;
+}

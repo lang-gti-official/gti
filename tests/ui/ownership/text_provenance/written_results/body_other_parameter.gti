@@ -1,0 +1,10 @@
+// Another parameter's text does not have the written lifetime.
+import std.string;
+std::string_view<a> pick<lifetime a, lifetime b>(std::string&<a> text, std::string&<b> other) {
+  return other.view();  //~ ERROR GTI-S2045
+}
+int main() {
+  std::string text{"cd"};
+  std::string other{"ef"};
+  return int(pick(text, other).size()) - 2;
+}

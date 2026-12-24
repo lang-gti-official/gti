@@ -1,0 +1,13 @@
+// A by-value holder's text keeps the owner that the holder borrowed.
+import std.string;
+struct Holder {
+  std::string_view text;
+  Holder(std::string_view text) : text(text) {}
+};
+std::string_view<a> held<lifetime a>(Holder<a> holder) { return holder.text; }
+int main() {
+  mut std::string text{"cd"};
+  std::string_view kept = held(Holder(text.view()));
+  text.append("e");  //~ ERROR GTI-S2017
+  return int(kept.size()) - 2;
+}

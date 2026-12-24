@@ -1,0 +1,16 @@
+// A method: the text does not outlive the argument.
+import std.string;
+class Book {
+public:
+  Book() {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> text) { return text.view(); }
+};
+int main() {
+  Book book{};
+  mut std::string_view kept = "";
+  {
+    std::string text{"cd"};
+    kept = book.pick(text);
+  }
+  return int(kept.size()) - 2;  //~ ERROR GTI-S2017
+}

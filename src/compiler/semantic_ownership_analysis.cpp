@@ -7729,20 +7729,8 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       }
       return contract;
     case ExplicitLifetimeResult::Kind::Region:
-      const bool arrayInput =
-          std::any_of(parameterTypes.begin(), parameterTypes.end(),
-                      [](const SemanticType &parameter) {
-                        const auto &value =
-                            parameter.kind == SemanticType::Reference &&
-                                    parameter.arguments.size() == 1
-                                ? parameter.arguments.front()
-                                : parameter;
-                        return value.kind == SemanticType::Array &&
-                               inlineTextStorage(value);
-                      });
-      const bool inlineTextResult =
-          inlineTextStorage(returnType) &&
-          (returnType.kind == SemanticType::Array || arrayInput);
+      // Text borrows what its written region names, alone or in an array.
+      const bool inlineTextResult = inlineTextStorage(returnType);
       // A region written on a supplier this instance makes owned supplies
       // nothing, and a mutable result needs a supplier that can grant
       // mutable access. Over a pack this selects its borrowing elements.

@@ -1,0 +1,48 @@
+// Text with a written lifetime borrows the parameter it names, not the receiver.
+//@ run-pass
+import std.string;
+std::string_view<a> of_owner<lifetime a>(std::string&<a> text) { return text.view(); }
+std::string_view<a> of_view<lifetime a>(std::string_view<a> text) { return text; }
+std::string_view<a> of_first<lifetime a>(std::string_view<a> text, std::string& other) {
+  if (other.empty()) { return "none"; }
+  std::string_view kept = text;
+  return kept;
+}
+std::string_view<a> either<lifetime a>(std::string_view<a> x, std::string_view<a> y, bool first) {
+  if (first) { return x; }
+  return y;
+}
+std::string_view<a> relayed<lifetime a>(std::string&<a> text) { return of_view(of_owner(text)); }
+class Book {
+  mut std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> other) { return other.view(); }
+  std::string_view<a> same<lifetime a>(std::string_view<a> other) { return other; }
+  std::string_view<a> operator()<lifetime a>(std::string_view<a> other) { return other; }
+  std::string_view<a> operator[]<lifetime a>(std::string_view<a> other) { return other; }
+  static std::string_view<a> shared<lifetime a>(std::string&<a> other) { return other.view(); }
+  void rename() mut { this.title.append("x"); }
+};
+std::string_view<a> outlived<lifetime a>(std::string&<a> text) {
+  Book book{};
+  return book.pick(text);
+}
+int main() {
+  std::string text{"cd"};
+  mut std::string other{"e"};
+  mut Book book{};
+  std::string_view picked = book.pick(text);
+  std::string_view same = book.same(text.view());
+  std::string_view called = book(text.view());
+  std::string_view indexed = book[text.view()];
+  std::string_view first = of_first(text.view(), other);
+  book.rename();
+  other.append("f");
+  std::string_view later = outlived(text);
+  return picked == "cd" && same == "cd" && called == "cd" && indexed == "cd" && first == "cd" &&
+                 later == "cd" && Book::shared(text) == "cd" && relayed(text) == "cd" &&
+                 either(text.view(), other.view(), false) == "ef" && of_view("lit") == "lit"
+             ? 0
+             : 1;
+}

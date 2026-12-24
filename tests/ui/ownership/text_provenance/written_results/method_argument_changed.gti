@@ -1,0 +1,14 @@
+// A method: the argument stays borrowed while the text is used.
+import std.string;
+class Book {
+public:
+  Book() {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> text) { return text.view(); }
+};
+int main() {
+  mut std::string text{"cd"};
+  Book book{};
+  std::string_view kept = book.pick(text);
+  text.append("x");  //~ ERROR GTI-S2017
+  return int(kept.size()) - 2;
+}

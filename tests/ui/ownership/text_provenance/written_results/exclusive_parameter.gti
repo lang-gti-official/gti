@@ -1,0 +1,16 @@
+// An exclusive parameter can supply read-only text.
+//@ run-pass
+import std.string;
+std::string_view<a> grown<lifetime a>(mut std::string&<a> text) {
+  text.append("d");
+  return text.view();
+}
+int main() {
+  mut std::string text{"c"};
+  {
+    std::string_view kept = grown(text);
+    if (kept != "cd") { return 1; }
+  }
+  text.append("e");
+  return text == "cde" ? 0 : 2;
+}

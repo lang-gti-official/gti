@@ -10484,7 +10484,9 @@ verifyMirAsyncReturn(const MirProgram &program,
            // A checked exclusive parameter may publish shared access. The
            // Return loan still has the declared result permission, and its
            // producer proves that no read-only input is upgraded.
-           (instance.returnType.kind == SemanticType::Reference &&
+           ((instance.returnType.kind == SemanticType::Reference ||
+             instance.returnType.kind == SemanticType::StringView ||
+             instance.returnType.kind == SemanticType::CString) &&
             parameter.referenceAccess == AccessMode::Mutable &&
             instance.returnBorrowAccess == AccessMode::ReadOnly));
       const bool exactCarrier =
