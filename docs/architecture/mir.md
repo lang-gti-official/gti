@@ -800,7 +800,10 @@ storage when its path follows a reference field, or when it is the result of a
 call whose signature draws it only from references its arguments store
 (`storedOnlyResultParameters`). So `View(pick(pair))` may stay with the caller
 and `View(own_of(pair))` may not. An unproved source counts as the object. So
-does a parameter that the body replaced.
+does a parameter that the body replaced. A reference field can lead to another
+object (`link.pair`), whose storage has a lifetime of its own. A borrow of that
+object (`link.pair.own()`) is unproved, because MIR does not compare the two
+lifetimes.
 
 Moving a named class into a payload hands over every dependency with its own
 source, parent and access. Independently supplied fields therefore keep

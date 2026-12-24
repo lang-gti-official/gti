@@ -1,0 +1,84 @@
+// A parameter's reference field can lead to another object. A borrow of that
+// object's own storage lasts as long as the reference to it, not as long as the
+// references it holds. No signature here relates the two.
+//@ check-fail
+import std.vector;
+
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  Pair(int&<a> held) : held(held) {}
+  int& own() { return this.count; }
+};
+
+struct Plain {
+  mut int count = 1;
+  Plain() = default;
+};
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+struct Link<lifetime a, lifetime b> {
+  Pair<a>&<b> pair;
+  Plain&<b> plain;
+  int&<b> number;
+  Link(Pair<a>&<b> pair, Plain&<b> plain, int&<b> number)
+      : pair(pair), plain(plain), number(number) {}
+  Pair<a>&<b> target() { return this.pair; }
+};
+
+View<a> make<lifetime a>(int&<a> value) { return View<a>(value); }
+int& same(int& value) { return value; }
+int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
+int& count_of(Plain& plain) { return plain.count; }
+
+void method<lifetime a, lifetime b>(mut std::vector<View<a>>& out,
+                                    Link<a, b>& link) {
+  out.push_back(View<_>(link.pair.own())); //~ ERROR GTI-S2045 outlives this function
+}
+void method_by_value<lifetime a, lifetime b>(mut std::vector<View<a>>& out,
+                                             Link<a, b> link) {
+  out.push_back(View<_>(link.pair.own())); //~ ERROR GTI-S2045 outlives this function
+}
+void method_unwritten(mut std::vector<View>& out, Link& link) {
+  out.push_back(View<_>(link.pair.own())); //~ ERROR GTI-S2045 outlives this function
+}
+void call<lifetime a, lifetime b>(mut std::vector<View<a>>& out,
+                                  Link<a, b>& link) {
+  out.push_back(View<_>(own_of(link.pair))); //~ ERROR GTI-S2045 outlives this function
+}
+void call_by_value<lifetime a, lifetime b>(mut std::vector<View<a>>& out,
+                                           Link<a, b> link) {
+  out.push_back(View<_>(own_of(link.pair))); //~ ERROR GTI-S2045 outlives this function
+}
+void call_unwritten(mut std::vector<View>& out, Link& link) {
+  out.push_back(View<_>(own_of(link.pair))); //~ ERROR GTI-S2045 outlives this function
+}
+void assigned<lifetime a, lifetime b>(mut View<a>& out, Link<a, b>& link) {
+  out = View<_>(own_of(link.pair)); //~ ERROR GTI-S2045 outlives this function
+}
+void factory<lifetime a, lifetime b>(mut View<a>& out, Link<a, b>& link) {
+  out = make(link.pair.own()); //~ ERROR GTI-S2045 outlives this function
+}
+void relayed<lifetime a, lifetime b>(mut View<a>& out, Link<a, b>& link) {
+  out = View<_>(same(link.pair.own())); //~ ERROR GTI-S2045 outlives this function
+}
+void through_method<lifetime a, lifetime b>(mut View<a>& out,
+                                            Link<a, b>& link) {
+  out = View<_>(own_of(link.target())); //~ ERROR GTI-S2045 outlives this function
+}
+void part<lifetime a, lifetime b>(mut std::vector<View<a>>& out,
+                                  Link<a, b>& link) {
+  out.push_back(View<_>(link.target().count)); //~ ERROR GTI-S2045 outlives this function
+}
+void plain_object<lifetime a, lifetime b>(mut View<a>& out, Link<a, b>& link) {
+  out = View<_>(count_of(link.plain)); //~ ERROR GTI-S2045 outlives this function
+}
+void number<lifetime a, lifetime b>(mut View<a>& out, Link<a, b>& link) {
+  out = View<_>(same(link.number)); //~ ERROR GTI-S2045 outlives this function
+}
+
+int main() { return 0; }
