@@ -1,5 +1,6 @@
 // A call can leave a borrow of a local's own storage in it. Returning the local
-// would move the object away from under that borrow.
+// would move the object away from under that borrow. The functions that leave
+// the borrow are errors themselves; call_writes_declared.gti has a valid one.
 //@ check-fail
 
 class Reading<lifetime a> {
@@ -17,11 +18,13 @@ public:
 };
 
 void refer_to_itself(mut Entry& entry) {
-  entry.reading = Reading(entry.number);
+  entry.reading = Reading(entry.number);  //~ ERROR GTI-S2045 outlives this function
 }
 
 struct SelfReference {
-  SelfReference(mut Entry& entry) { entry.reading = Reading(entry.number); }
+  SelfReference(mut Entry& entry) {
+    entry.reading = Reading(entry.number);  //~ ERROR GTI-S2045 outlives this function
+  }
 };
 
 Entry<a> assigned<lifetime a>(int&<a> x, int&<a> y, bool k) {
@@ -54,7 +57,7 @@ Entry<a> in_lambda<lifetime a>(int&<a> x, int&<a> y, bool k) {
   mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
   entry = Entry<_>(Reading<_>(y), 2);
   auto write = [](mut Entry<_>& target) -> void {
-    target.reading = Reading<_>(target.number);
+    target.reading = Reading<_>(target.number);  //~ ERROR GTI-S2045 outlives this function
   };
   write(entry);
   return entry;  //~ ERROR GTI-S2017
