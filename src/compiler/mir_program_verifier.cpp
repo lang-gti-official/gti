@@ -14856,7 +14856,10 @@ private:
     return true;
   const auto *owner =
       findMirClassByType(program, object, MirClassTypeMatch::First);
-  if (owner == nullptr || owner->unionLayout)
+  // An object seen through its base may be of a derived class, which owns more
+  // than the base lists.
+  if (owner == nullptr || owner->unionLayout || owner->polymorphic ||
+      owner->abstract)
     return true;
   // Compiler-provided storage has no listed type.
   std::vector<SemanticType> interfaces;
