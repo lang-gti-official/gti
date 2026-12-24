@@ -1698,10 +1698,3 @@ DocumentationSite renderDocumentationSite(const DocumentationIndex &index) {
 }
 
 } // namespace lang::driver
-
-namespace lang::driver {
-// Temporary: replaced by the site renderer when that lane is merged.
-DocumentationSite renderDocumentationSite(const DocumentationIndex &index) {
-  return {.files = {{"index.html", renderDocumentationHtml(index)}}};
-}
-} // namespace lang::driver
