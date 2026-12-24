@@ -187,6 +187,11 @@ publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view publicName = {}, bool dryRun = false,
                        const std::vector<std::string> &tags = {});
 [[nodiscard]] RegistryCommandResult
+packageLocal(const std::filesystem::path &start,
+             const std::filesystem::path &output = {});
+[[nodiscard]] RegistryCommandResult
+inspectLocalPackage(const std::filesystem::path &archive, bool verify);
+[[nodiscard]] RegistryCommandResult
 registryTagCommand(std::string_view registry, std::string_view package,
                    std::string_view version, std::string_view tag);
 

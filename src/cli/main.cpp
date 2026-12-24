@@ -419,6 +419,9 @@ void printUsage(std::ostream &stream) {
          "       gti fetch [dependency] [--offline] [--locked]\n"
          "       gti publish [--registry <name>] [--name <name>] [--tag "
          "<tag>]... [--dry-run]\n"
+         "       gti package [--output <path>]\n"
+         "       gti package inspect <archive.gtipkg>\n"
+         "       gti package verify <archive.gtipkg>\n"
          "       gti tag add <package>@<version> <tag> [--registry <name>]\n"
          "       gti tag list <package> [--registry <name>]\n"
          "       gti registry login [name] [--publish | --token | "
@@ -659,6 +662,8 @@ void printUsage(std::ostream &stream) {
          "exact lock.\n"
          "  publish              Publish a validated immutable source "
          "package.\n"
+         "  package              Build, inspect, or verify a local source "
+         "archive.\n"
          "  fetch                Acquire declared dependencies and write "
          "gti.lock.\n"
          "  clean                Remove the active workspace's build/gti "
@@ -5259,6 +5264,53 @@ int main(int argc, char *argv[]) {
     const auto result = lang::driver::registryTagCommand(
         registry, add ? args[1].substr(0, at) : args[1],
         add ? args[1].substr(at + 1) : "", add ? args[2] : "");
+    if (!result.succeeded()) {
+      reportDiagnostics(result.diagnostics, result.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    std::cout << result.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  }
+  if (command == "package") {
+    std::string action;
+    std::filesystem::path path;
+    for (int index = 2; index < argc; ++index) {
+      const auto color = parseColorArgument(argc, argv, index);
+      if (color == ColorArgument::Invalid)
+        return exitCode(ExitStatus::Usage);
+      if (color == ColorArgument::Accepted)
+        continue;
+      const std::string argument = argv[index];
+      if (argument == "-h" || argument == "--help") {
+        printUsage(std::cout);
+        return exitCode(ExitStatus::Success);
+      }
+      if ((argument == "inspect" || argument == "verify") && action.empty() &&
+          path.empty()) {
+        action = argument;
+      } else if (argument == "--output" && action.empty() && path.empty() &&
+                 index + 1 < argc) {
+        path = argv[++index];
+      } else if (!action.empty() && path.empty() && !argument.empty() &&
+                 argument[0] != '-') {
+        path = argument;
+      } else {
+        std::cerr << "gti: invalid package argument '" << argument << "'\n";
+        return exitCode(ExitStatus::Usage);
+      }
+    }
+    if (!action.empty() && path.empty()) {
+      std::cerr << "gti: package " << action << " requires an archive path\n";
+      return exitCode(ExitStatus::Usage);
+    }
+    const auto directory = workingDirectory();
+    if (!directory)
+      return exitCode(ExitStatus::Io);
+    const auto result = action.empty()
+                            ? lang::driver::packageLocal(*directory, path)
+                            : lang::driver::inspectLocalPackage(
+                                  path.is_absolute() ? path : *directory / path,
+                                  action == "verify");
     if (!result.succeeded()) {
       reportDiagnostics(result.diagnostics, result.sources);
       return exitCode(ExitStatus::Compilation);

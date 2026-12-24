@@ -20,7 +20,7 @@ MODEL = pathlib.Path(sys.argv[2]).resolve()
 SECRET = "fixture-secret"
 
 
-def archive():
+def archive_v1():
     entries = [("gti.toml", b'manifest-version = 1\n[package]\nname = "secure"\nversion = "1.0.0"\n'),
                ("src/unit.gti", b'namespace secure { int answer() { return 42; } }\n')]
     data = b"GTIPKG1\n" + struct.pack("<I", len(entries))
@@ -28,6 +28,19 @@ def archive():
         path = name.encode()
         data += struct.pack("<IQB", len(path), len(contents), 0) + path + contents
     return data
+
+
+def archive():
+    entries = [("gti.toml", b'manifest-version = 1\n[package]\nname = "secure"\nversion = "1.0.0"\n'),
+               ("src/unit.gti", b'namespace secure { int answer() { return 42; } }\n')]
+    index = b""
+    data = b""
+    for name, contents in entries:
+        path = name.encode()
+        index += (struct.pack("<IQQQB", len(path), len(data), len(contents), len(contents), 0)
+                  + hashlib.sha256(contents).digest() + path)
+        data += contents
+    return b"GTIPKG2\n" + struct.pack("<IQQ", len(entries), len(index), len(data)) + index + data
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -245,6 +258,8 @@ def main():
         server.deleted_names = set()
         server.followed_redirect = False
         data = archive()
+        legacy = root / "legacy.gtipkg"
+        legacy.write_bytes(archive_v1())
         metadata = ('registry-version = 1\n[package]\nname = "secure"\nversion = "1.0.0"\n'
                     'registry-name = "secure"\n[archive]\nfile = "source.gtipkg"\n'
                     f'checksum = "sha256:{hashlib.sha256(data).hexdigest()}"\n').encode()
@@ -262,6 +277,8 @@ def main():
                    GTI_PACKAGE_CACHE=str(root / "cache"),
                    GTI_TEST_REGISTRY_AUTH_TOKEN="", NO_COLOR="1")
         try:
+            run(["package", "inspect", str(legacy)], env, root, fragment="GTIPKG1")
+            run(["package", "verify", str(legacy)], env, root, fragment="Verified secure@1.0.0")
             result = subprocess.run([str(MODEL), "--adapter"], env=env, cwd=root,
                                     capture_output=True, text=True, timeout=30)
             assert result.returncode == 0, result.stdout + result.stderr
