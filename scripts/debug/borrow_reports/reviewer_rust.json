@@ -672,5 +672,19 @@
    "verdict": "accept",
    "codes": []
   }
+ },
+ "lc6_method_text_from_param": {
+  "rust": {"verdict": "reject", "codes": ["lifetime"]},
+  "place": {"in": "Book::pick", "lines": [10], "origin": "source"}
+ },
+ "lc6_method_text_from_param_written_ok": {
+  "rust": {"verdict": "accept", "codes": []}
+ },
+ "lc6_method_text_receiver_changed": {
+  "rust": {"verdict": "reject", "codes": ["E0502"]},
+  "place": {"in": "main", "lines": [13], "origin": "source"}
+ },
+ "lc6_method_text_receiver_ok": {
+  "rust": {"verdict": "accept", "codes": []}
  }
 }
