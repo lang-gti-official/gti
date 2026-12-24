@@ -127,6 +127,35 @@ class VerdictTest(unittest.TestCase):
         other = "t.gti:1:1: error[GTI-S2003]: Cannot initialize\n"
         self.assertEqual(comparison.classify_gti(65, text + other).kind, "other")
 
+    def test_inheritance_may_not_change_a_verdict(self) -> None:
+        def differences(kind: str, flat: str) -> int:
+            result = comparison.Result("k", "", comparison.Verdict(kind), comparison.Verdict("reject"))
+            result.flat = comparison.Verdict(flat)
+            return len(comparison.flat_differences([result]))
+        self.assertEqual(differences("accept", "reject"), 1)
+        self.assertEqual(differences("reject", "accept"), 1)
+        self.assertEqual(differences("reject", "reject"), 0)
+        self.assertEqual(differences("ice", "accept"), 0)  # no verdict, and counted as such
+        for case in model.shape_cases():
+            if model.shape_of(case) in ("base_field", "virtual_store"):
+                route = model.find_route(case.route)
+                program = model.render(case, route=route.flat).gti
+                self.assertNotIn(" : public", program)
+                self.assertNotIn("interface", program)
+                self.assertNotIn("override", program)
+                self.assertEqual(program.partition("int main()")[2],
+                                 model.render(case).gti.partition("int main()")[2])
+
+    def test_no_acceptance_is_reported_without_what_was_judged(self) -> None:
+        def text(*verdicts: str) -> str:
+            reject = comparison.Verdict("reject")
+            return comparison.acceptances(
+                [comparison.Result("k", "", comparison.Verdict(v), reject) for v in verdicts],
+                comparison.CURRENT)
+        self.assertEqual(text("reject", "accept"), "1 of 2 judged")
+        self.assertEqual(text("reject", "ice", "not reached"), "0 of 1 judged, 2 not judged")
+        self.assertEqual(text("ice", "not reached"), "JUDGED NONE of 2")
+
     def test_the_new_checker_is_judged_by_its_own_report(self) -> None:
         def kind(output: str, status: int = 0, mir: str | None = MIR) -> str:
             return comparison.judge_new(status, output, SOURCE, mir)[0].kind

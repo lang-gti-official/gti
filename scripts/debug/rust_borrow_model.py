@@ -355,6 +355,11 @@ class Route:
     # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
     # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
     second: str = ""
+    # The same without inheritance or a virtual call. GTI has to judge both alike, which
+    # needs no Rust.
+    flat: "Route | None" = None
+    # `main` is an async function, so the store and the last read may await.
+    awaits: bool = False
     # The new checker has to judge every program of the route as rustc does.
     required: bool = False
     # The route whose text the raw twin uses. Written lifetimes would still be checked there.
@@ -785,9 +790,9 @@ def render_raw(case: Case) -> str | None:
                   render(case, owner).gti, flags=re.M)
 
 
-def render(case: Case, owner: Owner | None = None) -> Pair:
+def render(case: Case, owner: Owner | None = None, route: Route | None = None) -> Pair:
     owner = owner or ALL_OWNERS[case.owner]
-    holder, route = HOLDERS[case.holder], find_route(case.route)
+    holder, route = HOLDERS[case.holder], route or find_route(case.route)
     c = Context(owner, holder)
     held, declare, second = [], _fill(owner.declare, "o"), _fill(owner.declare, "p")
     if owner.held:  # `o` borrows `x`, and `p` borrows `y`
@@ -837,13 +842,16 @@ def render(case: Case, owner: Owner | None = None) -> Pair:
     methods = route.methods(c)
     late = Pair(*(text.replace("@METHODS@", method) for text, method in zip(owner.late, methods)))
     decls = _join(owner.decls, holder.decls(owner.leaf), late, functions)
+    main = Pair("int main()", "fn main()")
+    if route.awaits:  # nothing runs the Rust program, which is only checked
+        main = Pair("async int main()", "async fn main_task()")
     gti = ("import std.string;\nimport std.string_view;\nimport std.utility;\n"
            "import std.vector;\n" + "".join(f"import {name};\n" for name in route.imports)
            + "\nbool yes() { return true; }\n"
-           f"{decls.gti}\n\nint main() {{\n{body.gti}\n  return seen - 1;\n}}\n")
+           f"{decls.gti}\n\n{main.gti} {{\n{body.gti}\n  return seen - 1;\n}}\n")
     rust = ("#![allow(warnings)]\nfn yes() -> bool { true }\n"
-            f"{decls.rust}\n\nfn main() {{\n{body.rust}\n"
-            "  std::process::exit(seen - 1);\n}\n")
+            f"{decls.rust}\n\n{main.rust} {{\n{body.rust}\n"
+            "  std::process::exit(seen - 1);\n}\n" + ("fn main() {}\n" if route.awaits else ""))
     return Pair(gti, rust)
 
 

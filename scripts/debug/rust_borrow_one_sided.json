@@ -18,6 +18,18 @@
     "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
   },
   {
+    "where": "override_keeps: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "between_boxes: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
     "where": "drop_through_mut: control loop",
     "checker": "rustc",
     "missing": "accept",
@@ -54,6 +66,12 @@
     "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
   },
   {
+    "where": "generics: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
     "where": "drop_stores",
     "checker": "today's checker",
     "missing": "accept",
@@ -83,20 +101,6 @@
     "checker": "today's checker",
     "missing": "accept",
     "reason": "The few cases with a branch store through a callable or into `std::function`, which today's checker refuses."
-  },
-  {
-    "where": "inheritance: holder enum",
-    "checker": "today's checker",
-    "missing": "accept",
-    "issue": 1171,
-    "reason": "An internal error at every element of a list of payload enums that hold a reference, and false rejections."
-  },
-  {
-    "where": "inheritance: holder enum_class",
-    "checker": "today's checker",
-    "missing": "accept",
-    "issue": 1171,
-    "reason": "An internal error at every element of a list of payload enums that hold a reference, and false rejections."
   },
   {
     "where": "mut borrows: holder enum",
@@ -346,5 +350,12 @@
     "missing": "accept",
     "issue": 1373,
     "reason": "Internal errors when the enum is stored (#1373) or read from the list (#1171)."
+  },
+  {
+    "where": "one_of_two",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1375,
+    "reason": "Internal errors, and false rejections (GTI-S2017, GTI-S2045) of a generic class whose type arguments hold references."
   }
 ]
