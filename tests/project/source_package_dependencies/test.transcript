@@ -6,6 +6,11 @@ stderr: Building  frame (dev
 $ sh -c "test -f build/gti/packages/leaf/dev/*/leaf.gtilib"
 $ sh -c "echo '// edit' >> src/main.gti"
 $ gti run --verbose
+!stderr: Building  leaf
+!stderr: Building  frame
+stderr: Fresh  leaf (
+stderr: Fresh  frame (
+stderr: Building  client (dev
 stderr: gti: cache hit (compiled library source/configuration/dependency fingerprints match)
 stderr: loaded checked body contracts for 3 package functions
 stderr: gti: work: analysed 2 function bodies

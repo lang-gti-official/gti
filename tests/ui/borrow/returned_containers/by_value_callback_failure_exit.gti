@@ -3,8 +3,7 @@
 // names a type whose cleanup reads a borrow (`Win` destroys guards). A
 // construction that can fail before the callback runs then still ends the
 // callback's borrow on its failure edge; it used to stay active there and
-// stop lowering with an internal error. This is the shape of glazier's
-// `edit_input<F>(PointerInput, mut Window&, mut F)`.
+// stop lowering with an internal error.
 //@ run-pass
 //@ exit-code: 0
 import std.string;

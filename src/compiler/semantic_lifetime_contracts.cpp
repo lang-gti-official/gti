@@ -4550,8 +4550,11 @@ auto SemanticVisitor::Impl::bindReceiverRegions(
   SemanticType type = info->type;
   while ((type.kind == SemanticType::Reference ||
           type.kind == SemanticType::RawPointer) &&
-         type.arguments.size() == 1)
-    type = type.arguments.front();
+         type.arguments.size() == 1) {
+    // The argument is part of what the assignment frees.
+    auto referent = type.arguments.front();
+    type = std::move(referent);
+  }
   if (type.kind != SemanticType::Class || type.classId != owner)
     return false;
   const ClassDecl &declaration = *classInfo(owner).declaration;
@@ -4583,8 +4586,11 @@ auto SemanticVisitor::Impl::writtenFieldRegions(
   SemanticType type = info->type;
   while ((type.kind == SemanticType::Reference ||
           type.kind == SemanticType::RawPointer) &&
-         type.arguments.size() == 1)
-    type = type.arguments.front();
+         type.arguments.size() == 1) {
+    // The argument is part of what the assignment frees.
+    auto referent = type.arguments.front();
+    type = std::move(referent);
+  }
   if (type.kind != SemanticType::Class || type.classId == 0 ||
       type.classId > classes.size() ||
       classInfo(type.classId).declaration == nullptr)
@@ -4904,8 +4910,11 @@ auto SemanticVisitor::Impl::writtenRegionMismatch(
 namespace {
 
 SemanticType withoutReference(SemanticType type) {
-  while (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-    type = type.arguments.front();
+  while (type.kind == SemanticType::Reference && type.arguments.size() == 1) {
+    // The argument is part of what the assignment frees.
+    auto referent = type.arguments.front();
+    type = std::move(referent);
+  }
   return type;
 }
 

@@ -28,6 +28,7 @@
 #include "runtime_abi.h"
 #include "scalar.h"
 #include "simd.h"
+#include "storage_facts.h"
 #include "text.h"
 #include "thread_lifecycle.h"
 #include "thread_locals.h"
@@ -3243,16 +3244,14 @@ private:
         result = kind == PayloadExtractionKind::BorrowValue
                      ? field
                      : load(field, fieldType);
-        if (kind == PayloadExtractionKind::MoveValue &&
-            !addressValue(session.mir(), instruction.info.type) &&
-            lifetimes.needsMoveState(instruction.info.type))
-          throw BackendUnsupportedError(
-              "a payload moved out that keeps its source's state");
-        if (kind == PayloadExtractionKind::MoveValue &&
-            addressValue(session.mir(), instruction.info.type)) {
-          auto *target = destination(*instruction.result);
-          store(result, target, instruction.info.type);
-          result = target;
+        if (kind == PayloadExtractionKind::MoveValue) {
+          if (addressValue(session.mir(), instruction.info.type)) {
+            auto *target = destination(*instruction.result);
+            store(result, target, instruction.info.type);
+            result = target;
+          }
+          // The field holds nothing from here on, also when its value is a
+          // plain word such as a unique owner's pointer.
           lifetimes.moved(ir, field, instruction.info.type);
         }
         break;
@@ -5866,6 +5865,10 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     }
   declareNativeCStorage(session, globals);
   lifetimes.prepareProgramStorage(globals);
+  if (auto *storage = session.options().storage)
+    *storage = storageFacts(session, globals);
+  if (session.options().storageOnly)
+    return;
   if (auto *base = session.options().baseDefinitions)
     for (auto address : admission.requiredBodies())
       for (const auto &block : findMirBody(session.mir(), address)->blocks)

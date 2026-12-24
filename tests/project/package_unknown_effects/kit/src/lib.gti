@@ -1,0 +1,20 @@
+export module kit;
+import std.memory;
+import std.mutex;
+import std.string;
+import std.thread;
+import std.vector;
+export namespace kit {
+interface Backend { int run(); };
+class Driver {
+  std::shared_ptr<std::mutex<std::vector<std::string>>> queue;
+  mut std::unique_ptr<std::thread> worker{};
+  mut std::unique_ptr<Backend> backend{};
+public:
+  Driver() : queue(std::make_shared<std::mutex<std::vector<std::string>>>(std::vector<std::string>())) {}
+  void send(std::string event) {
+    mut auto guard = this.queue->lock();
+    guard.get().push_back(std::move(event));
+  }
+};
+}

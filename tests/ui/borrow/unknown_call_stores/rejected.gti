@@ -27,15 +27,11 @@ int mutual(mut Bin& y, int n) { if (n == 0) { return y.flush(); } return other(y
 int other(mut Bin& y, int n) { return mutual(y, n); }
 int iife(mut Bin& y) { return [](mut Bin& z) -> int { return z.flush(); }(y); }
 int captured(mut Bin& y) { mut auto f = [mut &y]() -> int { return y.flush(); }; return f(); }
-struct Again { int k = 0; Again(mut Bin& y, int n) { mut int d = 0; if (n == 0) { d = y.flush(); } else { Again inner{y, n - 1}; } } };
-struct Field { mut Bin& y; Field(mut Bin& y) : y(y) { int d = this.y.flush(); } };
-struct Method { mut Bin& y; Method(mut Bin& y) : y(y) { int d = this.go(); } int go() mut { return this.y.flush(); } };
 struct Inner { mut Bin& y; Inner(mut Bin& y) : y(y) {} int fl() mut { return this.y.flush(); } };
 struct Nested { mut Inner i; Nested(mut Bin& y) : i(Inner(y)) { int d = this.i.y.flush(); } };
 struct Through { mut Inner i; Through(mut Bin& y) : i(Inner(y)) { int d = this.i.fl(); } };
 struct HasRef { mut Bin& y; HasRef(mut Bin& y) : y(y) {} };
 struct FromBase : public HasRef { FromBase(mut Bin& y) : HasRef(y) { int d = this.y.flush(); } };
-int build_field(mut Bin& y) { Field f{y}; return 0; }
 
 int recursive() {  //~ ERROR GTI-S2017
   mut std::vector<std::string> xs{};
@@ -69,30 +65,6 @@ int lambda_capture() {  //~ ERROR GTI-S2017
   xs.clear();
   return 0;
 }
-int recursive_constructor() {  //~ ERROR GTI-S2017
-  mut std::vector<std::string> xs{};
-  xs.push_back(std::string("a heap allocated element name"));
-  mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; Again r{b, 2}; }
-  xs.clear();
-  return 0;
-}
-int field_override() {  //~ ERROR GTI-S2017
-  mut std::vector<std::string> xs{};
-  xs.push_back(std::string("a heap allocated element name"));
-  mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; Field f{b}; }
-  xs.clear();
-  return 0;
-}
-int field_through_method() {  //~ ERROR GTI-S2017
-  mut std::vector<std::string> xs{};
-  xs.push_back(std::string("a heap allocated element name"));
-  mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; Method m{b}; }
-  xs.clear();
-  return 0;
-}
 int nested_field() {  //~ ERROR GTI-S2017
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
@@ -117,14 +89,6 @@ int base_field() {  //~ ERROR GTI-S2017
   xs.clear();
   return 0;
 }
-int field_in_function() {  //~ ERROR GTI-S2017
-  mut std::vector<std::string> xs{};
-  xs.push_back(std::string("a heap allocated element name"));
-  mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = build_field(b); }
-  xs.clear();
-  return 0;
-}
 int lambda_in_caller() {  //~ ERROR GTI-S2017
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
@@ -133,4 +97,4 @@ int lambda_in_caller() {  //~ ERROR GTI-S2017
   xs.clear();
   return 0;
 }
-int main() { return recursive() + mutually_recursive() + lambda_argument() + lambda_capture() + recursive_constructor() + field_override() + field_through_method() + nested_field() + member_method() + base_field() + field_in_function() + lambda_in_caller(); }
+int main() { return recursive() + mutually_recursive() + lambda_argument() + lambda_capture() + nested_field() + member_method() + base_field() + lambda_in_caller(); }

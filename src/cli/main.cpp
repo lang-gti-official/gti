@@ -14,13 +14,16 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/dependencies.h"
+#include "gti/driver/documentation_html.h"
 #include "gti/driver/install.h"
 #include "gti/driver/macos_bundle.h"
 #include "gti/driver/native_toolchain.h"
+#include "gti/driver/package_documentation.h"
 #include "gti/driver/process.h"
 #include "gti/driver/project.h"
 #include "gti/driver/project_records.h"
 #include "gti/driver/registry.h"
+#include "gti/driver/registry_shelf.h"
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
 #include "gti/module_name.h"
@@ -39,6 +42,7 @@
 #include <charconv>
 #include <csignal>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -344,6 +348,8 @@ struct FetchOptions {
 };
 
 struct RegistryOptions {
+  std::string publisher, alias;
+  bool explicitRegistry = false, publicVisibility = false, yes = false;
   std::vector<std::string> tags;
   std::string package;
   std::string requirement;
@@ -415,10 +421,17 @@ void printUsage(std::ostream &stream) {
          "       gti uninstall <name>... [--root <dir>]\n"
          "       gti new <path> [--name <name>]\n"
          "       gti init [path] [--name <name>] [--git]\n"
-         "       gti add <package[@requirement]> [--registry <name>]\n"
+         "       gti login [--no-browser] | logout | whoami\n"
+         "       gti add <[publisher/]package[@requirement]> [--as <alias>] "
+         "[--registry <name>]\n"
          "       gti fetch [dependency] [--offline] [--locked]\n"
+         "       gti publish --publisher <organization> [--public] [--yes] "
+         "[--dry-run]\n"
          "       gti publish [--registry <name>] [--name <name>] [--tag "
          "<tag>]... [--dry-run]\n"
+         "       gti package [--output <path>]\n"
+         "       gti package inspect <archive.gtipkg>\n"
+         "       gti package verify <archive.gtipkg>\n"
          "       gti tag add <package>@<version> <tag> [--registry <name>]\n"
          "       gti tag list <package> [--registry <name>]\n"
          "       gti registry login [name] [--publish | --token | "
@@ -427,6 +440,8 @@ void printUsage(std::ostream &stream) {
          "       gti registry status [name]\n"
          "       gti clean\n"
          "       gti metadata [--format json] [--package <name>]\n"
+         "       gti doc [path] [--format html|json] [--output <path>] "
+         "[--open]\n"
          "       gti format [--check] [path...]\n"
          "       gti format init [directory]\n"
          "       gti bindgen <header.h> [-o <out.gti>] [--module <name>] "
@@ -524,6 +539,13 @@ void printUsage(std::ostream &stream) {
       << "\n"
          "Project build options:\n"
          "      --package <name> Select a package from the active workspace.\n"
+         "\nDoc options (gti doc only):\n"
+         "      --format <mode> html (default) or json.\n"
+         "      --output <path> Write to this path (default "
+         "build/doc/index.html or .json); - writes stdout.\n"
+         "      --include-private Include private declarations.\n"
+         "      --no-deps      Omit dependency declarations.\n"
+         "      --open         Open the generated HTML in a browser.\n"
          "      --profile <name> Select a manifest profile (default: dev).\n"
          "      --target <triple>\n"
          "                       Build for a target triple (default: host).\n"
@@ -659,6 +681,8 @@ void printUsage(std::ostream &stream) {
          "exact lock.\n"
          "  publish              Publish a validated immutable source "
          "package.\n"
+         "  package              Build, inspect, or verify a local source "
+         "archive.\n"
          "  fetch                Acquire declared dependencies and write "
          "gti.lock.\n"
          "  clean                Remove the active workspace's build/gti "
@@ -1860,6 +1884,21 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
       printUsage(std::cout);
       return ArgumentResult::ExitSuccess;
     }
+    if (publish && argument == "--public") {
+      options.publicVisibility = true;
+      continue;
+    }
+    if (publish && argument == "--yes") {
+      options.yes = true;
+      continue;
+    }
+    if ((publish && argument == "--publisher") ||
+        (!publish && argument == "--as")) {
+      if (++index >= argc || !argv[index][0])
+        return ArgumentResult::ExitFailure;
+      (publish ? options.publisher : options.alias) = argv[index];
+      continue;
+    }
     if (publish && argument == "--tag") {
       if (++index >= argc) {
         std::cerr << "gti: --tag needs a name\n";
@@ -1878,6 +1917,7 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
         return ArgumentResult::ExitFailure;
       }
       if (argument == "--registry") {
+        options.explicitRegistry = true;
         options.registry = argv[index];
       } else {
         options.package = argv[index];
@@ -1899,6 +1939,18 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
     std::cerr << "gti: unknown " << (publish ? "publish" : "add")
               << " argument '" << argument << "'\n";
     return ArgumentResult::ExitFailure;
+  }
+  if (publish && !options.explicitRegistry && options.publisher.empty() &&
+      options.package.empty())
+    if (const char *publisher = std::getenv("GTI_SHELF_PUBLISHER"))
+      options.publisher = publisher;
+  if (options.package.find('/') != std::string::npos ||
+      !options.publisher.empty() || options.publicVisibility || options.yes) {
+    if (options.explicitRegistry && options.registry != "shelf") {
+      std::cerr << "gti: Shelf options require the shelf registry.\n";
+      return ArgumentResult::ExitFailure;
+    }
+    options.registry = "shelf";
   }
   if (!publish && options.package.empty()) {
     std::cerr << "gti: add requires one package name\n";
@@ -2360,6 +2412,11 @@ void reportDiagnostics(const std::vector<lang::Diagnostic> &diagnostics,
 }
 
 int runRegistryAuthentication(const RegistryAuthenticationOptions &options) {
+  if (options.registry == "shelf") {
+    std::cerr << "gti: Shelf uses gti login, gti whoami and gti logout. "
+                 "For automation set GTI_SHELF_TOKEN.\n";
+    return exitCode(ExitStatus::Usage);
+  }
   using namespace lang::driver;
   try {
     auto store = systemRegistryCredentialStore();
@@ -3510,7 +3567,8 @@ int buildProjectPlan(
                         result.compiledPackageProof};
   if (options.useCache && !capturedLibrary)
     lang::driver::BuildMemo::save();
-  progress.finish(status == exitCode(ExitStatus::Success));
+  progress.finish(status == exitCode(ExitStatus::Success),
+                  result.cache.status == lang::driver::BuildCacheStatus::Hit);
   return status;
 }
 
@@ -5136,6 +5194,158 @@ int runBindgen(int argc, char *argv[]) {
              : exitCode(ExitStatus::Io);
 }
 
+int shelfSession(std::string_view action, int argc, char *argv[]) {
+  using namespace lang::driver;
+  const bool manual = argc == 3 && action == "login" &&
+                      std::string_view(argv[2]) == "--no-browser";
+  if (argc != 2 && !manual) {
+    std::cerr << "gti: expected login [--no-browser], logout or whoami\n";
+    return exitCode(ExitStatus::Usage);
+  }
+  try {
+    auto provider = configuredRegistries();
+    auto &registry = provider->get("shelf");
+    if (action == "login") {
+      shelfLogin(registry, [&](const ShelfDevicePrompt &prompt) {
+        const auto &url = prompt.verificationUriComplete.empty()
+                              ? prompt.verificationUri
+                              : prompt.verificationUriComplete;
+        std::cerr << "Open " << url << " and verify code " << prompt.userCode
+                  << " to authorize this device.\n"
+                  << std::flush;
+        if (!manual) {
+#if defined(__APPLE__)
+          (void)invokeProcess({"open", url});
+#elif defined(__linux__)
+          (void)invokeProcess({"xdg-open",url});
+#endif
+        }
+      });
+      std::cout << "Signed in to Shelf.\n";
+    } else if (action == "logout") {
+      shelfLogout(registry);
+      std::cout << "Signed out of Shelf.\n";
+    } else {
+      const auto state = shelfStatus(registry);
+      if (!state.authenticated) {
+        std::cerr << "Not signed in to Shelf.\n";
+        return 1;
+      }
+      std::cout << "Authenticated with Shelf ("
+                << (state.source == RegistryCredentialSource::Environment
+                        ? "automation token"
+                        : "device session")
+                << ").\n";
+    }
+    return 0;
+  } catch (const RegistryError &error) {
+    std::cerr << "gti: " << error.code << ": " << error.what() << '\n';
+    return 1;
+  }
+}
+
+int runDocumentation(int argc, char *argv[]) {
+  std::filesystem::path start = ".";
+  std::optional<std::filesystem::path> output;
+  std::string format = "html";
+  bool includePrivate = false;
+  bool noDeps = false;
+  bool open = false;
+  bool hasPath = false;
+  for (int i = 2; i < argc; ++i) {
+    const std::string_view argument = argv[i];
+    if (argument == "--help" || argument == "-h") {
+      printUsage(std::cout);
+      return exitCode(ExitStatus::Success);
+    }
+    if (argument == "--format" || argument == "--output") {
+      if (i + 1 >= argc) {
+        std::cerr << "gti doc: " << argument << " requires a value\n";
+        return exitCode(ExitStatus::Usage);
+      }
+      if (argument == "--format")
+        format = argv[++i];
+      else
+        output = std::filesystem::path(argv[++i]);
+    } else if (argument == "--include-private") {
+      includePrivate = true;
+    } else if (argument == "--no-deps") {
+      noDeps = true;
+    } else if (argument == "--open") {
+      open = true;
+    } else if (!argument.empty() && argument.front() != '-' && !hasPath) {
+      start = argument;
+      hasPath = true;
+    } else {
+      std::cerr << "gti doc: unexpected argument '" << argument << "'\n";
+      return exitCode(ExitStatus::Usage);
+    }
+  }
+  if (format != "html" && format != "json") {
+    std::cerr << "gti doc: --format must be html or json\n";
+    return exitCode(ExitStatus::Usage);
+  }
+  if (open && (format != "html" || (output && *output == "-"))) {
+    std::cerr << "gti doc: --open requires an HTML file output\n";
+    return exitCode(ExitStatus::Usage);
+  }
+  const std::filesystem::path destination =
+      output.value_or(std::filesystem::path("build/doc") /
+                      (format == "html" ? "index.html" : "index.json"));
+  try {
+    const lang::DocumentationIndex index =
+        lang::driver::documentPackage(start, includePrivate, noDeps);
+    const std::string contents =
+        format == "html" ? lang::driver::renderDocumentationHtml(index)
+                         : lang::serializeDocumentationIndexJson(index);
+    if (destination == "-") {
+      std::cout << contents;
+      if (contents.empty() || contents.back() != '\n')
+        std::cout << '\n';
+      return std::cout ? exitCode(ExitStatus::Success)
+                       : exitCode(ExitStatus::Io);
+    }
+    std::error_code error;
+    if (!destination.parent_path().empty())
+      std::filesystem::create_directories(destination.parent_path(), error);
+    if (error) {
+      std::cerr << "gti doc: " << error.message() << '\n';
+      return exitCode(ExitStatus::Io);
+    }
+    if (!writeFile(destination, contents))
+      return exitCode(ExitStatus::Io);
+    std::cout << destination.string() << '\n';
+    if (open) {
+      const std::filesystem::path absoluteDestination =
+          std::filesystem::absolute(destination, error);
+      if (error) {
+        std::cerr << "gti doc: " << error.message() << '\n';
+        return exitCode(ExitStatus::Io);
+      }
+      std::string opener;
+#if defined(__APPLE__)
+      opener = "open";
+#elif defined(__linux__)
+      opener = "xdg-open";
+#else
+      std::cerr << "gti doc: --open is unsupported on this platform\n";
+      return exitCode(ExitStatus::Usage);
+#endif
+      const auto opened =
+          lang::driver::invokeProcess({opener, absoluteDestination.string()});
+      if (!opened.succeeded()) {
+        std::cerr << "gti doc: could not open " << destination << ": "
+                  << opened.output << '\n';
+        return exitCode(ExitStatus::Io);
+      }
+    }
+    return exitCode(ExitStatus::Success);
+  } catch (const std::exception &error) {
+    std::cerr << "gti doc: " << error.what() << '\n';
+    return exitCode(ExitStatus::Compilation);
+  }
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -5169,6 +5379,8 @@ int main(int argc, char *argv[]) {
   argv = arguments.data();
   const std::string_view command =
       argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+  if (command == "doc")
+    return runDocumentation(argc, argv);
   if (command == "build" || command == "check" || command == "run" ||
       command == "test" || command == "verify" || command == "install") {
     ProjectOptions options;
@@ -5215,6 +5427,8 @@ int main(int argc, char *argv[]) {
     return runUninstall(options);
   }
 
+  if (command == "login" || command == "logout" || command == "whoami")
+    return shelfSession(command, argc, argv);
   if (command == "registry") {
     RegistryAuthenticationOptions options;
     const auto parsed =
@@ -5266,6 +5480,53 @@ int main(int argc, char *argv[]) {
     std::cout << result.summary << '\n';
     return exitCode(ExitStatus::Success);
   }
+  if (command == "package") {
+    std::string action;
+    std::filesystem::path path;
+    for (int index = 2; index < argc; ++index) {
+      const auto color = parseColorArgument(argc, argv, index);
+      if (color == ColorArgument::Invalid)
+        return exitCode(ExitStatus::Usage);
+      if (color == ColorArgument::Accepted)
+        continue;
+      const std::string argument = argv[index];
+      if (argument == "-h" || argument == "--help") {
+        printUsage(std::cout);
+        return exitCode(ExitStatus::Success);
+      }
+      if ((argument == "inspect" || argument == "verify") && action.empty() &&
+          path.empty()) {
+        action = argument;
+      } else if (argument == "--output" && action.empty() && path.empty() &&
+                 index + 1 < argc) {
+        path = argv[++index];
+      } else if (!action.empty() && path.empty() && !argument.empty() &&
+                 argument[0] != '-') {
+        path = argument;
+      } else {
+        std::cerr << "gti: invalid package argument '" << argument << "'\n";
+        return exitCode(ExitStatus::Usage);
+      }
+    }
+    if (!action.empty() && path.empty()) {
+      std::cerr << "gti: package " << action << " requires an archive path\n";
+      return exitCode(ExitStatus::Usage);
+    }
+    const auto directory = workingDirectory();
+    if (!directory)
+      return exitCode(ExitStatus::Io);
+    const auto result = action.empty()
+                            ? lang::driver::packageLocal(*directory, path)
+                            : lang::driver::inspectLocalPackage(
+                                  path.is_absolute() ? path : *directory / path,
+                                  action == "verify");
+    if (!result.succeeded()) {
+      reportDiagnostics(result.diagnostics, result.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    std::cout << result.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  }
   if (command == "add" || command == "publish") {
     RegistryOptions options;
     const auto parsed =
@@ -5284,10 +5545,20 @@ int main(int argc, char *argv[]) {
         command == "add"
             ? lang::driver::addRegistryDependency(
                   *directory, options.package, options.requirement,
-                  options.registry, lang::cli::interactiveBuildScriptReview())
+                  options.registry, lang::cli::interactiveBuildScriptReview(),
+                  options.alias)
             : lang::driver::publishRegistryPackage(
                   *directory, options.registry, options.package, options.dryRun,
-                  options.tags);
+                  options.tags, options.publisher, options.publicVisibility,
+                  [&](std::string_view preview) {
+                    std::cerr << preview;
+                    if (options.yes)
+                      return true;
+                    std::cerr << "Publish this release? [y/N] " << std::flush;
+                    std::string answer;
+                    return std::getline(std::cin, answer) &&
+                           (answer == "y" || answer == "Y" || answer == "yes");
+                  });
     if (!result.succeeded()) {
       reportDiagnostics(result.diagnostics, result.sources);
       return exitCode(ExitStatus::Compilation);

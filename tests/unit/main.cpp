@@ -303,7 +303,9 @@ int main(int argc, char **argv) {
       setenv(caseEnvironment, entry->name.c_str(), 1);
       const int status = entry->function(static_cast<int>(arguments.size()) - 1,
                                          arguments.data());
-      std::cout << (status == 0 ? "PASS " : "FAIL ") << entry->name << '\n';
+      // A later case may fork this process: leave it nothing to print again.
+      std::cout << (status == 0 ? "PASS " : "FAIL ") << entry->name
+                << std::endl;
       if (status != 0)
         worst = status;
     }

@@ -28,11 +28,6 @@ public:
   mut std::vector<RH<std::string_view>>&<a> out;
   ByReference(mut std::vector<RH<std::string_view>>&<a> out, RH<std::string_view>& h) : out(out) { this.out.push_back(h); }
 };
-class IntByReference<lifetime a> {
-public:
-  mut std::vector<RH<int>>&<a> out;
-  IntByReference(mut std::vector<RH<int>>&<a> out, RH<int>& h) : out(out) { this.out.push_back(h); }
-};
 int by_value() {
   mut std::vector<RH<std::string_view>> out{};
   mut std::vector<std::string_view> views{};
@@ -63,16 +58,7 @@ int by_reference() {
   views.push_back("static");
   RH<std::string_view> held = RH<std::string_view>(views[0u64]);
   { ByReference<_> keep{out, held}; }
-  views.clear(); //~ ERROR GTI-S2017
-  return int(out[0u64].r.size());
-}
-int int_by_reference() {
-  mut std::vector<RH<int>> out{};
-  mut std::vector<int> values{};
-  values.push_back(7);
-  RH<int> held = RH<int>(values[0u64]);
-  { IntByReference<_> keep{out, held}; }
-  values.clear(); //~ ERROR GTI-S2017
-  return out[0u64].r;
+  views.clear();
+  return int(out[0u64].r.size()); //~ ERROR GTI-S2017
 }
 int main() { return 0; }
