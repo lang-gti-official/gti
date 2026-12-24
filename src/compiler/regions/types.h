@@ -191,7 +191,9 @@ private:
   void flatten(const RegionType &type, std::vector<Region> &regions) const;
   [[nodiscard]] std::optional<Typed> concrete(const RegionType &type,
                                               const SemanticType &actual);
-  void observe(const Typed &value, const std::function<void(Region)> &mark,
+  // Whether the object is of exactly its type is unknown behind an owner.
+  void observe(const Typed &value, bool exact,
+               const std::function<void(Region)> &mark,
                std::vector<std::size_t> &path);
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,

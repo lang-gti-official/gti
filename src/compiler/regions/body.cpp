@@ -161,6 +161,8 @@ private:
   std::vector<const MirInstruction *> definitions;
   std::vector<const MirInstruction *> producers;
   std::unordered_set<MirLoanId> namedLoans;
+  // Slots behind raw pointers that nothing they were made from shows.
+  std::vector<Region> regained;
   std::map<std::pair<MirBlockId, MirInstructionId>, std::vector<HirBindingId>>
       endsAfter;
   // Temporaries wait for the end of the full expression that made them.
@@ -817,10 +819,12 @@ private:
           relate(at, {to.type, std::move(base->regions)}, to, what);
           return;
         }
-        // A pointer to bytes names no slots. Unsafe code vouches for what it
-        // finds behind one it gives a type again.
-        if (from.regions.empty() || to.regions.empty())
+        // A pointer to bytes names no slots, and one that gets a type again
+        // has to show where its object's come from (checkRegained).
+        if (from.regions.empty() || to.regions.empty()) {
+          regained.insert(regained.end(), to.regions.begin(), to.regions.end());
           return;
+        }
       }
     }
     if (auto base = asBase(at, from, to.type, staticRegion, what)) {
@@ -987,8 +991,15 @@ private:
     storages[target.storage].filled = true;
     if (replaces) {
       access(at, target, AccessKind::Write, "an assignment");
-      if (types.destroys(target.typed.type))
+      if (types.destroys(target.typed.type)) {
         destroyPart(target, at);
+        if (target.place.projections.empty()) {
+          // The old value is destroyed first, and its borrows end there.
+          const Point after = nextPoint();
+          value = park(std::move(value), at, after);
+          at = after;
+        }
+      }
     } else if (leavesObject(target)) {
       use(target.storage, at);
     }
@@ -1337,6 +1348,10 @@ private:
     if (!shape)
       return;
     output.signature = shape;
+    if (address.kind == MirBodyKind::Function)
+      if (const MirFunctionInstance *function =
+              program.findFunctionInstance(address.owner))
+        checkOverride(*function, owner, *shape);
     std::vector<Region> positions;
     for (std::size_t i = 0; i < shape->unwritten.size(); ++i) {
       positions.push_back(callerRegion());
@@ -1540,6 +1555,7 @@ private:
     }
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
+    checkRegained();
     // Every operation above either relates a borrowed value or reports that it
     // cannot. A value that is used and that none of them made was missed.
     for (const Storage &storage : storages)
@@ -1673,9 +1689,176 @@ private:
         unsupported("a call whose result its scheme does not describe");
       return;
     }
-    finishResult(instruction, renamed(*signature->result, positions), at);
+    const Typed result = renamed(*signature->result, positions);
+    std::unordered_set<Region> shown;
+    if (signature->receiver)
+      for (const Region region : signature->receiver->regions)
+        shown.insert(region);
+    for (const Typed &parameter : signature->parameters)
+      shown.insert(parameter.regions.begin(), parameter.regions.end());
+    std::vector<Region> pointed;
+    behindPointers(*signature->result, false, pointed);
+    for (const Region region : pointed)
+      if (region != staticRegion && !shown.contains(region))
+        regained.push_back(positions[region - 1]);
+    finishResult(instruction, result, at);
     if (twoPhase && reservation && instruction.result)
       loanReservations.insert_or_assign(*instruction.loan, *reservation);
+  }
+
+  void behindPointers(const Typed &value, bool behind,
+                      std::vector<Region> &found) {
+    if (value.regions.empty())
+      return;
+    switch (value.type.kind) {
+    case Kind::RawPointer:
+      behind = true;
+      break;
+    case Kind::Reference:
+    case Kind::Array:
+    case Kind::Class:
+    case Kind::Enum:
+      break;
+    default:
+      if (behind)
+        found.insert(found.end(), value.regions.begin(), value.regions.end());
+      return;
+    }
+    if (behind && value.type.kind != Kind::RawPointer) {
+      found.insert(found.end(), value.regions.begin(), value.regions.end());
+      return;
+    }
+    for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+      behindPointers(types.argument(value, i), behind, found);
+  }
+
+  // An address without a type can come from an object whose own type hides
+  // what is kept there. The slots that a pointer regains from one have to be
+  // related to a lifetime of the signature, as a container's are to its `T`.
+  void checkRegained() {
+    if (regained.empty())
+      return;
+    std::unordered_map<Region, std::vector<Region>> shorter;
+    for (const Flow &flow : output.problem.flows)
+      shorter[flow.longer].push_back(flow.shorter);
+    for (const Region region : regained) {
+      std::unordered_set<Region> seen{region};
+      std::vector<Region> pending{region};
+      bool tied = false;
+      while (!pending.empty() && !tied) {
+        const Region next = pending.back();
+        pending.pop_back();
+        tied = output.problem.regions[next].universal;
+        for (const Region reached : shorter[next])
+          if (seen.insert(reached).second)
+            pending.push_back(reached);
+      }
+      if (!tied)
+        return unsupported(
+            "a pointer that hides where its object's borrows are kept");
+    }
+  }
+
+  // LC-9: callers through a base see only the signature there. An override is
+  // covered where each of its lifetimes is one that the base's signature has.
+  void checkOverride(const MirFunctionInstance &function,
+                     const SemanticType *owner, const SignatureShape &own) {
+    for (const FunctionId root : function.virtualRoots) {
+      if (root == function.declaration)
+        continue;
+      if (!owner || !own.receiver || !matchesBase(root, *own.receiver, own))
+        return unsupported(
+            "an override whose signature is not that of its base");
+    }
+  }
+
+  bool matchesBase(FunctionId root, const Typed &receiver,
+                   const SignatureShape &own) {
+    if (receiver.type.kind != Kind::Reference)
+      return false;
+    bool found = false;
+    std::vector<Typed> pending{types.referent(receiver)};
+    while (!pending.empty()) {
+      const Typed object = pending.back();
+      pending.pop_back();
+      for (const auto &[member, inner] : types.members(object)) {
+        if (member.kind != SchemeMember::Kind::Base)
+          continue;
+        pending.push_back(inner);
+        const auto declaring = program.findClassByType(inner.type);
+        if (declaring == program.classInstances().end())
+          continue;
+        for (const MirFunctionInstance &candidate :
+             program.functionInstances()) {
+          if (candidate.declaration != root || candidate.owner != declaring->id)
+            continue;
+          const SignatureShape *base = types.signature(
+              {SchemeOwner::Kind::Function, root}, MirBodyKind::Function,
+              candidate.id, &inner.type, candidate.typeArguments,
+              candidate.parameterTypes, &candidate.returnType);
+          if (!base || !sameSignature(*base, inner, receiver, own))
+            return false;
+          found = true;
+        }
+      }
+    }
+    return found;
+  }
+
+  bool sameSignature(const SignatureShape &base, const Typed &object,
+                     const Typed &receiver, const SignatureShape &own) {
+    if (!base.receiver || base.receiver->type.kind != Kind::Reference ||
+        base.parameters.size() != own.parameters.size() ||
+        base.result.has_value() != own.result.has_value())
+      return false;
+    // The base's lifetimes as the override's: the receiver's are known, and
+    // the others are taken by the first of the override's that meets them.
+    std::map<Region, Region> asOwn{{staticRegion, staticRegion}};
+    std::map<Region, Region> asBase{{staticRegion, staticRegion}};
+    std::vector<Region> held{receiver.regions.front()};
+    held.insert(held.end(), object.regions.begin(), object.regions.end());
+    if (held.size() != base.receiver->regions.size())
+      return false;
+    for (std::size_t i = 0; i < held.size(); ++i)
+      if (!asOwn.emplace(base.receiver->regions[i], held[i]).second)
+        return false;
+    // Every lifetime of the object is its own, whether the base shows it.
+    const std::set<Region> fixed(receiver.regions.begin(),
+                                 receiver.regions.end());
+    const auto match = [&](const Typed &ours, const Typed &theirs) {
+      if (!sameShape(ours.type, theirs.type) ||
+          ours.regions.size() != theirs.regions.size())
+        return false;
+      for (std::size_t i = 0; i < ours.regions.size(); ++i) {
+        const Region mine = ours.regions[i];
+        const Region other = theirs.regions[i];
+        if (const auto known = asOwn.find(other); known != asOwn.end()) {
+          if (known->second != mine)
+            return false;
+          continue;
+        }
+        if (fixed.contains(mine) || !asBase.emplace(mine, other).second)
+          return false;
+        asOwn.emplace(other, mine);
+      }
+      return true;
+    };
+    for (std::size_t i = 0; i < own.parameters.size(); ++i)
+      if (!match(own.parameters[i], base.parameters[i]))
+        return false;
+    if (own.result && !match(*own.result, *base.result))
+      return false;
+    // What the override's signature takes for granted, the base's must say.
+    std::set<std::pair<Region, Region>> given;
+    for (const auto &[longer, shorter] : base.declared)
+      if (asOwn.contains(longer) && asOwn.contains(shorter))
+        given.emplace(asOwn.at(longer), asOwn.at(shorter));
+    for (const auto &relation : own.declared)
+      if (relation.first != relation.second && relation.first != staticRegion &&
+          !given.contains(relation) &&
+          !(fixed.contains(relation.first) && fixed.contains(relation.second)))
+        return false;
+    return true;
   }
 
   void finishResult(const MirInstruction &instruction, const Typed &value,

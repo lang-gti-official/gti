@@ -363,6 +363,7 @@ private:
         key.first == MirBodyKind::Constructor) {
       const SignatureShape *signature = generated.signature;
       if (!signature || signature->unwritten.size() > signature->names.size() ||
+          (signature->result && !signature->result->regions.empty()) ||
           (signature->unwritten.size() > 1 &&
            std::find(signature->unwritten.begin(), signature->unwritten.end(),
                      true) != signature->unwritten.end()))

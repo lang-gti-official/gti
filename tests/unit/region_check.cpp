@@ -638,6 +638,178 @@ int main() { return constructed() + constructedOwn() + moved(); }
                 {"moved", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// LC-9: a caller through the interface sees only the interface's signature.
+GTI_UNIT_TEST(region_check_overrides) {
+  const std::string keeper = R"(
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+)";
+  const int kept = check("an override that keeps its argument", keeper + R"(
+interface Sink<lifetime a> { void put(int&<a> x) mut; int first(); };
+class Keeper<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+void send<lifetime a>(mut Sink<a>& s, int&<a> x) { s.put(x); }
+int main() { int n = 4; mut Keeper<_> k{}; send(k, n); return k.first(); }
+)",
+                         {{"Keeper::put", accepted}, {"main", accepted}});
+  const int dangling = check("the same with an argument that ends", keeper + R"(
+interface Sink<lifetime a> { void put(int&<a> x) mut; int first(); };
+class Keeper<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+void send<lifetime a>(mut Sink<a>& s, int&<a> x) { s.put(x); }
+int main() {
+  mut Keeper<_> k{};
+  { int n = 4; send(k, n); }
+  return k.first();
+}
+)",
+                             {{"main", rejected, "conflicts with a borrow"}});
+  const int more = check("an override that asks for more", keeper + R"(
+interface Sink { void put(int& x) mut; int first(); };
+class Keeper<lifetime a> : public Sink {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+void send(mut Sink& s, int& x) { s.put(x); }
+int main() {
+  mut Keeper<_> k{};
+  { int n = 4; send(k, n); }
+  return k.first();
+}
+)",
+                         {{"Keeper::put", unsupported}});
+  const int unwritten = check("an override that keeps silently", keeper + R"(
+interface Sink { void put(int& x) mut; int first(); };
+class Keeper<lifetime a> : public Sink {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int& x) mut override { this.items.push_back(View<_>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
+)",
+                              {{"Keeper::put", rejected, "does not say so"}});
+  return kept + dangling + more + unwritten;
+}
+
+// LC-5 and LC-8: replacing a whole object destroys the old value and ends its
+// borrows. A destructor is known where the class is, and not behind an owner.
+GTI_UNIT_TEST(region_check_destroyed_values) {
+  const int replaced = check("replaced", R"(
+import std.string;
+class Peek<lifetime a> {
+  mut std::string_view<a> seen;
+public:
+  Peek(std::string_view<a> seen) : seen(seen) {}
+  ~Peek() { int last = int(this.seen.size()); }
+};
+int replacedFirst() {
+  std::string y = "b"; mut std::string x = "a";
+  mut Peek<_> peek = Peek<_>(x.view());
+  peek = Peek<_>(y.view());
+  x = std::string("c");
+  return int(x.size());
+}
+int changedFirst() {
+  std::string y = "b"; mut std::string x = "a";
+  mut Peek<_> peek = Peek<_>(x.view());
+  x = std::string("c");
+  peek = Peek<_>(y.view());
+  return int(x.size());
+}
+int replacedLater() {
+  std::string y = "b"; mut std::string x = "a";
+  mut Peek<_> peek = Peek<_>(y.view());
+  peek = Peek<_>(x.view());
+  x = std::string("c");
+  return int(x.size());
+}
+int replacedMaybe(bool now) {
+  std::string y = "b"; mut std::string x = "a";
+  mut Peek<_> peek = Peek<_>(x.view());
+  if (now) { peek = Peek<_>(y.view()); }
+  x = std::string("c");
+  return int(x.size());
+}
+int main() {
+  return replacedFirst() + changedFirst() + replacedLater() +
+         replacedMaybe(true);
+}
+)",
+                             {{"replacedFirst", accepted},
+                              {"changedFirst", rejected, "conflicts"},
+                              {"replacedLater", rejected, "conflicts"},
+                              {"replacedMaybe", rejected, "conflicts"}});
+  const int dispatched = check("dispatched",
+                               "import std.memory;\n" + classes +
+                                   R"(
+interface Look<lifetime a> { int look(); };
+class Plain<lifetime a> : public Look<a> {
+  View<a> seen;
+public:
+  Plain(View<a> seen) : seen(seen) {}
+  int look() override { return this.seen.get(); }
+};
+class Loud<lifetime a> : public Look<a> {
+  View<a> seen;
+public:
+  Loud(View<a> seen) : seen(seen) {}
+  int look() override { return this.seen.get(); }
+  ~Loud() { int last = this.seen.get(); }
+};
+class Holder<lifetime a> {
+  Plain<a> plain;
+public:
+  Holder(View<a> seen) : plain(Plain<a>(seen)) {}
+};
+int plain() {
+  mut int x = 1; Plain<_> plain{View<_>(x)};
+  x = 2;
+  return x;
+}
+int loud() {
+  mut int x = 1; Loud<_> loud{View<_>(x)};
+  x = 2;
+  return x;
+}
+int lookedLater() {
+  mut int x = 1; Plain<_> plain{View<_>(x)}; Look<_>& look = plain;
+  x = 2;
+  return look.look();
+}
+int held() {
+  mut int x = 1; Holder<_> holder{View<_>(x)};
+  x = 2;
+  return x;
+}
+int main() { return plain() + loud() + lookedLater() + held(); }
+)",
+                               {{"plain", accepted},
+                                {"loud", rejected, "conflicts"},
+                                {"lookedLater", rejected, "conflicts"},
+                                {"held", accepted}});
+  return replaced + dispatched;
+}
+
 // What is put into raw storage is kept by the owner that is named for it, also
 // when the address reached the operation through an untyped pointer.
 GTI_UNIT_TEST(region_check_raw_owners) {
@@ -649,6 +821,7 @@ class Hidden {
   mut std::uninitialized<int64_t> bytes{};
 public:
   Hidden() {}
+  int64_t* address() mut { return this.bytes.data(); }
   void put<std::layout_queryable T>(T value) mut {
     unsafe {
       std::construct_owned_at(typed<T>(this.bytes.data()), this, value);
@@ -695,6 +868,36 @@ int placedOwn() {
   { View<_> seen{x}; unsafe { place(shown, seen); } }
   return shown.size();
 }
+// The address is typed here, so only the owner hides the borrow.
+unsafe void hide(View<_>* address, mut Hidden& owner, View<_> value) {
+  unsafe { std::construct_owned_at(address, owner, value); }
+}
+// A handle hides it as well, and naming another owner does not show it.
+class Handle {
+  mut void* address = nullptr;
+public:
+  Handle(void* address) : address(address) {}
+  void* raw() { return this.address; }
+};
+unsafe View<_>* pointed(void* address) {
+  return std::typed_address<View<_>>(address);
+}
+int handled() {
+  mut Hidden hidden{}; int y = 1; mut Shown<View<_>> other{};
+  Handle handle{std::erase_address(hidden.address())};
+  { int x = 1; View<_> seen{x};
+    mut Shown<View<_>> named{};
+    unsafe { std::construct_owned_at(pointed(handle.raw()), named, seen); } }
+  return other.size();
+}
+int handledTyped() {
+  mut Hidden hidden{}; int y = 1; mut Shown<View<_>> other{};
+  Handle handle{std::erase_address(hidden.address())};
+  { int x = 1; View<_> seen{x};
+    mut Shown<View<_>> named{};
+    unsafe { std::construct_owned_at(std::typed_address<View<_>>(handle.raw()), named, seen); } }
+  return other.size();
+}
 int hiddenPut() {
   mut Hidden hidden{};
   { int x = 1; View<_> seen{x}; hidden.put(seen); }
@@ -727,10 +930,15 @@ int shownOwn() {
 }
 int main() {
   return hiddenPut() + hiddenInit() + hiddenNumber() + shownPut() +
-         shownInit() + shownOwn() + placed() + placedOwn();
+         shownInit() + shownOwn() + placed() + placedOwn() + handled() +
+         handledTyped();
 }
 )",
-               {{"hiddenPut", unsupported},
+               {{"hide", unsupported},
+                // An unwritten result that no parameter gives is `static`.
+                {"handled", rejected, "conflicts with a borrow"},
+                {"handledTyped", unsupported},
+                {"hiddenPut", unsupported},
                 {"hiddenInit", unsupported},
                 {"hiddenNumber", accepted},
                 {"shownPut", rejected, "conflicts with a borrow"},

@@ -780,7 +780,7 @@ Typed TypeTable::base(const Typed &object, std::size_t position) {
   return {};
 }
 
-void TypeTable::observe(const Typed &value,
+void TypeTable::observe(const Typed &value, bool exact,
                         const std::function<void(Region)> &mark,
                         std::vector<std::size_t> &path) {
   if (value.regions.empty())
@@ -791,16 +791,19 @@ void TypeTable::observe(const Typed &value,
   };
   switch (value.type.kind) {
   case Kind::Array:
-  case Kind::UniqueOwner:
-  case Kind::SharedPointer:
   case Kind::TypePack:
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      observe(argument(value, i), mark, path);
+      observe(argument(value, i), exact, mark, path);
+    return;
+  case Kind::UniqueOwner:
+  case Kind::SharedPointer:
+    for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+      observe(argument(value, i), false, mark, path);
     return;
   case Kind::Lambda:
     // Captures are destroyed one by one; a captured reference is not.
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      observe(capture(value, i), mark, path);
+      observe(capture(value, i), true, mark, path);
     return;
   case Kind::Class:
   case Kind::Enum: {
@@ -813,12 +816,13 @@ void TypeTable::observe(const Typed &value,
     const auto instance = value.type.kind == Kind::Class
                               ? program.findClassByType(value.type)
                               : program.classInstances().end();
-    const bool open = instance != program.classInstances().end() &&
+    // Another class may stand behind an owner of a polymorphic one. A variable,
+    // a field, a base and an element are of exactly their type.
+    const bool open = !exact && instance != program.classInstances().end() &&
                       (instance->polymorphic || instance->abstract);
     const std::size_t id = value.type.kind == Kind::Class
                                ? value.type.classId * 2
                                : value.type.enumId * 2 + 1;
-    // Another class may stand behind a polymorphic one.
     if (open || path.size() >= depthLimit ||
         std::count(path.begin(), path.end(), id) > 2) {
       everything();
@@ -826,12 +830,12 @@ void TypeTable::observe(const Typed &value,
     }
     path.push_back(id);
     for (const auto &[member, inner] : members(value))
-      observe(inner, mark, path);
+      observe(inner, true, mark, path);
     // A destructor that promises not to look at the elements still destroys
     // them, and they are judged by their own destructors.
     if (scheme->destructor.written)
       for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-        observe(argument(value, i), mark, path);
+        observe(argument(value, i), false, mark, path);
     path.pop_back();
     return;
   }
@@ -851,7 +855,7 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
       value.regions.push_back(i + 1);
     std::vector<std::size_t> path;
     observe(
-        value,
+        value, true,
         [&](Region region) {
           if (region != staticRegion && region <= count)
             result[region - 1] = true;
