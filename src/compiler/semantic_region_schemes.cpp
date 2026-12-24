@@ -1945,6 +1945,21 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
     scheme.result = described(syntax.returnType(), function.returnType, frame,
                               "the result");
   }
+  // An argument that outlives every loan its caller could check: a declared
+  // `[[unborrowed]]` parameter, a thread's task, and a released task's frame.
+  std::vector<std::size_t> unborrowed = syntax.unborrowedParameters();
+  if (function.intrinsic == IntrinsicKind::ThreadSpawn)
+    unborrowed.push_back(1);
+  if (function.intrinsic == IntrinsicKind::AsyncTaskRelease)
+    unborrowed.push_back(0);
+  for (const std::size_t index : unborrowed) {
+    Suppliers terms;
+    freeTerms(scheme.parameters.at(index), terms);
+    for (const SchemeRegion region : terms.regions)
+      addBound(scheme.declared, region, staticSchemeRegion);
+    for (const GenericParameterId parameter : terms.parameters)
+      addBound(scheme.declared, parameter, staticSchemeRegion);
+  }
   if (block != nullptr)
     writtenBounds(block->declaration->requiresClause(), frame, scheme.declared);
   writtenBounds(syntax.requiresClause(), frame, scheme.declared);

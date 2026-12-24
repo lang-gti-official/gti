@@ -172,7 +172,9 @@ struct RegionScheme {
   std::vector<SchemeRegionInfo> regions;
   std::vector<SchemeTypeParameter> typeParameters;
 
-  // Declared `outlives` clauses and the bounds the types imply. Relations a
+  // Declared `outlives` clauses and `[[unborrowed]]` parameters, and the bounds
+  // the types imply. A relation that names an elided region of a type that
+  // repeats for a pack holds for each element. Relations a
   // body needs and its signature does not write (LC-7) are not here: they
   // belong to one erased instance and relate individual slots, which can lie
   // inside type arguments, so the checker keeps them beside its instances.

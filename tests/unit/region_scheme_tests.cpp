@@ -398,6 +398,27 @@ int main() {
        {"lambda at line 9", "capture held: string_view<'1>"}});
 }
 
+// A task given to a group must borrow nothing, and its scheme says so.
+GTI_UNIT_TEST(region_scheme_unborrowed_parameters) {
+  std::string printed;
+  if (!analyze(
+          "import std.async;\nint main() { return 0; }\n",
+          [&](SemanticVisitor &semantics, const FrontendResult &) {
+            for (const SchemeOwner &owner : semantics.regionSchemeOwners())
+              if (owner.kind == SchemeOwner::Kind::Function &&
+                  semantics.model().findFunction(owner.id)->qualifiedName ==
+                      "std::async::task_group::spawn")
+                printed = printRegionScheme(semantics.regionScheme(owner),
+                                            semantics.model());
+          }))
+    return 1;
+  const bool stated = printed.find("'2: 'static") != std::string::npos &&
+                      printed.find("T: 'static") != std::string::npos;
+  if (!stated)
+    std::cerr << printed;
+  return !stated;
+}
+
 GTI_UNIT_TEST(region_scheme_destructors) {
   return check(
       R"(
