@@ -354,6 +354,10 @@ written out in the Rust text.
 `rust_borrow_shapes.py` adds destructors, closures and callables, inheritance, `mut`
 borrows, functions that store a borrow of an object they get by reference, generic classes
 and functions, and results that borrow the receiver, a parameter or what an object holds.
+It also hides borrows: in raw storage, behind an interface, behind an erased reference and
+behind an untyped address. Where the type does not show the borrow, only a borrow of static
+data is right, and Rust says so with `'static`. A last group calls functions whose bodies are
+not in the program, only their declarations. A copy with the bodies is what runs.
 Its cases cover each pair of choices once instead of every combination.
 Each group says how its GTI constructs are written in Rust. Where the Rust program has
 another structure, the shape is marked `approximate`, and agreement there is no evidence
@@ -380,7 +384,9 @@ require reviewing those as well.
 
 `--new` names a build with the checker of RFC 0021. It gets its own table, from its own
 report. An acceptance of a program Rust rejects counts against it even if nothing
-confirms that it checked every body.
+confirms that it checked every body. A program that compiles although the report judged
+nothing (`mir=no`, `checked=0`, or `region-check NOT JUDGED`) is `built without a check`.
+That always fails and cannot be listed as reviewed.
 
 Every function that stores is called, by a caller that rustc accepts and by one that it
 rejects. A rejected program has one fault. The names in rustc's errors do not show that,
@@ -421,14 +427,24 @@ that built the compiler; `--memory none` skips it.
 `rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
 model covers only the shapes it builds. "No unsafe program accepted" says nothing about:
 
-- a value whose type shows no lifetime although its contents have one, such as an owner of
-  raw storage or a type-erased wrapper. No shape builds one yet;
+- closures and erased callables that hide a borrow. The library's owning wrappers refuse
+  most types with a borrow, so those shapes compare few verdicts;
+- C functions. They are in the past reports below, not in a shape, since Rust's `extern`
+  functions follow the same rules as its other functions;
 - wrappers, nested containers, exchanges, globals and async functions, which have no shape yet;
 - variables that the memory check could not follow. The run counts the accepted programs
   that ran without every variable watched;
 - `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
+
+## Ways to build a program
+
+`scripts/debug/borrow_routes.py --compiler GTI` asks whether the check of RFC 0021 reaches a
+program at all. It calls functions of another module, of a package with its source and of a
+compiled package, through `gti check`, a first build, a build without the cache, and a build
+after an edit of the caller or of the callee. Each caller has a wrong twin. A build that
+succeeds while nothing judged `main` is `built without a check` and fails.
 
 ## Past use-after-free reports
 

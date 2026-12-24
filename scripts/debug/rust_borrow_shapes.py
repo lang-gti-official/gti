@@ -22,7 +22,7 @@ right.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from debug.rust_borrow_model import INT, TEXT, Context, Pair, Route
@@ -37,7 +37,7 @@ def _expand(text: str, c: Context, rust: int) -> str:
     text = re.sub(r"\$M\((.*?);(\w)\)",
                   lambda m: c.make(_expand(m[1], c, rust), m[2])[rust], text)
     text = re.sub(r"\$T\((.*?)\)", lambda m: leaf.shared[rust].replace("{}", m[1]), text)
-    text = re.sub(r"\$H\((\w)\)",
+    text = re.sub(r"\$H\((\w+)\)",
                   lambda m: (c.elided_type() if m[1] == "e" else c.type(m[1]))[rust], text)
     for name, form in (("R", leaf.read), ("D", owner.mut_read), ("S", owner.mut_write)):
         text = re.sub(r"\$%s\((.*?)\)" % name,
@@ -812,10 +812,235 @@ RESULTS = Group(
                                    for part in ("held", "own", "own_as_held"))),
     ))
 
+# Types that hide a borrow --------------------------------------------------------------
+
+WORDS = ("struct Words {\n  mut int64_t first = 0; mut int64_t second = 0;\n"
+         "  mut int64_t third = 0; mut int64_t fourth = 0;\n  Words() = default;\n};\n")
+PLACE = "std::typed_address<T>(std::erase_address(this.bytes.data()))"
+
+
+def _bytes(name: str, shown: bool) -> tuple[str, str]:
+    """An owner of 32 bytes in which one value is made. `shown` puts its type in the owner's."""
+    of, each = ("<std::layout_queryable T>", "") if shown else ("", "<std::layout_queryable T>")
+    kind, bound, marker = ("<T>", "", "T") if shown else ("", "<T: 'static>", "()")
+    return (WORDS + f"class {name}{of} {{\n  mut std::uninitialized<Words> bytes{{}};\npublic:\n"
+            f"  {name}() {{}}\n"
+            f"  void put{each}(T value) mut {{ unsafe {{ std::construct_owned_at({PLACE}, this, value); }} }}\n"
+            f"  void move_in{each}(mut T value) mut requires std::move_constructible<T> {{\n"
+            f"    unsafe {{ std::initialize_owned_at({PLACE}, this, std::move(value)); }}\n  }}\n"
+            f"  T& get{each}() {{ unsafe {{ return std::assume_ref({PLACE}, this); }} }}\n"
+            "  int size() { return 1; }\n};\n",
+            f"struct {name}{kind} {{ bytes: std::mem::MaybeUninit<[u64; 4]>, "
+            f"marker: std::marker::PhantomData<{marker}> }}\nimpl{kind} {name}{kind} {{\n"
+            f"  fn new() -> Self {{ {name} {{ bytes: std::mem::MaybeUninit::uninit(), "
+            "marker: std::marker::PhantomData } }\n"
+            f"  fn put{bound}(&mut self, value: T) {{ unsafe {{ (self.bytes.as_mut_ptr() as *mut T)"
+            ".write(value) } }\n"
+            f"  fn move_in{bound}(&mut self, value: T) {{ self.put(value) }}\n"
+            f"  fn get{bound}(&self) -> &T {{ unsafe {{ &*(self.bytes.as_ptr() as *const T) }} }}\n"
+            "  fn size(&self) -> i32 { 1 }\n}\n")
+
+
+SHOWN, HIDDEN = _bytes("RawCell", True), _bytes("Bytes", False)
+SIZE = Pair("s.size()", "s.size()")
+# Only the number is kept, so nothing that happens to the owner later can be wrong.
+NUMBER = ("$H(_) c = $M($O;_);\n  int number = read(c);\n  ",
+          "let c = $M($O;_);\n  let number = read(&c);\n  ")
+
+
+def raw_cell(name: str, store: tuple[str, str], extra=("", "")) -> Route:
+    return variant(name, T(SHOWN[0] + extra[0], SHOWN[1] + extra[1]),
+                   T("mut RawCell<$H(_)> s{};", "let mut s = RawCell::<$H(_)>::new();"), T(*store),
+                   Pair("read(s.get())", "read(s.get())"), SIZE, holders=COPYABLE,
+                   imports=("std.memory",))
+
+
+def raw_bytes(name: str, method: str, value: bool = False) -> Route:
+    """`value` keeps the number that the borrow refers to, which borrows nothing."""
+    stored = ("number", "number") if value else ("$M($O;_)", "$M($O;_)")
+    first = NUMBER if value else ("", "")
+    read = (lambda c: Pair("s.get<int>()", "*s.get::<i32>()")) if value else \
+        T("read(s.get<$H(_)>())", "read(s.get::<$H(_)>())")
+    return variant(name, T(*HIDDEN), T("mut Bytes s{};", "let mut s = Bytes::new();"),
+                   T(f"{first[0]}s.{method}({stored[0]});", f"{first[1]}s.{method}({stored[1]});"),
+                   read, SIZE,
+                   holders=COPYABLE, imports=("std.memory",), never=not value, static=not value)
+
+
+def looks(name: str, kind: str) -> Route:
+    """An owner of an object behind an interface. `kind` is what the interface shows."""
+    shown, value = kind == "shown", kind == "value"
+    a, held = "<a>" if shown else "", ("int", "i32") if value else ("$H(a)", "$H(a)")
+    owned = ("" if value else "<lifetime a>", "" if value else "<'a>")
+    trait = "<'a>" if shown else ""
+    body = ("this.seen", "self.seen") if value else ("read(this.seen)", "read(&self.seen)")
+    functions = T(
+        f"interface Look{'<lifetime a>' if shown else ''} {{ int look(); }};\n"
+        f"class Plain{owned[0]} : public Look{a} {{\n  {held[0]} seen;\npublic:\n"
+        f"  Plain({held[0]} seen) : seen(seen) {{}}\n"
+        f"  int look() override {{ return {body[0]}; }}\n}};",
+        f"trait Look{trait} {{ fn look(&self) -> i32; }}\n"
+        f"struct Plain{owned[1]} {{ seen: {held[1]} }}\n"
+        f"impl{owned[1]} Look{trait} for Plain{owned[1]} {{ fn look(&self) -> i32 {{ {body[1]} }} }}")
+    of = "" if value else "<_>"
+    made = ("number", "number") if value else ("$M($O;_)", "$M($O;_)")
+    first = NUMBER if value else ("", "")
+    options = {"holders": COPYABLE, "never": kind == "hidden", "static": kind == "hidden"}
+    if name.startswith("inline"):
+        return variant(name, functions, T("mut std::inline_polymorphic<Look, 32, 8> out{};",
+                                          "let mut out: Option<Box<dyn Look + 'static>> = None;"),
+                       T(f"{first[0]}out.replace(Plain{of}({made[0]}));",
+                         f"{first[1]}out = Some(Box::new(Plain {{ seen: {made[1]} }}));"),
+                       Pair("out.get().look()", "out.as_ref().unwrap().look()"),
+                       Pair("(out.has_value() ? 1 : 2)", "if out.is_some() { 1 } else { 2 }"),
+                       imports=("std.polymorphic",), **options)
+    look = "Look<_>" if shown else "Look"
+    kept = "Box<dyn Look<'_> + '_>" if shown else "Box<dyn Look + 'static>"
+    return variant(name, functions, T(f"mut std::vector<std::unique_ptr<{look}>> out{{}};",
+                                      f"let mut out: Vec<{kept}> = Vec::new();"),
+                   T(f"{first[0]}out.push_back(std::upcast_unique<{look}, Plain{of}>("
+                     f"std::make_unique<Plain{of}>({made[0]})));",
+                     f"{first[1]}out.push(Box::new(Plain {{ seen: {made[1]} }}));"),
+                   Pair("out[0u64]->look()", "out[0].look()"), OUT, imports=("std.memory",), **options)
+
+
+READER = ("class Reader<lifetime a> {\n  $H(a) seen;\npublic:\n  Reader($H(a) seen) : seen(seen) {}\n"
+          "  int operator()() { return read(this.seen); }\n};\n",
+          "struct Reader<'a> { seen: $H(a) }\n"
+          "impl<'a> Reader<'a> { fn call(&self) -> i32 { read(&self.seen) } }\n")
+# `T: 'a` is what `T&<a>` promises in GTI.
+ANY = ("class AnyRef<lifetime a> {\n  std::erased_object&<a> object;\npublic:\n"
+       "  AnyRef<T>(T&<a> object) : object(std::erase_ref(object)) {}\n"
+       "  unsafe T& get<T>() { unsafe { return std::restore_ref<T>(this.object); } }\n};\n"
+       "int look(AnyRef<_>& any) { unsafe { return read(any.get<$H(_)>()); } }\n",
+       "struct AnyRef<'a> { object: *const (), marker: std::marker::PhantomData<&'a ()> }\n"
+       "impl<'a> AnyRef<'a> {\n  fn new<T: 'a>(object: &'a T) -> Self {\n"
+       "    AnyRef { object: object as *const T as *const (), marker: std::marker::PhantomData }\n  }\n"
+       "  unsafe fn get<T>(&self) -> &'a T { &*(self.object as *const T) }\n}\n"
+       "fn look(any: &AnyRef<'_>) -> i32 { unsafe { read(any.get::<$H(_)>()) } }\n")
+
+
+def handle(name: str, copied: bool = False, hidden: bool = False) -> Route:
+    """What keeps the borrow is `c`. The handle has only its address, without a type."""
+    region = "_" if hidden else "a"
+    generic = ("", "") if hidden else ("<lifetime a>", "<'a>")
+    kept = "static" if hidden else "a"
+    marker = "()" if hidden else "*mut $H(a)"
+    functions = T(
+        f"class Handle{generic[0]} {{\n  void* address = nullptr;\npublic:\n"
+        f"  Handle(mut $H({region})& target) : address(std::erase_address(&target)) {{}}\n"
+        f"  void put($H({region}) value) {{\n"
+        f"    unsafe {{ *std::typed_address<$H({region})>(this.address) = value; }}\n  }}\n}};",
+        "#[derive(Clone, Copy)]\n"
+        f"struct Handle{generic[1]} {{ address: *mut (), marker: std::marker::PhantomData<{marker}> }}\n"
+        f"impl{generic[1]} Handle{generic[1]} {{\n"
+        f"  fn new(target: &mut $H({region})) -> Self {{\n"
+        "    Handle { address: target as *mut _ as *mut (), marker: std::marker::PhantomData }\n  }\n"
+        f"  fn put(&self, value: $H({kept})) {{ unsafe {{ *(self.address as *mut $H({kept})) = value }} }}\n}}")
+    use = "Handle<_>" if not hidden else "Handle"
+    return variant(name, functions,
+                   T("mut $H(_) c = $M($V;_);\n  " + (
+                       f"{use} first{{c}};\n  {use} h = first;" if copied else f"{use} h{{c}};"),
+                     "let mut c = $M($V;_);\n  " + (
+                         "let first = Handle::new(&mut c);\n  let h = first;" if copied
+                         else "let h = Handle::new(&mut c);")),
+                   T("h.put($M($O;_));", "h.put($M($O;_));"), Pair("read(c)", "read(&c)"),
+                   assigns=True, second="" if hidden else "replaces", never=hidden, static=hidden,
+                   holders=COPYABLE, imports=("std.memory",))
+
+
+HIDDEN_BORROWS = Group(
+    "`RawCell<T>` makes a value in bytes that it owns, and shows the value's type: in Rust "
+    "`MaybeUninit` bytes with `PhantomData<T>`. `Bytes`, an interface and an untyped address do "
+    "not show it. Such a type may keep only what borrows nothing or is `static` (RFC 0021, "
+    "LC-9), which is `T: 'static` and `dyn Look` in Rust, whether the owner ends early or not.", (
+        Shape("raw_cell", (
+            raw_cell("construct", ("s.put($M($O;_));", "s.put($M($O;_));")),
+            raw_cell("move_in", ("s.move_in($M($O;_));", "s.move_in($M($O;_));")),
+            raw_cell("through_function", ("fill(s, $O);", "fill(&mut s, $O);"),
+                     ("void fill<lifetime a>(mut RawCell<$H(a)>& s, $P x) { s.put($M(x;a)); }",
+                      "fn fill<'a>(s: &mut RawCell<$H(a)>, x: $P) { s.put($M(x;a)) }")),
+            raw_cell("through_unwritten", ("fill(s, $O);", "fill(&mut s, $O);"),
+                     ("void fill(mut RawCell<$H(e)>& s, $E x) { s.put($M(x;_)); }",
+                      "fn fill<'a>(s: &mut RawCell<$H(a)>, x: $P) { s.put($M(x;a)) }")))),
+        Shape("raw_bytes", (raw_bytes("construct", "put"), raw_bytes("move_in", "move_in"),
+                            raw_bytes("value", "put", value=True)),
+              also=("string/class/raw_bytes.construct/once/ends/value",
+                    "element/nested/raw_bytes.move_in/if/ends/value")),
+        Shape("interface_owner", (
+            looks("shown", "shown"), looks("hidden", "hidden"), looks("value", "value"),
+            looks("inline_hidden", "hidden"), looks("inline_value", "value")),
+              also=("string/class/interface_owner.hidden/once/ends/value",
+                    "element/nested/interface_owner.inline_hidden/once/ends/value")),
+        Shape("erased_reference", (
+            makes("copy", HOLD[0] + "auto fn = [c]() -> int { return read(c); };\n"
+                  "  std::function_ref<int()> call{fn};",
+                  HOLD[1] + "let f = move || read(&c);\n  let call: &dyn Fn() -> i32 = &f;",
+                  holders=COPYABLE, imports=("std.functional",)),
+            makes("object", "Reader<_> fn{$M($O;_)};\n  std::function_ref<int()> call{fn};",
+                  "let f = Reader { seen: $M($O;_) };\n  let f = || f.call();\n"
+                  "  let call: &dyn Fn() -> i32 = &f;", T(*READER),
+                  holders=COPYABLE, imports=("std.functional",)),
+            makes("in_vector", HOLD[0] + "auto fn = [c]() -> int { return read(c); };\n"
+                  "  mut std::vector<std::function_ref<int()>> out{};\n"
+                  "  out.push_back(std::function_ref<int()>(fn));",
+                  HOLD[1] + "let f = move || read(&c);\n  let mut out: Vec<&dyn Fn() -> i32> = "
+                  "Vec::new();\n  out.push(&f);",
+                  read=CALL_FIRST, holders=COPYABLE, imports=("std.functional",)),
+            makes("any", HOLD[0] + "AnyRef<_> any{c};", HOLD[1] + "let any = AnyRef::new(&c);",
+                  T(*ANY), read=Pair("look(any)", "look(&any)"), imports=("std.memory",)))),
+        Shape("untyped_handle", (handle("shown"), handle("copied", copied=True),
+                                 handle("hidden", hidden=True)),
+              also=("string/class/untyped_handle.hidden/once/ends/value",)),
+    ))
+
+# Functions whose body the program does not have ----------------------------------------
+
+def elsewhere(name: str, gti: str, body: str, rust: str, before, store, read: Pair,
+              whole: Pair | None = UNUSED, extra=("", ""), **options) -> Route:
+    """`gti` declares and `body` defines. Rust has the same signature, also without a body."""
+    linked = variant(name, T(f"{extra[0]}{gti};\n{gti} {body}", ""), before, store, read, whole, **options)
+    return replace(linked, linked=linked, functions=T(
+        f"{extra[0]}{gti};", extra[1] + f'unsafe extern "Rust" {{ {rust}; }}'))
+
+
+KEEPS = (T("keep(out, $O);", "keep(&mut out, $O);"), FIRST, OUT)
+MADE = (NONE, T("$H(_) c = make($O);", "let c = make($O);"), Pair("read(c)", "read(&c)"))
+ELSEWHERE = Group(
+    "A function is declared, and its body is in another part of the program. The Rust "
+    "program declares it in an `extern` block. Only the signature says what the body does. "
+    "A body that stores without saying so is an error where it is, so the Rust program has "
+    "it. The programs that run have all the bodies.", (
+        Shape("body_elsewhere", (
+            elsewhere("keeps", "void keep<lifetime a>(mut std::vector<$H(a)>& out, $P x)",
+                      "{ out.push_back($M(x;a)); }",
+                      "safe fn keep<'a>(out: &mut Vec<$H(a)>, x: $P)", vector("$H(_)"), *KEEPS),
+            replace(elsewhere("keeps_silently", "void keep(mut std::vector<$H(e)>& out, $E x)",
+                              "{ out.push_back($M(x;_)); }", "", vector("$H(_)"), *KEEPS,
+                              never=True, unrelated=True),
+                    functions=T("void keep(mut std::vector<$H(e)>& out, $E x);",
+                                "fn keep<'a, 'b>(out: &mut Vec<$H(a)>, x: $Q) { out.push($M(x;a)) }")),
+            elsewhere("makes", "$H(a) make<lifetime a>($P x)", "{ return $M(x;a); }",
+                      "safe fn make<'a>(x: $P) -> $H(a)", *MADE, repeatable=False,
+                      raw="body_elsewhere.makes_unwritten"),
+            elsewhere("makes_unwritten", "$H(e) make($E x)", "{ return $M(x;_); }",
+                      "safe fn make<'a>(x: $P) -> $H(a)", *MADE, repeatable=False),
+            elsewhere("looks", "void look($H(e)& c, $E x)", "{ int seen = read(c); }",
+                      "safe fn look<'a, 'b>(c: &$H(b), x: $P)",
+                      T("$H(_) c = $M($V;_);", "let c = $M($V;_);"),
+                      T("look(c, $O);", "look(&c, $O);"), Pair("read(c)", "read(&c)"))),
+              also=("string/class/body_elsewhere.keeps/once/ends/value",
+                    "string/class/body_elsewhere.makes/once/write/value",
+                    "string/class/body_elsewhere.makes_unwritten/once/none/value",
+                    "field/class/body_elsewhere.makes_unwritten/once/move/value",
+                    "int/list/body_elsewhere.makes_unwritten/once/write/value")),
+    ))
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
-    "generics": GENERICS, "method results": RESULTS}
+    "generics": GENERICS, "method results": RESULTS,
+    "hidden borrows": HIDDEN_BORROWS, "missing bodies": ELSEWHERE}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

@@ -109,12 +109,15 @@ RESTRICTIONS = ("Unique allocation cannot retain checked borrowed state",
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
+# The program compiled and the new checker never saw it. That is no verdict that is missing
+# but a hole: after the switch nothing would judge the program. It always fails.
+UNCHECKED = "built without a check"
 UNCONFIRMED = "bodies not confirmed"
 UNCONFIRMED_ACCEPT = f"accepted, {UNCONFIRMED}"
 AGREE, UNSOUND, STRICT, CRASH, INVALID = "agree", "UNSOUND?", "too strict", "ICE", "invalid"
 NO_VERDICT = "no verdict"
 NO_RELATION, RELATION = "no relation", "relation?"
-OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, NO_VERDICT, INVALID)
+OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, NO_VERDICT, UNCHECKED, INVALID)
 CURRENT, NEW = "today's checker", "the new checker"
 TIMEOUT_SECONDS = 60
 # A process that passes either limit has crashed; it has given no verdict.
@@ -193,6 +196,11 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     outcome = classify_gti(status, output)
     if outcome.kind == ICE:
         return outcome, None
+    # An analysis that fails after its bodies were judged judged a broken program.
+    if refused := region_check.refusal(output):
+        return Verdict(UNCHECKED, message=refused), None
+    if status == 0 and re.search(r"^region-check summary:.* (mir=no|checked=0)\b", output, re.M):
+        return Verdict(UNCHECKED), None
     try:
         report = region_check.read(output)
         region_check.check_coverage(report, source, mir)
@@ -244,6 +252,8 @@ def outcome(gti: Verdict, rust: Verdict) -> str:
         return INVALID
     if gti.kind == RESTRICTED:
         return RESTRICTED
+    if gti.kind == UNCHECKED:
+        return UNCHECKED
     # An acceptance that nothing confirms agrees with nothing, but it can still be wrong.
     if gti.kind == UNCONFIRMED_ACCEPT and rust.kind == REJECT:
         return RELATION if rust.relation else UNSOUND
@@ -356,7 +366,6 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
 
 def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
     program, name, work = render(case), case.key.replace("/", "-"), tools.work
-    gti_file = work / f"{name}.gti"
     gti, new = judge_gti(name, program.gti, tools)
     rust = judge_rust(name, program.rust, tools)
     result = Result(case.key, outcome(gti, rust), gti, rust,
@@ -365,10 +374,15 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
         result.new, result.new_outcome = new, outcome(new, rust)
     if flat := find_route(case.route).flat:
         result.flat, result.new_flat = judge_gti(f"{name}-flat", render(case, route=flat).gti, tools)
+    # A program that leaves out bodies is judged, and the one that has them is run.
+    whole, runs_file = program.gti, work / f"{name}.gti"
+    if linked := find_route(case.route).linked:
+        whole, runs_file = render(case, route=linked).gti, work / f"{name}-linked.gti"
+        runs_file.write_text(whole, encoding="utf-8")
     if result.outcome == UNSOUND:
         for level in ("-O0", "-O3"):
             binary = work / f"{name}{level}"
-            status, output = invoke([tools.compiler, gti_file.name, level, "-o", str(binary)],
+            status, output = invoke([tools.compiler, runs_file.name, level, "-o", str(binary)],
                                     work)
             if status != 0:
                 # Borrow checking passed and a later stage did not.
@@ -380,7 +394,7 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
             binary.unlink(missing_ok=True)
     if tools.memory and run_memory:
         if result.gti.kind == ACCEPT:
-            result.memory = tools.memory.run(name, program.gti, WATCHED)
+            result.memory = tools.memory.run(name, whole, WATCHED)
             if wrong(result.memory):
                 result.outcome = UNSOUND
                 if result.new and result.new.kind.startswith(ACCEPT):
@@ -564,6 +578,8 @@ def found_now(result: Result) -> str:
     """What must not wait for the end of a long run, or ""."""
     found = [f"{checker} accepts it and rustc does not" for checker, kind in
              ((CURRENT, result.outcome), (NEW, result.new_outcome)) if kind in (UNSOUND, RELATION)]
+    if result.new_outcome == UNCHECKED:
+        found.append(UNCHECKED)
     if result.second_fault:
         found.append(f"two faults: {result.second_fault}")
     return "; ".join(found)
@@ -763,6 +779,7 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"required: {NEW} says {r.new.kind} and rustc {r.rust.kind}: {r.key}"
               for r in results if r.new and r.new.kind != r.rust.kind
               and find_route(parse_key(r.key).route).required]
+    kinds += [f"{UNCHECKED}: {r.key}" for r in results if r.new_outcome == UNCHECKED]
     # A checker that sees only one of two faults would still be right about the program.
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
     kinds += flat_differences(results)

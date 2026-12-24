@@ -48,6 +48,12 @@ class Report:
     rejections: list[Rejection] = field(default_factory=list)
 
 
+def refusal(output: str) -> str:
+    """Why the checker says itself that it did not judge the program, or ""."""
+    found = re.search(r"^region-check NOT JUDGED:? *(.*)$", output, re.M)
+    return (found[1] or "no reason given") if found else ""
+
+
 def _numbers(line: str) -> dict[str, str]:
     return dict(re.findall(r"(\S+)=(\S+)", line))
 

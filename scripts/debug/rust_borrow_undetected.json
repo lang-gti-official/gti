@@ -83,6 +83,8 @@
       "between_boxes.*",
       "out_parameter",
       "own_*.assign_*",
+      "untyped_handle.copied",
+      "untyped_handle.shown",
       "user_container.set"
     ],
     "events": [
@@ -119,5 +121,27 @@
       "write_held"
     ],
     "reason": "Not detectable at run time: the stored borrow refers to the storage of the object and not to what the object holds. A live borrow of an object keeps what the object borrows unchanged as well."
+  },
+  {
+    "routes": [
+      "interface_owner.hidden",
+      "interface_owner.inline_hidden",
+      "raw_bytes.construct",
+      "raw_bytes.move_in",
+      "untyped_handle.hidden"
+    ],
+    "events": [
+      "none"
+    ],
+    "reason": "Not detectable at run time: the owner is alive at every read. The program is wrong because a type that does not show the borrow keeps it, so a caller elsewhere could not know of it."
+  },
+  {
+    "routes": [
+      "interface_owner.shown"
+    ],
+    "events": [
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: only destroying the object still needs the borrow, and this destructor reads nothing. Behind an interface that is not known."
   }
 ]

@@ -357,5 +357,101 @@
     "missing": "accept",
     "issue": 1375,
     "reason": "Internal errors, and false rejections (GTI-S2017, GTI-S2045) of a generic class whose type arguments hold references."
+  },
+  {
+    "where": "route raw_bytes.value",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "Only a number is kept, so nothing that happens to the owner later can be wrong."
+  },
+  {
+    "where": "route interface_owner.value",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "Only a number is kept, so nothing that happens to the owner later can be wrong."
+  },
+  {
+    "where": "route interface_owner.inline_value",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "Only a number is kept, so nothing that happens to the owner later can be wrong."
+  },
+  {
+    "where": "route body_elsewhere.looks",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "The function keeps nothing, so nothing that happens to its argument later can be wrong."
+  },
+  {
+    "where": "erased_reference: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "hidden borrows: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "missing bodies: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "raw_bytes",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge an object that keeps a borrow its type does not show (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "untyped_handle",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge a write through an address without a type (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "erased_reference",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge erased references yet (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "hidden borrows: holder list",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The few cases with this holder are erased references, which the new checker does not judge yet (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "missing bodies: control if",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "A call of a function without a body is not judged if its signature leaves a relation open (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "missing bodies: control if",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "A call of a function without a body is not judged if its signature leaves a relation open (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "missing bodies: control loop",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "A call of a function without a body is not judged if its signature leaves a relation open (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "missing bodies: control loop",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "A call of a function without a body is not judged if its signature leaves a relation open (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "missing bodies: use whole",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "A call of a function without a body is not judged if its signature leaves a relation open (0fb4fa092). Remove this entry when it is judged."
   }
 ]

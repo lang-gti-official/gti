@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports as tool
+from debug import borrow_routes
 from debug.rust_borrow_comparison import NOT_REACHED, UNSUPPORTED, Verdict
 
 # Answers as told by the first argument; `prove` also prints which checker ran.
@@ -281,7 +282,6 @@ class NewCheckerTest(unittest.TestCase):
                        whole[whole.index("region-check total"):], whole + whole,
                        whole.replace("mir=yes", "mir=maybe"), whole[:-10],
                        report(accepted="two"), report(rejected=None), report(unsupported=1),
-                       report((), mir="yes"), report(mir="no"),
                        whole.replace("region-check body main [3 2]", "region-check body main [3 1]"),
                        whole.replace("region-check body main", "note main")):
             self.assertEqual(self.got(output), tool.NOT_JUDGED, output)
@@ -299,7 +299,30 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(self.got(report(**{"skipped-empty": None})), tool.NOT_JUDGED)
         self.assertEqual(self.got(report(), mir=MIR + "body kind=4 owner=9 x\n    i1 op\n"),
                          tool.NOT_JUDGED)
-        self.assertEqual(self.got(report((), mir="no")), tool.NOT_JUDGED)
+
+    def test_a_program_that_compiled_unseen_is_its_own_failure(self):
+        for output in (report((), mir="no"), report((), mir="yes"), report(mir="no")):
+            self.assertEqual(self.got(output), tool.UNCHECKED)
+            self.assertEqual(self.got(output, mir=None), tool.UNCHECKED)
+        # The checker takes its verdicts back when the analysis fails after them.
+        for line in ("region-check NOT JUDGED: the MIR is not valid\n", "region-check NOT JUDGED\n"):
+            self.assertEqual(self.got(report() + line), tool.UNCHECKED)
+            self.assertEqual(self.got(self.rejected() + line
+                                      + "error[GTI-S2017]: today's checker\n", status=1), tool.UNCHECKED)
+        entry = next(iter(tool.reported()))
+        known = {entry.name: {"got": tool.UNCHECKED}}
+        self.assertEqual(len(tool.judge([entry], {entry.name: tool.UNCHECKED}, known)), 1)
+
+    def test_every_route_needs_a_verdict_on_the_program_itself(self):
+        def said(output, status=0):
+            return borrow_routes.verdict_of_main(status, output)
+        library = report((("keep", "accepted"),))
+        self.assertEqual(said(library + report()), "accept")
+        self.assertEqual(said(self.rejected(), 1), "reject")
+        self.assertEqual(said(library), tool.UNCHECKED)
+        self.assertEqual(said(library + report((), mir="no")), tool.UNCHECKED)
+        self.assertEqual(said("", 1), NOT_REACHED)
+        self.assertEqual(said(report() + "region-check NOT JUDGED: no\n"), tool.UNCHECKED)
 
     def test_an_internal_error_wins_over_a_rejection(self):
         ice = "error[GTI-B0001]: Internal compiler error\n"

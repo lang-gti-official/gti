@@ -446,6 +446,21 @@
    "report": "#935"
   },
   {
+   "name": "i1387_untyped_address",
+   "got": "accept",
+   "report": "#1387"
+  },
+  {
+   "name": "i1389_function_returns_argument_ok",
+   "got": "reject",
+   "report": "#1389"
+  },
+  {
+   "name": "i1389_function_written_lifetime_ok",
+   "got": "reject",
+   "report": "#1389"
+  },
+  {
    "name": "reviewer/lc2_cross_boxes_ok",
    "got": "ice",
    "report": "#1339"
@@ -627,6 +642,21 @@
   }
  ],
  "new": [
+  {
+   "name": "i1387_untyped_address_ok",
+   "got": "unsupported",
+   "report": "RFC 0021 accepts it; the method's write through the untyped address is not judged yet"
+  },
+  {
+   "name": "i1389_function_written_lifetime",
+   "got": "unsupported",
+   "report": "RFC 0021 judges it; the other text is not written to be apart from the result, and a C function has no body to read"
+  },
+  {
+   "name": "i1389_function_written_lifetime_ok",
+   "got": "unsupported",
+   "report": "RFC 0021 judges it; the other text is not written to be apart from the result, and a C function has no body to read"
+  },
   {
    "name": "reviewer/lc1_unique_holder_dead",
    "got": "not reached",

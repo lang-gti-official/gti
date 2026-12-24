@@ -30,7 +30,9 @@ While the new checker only reports beside today's, its verdict is its own report
 never the outcome of the compilation, which is today's. `unsupported` means that it
 could not judge a body, and `not reached` that an earlier error left it nothing to
 judge. Neither is right for any program. `not judged` means that the report is missing,
-incomplete or leaves out a body of the program. That always fails and cannot be listed.
+incomplete or leaves out a body of the program, and `built without a check` that the
+program compiled although the checker had nothing to judge. Both always fail and cannot be
+listed.
 `bodies not confirmed` means that there is no MIR to compare the report with, because
 today's checker refused the program: a method, constructor, lambda or generic instance
 may be missing from the report. It is not right for any program either.
@@ -71,7 +73,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
 from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, NOT_JUDGED, OTHER, REJECT,
-                                          RESTRICTED, Verdict, classify_gti, classify_rust, invoke, judge_new)
+                                          RESTRICTED, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -269,7 +271,7 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict])
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
-        if got == NOT_JUDGED:
+        if got in (NOT_JUDGED, UNCHECKED):
             findings.append(Finding(entry, got, "the new checker did not judge it"))
         elif got == entry.expect:
             if gap:
@@ -423,7 +425,7 @@ def run(args: argparse.Namespace) -> int:
                   f"({where}) {' '.join(verdict.codes)}")
     for finding in findings:
         why = (measured[finding.entry.name].verdict.message
-               if finding.got in (NOT_JUDGED, WRONG_PLACE) else finding.entry.why)
+               if finding.got in (NOT_JUDGED, UNCHECKED, WRONG_PLACE) else finding.entry.why)
         print(f"FAIL {finding.entry.name} ({finding.entry.report}): {finding.problem}\n"
               f"     {why}\n     {finding.entry.program}")
     print(f"{len(wrong)} known gaps, {len(findings)} failures" if not findings

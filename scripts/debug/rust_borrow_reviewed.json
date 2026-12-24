@@ -64,5 +64,22 @@
     "outcome": "UNSOUND?",
     "issue": 1385,
     "reason": "The result is a part of the argument. The caller ties it only to what the argument holds."
+  },
+  {
+    "match": "*/untyped_handle.*",
+    "outcome": "UNSOUND?",
+    "issue": 1387,
+    "reason": "A class stores a borrow through the untyped address that it keeps."
+  },
+  {
+    "match": "*/raw_bytes.*",
+    "outcome": "UNSOUND?",
+    "issue": 1387,
+    "reason": "An object keeps a value of any type in raw storage, and its own type shows no borrow."
+  },
+  {
+    "match": "*/body_elsewhere.keeps_silently/*",
+    "outcome": "relation?",
+    "reason": "The error belongs to the body, which this program does not have. The declaration shows no store."
   }
 ]

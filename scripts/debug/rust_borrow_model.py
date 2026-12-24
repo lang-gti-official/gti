@@ -352,6 +352,11 @@ class Route:
     # The stored borrow is a `mut` one, so a loop that stores it twice is wrong without any
     # event, and an event that is wrong too would be a second fault.
     exclusive: bool = False
+    # The type of what keeps the borrow has no place for its lifetime, so only a `static`
+    # borrow is right. An event would be a second fault, except that the owner ends early.
+    static: bool = False
+    # The same with the bodies that the judged program leaves out. Only this one can run.
+    linked: "Route | None" = None
     # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
     # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
     second: str = ""
@@ -764,6 +769,8 @@ def admissible(case: Case) -> bool:
         return False
     if case.event == "ends_second" and route.second != "keeps":
         return False
+    if route.static and case.event not in ("none", "ends"):
+        return False
     # A function that is wrong in itself needs no wrong caller beside it.
     alone = route.inner or route.unrelated
     if route.exclusive and case.control == "loop" and case.event != "none":
@@ -784,10 +791,10 @@ def render_raw(case: Case) -> str | None:
     case = replace(case, route=find_route(case.route).raw or case.route)
     if find_route(case.route).holders and case.holder not in find_route(case.route).holders:
         return None
-    owner = raw_owner(ALL_OWNERS[case.owner])
+    owner, route = raw_owner(ALL_OWNERS[case.owner]), find_route(case.route)
     # A pointer field needs a first value.
     return re.sub(r"^( *)((?:const )?int\* \w+);", r"\1mut \2 = nullptr;",
-                  render(case, owner).gti, flags=re.M)
+                  render(case, owner, route.linked or route).gti, flags=re.M)
 
 
 def render(case: Case, owner: Owner | None = None, route: Route | None = None) -> Pair:
