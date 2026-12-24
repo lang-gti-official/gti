@@ -773,6 +773,28 @@ parent, access and path under the selected payload field and variant guard.
 The program verifier independently checks the complete ordered field mapping;
 this ancestry adapter supplies no proof for missing or unknown owners.
 
+Moving a named class into a payload hands over every dependency with its own
+source, parent and access. Independently supplied fields therefore keep
+separate parents, and body verification checks each source against its own
+parent. A local holding several separate groups, as after a store of text into
+a class that also stores a reference, has no single payload dependency set.
+Lowering rejects that payload as a borrow error
+(`PayloadUnresolvedBorrows`); it never picks one of the groups. It reports an
+argument whose owners it lost track of in the same way.
+
+Control-flow joins and loop exits keep every group a local may hold. A group
+may join when it is parentless or reborrows a formal's own entry loan, which
+lasts for the whole body. Any other parent makes the join unrepresentable.
+
+A class's reconstructed reference set survives a store to one of its fields,
+or an exclusive borrow of that field, only when neither can change a
+reference. Every step must be an ordinary field of one concrete record whose
+type can hold no borrow and has no tracked alternatives. A store of literal
+text also qualifies. Any other change makes the set unknown. When such a store
+reaches a payload construction without the whole object being replaced in
+between, verification reports the same borrow error. Other unknown payloads
+stay internal errors.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary

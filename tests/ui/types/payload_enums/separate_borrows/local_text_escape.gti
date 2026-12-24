@@ -1,0 +1,21 @@
+// Text of a local owner stored beside a reference cannot leave in a payload.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe broken(int& value) {
+  std::string owner = std::string("abc");
+  mut auto held = Hold(value, "static");
+  held.text = owner.view();
+  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 cannot follow all of its borrows
+}
+int main() {
+  int owner = 2;
+  auto result = broken(owner);
+  return 0;
+}

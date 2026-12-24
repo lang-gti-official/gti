@@ -1,0 +1,25 @@
+// A named constructed object keeps both owners when moved into a payload.
+//@ run-pass
+import std.utility;
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Pair<a, b>(x, y);
+}
+Choice<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  auto view = Pair<a, b>(x, y);
+  return Choice<a, b>::some(std::move(view));
+}
+int main() {
+  int x = 40;
+  int y = 2;
+  auto value = wrap(x, y);
+  switch (value) {
+    case Choice::none: return 1;
+    case Choice::some(auto& pair): return pair.first * 10 + pair.second - 402;
+  }
+}
