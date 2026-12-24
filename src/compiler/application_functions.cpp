@@ -794,6 +794,15 @@ bool ApplicationInventory::covers(const ApplicationInventory &edited) const {
   return std::ranges::includes(pointerTargets, edited.pointerTargets);
 }
 
+static std::string relationFacts(const RegionRelations &relations) {
+  return "\nrelations " + encodeRegionRelations(relations) + "\n";
+}
+
+static std::string relationFacts(const MirProgram &mir, MirBodyAddress body) {
+  const auto *row = mir.regionRelations(body);
+  return relationFacts(row ? *row : RegionRelations{});
+}
+
 ApplicationBodies applicationBodies(const SemanticModel &model,
                                     const SourceGraph &graph,
                                     const HirProgram &hir,
@@ -892,7 +901,11 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     auto &row = result.functions[f.id];
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
-    row.facts = facts(mir, *function, effects, std::move(*known));
+    if (const auto *relations =
+            mir.regionRelations({MirBodyKind::Function, f.id}))
+      row.relations = *relations;
+    row.facts = facts(mir, *function, effects, std::move(*known)) +
+                relationFacts(row.relations);
     // Keep conditional application functions visible when reached. An
     // immutable dependency may be bound only with the ordinary complete
     // storage and retention proofs as well as the inventory check.
@@ -939,7 +952,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     result.constructors.emplace(
         c.id, key + "\n" + *retention + "\n" +
                   (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
-                  joined(*known));
+                  joined(*known) +
+                  relationFacts(mir, {MirBodyKind::Constructor, c.id}));
   }
   for (std::size_t index = 0; index < summaries.lambdas.size(); ++index) {
     const auto &row = summaries.lambdas[index];
@@ -960,7 +974,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     result.destructors.emplace(
         d.id, key + "\n" +
                   (destructor->mayRaiseDefinedFailure ? "raises\n" : "") +
-                  joined(*known));
+                  joined(*known) +
+                  relationFacts(mir, {MirBodyKind::Destructor, d.id}));
   }
   return result;
 }

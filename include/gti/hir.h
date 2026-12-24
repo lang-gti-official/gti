@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -1022,6 +1023,8 @@ struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
   std::string retention;
+  // Empty if the record has no row for the entry.
+  std::optional<RegionRelations> relations = {};
   // The names that the package's object and its users give the storage.
   std::map<SymbolId, std::string> storageNames = {};
 };
@@ -1406,6 +1409,12 @@ struct HirLoweringScope {
   // Lower every constructor of a non-generic class for inspection, including
   // those a package cannot export.
   bool uncalledConstructors = false;
+  // For the RFC 0021 check: bind a body that another object defines only if
+  // its row says what callers must observe, and it is none of
+  // `relationSources` (file and name position). Lower the rest from source.
+  bool requireRelations = false;
+  const std::set<std::pair<std::string, std::size_t>> *relationSources =
+      nullptr;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.

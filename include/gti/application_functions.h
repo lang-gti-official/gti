@@ -30,6 +30,9 @@ struct ApplicationFunction {
   // Program storage it uses, by name, and whether it changes it.
   std::map<std::string, bool> storage;
   std::string retention;
+  // What the RFC 0021 check found, also part of `facts`: a caller is checked
+  // again when it changes.
+  RegionRelations relations;
 
   friend bool operator==(const ApplicationFunction &,
                          const ApplicationFunction &) = default;

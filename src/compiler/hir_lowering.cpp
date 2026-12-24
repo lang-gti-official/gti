@@ -44,6 +44,8 @@ public:
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
         uncalledConstructors(scope.uncalledConstructors),
+        requireRelations(scope.requireRelations),
+        relationSources(scope.relationSources),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -3078,15 +3080,35 @@ private:
     return true;
   }
 
-  // The package entry that defines a constructor or destructor instance of
-  // `unit`. `symbol` names the instance within one package's scope.
-  template <class Symbol>
-  std::optional<HirPackageEntry> packageLifecycle(SourceUnitId unit,
+  // The row that says what callers of an entry must observe.
+  static std::optional<RegionRelations>
+  relationsRow(const CheckedPackageEntries &entries, const std::string &name) {
+    const auto row = entries.relations.find(name);
+    return row == entries.relations.end() ? std::nullopt
+                                          : std::optional(row->second);
+  }
+
+  // Whether the RFC 0021 check can do without the body of an entry.
+  template <class Source>
+  bool relationsKnown(const std::optional<RegionRelations> &row,
+                      const Source *source) const {
+    return !requireRelations ||
+           (row && row->determined &&
+            !(source && relationSources &&
+              relationSources->contains(
+                  {source->name().source.text(), source->name().position})));
+  }
+
+  // The package entry that defines a constructor or destructor instance.
+  // `symbol` names the instance within one package's scope.
+  template <class Instance, class Symbol>
+  std::optional<HirPackageEntry> packageLifecycle(const Instance &instance,
                                                   Symbol symbol) {
-    const auto *source = packageGraph ? packageGraph->findUnit(unit) : nullptr;
-    if (!source)
+    const auto *unit =
+        packageGraph ? packageGraph->findUnit(instance.sourceUnit) : nullptr;
+    if (!unit)
       return std::nullopt;
-    for (const auto &entries : source->packageEntries) {
+    for (const auto &entries : unit->packageEntries) {
       if (!packageKeys)
         packageKeys =
             std::make_unique<PackageInstanceKeys>(*baseModel, output.program);
@@ -3094,6 +3116,9 @@ private:
       if (name.empty() || !entries->symbols.contains(name))
         continue;
       HirPackageEntry entry{entries, {}, {}};
+      entry.relations = relationsRow(*entries, name);
+      if (!relationsKnown(entry.relations, instance.source))
+        continue;
       if (const auto retention = entries->retentions.find(name);
           retention != entries->retentions.end())
         entry.retention = retention->second;
@@ -3106,10 +3131,10 @@ private:
   // defines it, as processFunction does for a function.
   bool bindPackageConstructor(std::size_t index) {
     auto &instance = output.program.constructors[index];
-    auto entry = packageLifecycle(instance.sourceUnit,
-                                  [&](auto &keys, const std::string &scope) {
-                                    return keys.constructor(scope, instance.id);
-                                  });
+    auto entry =
+        packageLifecycle(instance, [&](auto &keys, const std::string &scope) {
+          return keys.constructor(scope, instance.id);
+        });
     if (!entry || !lowerSignatureOnly(instance, instance.source->parameters()))
       return false;
     instance.bodyOmitted = true;
@@ -3119,10 +3144,10 @@ private:
 
   bool bindPackageDestructor(std::size_t index) {
     auto &instance = output.program.destructors[index];
-    auto entry = packageLifecycle(instance.sourceUnit,
-                                  [&](auto &keys, const std::string &scope) {
-                                    return keys.destructor(scope, instance.id);
-                                  });
+    auto entry =
+        packageLifecycle(instance, [&](auto &keys, const std::string &scope) {
+          return keys.destructor(scope, instance.id);
+        });
     if (!entry)
       return false;
     instance.bodyOmitted = true;
@@ -3211,6 +3236,9 @@ private:
                   : keys().symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
+          auto relations = relationsRow(*entries, symbol);
+          if (!relationsKnown(relations, snapshot.source))
+            continue;
           if (entries->application && snapshot.source &&
               editedSince(*entries, *snapshot.source))
             break;
@@ -3235,6 +3263,7 @@ private:
               break;
           }
           HirPackageEntry entry{entries, {}, {}};
+          entry.relations = std::move(relations);
           if (const auto retention = entries->retentions.find(symbol);
               retention != entries->retentions.end())
             entry.retention = retention->second;
@@ -4252,6 +4281,7 @@ private:
       body.sourceDebug.tables = std::make_unique<HirSourceDebugTables>();
       body.sourceDebug.tables->domain = body.placeDomain;
     };
+    // A body that another object defines has no source facts here, either.
     const auto generated = [&](HirBody &body, bool sourceBody) {
       ensurePlaceDomain(body);
       if (collected && !sourceBody && !body.sourceDebug.tables)
@@ -9377,6 +9407,9 @@ private:
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
   bool uncalledConstructors = false;
+  bool requireRelations = false;
+  const std::set<std::pair<std::string, std::size_t>> *relationSources =
+      nullptr;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

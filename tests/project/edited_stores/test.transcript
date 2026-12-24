@@ -1,0 +1,16 @@
+// A function starts and stops storing its argument. Its caller is not edited
+// and calls it recursively; that caller's own caller changes the argument's
+// owner. An incremental build judges it as a clean one does.
+env GTI_EDIT_COMPARE=1
+$ gti run client
+$ cp stores.gti src/main.gti
+$ gti build client --verbose
+? 65
+stderr: an edited function has errors
+stderr: error[GTI-S2017]
+$ rm -r build
+$ gti build client
+? 65
+stderr: error[GTI-S2017]
+$ cp keeps.gti src/main.gti
+$ gti run client

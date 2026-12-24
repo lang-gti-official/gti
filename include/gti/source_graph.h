@@ -2,6 +2,7 @@
 
 #include "gti/compiled_interface_names.h"
 #include "gti/macro_inputs.h"
+#include "gti/region_relations.h"
 #include "gti/source_owner.h"
 
 #include "gti/diagnostic.h"
@@ -142,6 +143,7 @@ struct CheckedPackageEntries {
   std::set<std::string> symbols;
   PackageStorageEffects storage;
   PackageRetentions retentions;
+  PackageRelations relations;
   // The compiler's own installation supplied this object, so any target may
   // bind it, including one that checks every package body from source.
   bool toolchain = false;
@@ -249,7 +251,7 @@ struct SourceUnit {
   std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
   std::shared_ptr<const CheckedPackageTypes> checkedTypes;
   // Sorted function-name byte offsets in the admitted, generated facade.
-  std::vector<std::size_t> noAmbientStorageDeclarations;
+  CompiledDeclarationFacts compiledDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
   std::shared_ptr<const CompiledTemplateModule> compiledTemplate;
   // Strong identity of this unit's admitted syntax before its tokens are
@@ -313,9 +315,8 @@ public:
                                 std::size_t nameOffset) const;
   [[nodiscard]] std::vector<SourceUnitId> compilationOrder() const;
 
-  void
-  markCompiledScalarInterface(SourceUnitId id,
-                              std::vector<std::size_t> noAmbientStorage = {});
+  void markCompiledScalarInterface(SourceUnitId id,
+                                   CompiledDeclarationFacts = {});
   void
   markVerifiedPackageBodies(SourceUnitId,
                             std::shared_ptr<const CheckedPackageFunctions>,

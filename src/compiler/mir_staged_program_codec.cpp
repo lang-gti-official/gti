@@ -477,8 +477,9 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          integralEnums, classes, classesByType, noAmbientStorageImports,
          checkedPackageDefinitions, omitsApplicationDefinitions,
          hiddenImplementations, assumedPointerTargets, packageRetentions,
-         packageConstructors, packageDestructors, functions, nativeCallbacks,
-         threadTasks, constructors, destructors, lambdas] = program;
+         packageConstructors, regionRelations, packageDestructors, functions,
+         nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
+      program;
   static_cast<void>(classesByType);
   // Provisional HIR facts are never part of a staged program.
   if (!pendingImmutableData.empty())
@@ -488,7 +489,7 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   if (!checkedPackageDefinitions.empty() || omitsApplicationDefinitions ||
       !hiddenImplementations.empty() || !assumedPointerTargets.empty() ||
       !packageRetentions.empty() || !packageConstructors.empty() ||
-      !packageDestructors.empty())
+      !regionRelations.empty() || !packageDestructors.empty())
     throw BadArchive{};
   archive.fields(foreignStorage, nativeObjectLayout, valid, sourceDebugProfile,
                  executionProfile, programKind, embeddingPlan,
