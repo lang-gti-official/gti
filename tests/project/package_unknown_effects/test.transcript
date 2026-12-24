@@ -1,0 +1,6 @@
+// A package's method whose unknown stores reach only its own object is accepted beside another argument that can hold text, in every kind of build.
+$ gti check
+$ gti run
+? 4
+$ gti run --release
+? 4

@@ -11344,15 +11344,17 @@ private:
             return canonicalBorrowSource(call.receiver->place);
         }
         // A compact receiver result that stores a reference to opaque owning
-        // storage borrows the physical receiver. A single element dependency
-        // must not substitute its referent for that storage.
+        // storage, or views text there, borrows the physical receiver. A single
+        // element dependency must not substitute its referent for that storage.
         const bool borrowsOwningReceiver =
             receiverInfo &&
             receiverInfo->info.type.kind == SemanticType::Class &&
             !receiverInfo->info.traits.containsBorrowedState &&
             value.info.category == ValueCategory::Value &&
-            value.info.type.kind == SemanticType::Class &&
-            value.info.traits.containsBorrowedState &&
+            (value.info.type.kind == SemanticType::StringView ||
+             value.info.type.kind == SemanticType::CString ||
+             (value.info.type.kind == SemanticType::Class &&
+              value.info.traits.containsBorrowedState)) &&
             value.borrowFields.empty();
         const bool heldStoredGroup =
             receiverLoan != nullptr &&
@@ -17864,6 +17866,21 @@ private:
     };
     for (const auto &root : *stores) {
       if (root == mirCallerReach) {
+        for (std::size_t index = 0;
+             index < arguments.size() && index < target.parameterTypes.size();
+             ++index) {
+          const auto &type = target.parameterTypes[index];
+          const auto *place =
+              type.kind == SemanticType::Reference &&
+                      type.referenceAccess == AccessMode::Mutable &&
+                      type.arguments.front().kind != SemanticType::Lambda
+                  ? output.findPlace(placeForValue(arguments[index]))
+                  : nullptr;
+          if (place && place->root == MirPlaceRootKind::Binding) {
+            const auto stored = storedLocal(*place, StoredPart::Any);
+            destinations.insert(stored ? stored->binding : place->binding);
+          }
+        }
         for (const auto id : held.groups)
           if (const auto *loan = output.findLoan(id))
             for (const auto owner : owners(*loan))

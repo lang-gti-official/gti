@@ -683,13 +683,6 @@ private:
       return mirBodyDependency(body, id) &&
              !immutableStaticLoan(body, id, &program);
     };
-    const auto lentByCaller = [&](MirLoanId id) {
-      const auto *loan = body.findLoan(id);
-      const auto root =
-          mirOperandRoot(body, {.kind = MirOperandKind::Loan, .loan = id});
-      return loan && loan->access == AccessMode::Mutable &&
-             (!root || mirCallerStorage(body, *root));
-    };
     // Whether storage an operand refers to outlives this body, or may.
     const auto outlives = [&](const MirOperand &operand,
                               const MirCarrierFlow::UnresolvedInput *facts) {
@@ -701,6 +694,13 @@ private:
                            });
       const auto root = mirOperandRoot(body, operand);
       return !root || mirCallerStorage(body, *root);
+    };
+    const auto storage = [&](const MirOperand &operand,
+                             const MirCarrierFlow::UnresolvedInput *facts) {
+      if (facts && facts->storage && !facts->storage->empty())
+        return *facts->storage;
+      const auto root = mirOperandRoot(body, operand);
+      return root ? std::vector{*root} : std::vector<MirCarrierRoot>{};
     };
     // Whether a closure reaches storage that text can point into.
     const auto lendsCaptured = [&](const MirLambdaInstance &closure) {
@@ -718,6 +718,9 @@ private:
       // Whether it outlives this body.
       bool outlives = false;
       bool holdsText = false;
+      std::vector<MirCarrierRoot> storage;
+      // The input holds a reference to it.
+      bool held = false;
     };
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
@@ -755,7 +758,8 @@ private:
           const auto root = mirOperandRoot(body, operand);
           destinations.push_back(
               {index, root, outlives(operand, supplied(index)),
-               mirTypeMayCarryTextOrReference(program, operand.type)});
+               mirTypeMayCarryTextOrReference(program, operand.type),
+               storage(operand, supplied(index))});
         }
         // A mutable receiver is a destination like a mutable reference. What
         // it keeps of a formal, the callers of this body are told.
@@ -765,26 +769,47 @@ private:
               {KeptInputs::receiver,
                mirOperandRoot(body, *instruction.receiver), false,
                mirTypeMayCarryTextOrReference(program,
-                                              instruction.receiver->type)});
-        // A closure may store in what it captured by mutable reference.
+                                              instruction.receiver->type),
+               storage(*instruction.receiver,
+                       supplied(instruction.operands.size()))});
+        // What an operand borrows mutably and holds, as a closure does its
+        // captures and an object its reference fields, may be stored in.
         const auto *closure =
             instruction.lambdaTarget
                 ? program.findLambda(*instruction.lambdaTarget)
                 : nullptr;
-        if (closure)
-          for (std::size_t index = 0; index < closure->captureModes.size() &&
-                                      index < closure->captureTypes.size();
-               ++index)
-            if (closure->captureModes[index] == LambdaCaptureMode::BorrowMut) {
-              const auto *facts = supplied(instruction.operands.size());
-              destinations.push_back(
-                  {KeptInputs::closure, std::nullopt,
-                   !facts || !facts->access ||
-                       std::any_of(facts->access->begin(), facts->access->end(),
-                                   lentByCaller),
-                   mirTypeMayCarryTextOrReference(
-                       program, closure->captureTypes[index])});
-            }
+        const auto addLent = [&](std::size_t index, std::size_t input) {
+          const auto *facts = supplied(index);
+          if (!facts || !facts->held)
+            return;
+          for (const auto id : *facts->held) {
+            const auto *loan = body.findLoan(id);
+            // What a formal brought in, this body's callers answer for.
+            if (!loan || loan->entry || loan->access != AccessMode::Mutable)
+              continue;
+            const auto add = [&](MirPlaceId source) {
+              const auto *place = body.findPlace(source);
+              const auto root = mirOperandRoot(
+                  body, {.kind = MirOperandKind::Copy, .place = source});
+              if (place)
+                destinations.push_back(
+                    {input, root, !root || mirCallerStorage(body, *root),
+                     mirTypeMayCarryTextOrReference(program, place->type),
+                     root ? std::vector{*root} : std::vector<MirCarrierRoot>{},
+                     true});
+            };
+            add(loan->source);
+            for (const auto &dependency : loan->additionalDependencies)
+              if (dependency.access == AccessMode::Mutable)
+                add(dependency.source);
+          }
+        };
+        for (std::size_t index = 0; index < instruction.operands.size();
+             ++index)
+          addLent(index, index);
+        if (instruction.receiver)
+          addLent(instruction.operands.size(),
+                  closure ? KeptInputs::closure : KeptInputs::receiver);
         if (destinations.empty())
           continue;
         // Text whose owner may be this body's: not a literal, and not text
@@ -839,6 +864,8 @@ private:
           bool local = false;
           bool empty = false;
           if (text) {
+            // A literal, or other text with no owner, may be kept anywhere.
+            empty = facts && facts->held && facts->held->empty();
             local = bodyText(bodyText, operand, 8);
           } else {
             if (facts && facts->held) {
@@ -853,18 +880,24 @@ private:
           if (empty)
             return false;
           return std::any_of(
-                     destinations.begin(), destinations.end(),
-                     [&](const Destination &destination) {
-                       if (destination.input == input &&
-                           input != KeptInputs::closure)
-                         return false;
-                       if (!text &&
-                           (!destination.holdsText ||
-                            (destination.root && destination.root == root)))
-                         return false;
-                       return destination.outlives || (local && !declared);
-                     }) &&
-                 (!sourceCallee || keptInputs.calleeKeeps(instruction, input));
+              destinations.begin(), destinations.end(),
+              [&](const Destination &destination) {
+                if (destination.input == input && !destination.held)
+                  return false;
+                if (!text && (!destination.holdsText ||
+                              (destination.root && destination.root == root)))
+                  return false;
+                if (!destination.outlives && (!local || declared))
+                  return false;
+                return !sourceCallee ||
+                       keptInputs.calleeKeeps(
+                           instruction, input,
+                           destination.storage.empty()
+                               ? KeptInputs::everywhere
+                               : KeptInputs::route(destination.input) |
+                                     keptInputs.routesTo(body, instruction,
+                                                         destination.storage));
+              });
         };
         bool rejected = false;
         for (std::size_t index = 0;

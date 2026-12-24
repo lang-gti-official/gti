@@ -2625,9 +2625,25 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
   std::sort(held.begin(), held.end());
   std::set<Root> destinations;
   for (const auto &target : targets) {
+    // The callee stored behind a reference that some object holds. The
+    // object may be an input, or one that the callee made from a reference
+    // it was passed.
     if (target == callerReach) {
-      if (reached.empty())
-        return std::nullopt;
+      for (const auto &input : inputs) {
+        if (input.type.kind == SemanticType::Reference
+                ? input.type.referenceAccess != AccessMode::Mutable
+                : input.kind != MirOperandKind::BorrowWrite)
+          continue;
+        // A closure reaches only what it captured.
+        const auto &referent = withoutReference(input.type);
+        if (referent.kind == SemanticType::Lambda ||
+            !mayStoreBorrow(context, referent, true))
+          continue;
+        const auto storage = operandStorage(body, state, input);
+        if (!storage)
+          return std::nullopt;
+        destinations.insert(storage->roots.begin(), storage->roots.end());
+      }
       destinations.insert(reached.begin(), reached.end());
       continue;
     }
@@ -6663,6 +6679,12 @@ deriveSourceEffects(const MirBody &input,
   };
   for (const auto &[instruction, writes] : flow.storeInputsByTarget) {
     for (const auto &[target, input] : writes) {
+      // Storage behind a reference that an input holds is no input of its
+      // own. Callers map it to what that reference reaches (assumedWrites).
+      if (target == callerReach) {
+        completeEffects = completeEffects && input && input->empty();
+        continue;
+      }
       if (!boundary(target) && !global(target))
         continue;
       if (target.kind == MirPlaceRootKind::Binding) {

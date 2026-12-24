@@ -102,6 +102,7 @@ std::string joined(const std::set<std::string> &rows) {
 
 std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
                   const MirRetainingStoreEffects &effects,
+                  const std::optional<std::vector<MirCarrierRoot>> &targets,
                   mir_detail::KeptInputs &kept, std::set<std::string> rows) {
   const auto input = [&](MirCarrierRoot root) {
     if (root.kind == MirPlaceRootKind::This && !root.packElement)
@@ -118,20 +119,43 @@ std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
     rows.insert("raises");
   if (!effects.complete) {
     rows.insert("may retain more");
-    // A caller is checked against what those unknown stores may keep.
-    if (function.owner && !function.staticMember) {
-      using mir_detail::KeptInputs;
-      if (kept.functionKeeps(function.id, KeptInputs::receiver))
-        rows.insert("keeps this");
-      if (kept.functionKeeps(function.id, KeptInputs::receiver, true))
-        rows.insert("keeps this directly");
+    // A caller is checked against where those unknown stores may leave a
+    // borrow, and which input they may keep in what another leads to.
+    using mir_detail::KeptInputs;
+    if (!targets)
+      rows.insert("stores anywhere");
+    else
+      for (const auto root : *targets)
+        rows.insert(root == mirCallerReach ? "stores through an input"
+                                           : "stores in " + input(root));
+    const bool method = function.owner && !function.staticMember;
+    const auto keeps = [&](std::size_t source, const std::string &name,
+                           bool direct) {
+      if (!kept.functionKeeps(function.id, source, KeptInputs::everywhere,
+                              direct))
+        return;
+      const auto through = [&](std::size_t route, const std::string &to) {
+        if (kept.functionKeeps(function.id, source, KeptInputs::route(route),
+                               direct))
+          rows.insert("keeps " + name + " through " + to);
+      };
+      rows.insert("keeps " + name);
+      if (method)
+        through(KeptInputs::receiver, "this");
+      for (std::size_t index = 0; index < function.parameterTypes.size();
+           ++index)
+        if (!isPassiveScalarValueType(function.parameterTypes[index]))
+          through(index, std::to_string(index));
+    };
+    if (method) {
+      keeps(KeptInputs::receiver, "this", false);
+      keeps(KeptInputs::receiver, "this directly", true);
     }
     for (std::size_t index = 0; index < function.parameterTypes.size(); ++index)
       if (const auto &type = function.parameterTypes[index];
-          (mir_detail::mirTypeMayCarryTextOrReference(mir, type) ||
-           kept.lendsText(type)) &&
-          kept.functionKeeps(function.id, index))
-        rows.insert("keeps " + std::to_string(index));
+          mir_detail::mirTypeMayCarryTextOrReference(mir, type) ||
+          kept.lendsText(type))
+        keeps(index, std::to_string(index), false);
   }
   if (!effects.returnedOrigins)
     rows.insert("may return anything");
@@ -916,7 +940,10 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     auto &row = result.functions[f.id];
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
-    row.facts = facts(mir, *function, effects, kept, std::move(*known));
+    row.facts =
+        facts(mir, *function, effects,
+              effects.complete ? std::nullopt : carriers.functionTargets(f.id),
+              kept, std::move(*known));
     // Keep conditional application functions visible when reached. An
     // immutable dependency may be bound only with the ordinary complete
     // storage and retention proofs as well as the inventory check.

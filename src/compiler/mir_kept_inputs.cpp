@@ -277,8 +277,10 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
         return std::any_of(
             function->parameterTypes.begin(), function->parameterTypes.end(),
             [&](const SemanticType &type) {
+              const std::size_t index = &type - function->parameterTypes.data();
               return type.kind == SemanticType::Reference &&
                      type.referenceAccess == AccessMode::Mutable &&
+                     (query.how.routes & route(index)) != 0 &&
                      mirTypeMayCarryTextOrReference(program, type);
             });
       const auto retained = analysis.retainingStores(query.callee);
@@ -342,44 +344,175 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
   return std::nullopt;
 }
 
+KeptInputs::Routes KeptInputs::route(std::size_t input) {
+  if (input == receiver)
+    return Routes{1} << 63;
+  if (input == closure)
+    return Routes{1} << 62;
+  return Routes{1} << std::min<std::size_t>(input, 61);
+}
+
+bool KeptInputs::leads(const SemanticType &root) {
+  const auto &type = referent(root);
+  if (type.kind == SemanticType::RawPointer && type.arguments.size() == 1 &&
+      type.arguments.front().kind == SemanticType::Void)
+    return true;
+  return !textType(type) && mirTypeMayCarryTextOrReference(program, type);
+}
+
+KeptInputs::Links::Node KeptInputs::Links::find(Node node) {
+  auto found = parents.find(node);
+  while (found != parents.end() && found->second != node) {
+    node = found->second;
+    found = parents.find(node);
+  }
+  return node;
+}
+
+namespace {
+// The storage or value that an operand or place names.
+std::optional<std::pair<MirPlaceRootKind, std::size_t>>
+namedNode(const MirBody &body, const MirOperand &operand) {
+  auto place = operand.place;
+  if (operand.kind == MirOperandKind::Value)
+    return std::pair{MirPlaceRootKind::Value, std::size_t(operand.value)};
+  if (operand.kind == MirOperandKind::Loan) {
+    const auto *loan = body.findLoan(operand.loan);
+    place = loan ? loan->source : 0;
+  }
+  for (std::size_t depth = 0; depth <= body.loans.size(); ++depth) {
+    const auto *found = body.findPlace(place);
+    if (!found)
+      return std::nullopt;
+    switch (found->root) {
+    case MirPlaceRootKind::Binding:
+      return std::pair{found->root, std::size_t(found->binding)};
+    case MirPlaceRootKind::Symbol:
+      return std::pair{found->root, std::size_t(found->symbol)};
+    case MirPlaceRootKind::Temporary:
+      return std::pair{found->root, std::size_t(found->temporary)};
+    case MirPlaceRootKind::Value:
+      return std::pair{found->root, std::size_t(found->value)};
+    case MirPlaceRootKind::This:
+      return std::pair{found->root, std::size_t{0}};
+    case MirPlaceRootKind::Loan: {
+      const auto *loan = body.findLoan(found->loan);
+      if (!loan)
+        return std::nullopt;
+      place = loan->source;
+      break;
+    }
+    default:
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+// Whether a callee is only lent an operand to read.
+bool readOnly(const MirBody &body, const MirOperand &operand) {
+  if (operand.type.kind == SemanticType::Reference)
+    return operand.type.referenceAccess == AccessMode::ReadOnly;
+  if (operand.kind == MirOperandKind::BorrowRead)
+    return true;
+  const auto *stage = operand.kind == MirOperandKind::Value
+                          ? mirProducer(body, operand.value)
+                          : nullptr;
+  return stage && stage->kind == MirInstructionKind::CallInput &&
+         (stage->callInputKind == HirCallInputKind::ReadBorrow ||
+          stage->callInputKind == HirCallInputKind::ReadTemporaryBorrow);
+}
+} // namespace
+
+// A pointer passes from an operand to a result or destination, and in a call
+// between any arguments the callee may write. Safe code records a reference
+// that a read-only argument keeps, so those do not join the others.
+KeptInputs::Links &KeptInputs::links(const MirBody &body) {
+  const auto [found, fresh] = connected.try_emplace(&body);
+  auto &links = found->second;
+  if (!fresh)
+    return links;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions) {
+      if (instruction.tombstone ||
+          instruction.kind == MirInstructionKind::Drop ||
+          instruction.kind == MirInstructionKind::EndBorrow ||
+          instruction.kind == MirInstructionKind::Lifecycle)
+        continue;
+      const bool call = instruction.kind == MirInstructionKind::Call ||
+                        instruction.kind == MirInstructionKind::Construct;
+      std::vector<Links::Node> targets;
+      if (instruction.result && leads(instruction.info.type))
+        targets.emplace_back(MirPlaceRootKind::Value, *instruction.result);
+      if (instruction.destination)
+        if (const auto *place = body.findPlace(*instruction.destination);
+            place && leads(place->type))
+          if (const auto node = namedNode(
+                  body, {.kind = MirOperandKind::Copy, .place = place->id}))
+            targets.push_back(*node);
+      std::optional<Links::Node> written;
+      const auto visit = [&](const MirOperand &operand) {
+        const auto node = namedNode(body, operand);
+        if (!node || !leads(operand.type))
+          return;
+        for (const auto &target : targets)
+          links.join(*node, target);
+        if (call && !readOnly(body, operand)) {
+          if (written)
+            links.join(*node, *written);
+          written = node;
+        }
+      };
+      for (const auto &operand : instruction.operands)
+        visit(operand);
+      if (instruction.receiver)
+        visit(*instruction.receiver);
+    }
+  return links;
+}
+
+KeptInputs::Routes
+KeptInputs::routesTo(const MirBody &body, const MirInstruction &call,
+                     const std::vector<MirCarrierRoot> &storage) {
+  auto &joined = links(body);
+  std::set<Links::Node> targets;
+  for (const auto &root : storage)
+    targets.insert(joined.find({root.kind, root.identity}));
+  Routes routes = 0;
+  const auto visit = [&](const MirOperand &operand, std::size_t input) {
+    if (!leads(operand.type))
+      return;
+    const auto node = namedNode(body, operand);
+    if (!node || targets.contains(joined.find(*node)))
+      routes |= route(input);
+  };
+  for (std::size_t index = 0; index < call.operands.size(); ++index)
+    visit(call.operands[index], index);
+  if (call.receiver)
+    visit(*call.receiver, call.lambdaTarget ? closure : receiver);
+  return routes;
+}
+
 bool KeptInputs::callKeeps(const MirInstruction &call, std::size_t input,
-                           How how, std::set<Query> &visited) {
+                           How how) {
   if (call.kind == MirInstructionKind::Construct)
     return !call.constructorTarget ||
            keeps(
-               {MirBodyKind::Constructor, *call.constructorTarget, input, how},
-               visited);
+               {MirBodyKind::Constructor, *call.constructorTarget, input, how});
   if (call.lambdaTarget)
     return keeps({MirBodyKind::Lambda, *call.lambdaTarget,
-                  input == receiver ? closure : input, how},
-                 visited);
+                  input == receiver ? closure : input, how});
   const auto *target = call.functionTarget
                            ? program.findFunctionInstance(*call.functionTarget)
                            : nullptr;
-  if (!target)
-    return true;
-  if (call.dispatch != CallDispatch::Virtual)
-    return keeps({MirBodyKind::Function, target->id, input, how}, visited);
-  // Any override may run. One may keep what the named method declares.
-  const std::size_t source = input == receiver ? 0 : input + 1;
-  if (std::any_of(target->declaredStores.begin(), target->declaredStores.end(),
-                  [&](const DeclaredStore &store) {
-                    return store.permitted && store.source == source;
-                  }))
-    return true;
-  const auto &methods = overrides(*target);
-  return std::any_of(methods.begin(), methods.end(), [&](const auto *method) {
-    return (method->definitionKind == MirDefinitionKind::Source ||
-            program.checkedPackageDefinition(method->id)) &&
-           keeps({MirBodyKind::Function, method->id, input, how}, visited);
-  });
+  return !target || keeps({MirBodyKind::Function, target->id, input, how,
+                           call.dispatch == CallDispatch::Virtual});
 }
 
 // Cleanup hands an object to its destructors only. Anything else with no
 // known operand may keep what it reads.
 bool KeptInputs::cleanupKeeps(const MirBody &body,
-                              const MirInstruction &instruction, How how,
-                              std::set<Query> &visited) {
+                              const MirInstruction &instruction, How how) {
   std::vector<const MirDropType *> recipes;
   if (instruction.kind == MirInstructionKind::Drop) {
     for (const auto &event : instruction.lifecycle) {
@@ -395,61 +528,102 @@ bool KeptInputs::cleanupKeeps(const MirBody &body,
   }
   if (recipes.empty())
     return true;
+  how.routes = route(receiver);
   return std::any_of(recipes.begin(), recipes.end(), [&](const auto *recipe) {
     const auto destructors = analysis.cleanupDestructors(*recipe);
     return !destructors ||
            std::any_of(destructors->begin(), destructors->end(), [&](auto id) {
-             return keeps({MirBodyKind::Destructor, id, receiver, how},
-                          visited);
+             return keeps({MirBodyKind::Destructor, id, receiver, how});
            });
   });
 }
 
+bool KeptInputs::keeps(const Query &query) {
+  const auto [found, fresh] = answers.try_emplace(query);
+  if (fresh) {
+    pending.push_back(query);
+    solving.push_back(query);
+  }
+  auto &answer = found->second;
+  if (!answer.kept && !answer.settled && current)
+    answer.users.insert(*current);
+  return answer.kept;
+}
+
 bool KeptInputs::ask(const Query &query) {
-  if (const auto found = answers.find(query); found != answers.end())
-    return found->second;
-  std::set<Query> visited;
-  const bool kept = keeps(query, visited);
-  answers.emplace(query, kept);
-  // If none is kept here, none of the inputs asked about on the way is.
-  if (!kept)
-    for (const auto &other : visited)
-      answers.emplace(other, false);
-  return kept;
+  (void)keeps(query);
+  while (!pending.empty()) {
+    const auto next = pending.back();
+    pending.pop_back();
+    if (answers.at(next).kept)
+      continue;
+    current = &next;
+    const bool kept = evaluate(next);
+    current = nullptr;
+    if (!kept)
+      continue;
+    auto &answer = answers.at(next);
+    answer.kept = true;
+    pending.insert(pending.end(), answer.users.begin(), answer.users.end());
+  }
+  for (const auto &solved : solving) {
+    auto &answer = answers.at(solved);
+    answer.settled = true;
+    answer.users.clear();
+  }
+  solving.clear();
+  return answers.at(query).kept;
 }
 
 bool KeptInputs::functionKeeps(HirFunctionInstanceId function,
-                               std::size_t input, bool direct) {
+                               std::size_t input, Routes routes, bool direct) {
   const auto *target = program.findFunctionInstance(function);
   const bool lent =
       target && (input == receiver || (input < target->parameterTypes.size() &&
                                        target->parameterTypes[input].kind ==
                                            SemanticType::Reference));
-  return ask({MirBodyKind::Function, function, input, {lent, direct}});
+  return ask({MirBodyKind::Function, function, input, {lent, direct, routes}});
 }
 
-bool KeptInputs::calleeKeeps(const MirInstruction &call, std::size_t input) {
+bool KeptInputs::calleeKeeps(const MirInstruction &call, std::size_t input,
+                             Routes routes) {
   const How how{.lent =
                     input == receiver || input == closure ||
                     (input < call.operands.size() &&
                      call.operands[input].type.kind == SemanticType::Reference),
-                .direct = input == receiver};
-  if (call.kind == MirInstructionKind::Call && !call.lambdaTarget &&
-      call.functionTarget && call.dispatch == CallDispatch::Static)
-    return ask({MirBodyKind::Function, *call.functionTarget, input, how});
-  std::set<Query> visited;
-  return callKeeps(call, input, how, visited);
+                .direct = input == receiver && !call.lambdaTarget,
+                .routes = routes};
+  if (callKeeps(call, input, how))
+    return true;
+  // Solve what that asked for the first time.
+  if (pending.empty())
+    return false;
+  const Query first = pending.back();
+  (void)ask(first);
+  return callKeeps(call, input, how);
 }
 
 // Whether a body may keep an input somewhere its caller cannot see: only where
 // one of its own unknown-effect instructions reads what that input brought in
 // (or unknown contents). A callee is followed; an opaque call that never sees
 // the input keeps none.
-bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
-  if (const auto found = answers.find(query); found != answers.end())
-    return found->second;
-  if (!visited.insert(query).second)
-    return false; // A recursive path adds no store of its own.
+bool KeptInputs::evaluate(const Query &query) {
+  if (query.dispatched) {
+    // Any override may run. One may keep what the named method declares.
+    const auto &method = *program.findFunctionInstance(query.callee);
+    const std::size_t source = query.input == receiver ? 0 : query.input + 1;
+    if (std::any_of(method.declaredStores.begin(), method.declaredStores.end(),
+                    [&](const DeclaredStore &store) {
+                      return store.permitted && store.source == source;
+                    }))
+      return true;
+    const auto &methods = overrides(method);
+    return std::any_of(methods.begin(), methods.end(), [&](const auto *target) {
+      return (target->definitionKind == MirDefinitionKind::Source ||
+              program.checkedPackageDefinition(target->id)) &&
+             keeps({MirBodyKind::Function, target->id, query.input, query.how});
+    });
+  }
   Callee callee;
   if (const auto known = resolve(query, callee))
     return *known;
@@ -519,7 +693,7 @@ bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
   const auto &flow = flows(body);
   const auto isInput = [&](const MirCarrierRoot &root) {
     if (query.input == receiver)
-      return root.kind == MirPlaceRootKind::This;
+      return root.kind == MirPlaceRootKind::This && root != mirCallerReach;
     if (argument)
       return root.kind == MirPlaceRootKind::Binding &&
              root.identity == binding &&
@@ -530,15 +704,124 @@ bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
                  return place.capture != 0 && place.symbol == root.identity;
                });
   };
-  // A lambda has no store summary, so a store it is known to make counts too.
-  // Its captures are one input here, but each is storage of its own.
-  if (query.kind == MirBodyKind::Lambda && !flow.effectsComplete)
-    for (const auto &[site, writes] : flow.storeInputsByTarget)
-      for (const auto &[root, held] : writes)
-        if (held && (query.input == closure || !isInput(root)) &&
-            (root == mirCallerReach || mirCallerStorage(body, root)) &&
-            std::any_of(held->begin(), held->end(), isEntry))
-          return true;
+  // Which input supplied a root, if one did.
+  const auto suppliedBy =
+      [&](const MirCarrierRoot &root) -> std::optional<std::size_t> {
+    if (root == mirCallerReach)
+      return std::nullopt;
+    if (root.kind == MirPlaceRootKind::This)
+      return receiver;
+    if (root.kind == MirPlaceRootKind::Symbol)
+      return std::any_of(body.places.begin(), body.places.end(),
+                         [&](const auto &place) {
+                           return place.capture != 0 &&
+                                  place.symbol == root.identity;
+                         })
+                 ? std::optional{closure}
+                 : std::nullopt;
+    if (root.kind != MirPlaceRootKind::Binding ||
+        std::find(callee.bindings->begin(), callee.bindings->end(),
+                  root.identity) == callee.bindings->end())
+      return std::nullopt;
+    return mirRetainingParameterIndex(body, *callee.types, *callee.bindings,
+                                      root);
+  };
+  // Storage of this body, or that it reaches in another way, may lead there.
+  // Another input does only where the caller or this body made it.
+  std::set<std::size_t> redirected;
+  const auto rootLeads = [&](const MirCarrierRoot &root) {
+    const auto source = suppliedBy(root);
+    // A new object may hold references to the constructor's other inputs.
+    return !source || (query.how.routes & route(*source)) != 0 ||
+           (query.kind == MirBodyKind::Constructor && *source == receiver) ||
+           redirected.contains(*source);
+  };
+  const auto operandLeads = [&](const MirOperand &operand,
+                                const MirCarrierFlow::UnresolvedInput *facts) {
+    if (!leads(operand.type))
+      return false;
+    if (facts && facts->storage && !facts->storage->empty())
+      return std::any_of(facts->storage->begin(), facts->storage->end(),
+                         rootLeads);
+    auto node = namedNode(body, operand);
+    for (std::size_t depth = 0;
+         node && node->first == MirPlaceRootKind::Value && depth < 16;
+         ++depth) {
+      const auto *producer = mirProducer(body, node->second);
+      if (!producer || producer->operands.size() != 1 ||
+          (producer->kind != MirInstructionKind::CallInput &&
+           producer->kind != MirInstructionKind::Load &&
+           producer->kind != MirInstructionKind::Move &&
+           producer->kind != MirInstructionKind::Borrow))
+        return true;
+      node = namedNode(body, producer->operands.front());
+    }
+    return !node || node->first == MirPlaceRootKind::Value ||
+           rootLeads({node->first, node->second});
+  };
+  // Whether writing a place, or cleaning up what it holds, may reach there.
+  const auto placeLeads = [&](MirPlaceId id) {
+    const auto node =
+        namedNode(body, {.kind = MirOperandKind::Copy, .place = id});
+    if (!node || node->first != MirPlaceRootKind::Value)
+      return !node || rootLeads({node->first, node->second});
+    const auto *pointer = body.findValue(node->second);
+    return !pointer || operandLeads({.kind = MirOperandKind::Value,
+                                     .value = node->second,
+                                     .type = pointer->info.type},
+                                    nullptr);
+  };
+  if (query.how.routes != everywhere)
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &block : body.blocks)
+        for (const auto &instruction : block.instructions) {
+          if (instruction.tombstone ||
+              instruction.kind == MirInstructionKind::Drop ||
+              instruction.kind == MirInstructionKind::EndBorrow)
+            continue;
+          const auto redirect = [&](const MirOperand &target) {
+            const auto node = namedNode(body, target);
+            if (!node || !leads(target.type))
+              return;
+            const auto source = suppliedBy({node->first, node->second});
+            if (source && !rootLeads({node->first, node->second}) &&
+                redirected.insert(*source).second)
+              changed = true;
+          };
+          const bool pointer = std::any_of(
+              instruction.operands.begin(), instruction.operands.end(),
+              [&](const auto &operand) {
+                return operand.type.kind != SemanticType::Reference &&
+                       operandLeads(operand, nullptr);
+              });
+          if (!pointer)
+            continue;
+          if (instruction.destination)
+            if (const auto *place = body.findPlace(*instruction.destination))
+              redirect({.kind = MirOperandKind::Copy,
+                        .place = place->id,
+                        .type = place->type});
+          if (instruction.kind != MirInstructionKind::Call &&
+              instruction.kind != MirInstructionKind::Construct)
+            continue;
+          for (const auto &operand : instruction.operands)
+            if (operand.type.kind == SemanticType::Reference)
+              redirect(operand);
+          if (instruction.receiver)
+            redirect(*instruction.receiver);
+        }
+    }
+  // No summary states a store that a lambda is known to make, nor one behind
+  // a reference that an input holds. A closure's captures are one input here,
+  // but each is storage of its own.
+  for (const auto &[site, writes] : flow.storeInputsByTarget)
+    for (const auto &[root, held] : writes)
+      if (held && (query.input == closure || !isInput(root)) &&
+          (root == mirCallerReach || (query.kind == MirBodyKind::Lambda &&
+                                      mirCallerStorage(body, root))) &&
+          rootLeads(root) && std::any_of(held->begin(), held->end(), isEntry))
+        return true;
   // Whether unknown contents of storage that another input supplied may
   // include this input's: only if this body put them there. Nullopt if the
   // storage is this body's own.
@@ -567,6 +850,7 @@ bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
     return fact ? std::any_of(fact->begin(), fact->end(), isEntry)
                 : usedBefore(id);
   };
+  std::set<MirInstructionId> stashes;
   for (const auto &block : body.blocks)
     for (const auto &instruction : block.instructions) {
       if (instruction.tombstone ||
@@ -597,11 +881,31 @@ bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
                   mirOperandRoot(body, {.kind = MirOperandKind::Copy,
                                         .place = *instruction.destination}))
             supplied = suppliedHolds({*root});
-        if ((supplied ? *supplied : holds(read->second, instruction.id)) &&
-            cleanupKeeps(body, instruction, query.how, visited))
+        if ((!instruction.destination ||
+             placeLeads(*instruction.destination)) &&
+            (supplied ? *supplied : holds(read->second, instruction.id)) &&
+            cleanupKeeps(body, instruction, query.how))
           return true;
         continue;
       }
+      // The callee's inputs that may lead where the caller asked about, and
+      // those that lead only to what another input supplied.
+      Routes onward = 0;
+      Routes aside = 0;
+      for (std::size_t index = 0; index < count; ++index) {
+        const bool isReceiver = index == instruction.operands.size();
+        const auto &operand =
+            isReceiver ? *instruction.receiver : instruction.operands[index];
+        if (!leads(operand.type))
+          continue;
+        const auto bit = route(!isReceiver                ? index
+                               : instruction.lambdaTarget ? closure
+                                                          : receiver);
+        (operandLeads(operand, &inputs->second[index]) ? onward : aside) |= bit;
+      }
+      if (!followed && instruction.destination &&
+          placeLeads(*instruction.destination))
+        onward |= route(receiver);
       // Whether the callee is given no place for the input but this body's own
       // locals.
       bool onlyLocalPlaces = followed && !instruction.lambdaTarget;
@@ -652,8 +956,10 @@ bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
           }
         }
         if (!followed) {
-          if (held)
+          if (held && onward)
             return true;
+          if (held && aside)
+            stashes.insert(instruction.id);
           continue;
         }
         if (query.how.direct && onlyLocalPlaces)
@@ -665,13 +971,36 @@ bool KeptInputs::keeps(const Query &query, std::set<Query> &visited) {
              std::any_of(facts.access->begin(), facts.access->end(),
                          [&](MirLoanId id) { return borrows.contains(id); })) ||
             (operand.place && reaches(body, operand.place, input));
-        if ((held || passes) &&
-            callKeeps(instruction, isReceiver ? receiver : index,
-                      {query.how.lent || facts.reference, query.how.direct},
-                      visited))
+        if (!held && !passes)
+          continue;
+        How how{query.how.lent || facts.reference, query.how.direct, onward};
+        const auto source = isReceiver ? receiver : index;
+        if (onward && callKeeps(instruction, source, how))
           return true;
+        how.routes = aside & ~route(source);
+        if (how.routes && callKeeps(instruction, source, how))
+          stashes.insert(instruction.id);
       }
     }
+  // What another input was given to hold can still be passed on from there.
+  if (!stashes.empty())
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone || stashes.contains(instruction.id) ||
+            (instruction.kind != MirInstructionKind::Load &&
+             instruction.kind != MirInstructionKind::Call &&
+             instruction.kind != MirInstructionKind::Construct))
+          continue;
+        const auto reads = [&](const MirOperand &operand) {
+          const auto root = mirOperandRoot(body, operand);
+          return root && !isInput(*root) && !rootLeads(*root) &&
+                 (textType(operand.type) || leads(operand.type));
+        };
+        if (std::any_of(instruction.operands.begin(),
+                        instruction.operands.end(), reads) ||
+            (instruction.receiver && reads(*instruction.receiver)))
+          return true;
+      }
   return false;
 }
 

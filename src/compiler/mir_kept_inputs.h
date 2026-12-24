@@ -24,12 +24,25 @@ public:
              Flows flows)
       : program(program), analysis(analysis), flows(std::move(flows)) {}
 
-  // For the callee of a call or construction. A callee that is not known may
-  // keep anything.
-  [[nodiscard]] bool calleeKeeps(const MirInstruction &call, std::size_t input);
+  // The inputs of a call that may lead to the storage in question, one bit
+  // each. The last argument bit stands for every argument past it.
+  using Routes = std::uint64_t;
+  static constexpr Routes everywhere = ~Routes{0};
+  [[nodiscard]] static Routes route(std::size_t input);
+
+  // Whether the callee of a call or construction may keep `input` in storage
+  // that one of `routes` leads to. A callee that is not known may keep
+  // anything.
+  [[nodiscard]] bool calleeKeeps(const MirInstruction &call, std::size_t input,
+                                 Routes routes);
   // `direct` leaves out what the function passes on only to its own locals.
   [[nodiscard]] bool functionKeeps(HirFunctionInstanceId function,
-                                   std::size_t input, bool direct = false);
+                                   std::size_t input, Routes routes,
+                                   bool direct = false);
+  // The inputs of `call` that may lead to storage of `body`: those that name
+  // it, and those that something in the body connected to it.
+  [[nodiscard]] Routes routesTo(const MirBody &body, const MirInstruction &call,
+                                const std::vector<MirCarrierRoot> &storage);
   // Whether text can point into storage that a value of this type owns.
   [[nodiscard]] bool lendsText(const SemanticType &type);
 
@@ -42,6 +55,7 @@ private:
     // the input there. That misses a local passed on afterwards. It is used
     // for a method's receiver, whose contents every method can reach.
     bool direct = false;
+    Routes routes = everywhere;
     auto operator<=>(const How &) const = default;
   };
   struct Query {
@@ -49,7 +63,24 @@ private:
     std::size_t callee = 0;
     std::size_t input = 0;
     How how;
+    // Every override that a virtual call of `callee` may reach.
+    bool dispatched = false;
     auto operator<=>(const Query &) const = default;
+  };
+  // Answers grow from "not kept". A query that found another one unkept is
+  // asked again when that changes, until none does.
+  struct Answer {
+    bool kept = false;
+    bool settled = false;
+    std::set<Query> users;
+  };
+  // Body storage and values, joined where a pointer or reference may pass
+  // from one to another.
+  struct Links {
+    using Node = std::pair<MirPlaceRootKind, std::size_t>;
+    std::map<Node, Node> parents;
+    Node find(Node node);
+    void join(Node a, Node b) { parents[find(a)] = find(b); }
   };
   struct Callee {
     const MirBody *body = nullptr;
@@ -59,18 +90,26 @@ private:
   // The answer known without the body, or nullopt with `callee` set.
   std::optional<bool> resolve(const Query &query, Callee &callee);
   bool ask(const Query &query);
-  bool keeps(const Query &query, std::set<Query> &visited);
-  bool callKeeps(const MirInstruction &call, std::size_t input, How how,
-                 std::set<Query> &visited);
+  // The answer so far.
+  bool keeps(const Query &query);
+  bool evaluate(const Query &query);
+  bool callKeeps(const MirInstruction &call, std::size_t input, How how);
   bool cleanupKeeps(const MirBody &body, const MirInstruction &instruction,
-                    How how, std::set<Query> &visited);
+                    How how);
+  // Whether a value of this type may lead to storage that can hold text.
+  bool leads(const SemanticType &type);
+  Links &links(const MirBody &body);
   const std::vector<const MirFunctionInstance *> &
   overrides(const MirFunctionInstance &method);
 
   const MirProgram &program;
   MirCarrierAnalysis &analysis;
   Flows flows;
-  std::map<Query, bool> answers;
+  std::map<Query, Answer> answers;
+  std::vector<Query> pending;
+  std::vector<Query> solving;
+  const Query *current = nullptr;
+  std::map<const MirBody *, Links> connected;
   std::map<HirFunctionInstanceId, std::vector<const MirFunctionInstance *>>
       dispatched;
 };

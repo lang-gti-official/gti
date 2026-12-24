@@ -2761,11 +2761,22 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   input (`KeptInputs`): one of its own unknown-effect instructions reads the
   input, or passes it to a callee that may keep it. Functions, constructors,
   lambdas with their captures, receivers and every override that a virtual
-  call may reach are followed the same way. A raw pointer is not a
-  destination here: a call given no other place for the text is the unsafe
-  author's to justify. An edited build records the kept inputs of each
-  function with an incomplete summary, so its callers are checked again when
-  they change.
+  call may reach are followed the same way. The question names the
+  destination too: an operation given nothing that may lead there keeps the
+  input elsewhere, unless the body reads it back from there. A pointer, a
+  body's own local and storage behind a reference that an input holds may
+  lead there. Another input does only if the caller or the body connected the
+  two. A raw pointer is not a destination here: a call given no other place
+  for the text is the unsafe author's to justify. A native function keeps an
+  input only in a mutable reference it is passed, since native code may not
+  retain text ([native C interop](../language/native-c-interop.md)). An
+  edited build records, for each function with an incomplete summary, where
+  it may store and which input it may keep through which other, so its
+  callers are checked again when one of those changes.
+- A store behind a reference that an input holds (`handle.slot.label = text`)
+  names no input of its own, so it leaves the summary incomplete. A caller
+  maps it to what the inputs' references reach, and to each mutable reference
+  it passes. A callable passed to a generic function is covered this way.
   An unknown read cannot involve an input before
   its first possible use. The check follows binding and loan accesses,
   including the current operation and incoming paths through failure edges
