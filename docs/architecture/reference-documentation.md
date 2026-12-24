@@ -102,6 +102,14 @@ name. A `///` block directly before `export module` documents the module.
 Members of a protocol concept can have their own comments. When a namespace is
 reopened, its comments are joined in source order.
 
+A link that names no declaration stays text. `gti doc` warns about it with the
+source line only when the author clearly meant a declaration: a path such as
+`[shapes::Circle]`, a code span such as ``[`Circle`]``, a call or macro form such
+as `[make()]`, a kind prefix such as `[struct@Circle]`, or an explicit target such
+as `[text](Circle)`. A bare `[word]` that matches nothing stays literal without
+a warning, because prose uses brackets too. `--no-deps` leaves dependencies out,
+so links into them cannot be checked, and a hint says so after any warnings.
+
 ```gti
 /// Helpers that produce numbers.
 export module example;
