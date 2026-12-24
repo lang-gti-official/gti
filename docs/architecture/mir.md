@@ -4514,7 +4514,7 @@ A returned record local that was given a new value leaves the function in one of
 two ways. If it holds one group, a Return loan takes that group over. Carrier
 flow then does not treat the group's end as expiring the returned value, because
 the Return loan protects the same owners until the body exits. Any other expired
-group in the value rejects the return. If control flow left several groups in
+group in such a value rejects the return. If control flow left several groups in
 the local, no single loan can publish them: lowering asks the flow of the
 finished paths for the set, and the return carries no loan. Each such return is
 proved on its own by the copied-record rule above. A result with several

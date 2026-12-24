@@ -9617,6 +9617,13 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             : nullptr;
     const bool returnsBorrowedRecord =
         returnedValue && returnedValue->info.traits.containsBorrowedState;
+    const auto returnedGroups = carried.returned.find(block.id);
+    const bool returnsReplacedRecord =
+        body.returnType.kind == SemanticType::Class &&
+        returnedGroups != carried.returned.end() && returnedGroups->second &&
+        std::any_of(
+            returnedGroups->second->begin(), returnedGroups->second->end(),
+            [&](MirLoanId id) { return replacedDependencies.contains(id); });
     if (const auto read = carried.unavailableExits.find(block.id);
         read != carried.unavailableExits.end() && read->second)
       for (const auto loan : *read->second) {
@@ -9639,11 +9646,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                            body, *body.findLoan(loan)))))
           continue;
         // The Return loan keeps only the group it took over, which has not
-        // expired. A group the value holds beside it, as from another path,
-        // has nothing left to protect its owner.
+        // expired. When a store replaced what the value holds, a group beside
+        // that one, as from another path, may borrow an unrelated owner that
+        // nothing protects any more.
         if (block.terminator.kind == MirTerminatorKind::Return &&
-            (!block.terminator.returnLoan ||
-             body.returnType.kind == SemanticType::Class) &&
+            (!block.terminator.returnLoan || returnsReplacedRecord) &&
             (plainStoredDependency(loan) ||
              mirBodyDependency(body, loan, true))) {
           auto rejected =
