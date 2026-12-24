@@ -1809,6 +1809,7 @@ GTI_UNIT_TEST(region_check_unrelated_operands) {
 int seen(int& x) {
   View<_> view{x};
   int n = view.get();
+  int one = 1;
   return n;
 }
 int main() { int x = 1; return seen(x); }
@@ -1831,6 +1832,34 @@ int main() { int x = 1; return seen(x); }
                           if (instruction.kind == MirInstructionKind::Lifecycle)
                             instruction.operands = {operand};
                     });
+  // An operation that evaluates a borrow and does nothing with it.
+  failures += check("an operand of a literal", source, {{"seen", unsupported}},
+                    [&](const HirProgram &hir, MirProgram &mir) {
+                      MirBody &body = bodyOf(hir, mir, "seen");
+                      const MirOperand operand = borrowed(body);
+                      bool changed = false;
+                      for (MirBlock &block : body.blocks)
+                        for (MirInstruction &instruction : block.instructions)
+                          if (instruction.kind == MirInstructionKind::Compute &&
+                              instruction.operation == MirOperation::Literal) {
+                            instruction.operands = {operand};
+                            changed = true;
+                          }
+                      if (!changed)
+                        throw std::runtime_error("no literal");
+                    });
+  // `{}` takes nothing in.
+  failures += check("an empty array", R"(
+import std.string_view;
+class Slots<T> {
+  mut T values[3];
+public:
+  Slots() : values({}) {}
+  T first() { return this.values[0]; }
+};
+int main() { return int(Slots<std::string_view>().first().size()); }
+)",
+                    {{"Slots::constructor", accepted}});
   // MIR gives this end no value today; one that had a value would hand it to
   // the caller.
   failures += check("a value of a failure", source, {{"seen", unsupported}},

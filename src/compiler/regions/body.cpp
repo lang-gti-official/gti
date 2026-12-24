@@ -2541,6 +2541,9 @@ private:
       if (whole.type.kind == Kind::Array ||
           (pack &&
            instruction.operands.size() == whole.type.arguments.size())) {
+        // `{}` makes elements of their own defaults.
+        if (instruction.operands.empty())
+          leave(whole, Unrelated::Nothing);
         for (std::size_t i = 0; i < instruction.operands.size(); ++i) {
           const Typed element = types.argument(whole, pack ? i : 0);
           assign(at, element,
