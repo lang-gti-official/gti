@@ -54,10 +54,25 @@ std::string compileTimePanicText(const std::string &message) {
 
 ProceduralFailureText proceduralFailureText(std::string_view macro,
                                             ConstantEvaluationFailure failure,
-                                            const std::string &detail) {
+                                            const std::string &detail,
+                                            NativeMacroFailure native) {
   const std::string subject = "procedural macro '" + std::string(macro) + "'";
   const std::string during = " while evaluating " + subject + ".";
   ProceduralFailureText text;
+  if (native != NativeMacroFailure::None) {
+    const bool unsupported = native == NativeMacroFailure::Unsupported;
+    text.message = (unsupported ? "The native macro engine does not support "
+                                : "The native macro engine could not run ") +
+                   subject + ": " + detail;
+    text.hint =
+        std::string(unsupported ? "It has no native form for something the "
+                                  "macro uses. The interpreter may accept the "
+                                  "macro or say what is wrong with it. "
+                                : "The macro has no result on this host. ") +
+        "Set GTI_MACRO_ENGINE=interpreter to run macros in the "
+        "interpreter.";
+    return text;
+  }
   // Arithmetic failures carry no detail of their own: the message names the
   // operation and the macro, like the constexpr-binding report.
   switch (failure) {

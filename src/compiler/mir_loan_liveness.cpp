@@ -233,6 +233,82 @@ SymbolId placeRoot(const HirBody &body, HirValueId id) {
   return 0;
 }
 
+// The values one value evaluates directly, or nothing if it runs statements of
+// its own.
+std::optional<std::vector<HirValueId>> evaluatedBy(const HirValue &value) {
+  if (value.regionBody || value.propagation)
+    return std::nullopt;
+  std::vector<HirValueId> inputs = value.operands;
+  inputs.insert(inputs.end(), value.sequencedInputs.begin(),
+                value.sequencedInputs.end());
+  inputs.insert(inputs.end(), value.defaultArguments.begin(),
+                value.defaultArguments.end());
+  if (value.receiver)
+    inputs.push_back(*value.receiver);
+  if (value.callPlan) {
+    if (value.callPlan->receiver)
+      inputs.push_back(value.callPlan->receiver->value);
+    for (const auto &argument : value.callPlan->arguments)
+      inputs.push_back(argument.value);
+  }
+  if (value.retainedReceiverOwner)
+    inputs.push_back(*value.retainedReceiverOwner);
+  return inputs;
+}
+
+// How many of `uses` the evaluation of `root` contains, or nothing if that is
+// unknown.
+std::optional<std::size_t>
+usesWithin(const HirBody &body, HirValueId root,
+           const std::unordered_set<HirValueId> &uses) {
+  std::vector<HirValueId> pending{root};
+  std::unordered_set<HirValueId> visited;
+  std::size_t count = 0;
+  while (!pending.empty()) {
+    const HirValueId id = pending.back();
+    pending.pop_back();
+    if (id == 0 || !visited.insert(id).second)
+      continue;
+    const HirValue *value = indexedValue(body, id);
+    const auto inputs = value ? evaluatedBy(*value) : std::nullopt;
+    if (!inputs)
+      return std::nullopt;
+    count += uses.contains(id);
+    pending.insert(pending.end(), inputs->begin(), inputs->end());
+  }
+  return count;
+}
+
+// The innermost logical or conditional value in `root` whose first operand
+// contains every use: those uses are over before it evaluates another operand.
+std::optional<HirValueId>
+branchAfterUses(const HirBody &body, HirValueId root,
+                const std::unordered_set<HirValueId> &uses) {
+  std::optional<HirValueId> branch;
+  while (root != 0) {
+    const HirValue *value = indexedValue(body, root);
+    const auto inputs = value ? evaluatedBy(*value) : std::nullopt;
+    if (!inputs)
+      return branch;
+    HirValueId holding = 0;
+    for (const HirValueId input : *inputs) {
+      const auto count = usesWithin(body, input, uses);
+      if (!count)
+        return branch;
+      if (*count != uses.size())
+        continue;
+      holding = input;
+      if ((value->kind == HirValueKind::Logical ||
+           value->kind == HirValueKind::Conditional) &&
+          input == value->operands.front())
+        branch = root;
+      break;
+    }
+    root = holding;
+  }
+  return branch;
+}
+
 // Whether a statement accesses `root` in a way that conflicts with a loan of
 // the given access: any access for an exclusive loan, a write or mutable
 // borrow for a shared one.
@@ -324,6 +400,7 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
 
   // Statements that read each binding.
   std::unordered_map<HirBindingId, std::vector<HirStatementId>> readers;
+  std::unordered_map<HirBindingId, std::vector<HirValueId>> readerValues;
   for (const HirValue &value : body.values) {
     if (value.symbol == 0)
       continue;
@@ -331,6 +408,8 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
     const auto statement = tree.statementOfValue(value.id);
     if (binding != bindingOfSymbol.end() && statement)
       readers[binding->second].push_back(*statement);
+    if (binding != bindingOfSymbol.end())
+      readerValues[binding->second].push_back(value.id);
   }
 
   // Type-based region flow: a binding that carries no loan of its own, whose
@@ -394,8 +473,8 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
       if (carrier != borrowed->second)
         derivedFrom[borrowed->second].push_back(carrier);
   }
-  const auto addDerivedReads = [&](HirBindingId carrier,
-                                   std::vector<HirStatementId> &into) {
+  const auto addReads = [&](const auto &reads, HirBindingId carrier,
+                            auto &into) {
     std::vector<HirBindingId> pending{carrier};
     std::unordered_set<HirBindingId> seen{carrier};
     while (!pending.empty()) {
@@ -407,7 +486,7 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
       for (const HirBindingId binding : derived->second) {
         if (!seen.insert(binding).second)
           continue;
-        if (const auto found = readers.find(binding); found != readers.end())
+        if (const auto found = reads.find(binding); found != reads.end())
           into.insert(into.end(), found->second.begin(), found->second.end());
         pending.push_back(binding);
       }
@@ -447,7 +526,7 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
       if (!loan.exactUseValues) {
         if (const auto found = readers.find(carrier); found != readers.end())
           own.insert(own.end(), found->second.begin(), found->second.end());
-        addDerivedReads(carrier, own);
+        addReads(readers, carrier, own);
       }
       if (const auto declared = declaringStatement.find(carrier);
           declared != declaringStatement.end() && !loan.exactUseValues) {
@@ -555,6 +634,48 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
     }
   }
 
+  // The values of `statement` that use a loan or one that depends on it, or
+  // nothing if a use there names no value.
+  const auto useValuesIn = [&](MirLoanId id, HirStatementId statement)
+      -> std::optional<std::unordered_set<HirValueId>> {
+    std::unordered_set<HirValueId> values;
+    std::unordered_set<MirLoanId> visited{id};
+    std::vector<MirLoanId> pending{id};
+    while (!pending.empty()) {
+      const LoanFacts *loan = findFacts(pending.back());
+      pending.pop_back();
+      if (loan == nullptr)
+        return std::nullopt;
+      const auto &statements = loan->exactUseValues
+                                   ? loan->exactUseStatements
+                                   : loan->additionalUseStatements;
+      if (std::find(statements.begin(), statements.end(), statement) !=
+              statements.end() ||
+          created[loan->id] == statement)
+        return std::nullopt;
+      std::vector<HirValueId> used = loan->exactUseValues
+                                         ? *loan->exactUseValues
+                                         : loan->additionalUseValues;
+      if (!loan->exactUseValues)
+        for (const HirBindingId carrier : loan->carriers) {
+          if (const auto found = readerValues.find(carrier);
+              found != readerValues.end())
+            used.insert(used.end(), found->second.begin(), found->second.end());
+          addReads(readerValues, carrier, used);
+        }
+      for (const HirValueId value : used)
+        if (tree.statementOfValue(value) == statement)
+          values.insert(value);
+      for (const LoanFacts &child : loans)
+        if ((child.parent == loan->id || child.storedDependency == loan->id ||
+             std::find(child.dependencyParents.begin(),
+                       child.dependencyParents.end(),
+                       loan->id) != child.dependencyParents.end()) &&
+            visited.insert(child.id).second)
+          pending.push_back(child.id);
+    }
+    return values;
+  };
   const auto within = [&](HirStatementId statement, HirStatementId root) {
     for (HirStatementId cursor = statement; cursor != 0;
          cursor = tree.parentOf(cursor))
@@ -1082,6 +1203,50 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
     }
   };
 
+  // A loan last used in the first operand of a logical or conditional value
+  // is over before the other operands run. `last` is evaluated at most once
+  // after the loan is created: no loop lies between them.
+  const auto retireInOperand = [&](const LoanFacts &loan,
+                                   const std::vector<HirStatementId> &own,
+                                   HirStatementId last, HirStatementId end) {
+    const HirStatement *statement = indexedStatement(body, last);
+    if (statement == nullptr || end == 0 || !created[loan.id] ||
+        std::any_of(own.begin(), own.end(), [&](HirStatementId use) {
+          return tree.orderOf(use) < tree.orderOf(*created[loan.id]);
+        }))
+      return;
+    std::optional<HirValueId> root;
+    switch (statement->kind) {
+    case HirStatementKind::If:
+      root = statement->condition;
+      break;
+    case HirStatementKind::Variable:
+    case HirStatementKind::Expression:
+    case HirStatementKind::Return:
+      root = statement->value;
+      break;
+    default:
+      break;
+    }
+    if (!root)
+      return;
+    for (HirStatementId cursor = last; cursor != end;) {
+      cursor = tree.parentOf(cursor);
+      const HirStatement *enclosing = indexedStatement(body, cursor);
+      if (enclosing == nullptr || (enclosing->kind != HirStatementKind::If &&
+                                   enclosing->kind != HirStatementKind::Block))
+        return;
+    }
+    const auto values = useValuesIn(loan.id, last);
+    if (!values || values->empty() ||
+        usesWithin(body, *root, *values) != values->size())
+      return;
+    if (const auto branch = branchAfterUses(body, *root, *values)) {
+      result.afterFirstOperand[*branch].push_back(loan.id);
+      result.retiredInOperand.emplace(loan.id, last);
+    }
+  };
+
   for (const LoanFacts &loan : loans) {
     // An entry loan is the caller's: it outlives the whole body.
     if (loan.entry)
@@ -1173,6 +1338,7 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
     };
     HirStatementId end = enclosingIn(
         created[loan.id] ? tree.regionOf(*created[loan.id]) : RegionKey{0, 0});
+    retireInOperand(loan, own, last, end);
     // An assignment to an outer carrier, inside a branch or loop, creates a
     // loan that can be used after that branch or in the loop's next iteration.
     // It then ends where the carrier's own loans do.

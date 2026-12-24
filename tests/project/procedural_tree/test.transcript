@@ -1,0 +1,2 @@
+// Grow a tree of syntax handles and run cleanup in the worker.
+$ python3 tree.py "$GTI"

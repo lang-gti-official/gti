@@ -1,0 +1,11 @@
+export module library;
+import std.syntax;
+import "helper.gti";
+
+constexpr int selected<T>() { return value(1); }
+
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
+    auto where = std::syntax::location(t, 1u64, 2u64);
+    if (selected<int>() < 1) return std::syntax::fail(where, "bad value");
+    return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}

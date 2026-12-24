@@ -1,0 +1,2 @@
+// Mutual recursion uses the caller's depth budget and validates a full failure trace beyond 64 frames.
+$ python3 depth.py "$GTI"

@@ -1,0 +1,4 @@
+// A producer restored from its saved proof reports a stop at a block
+// terminator where a freshly staged one does, loaded or replayed.
+slow
+$ python3 check.py "$GTI"

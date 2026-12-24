@@ -1,0 +1,2 @@
+import "graph.gti";
+int main(){return inspect!({7}) + shared(2);}

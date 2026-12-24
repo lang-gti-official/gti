@@ -1978,7 +1978,10 @@ constructor origin contract. Failed construction rolls back initialized fields
 before releasing their dependencies. These rules do not grant mutable access
 through a shared reference, permit reseating reference fields, or make a
 resource thread-safe. Intermediate borrowed carrier shells and their external
-owners must also outlive that cleanup. Existing bounded structured last-use
+owners must also outlive that cleanup. The destructor may write through a `mut`
+reference its object holds, so a function cannot return a view made through that
+reference when the object is its own local or by-value parameter (`GTI-S2017`).
+Existing bounded structured last-use
 rules still apply; a narrower scope can make the complete dependency endpoint
 explicit. See [cleanup-bound guards](../../examples/118-cleanup-bound-guards.gti).
 
