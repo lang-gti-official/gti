@@ -527,8 +527,10 @@ private:
 
   static SidebarLink sidebarLink(std::string_view href, std::string_view name,
                                  bool current = false,
-                                 std::string_view kind = {}) {
-    std::string html = "<a href=\"" + std::string(href) + "\"";
+                                 std::string_view kind = {},
+                                 bool nested = false) {
+    std::string html = nested ? "<a class=\"sub\" href=\"" : "<a href=\"";
+    html += std::string(href) + "\"";
     if (current)
       html += " aria-current=\"page\"";
     html += ">";
@@ -772,12 +774,13 @@ private:
   }
 
   static void addHeadings(const std::vector<DocHeading> &headings,
-                          unsigned deepest,
+                          bool underReadme,
                           std::vector<SidebarLink> &contents) {
     for (const DocHeading &entry : headings)
-      if (entry.level <= deepest)
+      if (entry.level <= 3)
         contents.push_back(sidebarLink(
-            "#" + escapeHtml(percentEncodePath(entry.id)), entry.text));
+            "#" + escapeHtml(percentEncodePath(entry.id)), entry.text, false,
+            {}, underReadme || entry.level == 3));
   }
 
   std::string itemCounts(const std::vector<std::size_t> &items) const {
@@ -940,7 +943,7 @@ private:
               {.name = {}, .selfType = {}, .package = id, .module = noDocEntry},
               1, "readme.", &source, &headings);
       contents.push_back(sidebarLink("#readme", "Readme"));
-      addHeadings(headings, 3, contents);
+      addHeadings(headings, true, contents);
     }
     page.sidebar = onThisPage(contents) + namespaceList(page, noDocEntry) +
                    moduleList(page, noDocEntry);
@@ -1016,7 +1019,7 @@ private:
                                   .package = space.package,
                                   .module = noDocEntry},
                                  1, prefix, &declaration->source, &headings);
-      addHeadings(headings, 3, contents);
+      addHeadings(headings, false, contents);
     }
     if (!space.children.empty()) {
       page.body += heading("namespaces", "Namespaces", space.children.size()) +
@@ -1084,7 +1087,7 @@ private:
           page, *module.facts->documentationMarkdown,
           {.name = {}, .selfType = {}, .package = module.package, .module = id},
           1, "doc.", &source, &headings);
-      addHeadings(headings, 3, contents);
+      addHeadings(headings, false, contents);
     }
     if (module.facts != nullptr && !module.facts->reexports.empty()) {
       page.body +=
@@ -1411,7 +1414,7 @@ private:
         page.body += documentation(page, *declaration.documentationMarkdown,
                                    scopeOf(item), 1, "doc.",
                                    &declaration.source, &headings);
-        addHeadings(headings, 3, contents);
+        addHeadings(headings, false, contents);
       } else if (item.members.empty() &&
                  (!declaration.package ||
                   (declaration.package->operations.empty() &&

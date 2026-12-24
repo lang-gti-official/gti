@@ -59,6 +59,7 @@ html:not(.js) .needs-js,html:not(.js) .bar{display:none}
 .side li a{display:block;padding:.1rem 1rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .side li a:hover{background:var(--code);text-decoration:none}
 .side li a[aria-current]{background:var(--code);font-weight:650;box-shadow:inset 3px 0 var(--accent)}
+.side li a.sub{padding-left:1.9rem;color:var(--muted)}
 .side li .k{float:right;color:var(--muted);font-size:.78rem;font-weight:400;margin-left:.5rem}
 
 /* Page head */
@@ -75,7 +76,9 @@ h4,h5,h6{font-size:1rem;margin:1.2rem 0 .3rem}
 .copy{font:inherit;border:0;background:none;color:var(--link);cursor:pointer;padding:0}
 .undoc{color:var(--muted);font-style:italic}
 .anchor{color:var(--muted);opacity:0;margin-left:.4rem;font-weight:400}
-:hover>.anchor,.anchor:focus{opacity:1}
+:has(>.doc-anchor){position:relative}
+.doc-anchor{position:absolute;left:-1rem;color:var(--muted);opacity:0;font-weight:400}
+:hover>.anchor,.anchor:focus,:hover>.doc-anchor,.doc-anchor:focus{opacity:1}
 @media (hover:none){.anchor{opacity:.7}}
 
 /* Index tables */
@@ -124,11 +127,11 @@ blockquote{margin:.75rem 0;padding-left:1rem;border-left:3px solid var(--line);c
 /* Source */
 pre.source{padding:.5rem 0;counter-reset:l}
 pre.source .row{display:block;padding:0 1rem 0 0;min-height:1.5em}
-pre.source .row>a{display:inline-block;width:4.2em;padding-right:1em;text-align:right;color:var(--muted);user-select:none}
+pre.source .row>a:first-child{display:inline-block;width:4.2em;padding-right:1em;text-align:right;color:var(--muted);user-select:none}
 
 /* Search */
 #results ol{list-style:none;margin:1rem 0;padding:0}
-#results li a{display:grid;grid-template-columns:7rem minmax(0,1fr) minmax(0,1.2fr);gap:1rem;padding:.4rem .5rem;border-bottom:1px solid var(--line);color:var(--text)}
+#results li a{display:grid;grid-template-columns:6.5rem minmax(0,1.3fr) minmax(0,1fr);gap:1rem;padding:.4rem .5rem;border-bottom:1px solid var(--line);color:var(--text)}
 #results li a:hover,#results li a:focus{background:var(--code);text-decoration:none;outline-offset:-2px}
 #results .k,#results .d{color:var(--muted);font-size:.9rem}
 #results .p{font-family:var(--mono);font-size:.88rem;overflow-wrap:anywhere}
@@ -149,7 +152,7 @@ kbd{font:.85em var(--mono);background:var(--code);border:1px solid var(--line);b
   main{padding:1rem 1rem 4rem}
   .js .bar .menu{display:block}
   .js .side{transform:translateX(-100%);visibility:hidden;width:min(20rem,86vw);transition:transform .15s,visibility .15s}
-  .js .side.open{transform:none;visibility:visible;box-shadow:0 0 0 100vmax #0007}
+  .js .side.open{transform:none;visibility:visible;transition:transform .15s;box-shadow:0 0 0 100vmax #0007}
   html:not(.js) .side{position:static;width:auto;border:0;border-top:1px solid var(--line)}
   .side li a{padding:.4rem 1rem}
   dl.items{display:block}
