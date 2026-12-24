@@ -172,7 +172,8 @@ private:
              .message = "the override needs " + missing.longer +
                         " to outlive " + missing.shorter +
                         ", and the method it overrides does not say so",
-             .source = declarationOf(key)});
+             .source = declarationOf(key),
+             .borrow = declarationOf({MirBodyKind::Function, missing.method})});
       }
     }
   }
@@ -411,8 +412,47 @@ private:
         for (std::size_t j = i; j-- > 0;)
           if (auto before = written(block.instructions[j]))
             return before;
-        return std::nullopt;
+        return sourceBeside(body, block.id, written);
       }
+    return std::nullopt;
+  }
+
+  // The closest written place after a block, and else before it. A call that
+  // can fail ends its block, so what its result is for is in the next one.
+  template <class Written>
+  std::optional<SourceSpan> sourceBeside(const MirBody &body, MirBlockId start,
+                                         const Written &written) const {
+    for (const bool forward : {true, false}) {
+      std::vector<MirBlockId> work{start};
+      std::set<MirBlockId> met{start};
+      for (std::size_t next = 0; next < work.size(); ++next) {
+        const MirBlock *block = body.findBlock(work[next]);
+        if (block && next != 0) {
+          std::optional<SourceSpan> found;
+          for (const MirInstruction &one : block->instructions) {
+            if (found && forward)
+              break;
+            if (auto here = written(one))
+              found = std::move(here);
+          }
+          if (found)
+            return found;
+        }
+        if (block && forward) {
+          for (const MirBlockId after : successors(block->terminator))
+            if (after != 0 && met.insert(after).second)
+              work.push_back(after);
+          continue;
+        }
+        for (const MirBlock &other : body.blocks) {
+          const auto targets = successors(other.terminator);
+          if (std::find(targets.begin(), targets.end(), work[next]) !=
+                  targets.end() &&
+              met.insert(other.id).second)
+            work.push_back(other.id);
+        }
+      }
+    }
     return std::nullopt;
   }
 
@@ -488,8 +528,10 @@ private:
         error.source = sourceOf(body, access.instruction, true);
       error.kind = kindOf(generated, conflict);
       error.borrow = sourceOf(body, generated.loans[conflict.loan], true);
+      if (!error.borrow)
+        error.borrow = declarationOf(key);
       if (!error.source)
-        error.source = error.borrow ? error.borrow : declarationOf(key);
+        error.source = error.borrow;
     }
     for (const MissingRelation &missing : solution.missing)
       infer(key, generated, missing, report);
@@ -619,6 +661,11 @@ private:
       if (constructor && constructor->source)
         return tokenSpan(constructor->source->name());
     }
+    if (key.first == MirBodyKind::Destructor) {
+      const auto *destructor = hir.findDestructorInstance(key.second);
+      if (destructor && destructor->source)
+        return tokenSpan(destructor->source->name());
+    }
     return std::nullopt;
   }
 
@@ -645,6 +692,17 @@ private:
       source = sourceOf(body, generated.flows[missing.path[i]].instruction);
     if (!source)
       source = declarationOf(key);
+    // Where the borrow comes from: the first step that is written down.
+    std::optional<SourceSpan> origin;
+    for (std::size_t i = 0; !origin && i < missing.path.size(); ++i)
+      origin = sourceOf(body, generated.flows[missing.path[i]].instruction);
+    for (std::size_t i = 0; !origin && i < missing.path.size(); ++i)
+      origin =
+          sourceOf(body, generated.flows[missing.path[i]].instruction, true);
+    if (!origin)
+      origin = declarationOf(key);
+    if (!source)
+      source = origin;
     report.errors.push_back(
         {.kind = missing.shorter == staticRegion ? "not-static"
                                                  : "relation-missing",
@@ -653,6 +711,7 @@ private:
                     ", and the signature does not say so",
          .instruction = at,
          .source = std::move(source),
+         .borrow = std::move(origin),
          .path = explain(generated, missing.path)});
   }
 };

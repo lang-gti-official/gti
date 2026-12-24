@@ -2100,9 +2100,12 @@ private:
         continue;
       const auto end = std::upper_bound(fullEnds.begin(), fullEnds.end(),
                                         std::pair{made, ~Point{0}});
-      if (end != fullEnds.end())
-        endStorage(storage, end->second);
+      if (end == fullEnds.end())
+        continue;
+      current = end->first;
+      endStorage(storage, end->second);
     }
+    current = 0;
     for (const Point at : exits) {
       output.problem.accesses.push_back(
           {at, {}, AccessKind::EndBody, std::nullopt});
@@ -3139,39 +3142,6 @@ private:
            storages[valueStorage(value)].typed, "a field initializer");
   }
 
-  std::vector<MirBlockId> successors(const MirTerminator &terminator) {
-    switch (terminator.kind) {
-    case MirTerminatorKind::Goto:
-      return {terminator.target};
-    case MirTerminatorKind::Branch:
-    case MirTerminatorKind::Invoke:
-      return {terminator.target, terminator.elseTarget};
-    case MirTerminatorKind::Switch: {
-      std::vector<MirBlockId> result;
-      for (const MirSwitchTarget &target : terminator.switchTargets)
-        result.push_back(target.target);
-      result.push_back(terminator.target);
-      result.push_back(terminator.elseTarget);
-      return result;
-    }
-    case MirTerminatorKind::ContinueFailure:
-    case MirTerminatorKind::ContainFailure:
-      return {terminator.target, terminator.elseTarget};
-    case MirTerminatorKind::None:
-    case MirTerminatorKind::Return:
-    case MirTerminatorKind::PropagateFailure:
-    case MirTerminatorKind::Unreachable:
-    case MirTerminatorKind::Exit:
-    case MirTerminatorKind::TerminateCleanupFailure:
-      return {};
-    case MirTerminatorKind::Suspend:
-    case MirTerminatorKind::ResumeDispatch:
-    case MirTerminatorKind::SuspendReturn:
-      return {terminator.target, terminator.elseTarget};
-    }
-    return {};
-  }
-
   void passTo(MirBlockId target, const std::vector<MirOperand> &values,
               Point at) {
     const MirBlock *block = body.findBlock(target);
@@ -3226,9 +3196,6 @@ private:
       break;
     case MirTerminatorKind::PropagateFailure:
     case MirTerminatorKind::Exit:
-      // A `?` hands its value on with a return. These ends have none.
-      if (terminator.value)
-        unsupported("a failure that carries a value");
       exits.push_back(at);
       break;
     case MirTerminatorKind::Suspend:
@@ -3245,6 +3212,39 @@ private:
 };
 
 } // namespace
+
+std::vector<MirBlockId> successors(const MirTerminator &terminator) {
+  switch (terminator.kind) {
+  case MirTerminatorKind::Goto:
+    return {terminator.target};
+  case MirTerminatorKind::Branch:
+  case MirTerminatorKind::Invoke:
+    return {terminator.target, terminator.elseTarget};
+  case MirTerminatorKind::Switch: {
+    std::vector<MirBlockId> result;
+    for (const MirSwitchTarget &target : terminator.switchTargets)
+      result.push_back(target.target);
+    result.push_back(terminator.target);
+    result.push_back(terminator.elseTarget);
+    return result;
+  }
+  case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::ContainFailure:
+    return {terminator.target, terminator.elseTarget};
+  case MirTerminatorKind::None:
+  case MirTerminatorKind::Return:
+  case MirTerminatorKind::PropagateFailure:
+  case MirTerminatorKind::Unreachable:
+  case MirTerminatorKind::Exit:
+  case MirTerminatorKind::TerminateCleanupFailure:
+    return {};
+  case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
+    return {terminator.target, terminator.elseTarget};
+  }
+  return {};
+}
 
 GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
                            TypeTable &types, MirBodyAddress address,

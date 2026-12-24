@@ -30,7 +30,8 @@ struct RegionCheckError {
   // Where the error shows: the conflicting use, or the borrow when a scope
   // ends without source of its own, or the declaration.
   std::optional<SourceSpan> source;
-  // Where the borrow was made, for a conflict.
+  // Where the borrow was made. For a missing relation, where it comes in, or
+  // the method that is overridden.
   std::optional<SourceSpan> borrow;
   // The steps that carry the borrow to where it is needed.
   std::vector<std::string> path;

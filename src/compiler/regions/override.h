@@ -16,6 +16,8 @@ struct OverrideResult {
     // `longer` has to outlive `shorter`; "static" for a static one.
     std::string longer;
     std::string shorter;
+    // The overridden method.
+    HirFunctionInstanceId method = 0;
   };
   std::vector<Missing> missing;
   // Why a pair of signatures could not be compared.

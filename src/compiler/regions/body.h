@@ -49,6 +49,10 @@ struct GeneratedBody {
   std::map<Region, std::size_t> positionOf;
 };
 
+// Where control can go after a block; 0 is nowhere.
+[[nodiscard]] std::vector<MirBlockId>
+successors(const MirTerminator &terminator);
+
 [[nodiscard]] GeneratedBody
 generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
              MirBodyAddress address, const InferredTable &inferred);

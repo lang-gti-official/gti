@@ -16,8 +16,9 @@ using Kind = SemanticType::Kind;
 class Comparison {
 public:
   Comparison(TypeTable &types, const SignatureShape &own,
-             const SignatureShape &base, OverrideResult &result)
-      : types(types), own(own), base(base), result(result) {
+             const SignatureShape &base, HirFunctionInstanceId method,
+             OverrideResult &result)
+      : types(types), own(own), base(base), method(method), result(result) {
     problem.regions.push_back({.universal = true});
     problem.blocks.push_back({.first = 0, .last = 1, .successors = {}});
     problem.pointCount = 2;
@@ -84,13 +85,15 @@ public:
     if (auto wrong = verifySolution(problem, solution))
       result.verification = std::move(wrong);
     for (const MissingRelation &missing : solution.missing)
-      result.missing.push_back({name(missing.longer), name(missing.shorter)});
+      result.missing.push_back(
+          {name(missing.longer), name(missing.shorter), method});
   }
 
 private:
   TypeTable &types;
   const SignatureShape &own;
   const SignatureShape &base;
+  HirFunctionInstanceId method;
   OverrideResult &result;
   Problem problem;
   // The region of each position; 0 is `static`.
@@ -186,7 +189,7 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
           for (const FunctionId root : method.virtualRoots)
             open.erase(root);
           if (const SignatureShape *base = signature(method, inner.type))
-            Comparison(types, *own, *base, result).run(inner);
+            Comparison(types, *own, *base, method.id, result).run(inner);
         }
       }
     }
