@@ -8,9 +8,8 @@
 Each break makes the producer choose a wrong lifetime: two exchanged, a
 declared one replaced by a new one, or a relation dropped. All of them are
 compiled into one build, and GTI_REGION_BREAK selects one when a test runs.
-The sources are restored as soon as that build ends, also after an error or an
-interrupt, and the broken `gti_unit_tests` is kept outside the build tree. The
-build tree then holds broken objects until its next build.
+It compiles copies of the broken sources in a scratch directory and links them
+in front of the library, so neither the sources nor the build tree change.
 
 Run it after changing the producer. The exit status is 1 when no unit case
 catches some break: add a case for it, or remove the code it breaks if the two
@@ -21,8 +20,7 @@ import argparse
 import concurrent.futures
 import os
 import re
-import shutil
-import signal
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -270,39 +268,50 @@ def broken_sources():
     return {path: SELECT + text for path, text in texts.items()}
 
 
-def build(directory, jobs, binary):
-    broken = broken_sources()
-    kept = {path: (ROOT / path).read_bytes() for path in broken}
-
-    def stop(number, _frame):
-        raise SystemExit(128 + number)
-
-    signal.signal(signal.SIGTERM, stop)
-    try:
-        for path, text in broken.items():
-            (ROOT / path).write_text(text)
-        result = subprocess.run(
-            [sys.executable, "scripts/build_window.py", "--kind", "build", "--", "cmake", "--build",
-             str(directory), "-j", str(jobs), "--target", "gti_unit_tests"],
-            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    finally:
-        for path, data in kept.items():
-            (ROOT / path).write_bytes(data)
+def in_window(command, directory):
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/build_window.py"), "--kind", "build", "--", *command],
+                            cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode:
         sys.exit(result.stdout[-6000:])
-    shutil.copy2(directory / "gti_unit_tests", binary)
+
+
+def build(directory, jobs, scratch):
+    """Builds the tests, then once more with the broken sources. Returns the second binary."""
+    in_window(["cmake", "--build", str(directory), "-j", str(jobs), "--target", "gti_unit_tests"], directory)
+    commands = subprocess.run(["ninja", "-C", str(directory), "-t", "commands", "gti_unit_tests"],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+    script, objects = ["set -e"], []
+    for path, text in broken_sources().items():
+        copy = scratch / Path(path).name
+        copy.write_text(text)
+        compiled = [shlex.split(line) for line in commands if line.endswith(f" -c {ROOT / path}")]
+        if len(compiled) != 1:
+            sys.exit(f"error: the build tree compiles {path} {len(compiled)} times")
+        command = compiled[0]
+        objects.append(f"{copy}.o")
+        for option, value in (("-o", objects[-1]), ("-MF", f"{copy}.d"), ("-c", str(copy))):
+            command[command.index(option) + 1] = value
+        # The copy still includes headers that are beside the original.
+        script.append(shlex.join([command[0], f"-I{(ROOT / path).parent}", *command[1:]]))
+    links = [line for line in commands if " -o gti_unit_tests " in line]
+    if len(links) != 1:
+        sys.exit("error: the build tree does not link gti_unit_tests once")
+    binary = scratch / "gti_unit_tests"
+    # Only the link itself: what cmake adds after it works on the build tree.
+    link = links[0].removeprefix(": && ").split(" && ")[0]
+    script.append(link.replace(" -o gti_unit_tests ", f" {shlex.join(objects)} -o {shlex.quote(str(binary))} "))
+    in_window(["sh", "-c", "\n".join(script)], directory)
+    return binary
 
 
 def caught_by(binary, cases, number):
     environment = dict(os.environ, GTI_REGION_BREAK=str(number))
     caught = []
     for case in cases:
-        try:
-            result = subprocess.run([binary, "--test", case], cwd=ROOT, env=environment,
-                                    capture_output=True, timeout=30)
-            failed = result.returncode != 0
-        except subprocess.TimeoutExpired:
-            failed = True
+        # A break can make a case endless. The runner then stops the child that it runs it in.
+        result = subprocess.run([binary, "--test", case, "--timeout", "30"], cwd=ROOT, env=environment,
+                                capture_output=True)
+        failed = result.returncode != 0
         if failed:
             caught.append(case)
     return caught
@@ -325,8 +334,7 @@ def main():
     cases = sorted(case for path in (ROOT / "tests/unit").glob("region_*.cpp")
                    for case in CASE.findall(path.read_text()))
     with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
-        binary = Path(scratch) / "gti_unit_tests"
-        build(options.build.resolve(), options.build_jobs, binary)
+        binary = build(options.build.resolve(), options.build_jobs, Path(scratch))
         if failing := caught_by(binary, cases, 0):
             sys.exit("error: cases fail without a break: " + " ".join(failing))
         numbers = options.only or range(1, len(breaks) + 1)
