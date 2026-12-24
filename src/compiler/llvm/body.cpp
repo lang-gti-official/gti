@@ -28,6 +28,7 @@
 #include "runtime_abi.h"
 #include "scalar.h"
 #include "simd.h"
+#include "storage_facts.h"
 #include "text.h"
 #include "thread_lifecycle.h"
 #include "thread_locals.h"
@@ -5866,6 +5867,10 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     }
   declareNativeCStorage(session, globals);
   lifetimes.prepareProgramStorage(globals);
+  if (auto *storage = session.options().storage)
+    *storage = storageFacts(session, globals);
+  if (session.options().storageOnly)
+    return;
   if (auto *base = session.options().baseDefinitions)
     for (auto address : admission.requiredBodies())
       for (const auto &block : findMirBody(session.mir(), address)->blocks)

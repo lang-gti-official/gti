@@ -1476,7 +1476,9 @@ cannot keep a borrowed argument: forming its pointer is rejected
 (GTI-S2017).
 `GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
 whole program. It aborts unless the diagnostics, the inventory and the
-verified MIR of every compiled body are equal. The inventory may differ only
+verified MIR of every compiled body are equal, and unless the recorded data
+that the edit links to equals the whole program's: static storage, the code
+that initializes it before `main` and the dispatch tables. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
@@ -1519,8 +1521,29 @@ native substitution.
 
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by
-name. Equal text literals are weak symbols named by their content, so they
-keep one address. Edits accumulate against the last complete build, whose
+name and defines none of its own, so that storage must be what the edited
+source declares. The record describes each static, global and thread-local
+datum as the backend lays it out: type, size, alignment, mutability, linkage,
+thread-local mode, initial bytes and the targets of its addresses, and whether
+code initializes or cleans it up. For thread-local storage it also has the
+initializer's MIR. A datum's identity is its name and the function that
+declares it. Before an edit is accepted, every datum that it sees must have
+the recorded description. It does not see the statics of functions that it
+leaves alone. Those keep their values, because a change of anything that a
+constant can be computed from, such as a `constexpr` function, compiles its
+users again. A datum that appears, disappears or cannot be described makes the
+build compile everything.
+
+The other data that the kept code names cannot disagree. Text literals are weak
+symbols named by their content, so equal ones also keep one address. Bytes of
+an embedded file are storage, and a changed file is an earlier reason to
+compile everything. Constants of one body, base-class descriptors and generated
+cleanup, relocation and callback functions are private to an object, which has
+a copy for its own code. A dispatch table depends only on declarations, and its
+entries lead to overridable functions; the record keeps what each selects and
+compares it. The failure table is replaced whenever a line moves. The code that
+initializes globals before `main` lies outside functions, and calls them by
+name. Edits accumulate against the last complete build, whose
 record stays until the next one.
 
 **When the build compiles everything.** An edit is compiled in full if it

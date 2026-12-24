@@ -24,7 +24,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-15";
+constexpr std::string_view schema = "gti-application-records-16";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -184,32 +184,14 @@ std::string embeddedIn(const SourceUnit &unit) {
   return result;
 }
 
-// Program storage, by name.
-std::map<std::string, SymbolId>
-storageIn(const FrontendResult &built,
-          const PersistentInstanceIdentities &ids) {
-  std::map<std::string, SymbolId> result;
-  const auto add = [&](SymbolId symbol, HirClassInstanceId owner) {
-    auto name = applicationStorage(built.semantics, built.sourceGraph, symbol);
-    if (owner)
-      name = name.empty() || ids.classes[owner - 1].empty()
-                 ? std::string()
-                 : name + ' ' + ids.classes[owner - 1];
-    const auto [row, unique] = result.emplace(std::move(name), symbol);
-    if (!unique && row->second != symbol)
-      row->second = 0;
-  };
-  for (const auto &step : built.mir.programInitializationPlan().steps)
-    add(step.symbol, step.ownerClass);
-  for (const auto &row : built.mir.threadLocalStorage())
-    add(row.symbol, 0);
-  std::map<SymbolId, unsigned> uses;
-  for (const auto &[name, symbol] : result)
-    ++uses[symbol];
-  std::erase_if(result, [&](const auto &row) {
-    return row.first.empty() || row.second == 0 || uses[row.second] > 1;
-  });
-  return result;
+// The function whose definition contains `position`. Empty if none.
+std::string signatureAt(const SourceText &source, std::size_t position) {
+  const auto next = std::ranges::upper_bound(source.functions, position, {},
+                                             &SourceFunction::start);
+  if (next == source.functions.begin())
+    return {};
+  const auto &function = *std::prev(next);
+  return position < function.end ? function.signature : std::string();
 }
 
 // Names that code can use without writing them.
@@ -567,6 +549,7 @@ void ApplicationRecords::save(
                             : Recheck::Compare});
       });
   auto calls = directCalls(built, *entry);
+  std::map<std::string, SourceText> parsed;
   Writer out;
   out.text(schema);
   out.text(producer_);
@@ -620,6 +603,8 @@ void ApplicationRecords::save(
         own ? readSource(*text, path, unit.proceduralSourceGroups)
             : std::nullopt;
     out.number(parsedUnit.has_value());
+    if (parsedUnit)
+      parsed.emplace(path, *parsedUnit);
     if (parsedUnit) {
       std::map<std::string, std::vector<FunctionUse>> uses;
       const auto &sites = calls[path];
@@ -738,11 +723,26 @@ void ApplicationRecords::save(
     }
     out.text(row->retention);
   }
-  const auto storage = storageIn(built, ids);
-  out.number(storage.size());
-  for (const auto &[identity, symbol] : storage) {
-    out.text(identity);
-    out.number(symbol);
+  auto data = programData(
+      built, ids, [&](const std::string &path, std::size_t position) {
+        const auto found = parsed.find(path);
+        return found == parsed.end() ? std::string()
+                                     : signatureAt(found->second, position);
+      });
+  data.describe(definitions.storage, ids);
+  out.number(data.storage.size());
+  for (const auto &datum : data.storage) {
+    out.text(datum.file);
+    out.text(datum.function);
+    out.text(datum.name);
+    out.text(datum.facts);
+    out.number(datum.symbol);
+  }
+  out.text(data.initializers);
+  out.number(data.dispatch.size());
+  for (const auto &[type, table] : data.dispatch) {
+    out.text(type);
+    out.text(table);
   }
   out.number(definitions.state.size());
   for (const auto &symbol : definitions.state)
@@ -1036,9 +1036,18 @@ bool ApplicationRecords::read() {
     row.symbol = bodies_.at({unsigned(MirBodyKind::Function), identity}).symbol;
     functions_.emplace(identity, std::move(row));
   }
+  data_.storage.resize(in.number());
+  for (auto &datum : data_.storage) {
+    datum.file = in.text();
+    datum.function = in.text();
+    datum.name = in.text();
+    datum.facts = in.text();
+    datum.symbol = in.number();
+  }
+  data_.initializers = in.text();
   for (auto count = in.number(); count != 0; --count) {
-    const auto identity = in.text();
-    storage_.emplace(identity, in.number());
+    const auto type = in.text();
+    data_.dispatch.emplace(type, in.text());
   }
   for (auto count = in.number(); count != 0; --count)
     base_.state.insert(in.text());
@@ -1700,6 +1709,7 @@ bool ApplicationRecords::checkDiagnosticPointers(
 std::optional<LlvmReplacement>
 ApplicationRecords::replacement(const FrontendResult &built,
                                 bool closeCallers) {
+  widened_ = false;
   if (built.diagnosticDemandProofMissing)
     return miss("the diagnostic demand closure changed or lacks provenance"),
            std::nullopt;
@@ -1993,9 +2003,8 @@ ApplicationRecords::replacement(const FrontendResult &built,
         raises(built.mir, key.first, key.second) != before)
       return miss("code that uses an edited function cannot be found"),
              std::nullopt;
-  for (const auto &[name, symbol] : storageIn(built, ids))
-    if (const auto found = storage_.find(name); found != storage_.end())
-      result.storage.emplace(symbol, found->second);
+  if (!matchStorage(built, ids, result.storage))
+    return std::nullopt;
   return result;
 }
 
@@ -2039,6 +2048,72 @@ ApplicationRecords::warnings(std::vector<Diagnostic> found) const {
 
 bool ApplicationRecords::recordable(const std::vector<Diagnostic> &rows) {
   return std::ranges::all_of(rows, isRecordable);
+}
+
+FunctionAt ApplicationRecords::functionAt() {
+  return [this](const std::string &path, std::size_t position) {
+    const auto unit = std::ranges::find(units_, path, &Unit::path);
+    const auto *source =
+        unit != units_.end() && !unit->text.empty() ? read(path) : nullptr;
+    return source ? signatureAt(*source, position) : std::string();
+  };
+}
+
+// The edit defines no storage. It links to the recorded datum of the same
+// identity, and leaves alone those that it does not compile the function of.
+bool ApplicationRecords::matchStorage(const FrontendResult &built,
+                                      const PersistentInstanceIdentities &ids,
+                                      std::map<SymbolId, SymbolId> &symbols) {
+  currentIds_ = ids;
+  currentData_ = programData(built, ids, functionAt());
+  if (!data_.sameDispatch(currentData_))
+    return miss("a dispatch table changed");
+  std::map<std::string, std::vector<std::size_t>> current, recorded;
+  for (std::size_t i = 0; i < currentData_.storage.size(); ++i)
+    current[currentData_.storage[i].identity()].push_back(i);
+  for (std::size_t i = 0; i < data_.storage.size(); ++i)
+    recorded[data_.storage[i].identity()].push_back(i);
+  storageMatches_.clear();
+  for (const auto &[identity, rows] : current) {
+    const auto found = recorded.find(identity);
+    if (found == recorded.end() || found->second.size() != rows.size())
+      return miss("static storage was added or removed");
+    // The backend's facts must agree pair by pair, so any pairing will do.
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      storageMatches_.emplace_back(rows[i], found->second[i]);
+      symbols.emplace(currentData_.storage[rows[i]].symbol,
+                      data_.storage[found->second[i]].symbol);
+    }
+  }
+  for (const auto &[identity, rows] : recorded) {
+    if (current.contains(identity))
+      continue;
+    const auto &datum = data_.storage[rows.front()];
+    const auto unit = std::ranges::find(units_, datum.file, &Unit::path);
+    // Another file than the application's is the same file as before. What
+    // its data was computed from is too, or this would be a whole build.
+    if (unit == units_.end() || unit->text.empty())
+      continue;
+    const auto *source = read(datum.file);
+    const auto function =
+        source ? std::ranges::find(source->functions, datum.function,
+                                   &SourceFunction::signature)
+               : decltype(source->functions.begin()){};
+    if (datum.function.empty() || !source ||
+        function == source->functions.end() ||
+        edited_.contains({datum.file, function->position}))
+      return miss("static storage was added or removed");
+  }
+  return true;
+}
+
+bool ApplicationRecords::keepsStorage(const std::vector<LlvmStorage> &rows) {
+  currentData_.describe(rows, currentIds_);
+  for (const auto &[now, before] : storageMatches_)
+    if (const auto &facts = currentData_.storage[now].facts;
+        facts.empty() || facts != data_.storage[before].facts)
+      return miss("the type or contents of static storage changed");
+  return true;
 }
 
 bool ApplicationRecords::miss(std::string_view reason) {
