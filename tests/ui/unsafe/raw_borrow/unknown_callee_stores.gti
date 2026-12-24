@@ -1,0 +1,201 @@
+// A callee that keeps text or an object's text through a raw pointer is
+// rejected at the call, whatever kind of callee or caller it is.
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+  Slot(std::string_view text) : label(text) {}
+};
+
+struct Surface {
+  mut Slot* slot = nullptr;
+  mut std::string_view label = "none";
+  Surface() = default;
+  void put() { unsafe { this.slot->label = this.label; } }
+};
+
+int keep(mut Slot& slot, std::string_view text) {
+  Slot* place = &slot;
+  unsafe { place->label = text; }
+  return 0;
+}
+
+struct Keeper {
+  mut int count = 0;
+  Keeper(mut Slot& slot, std::string_view text) {
+    Slot* place = &slot;
+    unsafe { place->label = text; }
+  }
+};
+
+int construct() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    Keeper keeper{slot, title.view()};  //~ ERROR GTI-S2017
+  }
+  return int(slot.label.size());
+}
+
+int lambda() {
+  mut Slot slot{};
+  auto store = [](mut Slot& target, std::string_view text) {
+    Slot* place = &target;
+    unsafe { place->label = text; }
+  };
+  {
+    std::string title{"text"};
+    store(slot, title.view());  //~ ERROR GTI-S2017
+  }
+  return int(slot.label.size());
+}
+
+// The text and its destination are captured.
+int captured() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    std::string_view text = title.view();
+    mut auto store = [mut &slot, text]() {
+      Slot* place = &slot;
+      unsafe { place->label = text; }
+    };
+    store();  //~ ERROR GTI-S2017
+  }
+  return int(slot.label.size());
+}
+
+// The callee's own callee stores what its receiver or closure holds.
+int method(Surface surface) {
+  surface.put();
+  return 0;
+}
+
+int closure(Surface surface) {
+  auto store = [&surface]() {
+    unsafe { surface.slot->label = surface.label; }
+  };
+  store();
+  return 0;
+}
+
+interface Draw {
+  int draw(Surface surface);
+};
+
+class Raw : public Draw {
+public:
+  Raw() = default;
+  int draw(Surface surface) override {
+    unsafe { surface.slot->label = surface.label; }
+    return 0;
+  }
+};
+
+int dispatch(Draw& target, Surface surface) { return target.draw(surface); }
+
+
+int show_method(mut Slot& slot, std::string_view text) {
+  mut Surface surface{};
+  surface.slot = &slot;
+  surface.label = text;
+  return method(surface);
+}
+
+int show_closure(mut Slot& slot, std::string_view text) {
+  mut Surface surface{};
+  surface.slot = &slot;
+  surface.label = text;
+  return closure(surface);
+}
+
+int show_dispatch(mut Slot& slot, std::string_view text) {
+  mut Surface surface{};
+  surface.slot = &slot;
+  surface.label = text;
+  Raw raw{};
+  return dispatch(raw, surface);
+}
+
+int through_method() {
+  mut Slot slot{};
+  std::string title{"text"};
+  return show_method(slot, title.view());  //~ ERROR GTI-S2017
+}
+
+int through_closure() {
+  mut Slot slot{};
+  std::string title{"text"};
+  return show_closure(slot, title.view());  //~ ERROR GTI-S2017
+}
+
+int through_dispatch() {
+  mut Slot slot{};
+  std::string title{"text"};
+  return show_dispatch(slot, title.view());  //~ ERROR GTI-S2017
+}
+
+// An object passed by reference supplies the text it holds or owns.
+int from_object(mut Slot& slot, Slot& from) {
+  Slot* place = &slot;
+  unsafe { place->label = from.label; }
+  return 0;
+}
+
+int from_owner(mut Slot& slot, std::string& from) {
+  Slot* place = &slot;
+  unsafe { place->label = from.view(); }
+  return 0;
+}
+
+int object() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    Slot from{title.view()};
+    [[discard]] from_object(slot, from);  //~ ERROR GTI-S2017
+  }
+  return int(slot.label.size());
+}
+
+int owner() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    [[discard]] from_owner(slot, title);  //~ ERROR GTI-S2017
+  }
+  return int(slot.label.size());
+}
+
+// The caller may be a constructor, a destructor or a lambda, and the
+// destination may be a field of its receiver.
+struct Caller {
+  mut Slot slot{};
+  Caller() {
+    std::string title{"text"};
+    [[discard]] keep(this.slot, title.view());  //~ ERROR GTI-S2017
+  }
+};
+
+class Closer {
+public:
+  Closer() = default;
+  ~Closer() {
+    mut Slot slot{};
+    std::string title{"text"};
+    [[discard]] keep(slot, title.view());  //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  auto called = []() -> int {
+    mut Slot slot{};
+    std::string title{"text"};
+    return keep(slot, title.view());  //~ ERROR GTI-S2017
+  };
+  Caller caller{};
+  Closer closer{};
+  return construct() + lambda() + captured() + through_method() +
+         through_closure() + through_dispatch() + object() + owner() + called();
+}

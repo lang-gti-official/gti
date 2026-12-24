@@ -1,0 +1,105 @@
+// The same callees are accepted where they only read what they are passed,
+// or store something else through the raw pointer.
+//@ run-pass
+//@ stdout: kept
+//@ stdout: kept
+//@ stdout: 12
+import std.io;
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  mut int size = 0;
+  Slot() = default;
+  Slot(std::string_view text) : label(text) {}
+};
+
+struct Surface {
+  mut Slot* slot = nullptr;
+  mut std::string_view label = "none";
+  Surface() = default;
+  void measure() {
+    unsafe {
+      this.slot->label = "kept";
+      this.slot->size = int(this.label.size());
+    }
+  }
+};
+
+struct Reader {
+  mut int count = 0;
+  Reader(mut Slot& slot, std::string_view text) {
+    Slot* place = &slot;
+    unsafe {
+      place->label = "kept";
+      place->size = int(text.size());
+    }
+  }
+};
+
+int from_object(mut Slot& slot, Slot& from) {
+  Slot* place = &slot;
+  unsafe {
+    place->label = "kept";
+    place->size = place->size + int(from.label.size());
+  }
+  return 0;
+}
+
+int from_owner(mut Slot& slot, std::string& from) {
+  Slot* place = &slot;
+  unsafe { place->size = place->size + int(from.view().size()); }
+  return 0;
+}
+
+interface Draw {
+  int draw(Surface surface);
+};
+
+class Raw : public Draw {
+public:
+  Raw() = default;
+  int draw(Surface surface) override {
+    unsafe {
+      if (surface.slot->label == surface.label) { return 1; }
+      surface.slot->size = 0;
+    }
+    surface.measure();
+    return 0;
+  }
+};
+
+int dispatch(Draw& target, Surface surface) { return target.draw(surface); }
+
+int closure(Surface surface) {
+  auto reset = [&surface]() {
+    unsafe { surface.slot->label = "kept"; }
+  };
+  reset();
+  return 0;
+}
+
+int show(mut Slot& slot, std::string_view text) {
+  mut Surface surface{};
+  surface.slot = &slot;
+  surface.label = text;
+  Raw raw{};
+  return dispatch(raw, surface) + closure(surface);
+}
+
+int main() {
+  mut Slot slot{};
+  mut int result = 0;
+  {
+    std::string title{"text"};
+    Reader reader{slot, title.view()};
+    std::println(slot.label);
+    result = show(slot, title.view());
+    Slot from{title.view()};
+    result = result + from_object(slot, from);
+    result = result + from_owner(slot, title);
+  }
+  std::println(slot.label);
+  std::println(slot.size);
+  return result;
+}

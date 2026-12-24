@@ -1,0 +1,44 @@
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+struct Surface {
+  mut Slot* slot = nullptr;
+  mut std::string_view label = "none";
+  Surface() = default;
+};
+interface Draw {
+  int draw(Surface surface);
+};
+class Raw : public Draw {
+public:
+  Raw() = default;
+  int draw(Surface surface) override {
+    unsafe { *surface.slot = Slot(); }
+    return 1;
+  }
+};
+int keep(Surface surface) {
+  unsafe { *surface.slot = Slot(); }
+  return 2;
+}
+int middle(Surface surface) { return keep(surface); }
+int show(mut Slot& slot, std::string_view title) {
+  mut Surface surface{};
+  surface.slot = &slot;
+  surface.label = title;
+  Raw raw{};
+  Draw& target = raw;
+  return middle(surface) + target.draw(surface);
+}
+int main() {
+  mut Slot slot{};
+  mut int result = 0;
+  {
+    std::string title{"text"};
+    result = show(slot, title.view());
+  }
+  return result + int(slot.label.size());
+}

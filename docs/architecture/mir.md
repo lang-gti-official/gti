@@ -2729,8 +2729,9 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   callers are checked against that summary, through forwarding functions,
   capturing lambdas (whose stores through a by-reference capture name the
   capture's root and map to what the closure borrows) and constructors (a
-  construction applies its constructor's global stores with the arguments'
-  loans).
+  construction applies its constructor's stores into its other arguments and
+  into globals with the arguments' loans, and a base initializer does the
+  same for its base constructor).
 - Static storage starts empty in the carrier flow and has a root. A body's
   store of its own borrows there is rejected, and a callee's store of its
   caller's borrows there is part of its summary, rejected at that caller.
@@ -2740,13 +2741,37 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   or call argument's loan designating a carrier's text field, or any
   designating loan of a whole text value. A direct field read keeps only its
   own field's loan, so a field that holds only literal text stays storable.
-- A call whose stores are unknown cannot be passed both a mutable
-  destination this body owns (a reference or a mut receiver) and text
-  borrowing this body's owners; literal and parameter text is exempt. A
-  callee keeps its text input only where one of its own unknown-effect
-  instructions reads it (`keepsTextInput`), through static callees and
-  through virtual calls, whose overrides keep only what the named method
-  declares. An unknown read cannot involve a by-value text input before
+- A call or construction whose stores are unknown cannot be passed both a
+  mutable destination (a reference, a mut receiver or a closure's mutable
+  capture) and something that the destination may outlive: text, an object
+  that holds text, or an owner whose text the callee may view. Literal and
+  parameter text is exempt where the destination is this body's own. The
+  check covers every body kind. It is made only if the callee may keep that
+  input (`KeptInputs`): one of its own unknown-effect instructions reads the
+  input, or passes it to a callee that may keep it. Functions, constructors,
+  lambdas with their captures, receivers and every override that a virtual
+  call may reach are followed the same way. The question names the
+  destination too: an operation given nothing that may lead there keeps the
+  input elsewhere, unless the body reads it back from there. A pointer, a
+  body's own local and storage behind a reference that an input holds may
+  lead there. Another input does only if the caller or the body connected the
+  two. A raw pointer is not a destination here: a call given no other place
+  for the text is the unsafe author's to justify. A native function keeps an
+  input only in a mutable reference it is passed, since native code may not
+  retain text ([native C interop](../language/native-c-interop.md)). An
+  edited build records, for each function with an incomplete summary, where
+  it may store and which input it may keep through which other, so its
+  callers are checked again when one of those changes.
+- A store behind a reference that an input holds (`handle.slot.label = text`)
+  names no input of its own, so it leaves the summary incomplete. A caller
+  maps it to what the inputs' references reach, and to each mutable reference
+  it passes. A callable passed to a generic function is covered this way.
+  The caller leaves out text of a parameter that the callee's own flow shows
+  it stores nowhere outside itself. It also leaves out the loan of a closure
+  it passes, where the destination can hold neither a reference nor a closure:
+  a lambda may not store a borrow it makes of a capture, and what the captures
+  hold is counted on its own.
+  An unknown read cannot involve an input before
   its first possible use. The check follows binding and loan accesses,
   including the current operation and incoming paths through failure edges
   and loop back edges. Known entry dependencies always count. Once the

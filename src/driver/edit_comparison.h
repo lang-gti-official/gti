@@ -3,6 +3,7 @@
 #include "gti/driver/compilation.h"
 #include "gti/instance_identities.h"
 #include "gti/llvm_backend.h"
+#include "program_data.h"
 
 #include <functional>
 #include <string>
@@ -14,14 +15,17 @@ namespace lang::driver::detail {
 // accepted edit is also analysed as a whole program. Its diagnostics, its
 // dynamic call inventory (apart from implementations the edit assumed
 // omitted code still creates) and the verified MIR of every body the edit
-// compiled must equal the whole program's; any difference aborts.
+// compiled must equal the whole program's. So must the recorded data that the
+// edit links to: static storage, its initializers and the dispatch tables. Any
+// difference aborts.
 [[nodiscard]] bool compareEdits();
 
 void compareAcceptedEdit(
     const CompilationRequest &request, const CompilationInputs &whole,
     std::shared_ptr<const CheckedPackageEntries> application,
-    const LlvmReplacement &replacement,
-    const std::vector<Diagnostic> &diagnostics, ProgressObserver *progress);
+    const LlvmReplacement &replacement, const ProgramData &recorded,
+    const FunctionAt &functionAt, const std::vector<Diagnostic> &diagnostics,
+    ProgressObserver *progress);
 
 // Printed MIR with program-wide numbering made comparable between two
 // programs: instance references become their persistent identities, and
