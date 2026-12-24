@@ -295,6 +295,8 @@ struct FrontendResult {
   // Stable, pointer-free demand graph from the paired complete HIR snapshot.
   // It is evidence for later authentication, not permission to omit checks.
   std::optional<ApplicationDemandGraph> applicationDemands;
+  // The graph was requested but exceeds what a record may hold.
+  bool applicationDemandsTooLarge = false;
   // A partial edit admitted the producer's diagnostic implementations after
   // matching every rechecked body's stable demand closure.
   bool reusedDiagnosticInventory = false;
