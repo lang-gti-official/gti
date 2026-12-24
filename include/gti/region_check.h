@@ -4,10 +4,12 @@
 // developer asks for it, and never changes what the compiler accepts.
 
 #include "gti/diagnostic.h"
+#include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/region_scheme.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -70,5 +72,14 @@ struct RegionCheckReport {
 // The summary, then what was found.
 [[nodiscard]] std::string formatRegionReport(const RegionCheckReport &report,
                                              bool everyBody);
+
+// For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
+// `analyze` once more with its own options, checks that program and prints the
+// report to standard error. `all` lists accepted bodies too. Nothing is shared
+// with the caller's analysis, so its result cannot change. Without the
+// variable this does nothing.
+void printRegionCheck(
+    FrontendOptions options,
+    const std::function<FrontendResult(const FrontendOptions &)> &analyze);
 
 } // namespace lang

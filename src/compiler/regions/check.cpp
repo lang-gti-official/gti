@@ -12,20 +12,27 @@
 #include "gti/region_check.h"
 
 #include <algorithm>
-#include <chrono>
+#include <cstdlib>
+#include <ctime>
 #include <deque>
+#include <iostream>
 #include <set>
 #include <sstream>
 
 namespace lang {
 namespace {
 
-using Clock = std::chrono::steady_clock;
+// The CPU time of this thread, so other work on the machine does not count.
+struct Clock {
+  static double now() {
+    timespec time{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
+    return static_cast<double>(time.tv_sec) * 1e6 +
+           static_cast<double>(time.tv_nsec) / 1e3;
+  }
+};
 
-double since(Clock::time_point start) {
-  return std::chrono::duration<double, std::micro>(Clock::now() - start)
-      .count();
-}
+double since(double start) { return Clock::now() - start; }
 
 using namespace regions;
 using Key = std::pair<MirBodyKind, std::size_t>;
@@ -410,6 +417,34 @@ std::string formatRegionReport(const RegionCheckReport &report,
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
   return out.str();
+}
+
+void printRegionCheck(
+    FrontendOptions options,
+    const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
+  const char *requested = std::getenv("GTI_REGION_CHECK");
+  if (!requested)
+    return;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.rawPointerAudit = RawPointerAuditMode::Off;
+  options.retainBodyQueryContext = false;
+  options.deferPreambleBuild = false;
+  options.progress = nullptr;
+  options.workMetrics = nullptr;
+  options.cache = nullptr;
+  options.instanceCache = nullptr;
+  options.mirVerificationCache = nullptr;
+  options.hirExpressions = nullptr;
+  options.bodyStore = nullptr;
+  options.preambleCache = nullptr;
+  // One analysis can lower a program again; the last MIR counts.
+  RegionCheckReport report;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+  };
+  const FrontendResult result = analyze(options);
+  std::cerr << formatRegionReport(report, std::string_view(requested) == "all");
 }
 
 } // namespace lang

@@ -7,6 +7,7 @@
 #include "gti/language_queries.h"
 #include "gti/lexer.h"
 #include "gti/module_name.h"
+#include "gti/region_check.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
 #include "gti/token.h"
@@ -4117,6 +4118,10 @@ private:
       if (frontend.mirValid && !hasNonHint)
         result.remainingCompleteMirEdits = completeMirWindow;
     }
+    lang::printRegionCheck(
+        frontendOptions, [&](const lang::FrontendOptions &checked) {
+          return analyzeSource(*filePath, request, project, checked);
+        });
     result.frontendElapsedMicroseconds = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             SteadyClock::now() - frontendStart)
