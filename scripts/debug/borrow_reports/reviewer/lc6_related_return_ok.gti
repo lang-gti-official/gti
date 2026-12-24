@@ -1,0 +1,5 @@
+// RULE: LC-6
+// EXPECT: accept
+// WHY: the result has the lifetime of what is returned
+int&<a> f<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return x; }
+int main() { return 0; }

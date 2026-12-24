@@ -1,7 +1,9 @@
 #include "hir_mir_reuse.h"
 #include "mir_body_verification_key.h"
 #include "mir_verification_session.h"
+#include "staged_effects.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -77,15 +79,54 @@ struct MirVerificationCache::Storage {
   std::atomic<std::size_t> replayedPrograms{0}, replayedConstants{0};
   FactTable<MirDominanceInfo> dominance;
   FactTable<std::monostate> boundaries;
-  std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0};
+  std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0},
+      structureChecks{0};
   // Restore once before analysis. Retain only functions reached and proven by
   // this invocation when publishing the next receipt set.
-  static constexpr std::size_t maxReceipts = 65536, receiptBytes = 33;
+  static constexpr std::size_t maxReceipts = 65536,
+                               receiptBytes = mir_detail::functionReceiptBytes;
   bool collectFunctions = false;
   bool authenticatedBoundaries = false;
   mutable std::mutex functionMutex;
   std::set<std::string> restoredFunctions, currentFunctions;
+  // Restored facts this invocation proved again, or that a macro proof holds.
+  std::set<std::string> provenFunctions;
+  std::set<std::vector<std::size_t>> provenBoundaries;
+  bool provenReceipt(const std::string &key) {
+    std::lock_guard lock(functionMutex);
+    return !restoredFunctions.contains(key) || provenFunctions.contains(key);
+  }
+  void proveReceipt(const std::string &key) {
+    if (restoredFunctions.contains(key))
+      provenFunctions.insert(key);
+  }
+  bool provenBoundary(const std::vector<std::size_t> &key) {
+    std::lock_guard lock(functionMutex);
+    return provenBoundaries.contains(key);
+  }
+  void proveBoundary(const std::vector<std::size_t> &key) {
+    std::lock_guard lock(functionMutex);
+    provenBoundaries.insert(key);
+  }
   std::size_t functionHits = 0, loanHits = 0;
+  // Whether this invocation proved the receipt or restored it.
+  bool reuseReceipt(const std::string &key, bool procedural) {
+    std::lock_guard lock(functionMutex);
+    if (currentFunctions.contains(key))
+      return true;
+    if (!restoredFunctions.contains(key))
+      return false;
+    if (currentFunctions.size() < maxReceipts) {
+      currentFunctions.insert(key);
+      if (key.front() == mir_detail::structureReceiptTag) {
+        ++functionHits;
+        if (procedural)
+          ++proceduralHits;
+      } else
+        ++loanHits;
+    }
+    return true;
+  }
 };
 MirVerificationCache::MirVerificationCache()
     : lowerings(std::make_unique<LoweringStore>()),
@@ -101,6 +142,135 @@ const StagedMacroStore *MirVerificationCache::stagedMacroStore() const {
 std::shared_ptr<StagedMacroStore>
 MirVerificationCache::sharedStagedMacroStore() const {
   return storage->programs;
+}
+
+void StagedEffects::Program::check(std::string body,
+                                   std::vector<std::size_t> boundary,
+                                   bool finished) {
+  auto &row = boundaries[{std::move(body), std::move(boundary)}];
+  row.order = ++checks;
+  row.finished |= finished;
+}
+std::vector<std::pair<StagedEffects::Program::Boundary, bool>>
+StagedEffects::Program::ordered() const {
+  std::map<std::size_t, std::pair<Boundary, bool>> byOrder;
+  for (const auto &[boundary, check] : boundaries)
+    byOrder.emplace(check.order, std::pair{boundary, check.finished});
+  std::vector<std::pair<Boundary, bool>> rows;
+  for (auto &[_, row] : byOrder)
+    rows.push_back(std::move(row));
+  return rows;
+}
+void StagedEffects::Program::merge(const Program &other) {
+  prepared += other.prepared;
+  for (const auto &[key, finished] : other.receipts)
+    receipts[key] |= finished;
+  for (const auto &[boundary, finished] : other.ordered())
+    if (!boundaries.contains(boundary))
+      check(boundary.first, boundary.second, finished);
+}
+void StagedEffects::keep(Program program) {
+  // Without a key there is nothing to match it with.
+  const auto row =
+      program.key.empty()
+          ? programs.end()
+          : std::ranges::find(programs, program.key, &Program::key);
+  if (row == programs.end())
+    programs.push_back(std::move(program));
+  else
+    row->merge(program);
+}
+void StagedEffects::merge(const StagedEffects &nested, bool resident) {
+  for (auto program : nested.programs) {
+    if (resident)
+      program.prepared = 0;
+    keep(std::move(program));
+  }
+  complete &= nested.complete;
+  for (const auto &[identity, left] : nested.residents)
+    reside(identity, left);
+}
+void StagedEffects::reside(const std::string &identity, Resident resident) {
+  if (identity.empty())
+    return;
+  auto &held = residents[identity];
+  if (resident.depth >= held.depth)
+    held = std::move(resident);
+}
+std::size_t StagedEffects::retainedBytes() const {
+  std::size_t bytes = sizeof(*this) + program.size();
+  for (const auto &row : programs) {
+    bytes += sizeof(row) + row.key.size() + row.bytes.size();
+    for (const auto &receipt : row.receipts)
+      bytes += sizeof(receipt) + receipt.first.size();
+    for (const auto &[boundary, _] : row.boundaries)
+      bytes += sizeof(boundary) + boundary.first.size() +
+               boundary.second.size() * sizeof(std::size_t);
+  }
+  for (const auto &row : residents)
+    bytes += sizeof(row) + row.first.size() +
+             row.second.pendingCallees.size() * sizeof(std::size_t);
+  return bytes;
+}
+
+std::string MirVerificationCache::effectsProfile(std::string_view entry) const {
+  const auto *store = storage->programs.get();
+  return {'k', store ? '1' : '0', storage->collectFunctions ? '1' : '0',
+          store && store->cachesPackageConstants() ? '1' : '0',
+          store && store->containsPackageSource(entry) ? '1' : '0'};
+}
+// Repeat what StagedMirProgram::prepare does to this build's caches for each
+// program: restore and verify the stored one, or lower it and store it.
+bool MirVerificationCache::republish(const StagedEffects &effects) {
+  bool present = false;
+  const auto *store = storage->programs.get();
+  for (const auto &program : effects.programs) {
+    const bool kept = store && !program.key.empty() && !program.bytes.empty();
+    const bool held = kept && store->read(program.key) == program.bytes;
+    if (kept) {
+      if (!held)
+        store->write(program.key, program.bytes);
+      auto &replays =
+          program.key.starts_with(StagedMacroStore::constantKeyPrefix)
+              ? storage->replayedConstants
+              : storage->replayedPrograms;
+      replays += program.prepared - (!held && program.prepared);
+      if (program.key == effects.program)
+        present = held;
+    }
+    if (held && !program.verified)
+      continue;
+    std::set<std::string, std::less<>> reused;
+    if (storage->collectFunctions)
+      for (const auto &[key, finished] : program.receipts) {
+        if (held && !finished)
+          continue;
+        if (storage->reuseReceipt(key, program.macro))
+          reused.insert(key);
+        std::lock_guard lock(storage->functionMutex);
+        storage->proveReceipt(key);
+        if (storage->currentFunctions.size() < Storage::maxReceipts)
+          storage->currentFunctions.insert(key);
+      }
+    for (const auto &[boundary, finished] : program.ordered()) {
+      const auto &[body, key] = boundary;
+      const auto receipt = program.receipts.find(body);
+      if (reused.contains(body) ||
+          (held &&
+           !(receipt == program.receipts.end() ? finished : receipt->second)))
+        continue;
+      bool restored = false;
+      if (storage->boundaries.lookup(key, &restored) &&
+          (!restored || !storage->collectFunctions ||
+           storage->authenticatedBoundaries)) {
+        if (restored)
+          storage->proveBoundary(key);
+        continue;
+      }
+      storage->boundaries.store(key, {});
+    }
+  }
+  return present;
 }
 void MirVerificationCache::recordStagedConstantReplay() {
   ++storage->replayedConstants;
@@ -122,6 +292,8 @@ void MirVerificationCache::restoreVerifiedFunctionSnapshot(
     storage->authenticatedBoundaries = authenticatedBoundaries;
     storage->restoredFunctions.clear();
     storage->currentFunctions.clear();
+    storage->provenFunctions.clear();
+    storage->provenBoundaries.clear();
     storage->functionHits = 0;
     storage->loanHits = 0;
   }
@@ -167,6 +339,9 @@ std::string MirVerificationCache::verifiedFunctionSnapshot() const {
 
 std::size_t MirVerificationCache::restoredProceduralBodyHits() const {
   return storage->proceduralHits;
+}
+std::size_t MirVerificationCache::bodyStructureChecks() const {
+  return storage->structureChecks;
 }
 std::size_t MirVerificationCache::restoredFunctionHits() const {
   std::lock_guard lock(storage->functionMutex);
@@ -239,28 +414,72 @@ bool VerificationSession::functionReceiptsEnabled() const {
   return cache && cache->storage->collectFunctions;
 }
 
-bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
-  auto &s = *cache->storage;
-  std::lock_guard lock(s.functionMutex);
-  if (s.currentFunctions.contains(key))
-    return true;
-  if (!s.restoredFunctions.contains(key))
-    return false;
-  if (s.currentFunctions.size() < s.maxReceipts) {
-    s.currentFunctions.insert(key);
-    if (key.front() == structureReceiptTag) {
-      ++s.functionHits;
-      if (procedural)
-        ++s.proceduralHits;
-    } else
-      ++s.loanHits;
+// The body this thread verifies now, for the effects: its receipt, and whether
+// the build held that receipt and the body is only proved again.
+static thread_local std::string verifiedBody;
+static thread_local bool verifiedBodyHeld = false;
+
+void VerificationSession::beginBody() {
+  verifiedBody.clear();
+  verifiedBodyHeld = false;
+}
+
+void VerificationSession::finishedProgram(bool checking) {
+  if (checking) {
+    for (auto &receipt : recording.receipts)
+      receipt.second = false;
+    for (auto &boundary : recording.boundaries)
+      boundary.second.finished = false;
   }
+  finished = checking;
+}
+
+void VerificationSession::noteReceipt(const std::string &key) {
+  if (!effects)
+    return;
+  std::lock_guard lock(effectsMutex);
+  recording.receipts[key] |= finished;
+}
+
+void VerificationSession::noteBoundaries(const std::vector<std::size_t> &key) {
+  if (!effects)
+    return;
+  std::lock_guard lock(effectsMutex);
+  recording.check(verifiedBody, key, finished);
+}
+
+// Whether the effects may keep a fact this invocation reuses.
+bool VerificationSession::provenHere(bool proven) {
+  if (!effects || proven)
+    return true;
+  if (proveAgain)
+    return false;
+  std::lock_guard lock(effectsMutex);
+  effects->complete = false;
   return true;
 }
 
+bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
+  const bool held =
+      !effectsOnly && cache->storage->reuseReceipt(key, procedural);
+  if (held && provenHere(cache->storage->provenReceipt(key))) {
+    noteReceipt(key);
+    return true;
+  }
+  if (effects && key.front() == structureReceiptTag) {
+    verifiedBody = key;
+    verifiedBodyHeld = held;
+  }
+  return false;
+}
+
 void VerificationSession::rememberVerifiedFunction(std::string key) {
+  noteReceipt(key);
+  if (effectsOnly)
+    return;
   auto &s = *cache->storage;
   std::lock_guard lock(s.functionMutex);
+  s.proveReceipt(key);
   if (s.currentFunctions.size() < s.maxReceipts)
     s.currentFunctions.insert(std::move(key));
 }
@@ -274,8 +493,12 @@ void VerificationSession::recordEndpointBodyReuse() {
   if (work)
     incrementMetric(work->mirEndpointBodyReuses);
 }
+void VerificationSession::recordStructureCheck() {
+  if (cache)
+    ++cache->storage->structureChecks;
+}
 void VerificationSession::recordRoundBody(bool reused) {
-  if (cache && reused)
+  if (cache && reused && !effectsOnly)
     ++cache->storage->roundReuses;
   if (!work)
     return;
@@ -297,6 +520,8 @@ void VerificationSession::rememberDominance(std::vector<std::size_t> key,
 }
 bool VerificationSession::knowsExclusiveBoundaries(
     const std::vector<std::size_t> &key) {
+  if (effectsOnly || verifiedBodyHeld)
+    return false;
   bool restored = false;
   bool hit = cache->storage->boundaries.lookup(key, &restored).has_value();
   // An unsigned boundary snapshot cannot contribute evidence to a signed
@@ -306,6 +531,10 @@ bool VerificationSession::knowsExclusiveBoundaries(
     hit = false;
   if (hit && restored)
     ++cache->storage->restoredHits;
+  if (hit && restored && !provenHere(cache->storage->provenBoundary(key)))
+    hit = false;
+  if (hit)
+    noteBoundaries(key);
   if (work) {
     incrementMetric(work->mirBoundaryQueries);
     if (hit)
@@ -315,7 +544,18 @@ bool VerificationSession::knowsExclusiveBoundaries(
 }
 void VerificationSession::rememberExclusiveBoundaries(
     std::vector<std::size_t> key) {
-  cache->storage->boundaries.store(std::move(key), {});
+  noteBoundaries(key);
+  if (effectsOnly || verifiedBodyHeld)
+    return;
+  auto &s = *cache->storage;
+  bool restored = false;
+  // A usable restored row that was proved again stays as it was restored.
+  if (effects && s.boundaries.lookup(key, &restored) && restored &&
+      (!s.collectFunctions || s.authenticatedBoundaries)) {
+    s.proveBoundary(key);
+    return;
+  }
+  s.boundaries.store(std::move(key), {});
 }
 } // namespace mir_detail
 } // namespace lang

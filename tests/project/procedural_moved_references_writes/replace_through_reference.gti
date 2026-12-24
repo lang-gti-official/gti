@@ -1,0 +1,2 @@
+import "library.gti";
+int main() { return m_replace_through_reference!({42}); }

@@ -1,0 +1,5 @@
+import "library.gti";
+int main() {
+  int local = 4;
+  return identity!({theme!({})}) + identity!({local});
+}

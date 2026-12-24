@@ -1,0 +1,2 @@
+// Authenticated native artifacts survive concurrent builds and fail closed on corruption.
+$ python3 check.py "$GTI"

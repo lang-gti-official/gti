@@ -321,6 +321,33 @@ sum(range(2_000_000 + lines * {each_line}))
         self.assertEqual(status, budget.INCOMPLETE_EXIT, text)
         self.assertIn("arguments ['--new']", text)
 
+    def test_the_new_checker_must_judge_every_run(self) -> None:
+        def report(**changes) -> str:
+            n = {"program": 2, "skipped-empty": 0, "skipped-startup": 0, "bodies": 2, "accepted": 2, "rejected": 0, "unsupported": 0, **changes}
+            return ("region-check summary: mir=yes checked=2 "
+                    f"accepted={n['accepted']} rejected=0 unsupported={n['unsupported']}\n"
+                    + "region-check body f [3 1]: unsupported points=1\n" * n["unsupported"]
+                    + "region-check total: " + " ".join(f"{k}={v}" for k, v in n.items())
+                    + " verify-us=1\n")
+        chosen = ("--candidate-env", "GTI_REGION_CHECK=1", "--candidate-proof", "region-check",
+                  "--waive", "one-line edit", "--waive", "editor diagnostics")
+        def outcome(text: str) -> tuple[int, str]:
+            tool = self.compiler("old", extra="import os\nif 'GTI_REGION_CHECK' in os.environ: "
+                                 f"print({text!r}, end='')")
+            return self.run_tool("--baseline", tool, "--candidate", tool, *chosen)
+        # Something proves that the flag worked, but nothing was judged.
+        for text in ("region-check summary: mir=yes\n", report(bodies=3), report().upper()
+                     .replace("REGION-CHECK", "region-check"),
+                     report()[:report().index("region-check total")]):
+            with self.assertRaisesRegex(budget.MeasurementError, "did not judge it"):
+                outcome(text)
+        status, text = outcome(report())
+        self.assertNotIn("unsupported", text)
+        self.assertIn(status, (0, budget.UNCERTAIN_EXIT))
+        status, text = outcome(report(accepted=1, unsupported=1))
+        self.assertIn("up to 50.0% of the bodies were unsupported", text)
+        self.assertEqual(status, budget.UNCERTAIN_EXIT)
+
     def test_a_compiler_compared_with_itself_gets_no_verdict(self) -> None:
         old = self.compiler("old")
         status, text = self.run_tool("--baseline", old, "--candidate", old)
@@ -330,8 +357,17 @@ sum(range(2_000_000 + lines * {each_line}))
     def test_a_verdict_needs_the_pinned_baseline(self) -> None:
         pair = ("--baseline", self.compiler("old"), "--candidate", self.compiler("new", extra="#"))
         for commit in ("", "97edb", "0123456789"):
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(SystemExit) as stop:
                 self.run_tool(*pair, commit=commit)
+            self.assertEqual(stop.exception.code, 1)
+
+    def test_a_wrong_command_line_is_not_a_verdict(self) -> None:
+        for arguments in ((), ("--baseline", "gti", "--unknown"),
+                          ("--baseline", "gti", "--runs", "x")):
+            with self.assertRaises(SystemExit) as stop, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                budget.main([*arguments])
+            self.assertEqual(stop.exception.code, 1)
 
 
 if __name__ == "__main__":

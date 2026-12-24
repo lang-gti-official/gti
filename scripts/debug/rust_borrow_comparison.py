@@ -41,11 +41,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug.borrow_checker_budget import own_usage
 from debug.rust_borrow_model import Case, cases, parse_key, render
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +65,8 @@ RUST_LIFETIME = "lifetime may not live long enough"
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 AGREE, UNSOUND, STRICT, CRASH, INVALID = "agree", "UNSOUND?", "too strict", "ICE", "invalid"
 TIMEOUT_SECONDS = 60
+# A process that passes either limit has crashed; it has given no verdict.
+MEMORY_BYTES = 4 << 30
 
 
 @dataclass
@@ -89,6 +94,8 @@ def classify_gti(status: int, output: str) -> Verdict:
     errors = re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output)
     codes = sorted({code for code, _ in errors})
     message = errors[0][1] if errors else ""
+    if status < 0:  # killed: whatever it printed before is not a verdict
+        return Verdict(ICE, codes, output if status == -1 else f"signal {-status}")
     if status == 0 and not errors:
         return Verdict(ACCEPT)
     if GTI_ICE in codes or not errors:
@@ -102,6 +109,8 @@ def classify_gti(status: int, output: str) -> Verdict:
 def classify_rust(status: int, output: str) -> Verdict:
     if status == 0:
         return Verdict(ACCEPT)
+    if status < 0:
+        return Verdict(OTHER, [], output if status == -1 else f"signal {-status}")
     errors = [(code, text) for code, text in
               re.findall(r"^error(?:\[(E\d+)\])?: (.*)$", output, re.M)
               if not text.startswith(("aborting due to", "could not compile"))]
@@ -125,12 +134,40 @@ def outcome(gti: Verdict, rust: Verdict) -> str:
     return UNSOUND if gti.kind == ACCEPT else STRICT
 
 
-def invoke(command: list[str], cwd: Path) -> tuple[int, str]:
+def memory(pid: int) -> int:
+    """The most memory a process has used so far, in bytes, or 0 if it is gone."""
+    if usage := own_usage(pid):
+        return int(usage[1] * 1e6)
     try:
-        done = subprocess.run(command, cwd=cwd, capture_output=True, timeout=TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return -1, "timed out"
-    return done.returncode, (done.stdout + done.stderr).decode("utf-8", "replace")
+        used = re.search(r"^VmHWM:\s*(\d+) kB", Path(f"/proc/{pid}/status").read_text(), re.M)
+    except OSError:
+        return 0
+    return int(used[1]) * 1024 if used else 0
+
+
+def invoke(command: list[str], cwd: Path) -> tuple[int, str]:
+    """The exit status and the output, or -1 and which limit the process passed."""
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
+                                   stderr=output, start_new_session=True)
+        deadline, passed, delay = time.monotonic() + TIMEOUT_SECONDS, "", 0.001
+        try:
+            while process.poll() is None and not passed:
+                if time.monotonic() > deadline:
+                    passed = f"stopped after {TIMEOUT_SECONDS} s"
+                elif memory(process.pid) > MEMORY_BYTES:
+                    passed = f"stopped above {MEMORY_BYTES >> 20} MB"
+                else:
+                    time.sleep(delay)
+                    delay = min(delay * 1.5, 0.05)
+        finally:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+        if passed:
+            return -1, passed
+        output.seek(0)
+        return process.returncode, output.read().decode("utf-8", "replace")
 
 
 def compare(case: Case, compiler: str, rustc: str, work: Path) -> Result:

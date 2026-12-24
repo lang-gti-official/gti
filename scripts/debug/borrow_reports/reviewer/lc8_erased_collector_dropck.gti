@@ -1,0 +1,24 @@
+// RULE: LC-8/LC-9
+// EXPECT: reject
+// PAIR: lc8_erased_collector_ok
+// WHY: the target keeps the values it is called with, so the callable's own slot covers them and its destruction after x reads x; the lifetime is written only in the parameter type
+import std.functional;
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> r;
+public:
+  Peek(int&<a> x) : r(x) {}
+  ~Peek() { int n = this.r; }
+};
+class Collector<std::vector_element Y> {
+  mut std::vector<Y> seen{};
+public:
+  Collector() = default;
+  void operator()(Y y) mut { this.seen.push_back(std::move(y)); }
+};
+int main() {
+  mut std::move_only_function<void(Peek<_>) mut> f{Collector<Peek<_>>()};
+  int x = 1;
+  f(Peek<_>(x));
+  return 0;
+}

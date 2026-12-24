@@ -1,0 +1,12 @@
+// #1103: Both owners are unchanged.
+//@ check-pass
+import std.string;
+import std.utility;
+int main() {
+  std::string x{"abcdef"};
+  std::string y{"uvwxyz"};
+  std::string_view[2] a = {x.view(), y.view()};
+  std::string_view e = a[0];
+  std::string_view r = e.substr(0, 3);
+  return r == "abc" ? 0 : 1;
+}

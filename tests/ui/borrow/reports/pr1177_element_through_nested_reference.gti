@@ -1,0 +1,15 @@
+// PR #1177: An element reached through the rebuilt object is used after the list was
+// replaced.
+//@ check-fail
+import std.vector;
+struct Keep<lifetime a> { std::vector<int>&<a> v; Keep(std::vector<int>&<a> v) : v(v) {} };
+struct Pack<lifetime a> { Keep<a> inner; Pack(Keep<a> inner) : inner(inner) {} };
+int main() {
+  mut std::vector<int> data{};
+  data.push_back(0);
+  Pack<_> pack{Keep<_>(data)};
+  Keep<_> keep{pack.inner.v};
+  int& element = keep.v[0u64];
+  data = std::vector<int>();  //~ ERROR GTI-S2017
+  return element;
+}

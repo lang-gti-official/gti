@@ -1,0 +1,20 @@
+// #959: A mutex built inside an optional holds text of a string that has ended.
+//@ execution-profile: concurrent
+//@ check-fail
+import std.mutex;
+import std.optional;
+import std.string;
+import std.utility;
+import std.vector;
+using Names = std::vector<std::string_view>;
+int main() {
+  mut std::optional<std::mutex<Names>> slot{};
+  {
+    std::string owner{"text"};
+    mut Names names{};
+    names.push_back(owner.view());
+    slot.emplace(std::move(names));
+  }
+  mut auto guard = (*slot).lock();  //~ ERROR GTI-S2017
+  return guard.get()[0u64] == "text" ? 0 : 1;
+}

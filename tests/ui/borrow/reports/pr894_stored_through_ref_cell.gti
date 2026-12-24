@@ -1,0 +1,19 @@
+// PR #894: A callee stores text through a shared ref_cell; the owner then ends.
+//@ check-fail
+import std.ref_cell;
+import std.string;
+import std.vector;
+using Names = std::vector<std::string_view>;
+void put(std::ref_cell<Names>& cell, std::string_view text) {
+  mut auto names = cell.borrow_mut();
+  names->push_back(text);
+}
+int main() {
+  std::ref_cell<Names> cell{Names()};
+  {
+    std::string owner{"text"};
+    put(cell, owner.view());
+  }
+  auto names = cell.borrow();  //~ ERROR GTI-S2017
+  return (*names)[0u64] == "text" ? 0 : 1;
+}

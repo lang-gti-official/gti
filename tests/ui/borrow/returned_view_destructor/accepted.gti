@@ -1,0 +1,49 @@
+// Without a destructor the object's end changes nothing, and a view of another
+// owner or one last read before the object ends is not affected.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+
+class Plain<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Plain(mut std::vector<int>&<a> values) : values(values) {}
+};
+
+View<a> no_destructor<lifetime a>(Plain<a> plain, int&<a> other) {
+  return View<_>(plain.values[0u64]);
+}
+
+View<a> other_owner<lifetime a>(Growing<a> growing, int&<a> other) {
+  return View<_>(other);
+}
+
+int read_before(Growing<_> growing) {
+  View<_> view{growing.values[0u64]};
+  return view.get();
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(5);
+  int other = 7;
+  if (no_destructor(Plain<_>(values), other).get() != 5)
+    return 1;
+  if (other_owner(Growing<_>(values), other).get() != 7)
+    return 2;
+  return read_before(Growing<_>(values)) == 5 ? 0 : 3;
+}

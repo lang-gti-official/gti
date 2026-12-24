@@ -195,36 +195,47 @@ MacroInputSnapshot::package(std::string_view identity) const {
 }
 
 MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
-                                       std::string_view path) {
+                                       std::string_view path,
+                                       std::set<MacroHostInput> *pending) {
   const std::lock_guard lock(mutex_);
-  return readLocked(package, path);
+  return readLocked(package, path, nullptr, pending);
 }
 
-MacroFileRead
-MacroInputSnapshot::readLocked(const MacroPackage &package,
-                               std::string_view path,
-                               std::vector<MacroHostInput> *recorded) {
-  const auto key = std::pair{package.identity, std::string(path)};
-  if (const auto found = reads_.find(key); found != reads_.end())
-    return found->second;
-  const auto remember = [&](MacroFileRead result) {
-    return reads_.emplace(key, std::move(result)).first->second;
-  };
-  const auto record = [&](MacroObservation::Kind kind, std::string digest) {
-    const auto [entry, inserted] =
-        hostInputs_.insert({.root = package.root,
-                            .path = std::string(path),
-                            .kind = kind,
-                            .digest = std::move(digest)});
+MacroFileRead MacroInputSnapshot::readLocked(
+    const MacroPackage &package, std::string_view path,
+    std::vector<MacroHostInput> *recorded, std::set<MacroHostInput> *pending) {
+  // Record cache hits too. The first lookup may have been cancelled, and a
+  // worker's pending set starts empty for each invocation.
+  const auto record = [&](const MacroFileRead &read) -> const MacroFileRead & {
+    if (read.status == MacroFileRead::Status::Rejected)
+      return read;
+    MacroHostInput input{.root = package.root,
+                         .path = std::string(path),
+                         .kind = read.status == MacroFileRead::Status::Found
+                                     ? MacroObservation::Kind::File
+                                     : MacroObservation::Kind::Absent,
+                         .digest = llvm::toHex(read.contentSha256,
+                                               /*LowerCase=*/true)};
+    if (pending) {
+      pending->insert(std::move(input));
+      return read;
+    }
+    const auto [entry, inserted] = hostInputs_.insert(std::move(input));
     if (recorded && inserted)
       recorded->push_back(*entry);
+    return read;
+  };
+  const auto key = std::pair{package.identity, std::string(path)};
+  if (const auto found = reads_.find(key); found != reads_.end())
+    return record(found->second);
+  const auto remember = [&](MacroFileRead result) {
+    return record(reads_.emplace(key, std::move(result)).first->second);
   };
   if (!package.unreadable.empty())
     return remember({.status = MacroFileRead::Status::Rejected,
                      .error = package.unreadable});
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
-    record(MacroObservation::Kind::Absent, {});
     return remember({.status = MacroFileRead::Status::Absent,
                      .hostPath = std::move(probe.hostPath)});
   }
@@ -247,7 +258,6 @@ MacroInputSnapshot::readLocked(const MacroPackage &package,
   bytesRead_ += bytes->size();
   const auto digest = sourceTextDigest(*bytes);
   const auto sha256 = hostFileDigest(*bytes);
-  record(MacroObservation::Kind::File, llvm::toHex(sha256, /*LowerCase=*/true));
   return remember(
       {.status = MacroFileRead::Status::Found,
        .contents = std::make_shared<const std::string>(std::move(*bytes)),
@@ -255,6 +265,11 @@ MacroInputSnapshot::readLocked(const MacroPackage &package,
        .contentSha256 = {reinterpret_cast<const char *>(sha256.data()),
                          sha256.size()},
        .hostPath = std::move(probe.hostPath)});
+}
+
+void MacroInputSnapshot::commit(std::set<MacroHostInput> pending) {
+  const std::lock_guard lock(mutex_);
+  hostInputs_.merge(pending);
 }
 
 MacroInputSnapshot::Checkpoint MacroInputSnapshot::checkpoint() const {

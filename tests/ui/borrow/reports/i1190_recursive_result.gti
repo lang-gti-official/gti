@@ -1,0 +1,7 @@
+// #1190: A recursive call returns either argument.
+//@ check-pass
+int&<a> pick<lifetime a>(int&<a> x, int&<a> y, int n) {
+  if (n == 0) { return x; }
+  return pick(y, x, n - 1);
+}
+int main() { int o = 1; int q = 0; return pick(o, q, 1); }

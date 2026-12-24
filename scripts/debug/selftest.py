@@ -172,26 +172,14 @@ def check_wrong_code_header(result: Result) -> None:
                  module.expected_status(without), None)
 
 
-def check_rust_borrow_comparison(result: Result) -> None:
-    """Runs the comparison's own checks, which need stand-in compilers."""
+def check_unittests(result: Result, tool: str, selftest: str) -> None:
+    """Runs a tool's own checks, which use stand-in compilers."""
     import unittest
-    module = load("rust_borrow_selftest")
+    module = load(selftest)
     outcome = unittest.TextTestRunner(verbosity=0).run(
         unittest.defaultTestLoader.loadTestsFromModule(module))
-    result.check("rust_borrow_comparison: ran its checks", outcome.testsRun > 0, True)
-    result.check("rust_borrow_comparison: every check passed",
-                 outcome.wasSuccessful(), True)
-
-
-def check_borrow_checker_budget(result: Result) -> None:
-    """Runs the budget harness's own checks, which use stand-in compilers."""
-    import unittest
-    module = load("borrow_checker_budget_selftest")
-    outcome = unittest.TextTestRunner(verbosity=0).run(
-        unittest.defaultTestLoader.loadTestsFromModule(module))
-    result.check("borrow_checker_budget: ran its checks", outcome.testsRun > 0, True)
-    result.check("borrow_checker_budget: every check passed",
-                 outcome.wasSuccessful(), True)
+    result.check(f"{tool}: ran its checks", outcome.testsRun > 0, True)
+    result.check(f"{tool}: every check passed", outcome.wasSuccessful(), True)
 
 
 def main() -> int:
@@ -204,10 +192,11 @@ def main() -> int:
     check_explain_rejection(result)
     print("wrong-code/check.py:")
     check_wrong_code_header(result)
-    print("rust_borrow_comparison:")
-    check_rust_borrow_comparison(result)
-    print("borrow_checker_budget:")
-    check_borrow_checker_budget(result)
+    for tool, selftest in (("rust_borrow_comparison", "rust_borrow_selftest"),
+                           ("borrow_checker_budget", "borrow_checker_budget_selftest"),
+                           ("borrow_reports", "borrow_reports_selftest")):
+        print(f"{tool}:")
+        check_unittests(result, tool, selftest)
 
     print()
     if result.failures:

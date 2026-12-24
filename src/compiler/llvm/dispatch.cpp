@@ -64,6 +64,8 @@ llvm::Value *projectBase(Session &session, llvm::IRBuilder<> &ir,
 } // namespace
 
 Dispatch::Dispatch(Session &session) : session(session) {
+  if (session.procedural())
+    return;
   for (const auto &owner : session.program().mir().classInstances())
     for (const auto &selection : owner.virtualDispatch) {
       const auto *target =
@@ -89,6 +91,13 @@ Dispatch::Dispatch(Session &session, const LlvmAdmissionPlan &admission)
     throw std::invalid_argument(
         "LLVM dispatch admission identity differs from its session");
   this->admission = &admission;
+}
+
+Dispatch::Dispatch(Session &session, const ProceduralLowering &plan)
+    : Dispatch(session) {
+  if (session.procedural() != &plan)
+    throw std::invalid_argument(
+        "LLVM procedural admission differs from its session");
 }
 
 void Dispatch::preflightSourceBodies(HirClassInstanceId activeClass) const {
@@ -750,7 +759,7 @@ LoadedVirtualCall Dispatch::loadCall(llvm::IRBuilder<> &ir,
 llvm::Value *Dispatch::directReceiver(llvm::IRBuilder<> &ir,
                                       const MirInstruction &instruction,
                                       llvm::Value *evaluatedReceiver) {
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   const auto *target =
       instruction.functionTarget
           ? program.findFunctionInstance(*instruction.functionTarget)

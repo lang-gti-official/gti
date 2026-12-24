@@ -1,0 +1,15 @@
+// PR #893: The referenced value outlives the list.
+//@ check-pass
+import std.vector;
+class Writer {
+  mut int& target;
+public:
+  Writer(mut int& target) : target(target) {}
+  int get() { return this.target; }
+};
+int main() {
+  mut int owner = 0;
+  mut std::vector<Writer> list{};
+  list.push_back(Writer(owner));
+  return list[0u64].get();
+}

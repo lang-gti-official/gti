@@ -370,6 +370,61 @@ require reviewing those as well.
 model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
+## Past use-after-free reports
+
+`scripts/debug/borrow_reports.py` runs a borrow checker over every use-after-free
+reported so far, one program for each form of each report, and over programs written
+by a reviewer from the rules of
+[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23). Every program that must
+be rejected is paired with the nearest valid one, so a checker that rejects everything
+fails too.
+
+```sh
+python3 scripts/debug/borrow_reports.py run --compiler build-release/gti
+python3 scripts/debug/borrow_reports.py run --only 'i1101_*' --gaps
+python3 scripts/debug/borrow_reports.py run --checker new
+python3 scripts/debug/borrow_reports.py rust
+```
+
+Programs that today's checker gets right are tests in `tests/ui/borrow/reports`. The
+others are in `scripts/debug/borrow_reports/gaps` and are listed in `known_gaps.json`,
+with what the checker does instead. The list fails when an entry is fixed or changes.
+Then remove its line and move the program to `tests/ui`; `gti-test --bless` adds the
+annotations. `--checker new` uses the second list.
+
+While the new checker runs beside today's, its verdict comes only from its own report.
+A report that is missing, incomplete, contradicts itself or leaves out a body of the
+program is `not judged`, which is a failure for every program. The outcome of the
+compilation belongs to today's checker and is never used instead. The bodies it checked
+are compared with its own count of the program's bodies, with the MIR and with the
+functions in the source. There is no MIR for a program that today's checker refuses. An
+acceptance of such a program is `accepted, bodies not confirmed`, which is not right.
+
+A rejection by the new checker counts only if its valid pair is not rejected too, and
+only at the `place` in the entry: a function and the lines in it that an error may name.
+An error in another place fails, and so does one without a line. The lines are:
+
+- the statement that breaks the rule, and a later use of the borrow;
+- if an owner ends too early: the borrow, the statement that lets it out and the end of
+  the scope, but not the declaration of the owner;
+- if the signature does not promise a lifetime: the statement that returns or stores the
+  borrow.
+
+The function must differ from the one in the valid pair, or name something that does.
+Write the place from the source, before running any checker. `origin` is `source` for
+such a place and `rewritten` for one first written with a checker's output in view and
+then again from the source.
+
+A compiler that runs longer than a minute or uses more than 4 GB has crashed.
+
+Each program has a Rust equivalent where one exists. `rust` checks the recorded
+verdicts and needs `rustc` on `PATH`. The Rust program writes the lifetimes that GTI
+elides or infers. `approximate` marks an entry whose Rust program relates more than the
+GTI signature does. Where GTI's rule differs from Rust's, the entry
+says why. A new report adds its program, the nearest valid one and both Rust programs
+to `entries.json`. Only the reviewer changes the programs in `reviewer/`, including
+their `EXPECT` and `PAIR` lines.
+
 ## Borrow checker compile-time budget
 
 `scripts/debug/borrow_checker_budget.py` measures the budget of
@@ -379,15 +434,18 @@ much longer a function takes when it doubles in size. It alternates two compiler
 reports `ok`, `rework` or `stop` for each row, with the noise beside it.
 
 ```sh
-python3 scripts/debug/borrow_checker_budget.py --baseline old/gti \
-  --baseline-commit 97edb4e30 --candidate new/gti --config projects.json
-python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate old/gti
+python3 scripts/debug/borrow_checker_budget.py \
+  --baseline ../rfc0021-baseline/build-release/gti --baseline-commit 97edb4e30 \
+  --candidate build-release/gti --config projects.json
+python3 scripts/debug/borrow_checker_budget.py --baseline build-release/gti \
+  --candidate build-release/gti
 ```
 
 The first command exits with 0 only if every budget row was measured for every
 configured project, or waived by name with `--waive`, and none is over a limit or
-uncertain. The baseline is always today's checker, built from the pinned commit, and
-never an earlier candidate. A checker behind a flag also needs `--candidate-proof`, a
+uncertain. The baseline is always today's checker, never an earlier candidate. Build
+it, with `gti_lsp`, in a detached worktree at the pinned commit (`git worktree add
+--detach ../rfc0021-baseline 97edb4e30`) that no other task uses. A checker behind a flag also needs `--candidate-proof`, a
 pattern in its output that shows it ran. The second command compares a compiler with
 itself. It shows the noise of the machine and gives no verdict.
 

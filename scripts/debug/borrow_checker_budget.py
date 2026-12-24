@@ -48,7 +48,9 @@ the hash of both binaries.
 `--candidate-arg` and `--candidate-env` select a checker behind a developer flag. A
 misspelt flag would measure the old checker twice, so `--candidate-proof` is then
 required: a regular expression that the output of every candidate run must match and
-that of no baseline run may. `gti_lsp` gets the environment only. A shadow run pays
+that of no baseline run may. With `--candidate-env GTI_REGION_CHECK=1` every run must
+also print a complete report of the new checker. If that leaves bodies unsupported,
+the best result is "uncertain". `gti_lsp` gets the environment only. A shadow run pays
 for both checkers, so its cost is the old checker plus the new one.
 
 The two compilers alternate, so other work on the machine affects both. On macOS the
@@ -92,6 +94,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import region_check
+
 REWORK, STOP = 1.25, 1.50
 EDITOR_REWORK_MS, EDITOR_STOP_MS = 50.0, 100.0
 GROWTH_REWORK, GROWTH_STOP = 3.0, 4.0
@@ -102,6 +107,7 @@ BASELINE_COMMIT = "97edb4e30a9b3ecbe63da56c6717ec1a0aba5b2b"
 PROJECT_ROWS = ("full build", "one-line edit", "editor diagnostics", "peak memory")
 DOUBLED = "doubled function"
 VERDICTS = ("ok", "rework", "stop")
+REGION_CHECK = region_check.ENVIRONMENT.split("=")[0]
 EXIT = {"ok": 0, "rework": 2, "stop": 3}
 UNCERTAIN_EXIT, INCOMPLETE_EXIT, SELF_EXIT = 4, 5, 6
 
@@ -212,8 +218,22 @@ class Compiler:
     # baseline.
     proof: re.Pattern | None = None
     proven: bool = False
+    # The largest share of bodies the new checker could not judge in one run. What
+    # judging them costs is missing from the measurement.
+    unsupported: float = 0.0
 
-    def check_proof(self, output: str, run: str) -> None:
+    def check_proof(self, output: str, run: str, measured: bool = True) -> None:
+        if REGION_CHECK in self.environment:
+            try:
+                report = region_check.read(output)
+            except region_check.NotJudged as problem:
+                raise MeasurementError(f"{run}: the new checker did not judge it: {problem}")
+            if not report.reached:
+                if not measured:
+                    return
+                raise MeasurementError(f"{run}: the new checker had no program to judge")
+            self.unsupported = max(self.unsupported, report.counts["unsupported"]
+                                   / sum(report.counts.values()))
         if self.proof is None or bool(self.proof.search(output)) == self.proven:
             return
         raise MeasurementError(
@@ -339,6 +359,7 @@ class Server:
         """Send one version of the file and wait for its diagnostics."""
         self.version += 1
         document = {"uri": self.uri, "version": self.version}
+        said = self.log.stat().st_size
         before, start = own_usage(self.process.pid), time.perf_counter()
         if self.version == 1:
             self.send({"method": "textDocument/didOpen", "params": {"textDocument": {
@@ -351,8 +372,12 @@ class Server:
                           and message["params"]["uri"] == self.uri
                           and message["params"].get("version") == self.version)
         wall = (time.perf_counter() - start) * 1000
-        self.project.compiler.check_proof(self.log.read_text(errors="replace"),
-                                          str(self.project.compiler.server))
+        # Only what the server printed for this version shows what this version ran.
+        with self.log.open("rb") as log:
+            log.seek(said)
+            self.project.compiler.check_proof(log.read().decode("utf-8", "replace"),
+                                              str(self.project.compiler.server),
+                                              measured=self.version > 1)
         errors = [d for d in reply["params"]["diagnostics"] if d.get("severity", 1) == 1]
         if errors:
             raise MeasurementError(f"{self.project.entry['name']}: the editor reports "
@@ -581,14 +606,14 @@ def apply_waivers(missing: list[str], waivers: list[str]) -> tuple[list[str], li
     return [row for row in missing if row not in waived], waived
 
 
-def exit_status(rows: list[Row], missing: list[str]) -> int:
+def exit_status(rows: list[Row], missing: list[str], partial: bool = False) -> int:
     judged = [row for row in rows if row.verdict]
     worst = max((row.verdict for row in judged), key=VERDICTS.index)
     if worst != "ok":
         return EXIT[worst]
     if missing:
         return INCOMPLETE_EXIT
-    return UNCERTAIN_EXIT if any(row.uncertain for row in judged) else 0
+    return UNCERTAIN_EXIT if partial or any(row.uncertain for row in judged) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -725,9 +750,16 @@ def choose_proof(compilers: list[Compiler], pattern: str | None) -> bool:
     return same
 
 
+class Parser(argparse.ArgumentParser):
+    """Exits with 1 for a wrong command line: argparse's own 2 means "rework" here."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main(arguments: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--candidate", type=Path)
     for label in ("baseline", "candidate"):
@@ -823,7 +855,11 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"waived by the caller: {', '.join(waived)}")
     if missing:
         print(f"NOT MEASURED: {', '.join(missing)}")
-    status = exit_status(rows, missing)
+    unsupported = compilers[1].unsupported
+    if unsupported:
+        print(f"the new checker judged only part of some program: up to {unsupported:.1%} of "
+              "the bodies were unsupported, and their cost is missing")
+    status = exit_status(rows, missing, bool(unsupported))
     print({0: "ok" + (" for the measured rows" if waived else ""),
            2: "rework: change course", 3: "stop: ask the owner",
            4: "ok, but uncertain: run again with more samples or less load",

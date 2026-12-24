@@ -1,0 +1,26 @@
+// RULE: LC-2
+// EXPECT: accept
+// WHY: both owners outlive both boxes
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void move_item<T>(mut Box<T>& dst, mut Box<T>& src) { dst.set(src.get()); }
+int main() {
+  int outer = 5; int inner = 0;
+  mut Box<View<_>> a = Box<View<_>>(View<_>(outer));
+  mut Box<View<_>> b = Box<View<_>>(View<_>(inner));
+  move_item(a, b);
+  return a.get().get();
+}

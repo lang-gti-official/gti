@@ -1,0 +1,26 @@
+// RULE: LC-5
+// EXPECT: accept
+// WHY: the loop stores and never writes the owner
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void f<lifetime a>(mut std::vector<int>&<a> src, mut std::vector<View<a>>& out) {
+  mut int i = 0;
+  while (i < 2) {
+    out.push_back(View<_>(src[0u64]));
+    i = i + 1;
+  }
+}
+int main() { return 0; }
