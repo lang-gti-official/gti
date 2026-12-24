@@ -110,5 +110,19 @@ GTI_UNIT_TEST(edit_comparison_canonical_mir) {
       return 1;
     }
   }
+  {
+    // A cleanup's base class is an instance, which each program numbers.
+    const std::string drop = "(field=0;base=1;capture=-) unique-base=1 ";
+    const std::string moved = "(field=0;base=2;capture=-) unique-base=2 ";
+    PersistentInstanceIdentities part, whole;
+    part.classes = {"Base", "Other"};
+    whole.classes = {"Other", "Base"};
+    const auto base = driver::detail::canonicalMirText(drop, part);
+    if (base != driver::detail::canonicalMirText(moved, whole) ||
+        base == driver::detail::canonicalMirText(drop, whole)) {
+      std::cerr << "a base class was not compared by identity\n";
+      return 1;
+    }
+  }
   return 0;
 }

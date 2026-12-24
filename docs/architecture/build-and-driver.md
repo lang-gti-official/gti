@@ -1421,18 +1421,28 @@ borrow-free implementation can still have an active destructor, so a partial
 program treats dynamic cleanup as unknown.
 
 A complete application record can retain a bounded HIR demand graph for its
-executable and diagnostic roots. The graph records repeated demands before
-instance deduplication, persistent instance identities, class and enum shapes,
-and owners whose source body cannot be established. On an edited build that
+executable and diagnostic roots. The graph records each distinct demand
+between two instances once, persistent instance identities, class and enum
+shapes, and owners whose source body cannot be established. It says which
+instances are reachable, and repeating a demand does not change that. Demands
+that a signature makes by naming a type are taken when discovery is over, so
+they do not depend on its order. A declaration without an extent of its own,
+such as an embedded file, is located by its name token. The graph's row limit
+guards memory. A build that exceeds it records that fact, and `--verbose`
+gives it as the reason for the full rebuilds that follow. Tests lower the
+limit with `GTI_DEMAND_ROW_LIMIT`. On an edited build that
 needs the recorded diagnostic implementations, the driver checks the unchanged
 source and dependency inputs, compares every observed real root with its
 recorded demands, and substitutes only the freshly checked body closures.
 The executable and diagnostic shape sets must each agree with the complete
 build. A signature-only function bound to the same application's verified
 record retains its old dependencies only when that function was already
-executable and has no separate diagnostic demands. A generated default
-constructor is attributed to its verified class-owned initializer schedule;
-its owner, base and field-initializer demands remain in the graph. An
+executable and has no separate diagnostic demands. The same holds for a body
+that no edit of a function can change: one that an unchanged dependency's
+record stands for, or a declaration without one. What such a body demands may
+be unknown, so both programs must also reach the same set of them. A generated
+constructor is attributed to its written class, whose owner, base and
+field-initializer demands remain in the graph. An
 unauthenticated root, unresolved owner, changed shape, or unavailable proof
 causes a full rebuild.
 The independent pointer, storage, retention and adapter checks still apply.
@@ -1500,7 +1510,9 @@ keeps the effects that the prior complete build proved.
 During an edit, the storage checker still follows visible calls and requires
 the named targets. The driver checks observed formations against the recorded
 receipt, rechecks changed source owners and the storage effects of every
-visible closure member, and requires omitted owners to remain unchanged.
+closure member that the edit compiles again, and requires the owners of all
+others to remain unchanged. Those run as recorded, even where the partial
+program sees too little of them to prove their effects.
 An unproved edge or effect requires a complete build, which checks ordinary
 unchanged project bodies as diagnostic roots. The usual inventory, adapter,
 retention and failure checks still apply. This proof cannot close a call for

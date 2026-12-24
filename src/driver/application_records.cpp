@@ -23,7 +23,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-15";
+constexpr std::string_view schema = "gti-application-records-16";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -49,6 +49,12 @@ public:
   void number(std::uint64_t value) {
     for (int i = 0; i < 8; ++i)
       bytes.push_back(static_cast<char>(value >> (8 * i)));
+  }
+  // One byte for each seven bits, for tables with many small numbers.
+  void compact(std::uint64_t value) {
+    for (; value >= 0x80; value >>= 7)
+      bytes.push_back(static_cast<char>(value | 0x80));
+    bytes.push_back(static_cast<char>(value));
   }
   std::string bytes;
 };
@@ -81,6 +87,21 @@ public:
                << (8 * i);
     bytes.remove_prefix(8);
     return value;
+  }
+  std::uint64_t compact() {
+    std::uint64_t value = 0;
+    for (int shift = 0; shift < 64; shift += 7) {
+      if (bytes.empty())
+        break;
+      const auto byte = static_cast<unsigned char>(bytes.front());
+      bytes.remove_prefix(1);
+      if (shift == 63 && byte > 1)
+        break;
+      value |= static_cast<std::uint64_t>(byte & 0x7f) << shift;
+      if (byte < 0x80)
+        return value;
+    }
+    throw std::invalid_argument("invalid compact number");
   }
   [[nodiscard]] bool done() const { return bytes.empty(); }
 
@@ -796,15 +817,26 @@ void ApplicationRecords::save(
               validApplicationDemandGraph(*built.applicationDemands)
           ? &*built.applicationDemands
           : nullptr;
-  out.number(demandGraph != nullptr);
+  out.number(demandGraph ? 1 : built.applicationDemandsTooLarge ? 2 : 0);
   if (demandGraph) {
+    // Thousands of declarations share each source path.
+    std::map<std::string_view, std::size_t> paths;
+    for (const auto &root : demandGraph->roots)
+      if (root.source)
+        paths.emplace(root.source->source, 0);
+    out.number(paths.size());
+    std::size_t nextPath = 0;
+    for (auto &[path, index] : paths) {
+      out.text(path);
+      index = nextPath++;
+    }
     out.number(demandGraph->roots.size());
     for (const auto &root : demandGraph->roots) {
       out.number(static_cast<unsigned>(root.kind));
       out.number(static_cast<unsigned>(root.phase));
       out.number(root.source.has_value());
       if (root.source) {
-        out.text(root.source->source);
+        out.number(paths.at(root.source->source));
         out.number(root.source->start);
         out.number(root.source->end);
         out.number(static_cast<std::uint64_t>(root.source->line));
@@ -814,14 +846,14 @@ void ApplicationRecords::save(
     for (const auto &node : demandGraph->nodes) {
       out.number(static_cast<unsigned>(node.kind));
       out.text(node.identity);
-      out.number(node.unresolvedOwner);
+      out.number((node.unresolvedOwner ? 1U : 0U) | (node.fixedBody ? 2U : 0U));
       out.text(node.shape);
     }
     out.number(demandGraph->edges.size());
     for (const auto &edge : demandGraph->edges) {
-      out.number(edge.from);
-      out.number(edge.to);
-      out.number(static_cast<unsigned>(edge.phase));
+      out.compact(edge.from);
+      out.compact(edge.to);
+      out.compact(static_cast<unsigned>(edge.phase));
     }
   }
   out.number(indirect.has_value());
@@ -1071,8 +1103,9 @@ bool ApplicationRecords::read() {
     }
   }
   const auto demandGraphPresent = in.number();
-  if (demandGraphPresent > 1)
+  if (demandGraphPresent > 2)
     throw std::invalid_argument("invalid application demand graph marker");
+  demandGraphTooLarge_ = demandGraphPresent == 2;
   if (demandGraphPresent == 1) {
     using Graph = ApplicationDemandGraph;
     auto &graph = demandGraph_.emplace();
@@ -1093,12 +1126,17 @@ bool ApplicationRecords::read() {
       stringBytes += value.size();
       return value;
     };
-    const auto small = [&](std::uint64_t limit) {
-      const auto value = in.number();
+    const auto within = [](std::uint64_t value, std::uint64_t limit) {
       if (value > limit)
         throw std::invalid_argument("invalid application demand field");
       return value;
     };
+    const auto small = [&](std::uint64_t limit) {
+      return within(in.number(), limit);
+    };
+    std::vector<std::string> paths;
+    for (auto left = small(Graph::maxRows); left != 0; --left)
+      paths.push_back(text(Graph::maxSourcePathBytes));
     const auto roots = count();
     graph.roots.reserve(roots);
     for (std::size_t i = 0; i < roots; ++i) {
@@ -1109,11 +1147,14 @@ bool ApplicationRecords::read() {
           static_cast<HirDemandTrace::Phase>(
               small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)))};
       if (small(1)) {
-        const auto source = text(Graph::maxSourcePathBytes);
+        const auto path = in.number();
+        if (path >= paths.size())
+          throw std::invalid_argument("invalid application demand path");
         const auto start = in.number();
         const auto end = in.number();
         const auto line = small(std::numeric_limits<int>::max());
-        root.source = SourceSpan{source, start, end, static_cast<int>(line)};
+        root.source =
+            SourceSpan{paths[path], start, end, static_cast<int>(line)};
       }
       graph.roots.push_back(std::move(root));
     }
@@ -1123,18 +1164,22 @@ bool ApplicationRecords::read() {
       const auto kind = static_cast<HirDemandTrace::Kind>(
           small(static_cast<unsigned>(HirDemandTrace::Kind::Enum)));
       auto identity = text(Graph::maxIdentityBytes);
-      const bool unresolved = small(1) != 0;
+      const auto owner = small(3);
       auto shape = text(Graph::maxIdentityBytes);
-      graph.nodes.push_back(
-          {kind, std::move(identity), unresolved, std::move(shape)});
+      graph.nodes.push_back({.kind = kind,
+                             .identity = std::move(identity),
+                             .unresolvedOwner = (owner & 1) != 0,
+                             .shape = std::move(shape),
+                             .fixedBody = (owner & 2) != 0});
     }
     const auto edges = count();
     graph.edges.reserve(edges);
     for (std::size_t i = 0; i < edges; ++i) {
-      const auto from = small(Graph::maxRows);
-      const auto to = small(Graph::maxRows);
+      const auto from = within(in.compact(), Graph::maxRows);
+      const auto to = within(in.compact(), Graph::maxRows);
       const auto phase = static_cast<HirDemandTrace::Phase>(
-          small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)));
+          within(in.compact(),
+                 static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)));
       graph.edges.push_back({static_cast<Graph::Index>(from),
                              static_cast<Graph::Index>(to), phase});
     }
@@ -1593,8 +1638,15 @@ bool ApplicationRecords::checkDiagnosticPointers(
     const std::set<BodyName> &reverifiedFormers) {
   if (!diagnosticPointers_)
     return true;
-  if (!built.diagnosticPointers)
+  const auto reject = [](int reason, const BodyName &body) {
+    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+        trace && std::string_view(trace) == "1")
+      std::fprintf(stderr, "gti diagnostic pointer miss: %d (%u:%s)\n", reason,
+                   body.first, body.second.c_str());
     return false;
+  };
+  if (!built.diagnosticPointers)
+    return reject(1, {});
   const auto &before = *diagnosticPointers_;
   const auto &current = *built.diagnosticPointers;
   if (!std::ranges::includes(before.functions, current.functions) ||
@@ -1603,7 +1655,7 @@ bool ApplicationRecords::checkDiagnosticPointers(
                              current.indirect.adapterFunctions) ||
       !std::ranges::includes(before.indirect.pointerLambdas,
                              current.indirect.pointerLambdas))
-    return false;
+    return reject(2, {});
   const auto covers = [](const auto &recorded, const auto &observed) {
     return std::ranges::all_of(observed, [&](const auto &entry) {
       const auto prior = recorded.find(entry.first);
@@ -1613,7 +1665,7 @@ bool ApplicationRecords::checkDiagnosticPointers(
   };
   if (!covers(before.formations, current.formations) ||
       !covers(before.adapterFormations, current.adapterFormations))
-    return false;
+    return reject(3, {});
 
   // Omitted diagnostic code still contributes its old formations. Require a
   // full build if an inventoried application's formation site changed or was
@@ -1670,26 +1722,26 @@ bool ApplicationRecords::checkDiagnosticPointers(
   if (!keepsFormations(before.formations, current.formations, true) ||
       !keepsFormations(before.adapterFormations, current.adapterFormations,
                        false))
-    return false;
+    return reject(4, {});
   for (const auto &[target, formers] : before.adapterFormations)
     if (compiled.contains(target) || !untouched(target))
-      return false;
+      return reject(5, target);
   for (const auto &id : before.lambdas) {
     const BodyName key{unsigned(MirBodyKind::Lambda), id};
     // An application-owned target can disappear from the diagnostic view;
     // its unchanged owner is the witness for the omitted formation. The
     // executable owner checks apply independently to present replacements.
     if (before.applicationOwners.contains(key) && !untouched(key))
-      return false;
+      return reject(6, key);
   }
-  for (const auto &body : *before.storageFreeClosure) {
-    const bool present =
-        current.visibleBodies.contains(body) || compiled.contains(body);
+  // Every body that this build replaces must be proved again. Another one
+  // still runs as recorded, and so do the calls and cleanups it makes: this
+  // partial program may see it without seeing all that it can reach.
+  for (const auto &body : *before.storageFreeClosure)
     if (current.ambiguousBodies.contains(body) ||
-        (present && !current.storageFreeBodies.contains(body)) ||
-        (!present && !untouched(body)))
-      return false;
-  }
+        (!current.storageFreeBodies.contains(body) &&
+         (compiled.contains(body) || !untouched(body))))
+      return reject(7, body);
   return true;
 }
 
@@ -1697,7 +1749,11 @@ std::optional<LlvmReplacement>
 ApplicationRecords::replacement(const FrontendResult &built,
                                 bool closeCallers) {
   if (built.diagnosticDemandProofMissing)
-    return miss("the diagnostic demand closure changed or lacks provenance"),
+    return miss(demandGraphTooLarge_ || built.applicationDemandsTooLarge
+                    ? "the program uses more functions and types than the "
+                      "record of a build can hold"
+                    : "the diagnostic demand closure changed or lacks "
+                      "provenance"),
            std::nullopt;
   if (testSuite_ && built.testCases != testCases_)
     return miss("the test catalog changed"), std::nullopt;

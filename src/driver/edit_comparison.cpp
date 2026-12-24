@@ -47,7 +47,9 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
       {"lambda", 3},
       {"function-pointer-lambda", 3},
       {"instance", 4},
-      {"dispatch-class", 4}};
+      {"dispatch-class", 4},
+      {"base", 4},
+      {"unique-base", 4}};
   // HIR values, statements and bindings are numbered across the program, so
   // an edited program, which omits bodies, numbers them differently. Each is
   // renumbered in the order the text meets it, one numbering per kind, so

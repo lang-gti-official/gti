@@ -217,6 +217,7 @@ bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
   };
   std::set<std::tuple<Root::Kind, std::string_view, std::size_t, std::size_t>>
       declarationRoots;
+  std::set<std::string_view> paths;
   bool sawModuleStorage = false;
   for (std::size_t i = 0; i < graph.roots.size(); ++i) {
     const auto &root = graph.roots[i];
@@ -241,7 +242,9 @@ bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
       return false;
     }
     if (!root.source || root.source->start >= root.source->end ||
-        !countString(root.source->source, Graph::maxSourcePathBytes) ||
+        root.source->source.empty() ||
+        (paths.insert(root.source->source).second &&
+         !countString(root.source->source, Graph::maxSourcePathBytes)) ||
         !declarationRoots
              .emplace(root.kind, root.source->source, root.source->start,
                       root.source->end)
@@ -270,6 +273,10 @@ bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
         (!node.shape.empty() &&
          ((node.kind != Kind::Class && node.kind != Kind::Enum) ||
           !countString(node.shape, Graph::maxIdentityBytes))) ||
+        (node.fixedBody &&
+         (!node.unresolvedOwner || node.boundUnchangedApplicationBody ||
+          (node.kind != Kind::Function && node.kind != Kind::Constructor &&
+           node.kind != Kind::Destructor))) ||
         (node.boundUnchangedApplicationBody &&
          (graph.complete || node.kind != Kind::Function ||
           !node.unresolvedOwner)))
@@ -358,18 +365,6 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
   if (trace.unresolvedOwners.size() > nodeCount)
     return std::nullopt;
 
-  // Limit producer input before copying roots. The validator enforces
-  // the combined cap, including the mapped stable names.
-  std::size_t pathBytes = 0;
-  for (const auto &root : trace.roots)
-    if (root.source) {
-      const auto bytes = root.source->source.size();
-      if (bytes > Graph::maxSourcePathBytes ||
-          bytes > Graph::maxStringBytes - pathBytes)
-        return std::nullopt;
-      pathBytes += bytes;
-    }
-
   Graph graph;
   graph.complete = trace.complete;
   graph.roots = trace.roots;
@@ -377,6 +372,7 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
   graph.edges.reserve(trace.edges.size());
   const auto ids = persistentInstanceIdentities(model, hir);
   const auto classShapes = applicationClassShapes(model, hir);
+  const auto enumShapes = applicationEnumShapes(model, hir);
   if (classShapes.size() != hir.classInstances().size())
     return std::nullopt;
   struct Table {
@@ -406,7 +402,9 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
         node.shape = classShapes[i];
       } else if (table.kind == Kind::Enum) {
         const auto &record = hir.enumDeclarations()[i];
-        if (!record.payload) {
+        if (record.payload) {
+          node.shape = enumShapes[i];
+        } else {
           // An integral enum has no separate payload layout. Its stored
           // representation is its fixed underlying scalar for this target.
           node.shape = std::to_string(record.underlyingType.kind) + ":" +
@@ -477,6 +475,27 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
                });
   markBodyless(Kind::Destructor, hir.destructorInstances(),
                [](const auto &) { return false; });
+
+  const auto markFixed = [&](Kind kind, const auto &rows,
+                             const auto &bindings) {
+    const auto table = std::ranges::find(tables, kind, &Table::kind);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto &row = rows[i];
+      const auto binding = bindings.find(row.id);
+      const bool package = row.bodyOmitted && binding != bindings.end() &&
+                           binding->second.record &&
+                           !binding->second.record->application;
+      const bool external =
+          !row.bodyOmitted && row.source && !row.source->body();
+      auto &node = graph.nodes[table->offset - graph.roots.size() + i];
+      node.fixedBody = node.unresolvedOwner && (package || external);
+    }
+  };
+  markFixed(Kind::Function, hir.functionInstances(), hir.packageEntries());
+  markFixed(Kind::Constructor, hir.constructorInstances(),
+            hir.packageConstructors());
+  markFixed(Kind::Destructor, hir.destructorInstances(),
+            hir.packageDestructors());
 
   // A signature-only binding to this same application's checked record is
   // distinct from a foreign declaration or an unowned omitted body. The
@@ -593,6 +612,8 @@ bool applicationDemandClosureMatches(
   for (Index root = 0; root < producer.roots.size(); ++root)
     oldRoots.emplace(rootKey(producer.roots[root]), root);
 
+  // Everything below follows from which instances are reachable, and so from
+  // the set of demands rather than from how often each one was recorded.
   const auto targets = [&](const std::vector<Arc> &arcs, bool current) {
     std::vector<std::pair<Index, Graph::Phase>> normalized;
     normalized.reserve(arcs.size());
@@ -600,10 +621,12 @@ bool applicationDemandClosureMatches(
       normalized.emplace_back(current ? currentIndex[arc.target] : arc.target,
                               arc.phase);
     std::ranges::sort(normalized);
+    const auto repeated = std::ranges::unique(normalized);
+    normalized.erase(repeated.begin(), repeated.end());
     return normalized;
   };
   // The overlay retains producer roots. Check every real root that the
-  // current lowering actually saw, including its direct demand multiset.
+  // current lowering actually saw, including its direct demands.
   // A missing diagnostic root may be omitted only under the caller's
   // separate stable-root authorization. Without a source remap for an
   // observed diagnostic declaration, require its original range.
@@ -677,14 +700,25 @@ bool applicationDemandClosureMatches(
     if (replacement[id] || stoppedBound[id])
       continue;
     const auto &node = observed.nodes[current];
-    if (node.boundUnchangedApplicationBody) {
+    if (node.boundUnchangedApplicationBody || node.fixedBody) {
       if (id >= oldCount || !oldExecutable[id] ||
-          producer.nodes[id].unresolvedOwner ||
+          (producer.nodes[id].unresolvedOwner &&
+           !(node.fixedBody && producer.nodes[id].fixedBody)) ||
           std::ranges::any_of(oldEdges[producer.roots.size() + id],
                               [](const auto &edge) {
                                 return edge.phase != Graph::Phase::Executable;
-                              }))
+                              })) {
+        if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
+            debug && std::string_view(debug) == "1")
+          std::fprintf(stderr,
+                       "gti demand unsafe stop: kind=%u identity=%s known=%d "
+                       "executable=%d unresolved=%d fixed=%d\n",
+                       static_cast<unsigned>(node.kind), node.identity.c_str(),
+                       id < oldCount, id < oldCount && oldExecutable[id],
+                       id < oldCount && producer.nodes[id].unresolvedOwner,
+                       id < oldCount && producer.nodes[id].fixedBody);
         return reject(16);
+      }
       // No fresh body was lowered. Preserve the producer's executable
       // dependencies; the unchanged-node check below still compares every
       // signature demand that this partial lowering did observe.
@@ -719,12 +753,33 @@ bool applicationDemandClosureMatches(
     const auto id = currentIndex[current];
     if (replacement[id])
       continue;
-    if (id >= oldCount ||
-        producer.nodes[id].shape != observed.nodes[current].shape ||
-        !std::ranges::includes(
-            targets(oldEdges[producer.roots.size() + id], false),
-            targets(newEdges[observed.roots.size() + current], true)))
+    const auto &node = observed.nodes[current];
+    const bool known = id < oldCount;
+    const bool sameShape = known && producer.nodes[id].shape == node.shape;
+    const auto recorded = [&] {
+      const auto before = targets(oldEdges[producer.roots.size() + id], false);
+      // The diagnostic closure includes the executable one, and a partial
+      // program may reach an executable instance only for its diagnostics.
+      return std::ranges::all_of(
+          targets(newEdges[observed.roots.size() + current], true),
+          [&](const auto &demand) {
+            return std::ranges::binary_search(before, demand) ||
+                   (demand.second == Graph::Phase::Diagnostic &&
+                    std::ranges::binary_search(
+                        before,
+                        std::pair(demand.first, Graph::Phase::Executable)));
+          });
+    };
+    if (!sameShape || !recorded()) {
+      if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
+          debug && std::string_view(debug) == "1")
+        std::fprintf(stderr,
+                     "gti demand unexpected node: kind=%u identity=%s "
+                     "known=%d shape=%d\n",
+                     static_cast<unsigned>(node.kind), node.identity.c_str(),
+                     known, sameShape);
       return reject(15);
+    }
   }
 
   using Shape = std::tuple<Kind, std::string_view, std::string_view>;
@@ -750,7 +805,9 @@ bool applicationDemandClosureMatches(
       const auto current = overlay ? replacement[id] : std::nullopt;
       const auto &node =
           current ? observed.nodes[*current] : producer.nodes[id];
-      if (node.kind == Kind::Class || node.kind == Kind::Enum)
+      // What a fixed body demands is unknown, so reaching another set of
+      // them could reach another set of types.
+      if (node.kind == Kind::Class || node.kind == Kind::Enum || node.fixedBody)
         result.emplace(node.kind, node.identity, node.shape);
       if (current) {
         // Follow fresh edges in the phase of the real path that got here,
