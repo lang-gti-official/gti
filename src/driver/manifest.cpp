@@ -1049,7 +1049,7 @@ parseDependencies(const toml::table &document,
         for (auto field : {"registry", "package"}) {
           if (const auto *value = dependencyTable->get(field)) {
             auto text = value->value<std::string>();
-            if (!text || !validRegistryName(*text)) {
+            if (!text) {
               valid = false;
             } else if (std::string_view(field) == "registry") {
               registry = *text;
@@ -1059,7 +1059,7 @@ parseDependencies(const toml::table &document,
           }
         }
       }
-      if (!valid || !validRegistryName(package)) {
+      if (!valid || !validRegistryPackage(registry, package)) {
         diagnostics.push_back(buildDiagnostic(
             "GTI-B1710", span,
             "Registry dependency '" + alias +
