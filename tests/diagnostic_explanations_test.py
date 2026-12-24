@@ -240,6 +240,57 @@ int main() { return 0; }
             message.get("method") == "textDocument/publishDiagnostics"
             and message["params"]["uri"] == helper_path.as_uri())["params"]["diagnostics"]
         assert not cleared, "repair must clear the constexpr call trace in the dependency"
+
+        retained = '''import std.vector;
+class Reading<lifetime a> {
+  int&<a> value;
+public:
+  Reading(int&<a> input) : value(input) {}
+  int read() { return this.value; }
+};
+Reading<a> pick<lifetime a, lifetime b>(int&<a> first, /* 😀 */ int&<b> second) {
+  mut std::vector<Reading<a>> values{};
+  values.push_back(Reading<a>(first));
+  values.push_back(Reading<b>(second));
+  Reading<a> selected = values[0];
+  values.reserve(32);
+  return selected;
+}
+int main() { int first = 11; int second = 22; return pick(first, second).read(); }
+'''
+        output = terminal(retained)
+        assert "caller input 'second'" in output and "storage the function owns" not in output, output
+        assert "lifetime region shared by this input and the result" in output, output
+        session.send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 11},
+            "contentChanges": [{"text": retained}]}})
+        escape = next(d for d in publication(11) if d.get("code") == "GTI-S2017")
+        assert "caller input 'second'" in escape["message"], escape
+        assert escape["range"]["start"] == lsp_position(retained, retained.index("selected;")), escape
+        note = next(n for n in escape["relatedInformation"]
+                    if n["message"].startswith("Reference parameter 'second'"))
+        parameter = retained.index("second)")
+        assert note["location"]["uri"] == uri, note
+        assert note["location"]["range"]["start"] == lsp_position(retained, parameter), note
+        assert note["location"]["range"]["end"] == lsp_position(retained, parameter + 6), note
+        assert not escape.get("data", {}).get("fixes"), escape
+        renamed = "// 😀 updated source generation\n" + retained.replace("second", "other")
+        session.send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 12},
+            "contentChanges": [{"text": renamed}]}})
+        renamed_error = next(d for d in publication(12) if d.get("code") == "GTI-S2017")
+        assert "caller input 'other'" in renamed_error["message"], renamed_error
+        assert "caller input 'second'" not in renamed_error["message"], renamed_error
+        renamed_note = next(n for n in renamed_error["relatedInformation"]
+                            if n["message"].startswith("Reference parameter 'other'"))
+        assert renamed_note["location"]["range"]["start"] == lsp_position(
+            renamed, renamed.index("other)")), renamed_note
+        shared = renamed.replace("lifetime a, lifetime b", "lifetime a").replace(
+            "int&<b> other", "int&<a> other").replace("Reading<b>(other)", "Reading<a>(other)")
+        session.send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 13},
+            "contentChanges": [{"text": shared}]}})
+        assert not publication(13), "sharing the declared region must clear the retained-input error"
     finally:
         session.close()
 

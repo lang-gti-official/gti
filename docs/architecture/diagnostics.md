@@ -602,6 +602,12 @@ related spans, and what intentional alternatives remain through hints:
   referents die at return. Advice distinguishes returning an owned value from
   borrowing caller-provided storage; a lifetime annotation cannot prolong a
   local object's lifetime.
+  When retained origins resolve unambiguously to a reference parameter absent
+  from the result's supplier contract, the return diagnostic names that caller
+  input, relates its declaration and suggests sharing an appropriate region.
+  It does not label that referent as function-owned storage. By-value parameter
+  storage remains owned by the function; missing or ambiguous owner evidence
+  receives a general result-lifetime explanation without inventing an owner.
 - Owning-allocation rejection (`GTI-S2018`) uses the stored-reference inventory
   to identify captures or fields that can retain external storage. Related
   locations point to their declarations and explain that allocating the

@@ -1,0 +1,17 @@
+// Direct mismatched regions already give a precise semantic diagnostic.
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+};
+
+Plain<a> pick<lifetime a, lifetime b>(int&<a> kept, int&<b> other) {
+  return Plain<a>(other); //~ ERROR GTI-S2127 borrows region 'b'
+}
+
+int main() {
+  int n = 1;
+  int m = 2;
+  Plain<_> p = pick(n, m);
+  return 0;
+}

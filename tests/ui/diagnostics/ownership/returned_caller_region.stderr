@@ -1,0 +1,25 @@
+main.gti:17:10: error[GTI-S2017]: A returned borrow may retain caller input 'second', which the result's lifetime contract does not name.
+ 17 |   return selected;  //~ ERROR GTI-S2017 A returned borrow may retain caller input 'second', which the result's lifetime contract does not name.
+    |          ^~~~~~~~
+main.gti:12:64: note: Reference parameter 'second' supplies a possible retained owner, but the result's lifetime contract does not name this input.
+ 12 | Reading<a> pick<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
+    |                                                                ^~~~~~
+help: Use an appropriate lifetime region shared by this input and the result, or return a borrow of an input already named by the result.
+main.gti:25:10: error[GTI-S2017]: A returned borrow may retain caller input 'second', which the result's lifetime contract does not name.
+ 25 |   return selected;  //~ ERROR GTI-S2017 A returned borrow may retain caller input 'second', which the result's lifetime contract does not name.
+    |          ^~~~~~~~
+main.gti:19:70: note: Reference parameter 'second' supplies a possible retained owner, but the result's lifetime contract does not name this input.
+ 19 | Reading<a> pick_alias<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
+    |                                                                      ^~~~~~
+help: Use an appropriate lifetime region shared by this input and the result, or return a borrow of an input already named by the result.
+main.gti:33:10: error[GTI-S2017]: A returned borrow does not outlive the function: it depends on storage the function owns.
+ 33 |   return selected;  //~ ERROR GTI-S2017 A returned borrow does not outlive the function: it depends on storage the function owns.
+    |          ^~~~~~~~
+main.gti:28:7: note: Local 'local' supplies storage retained by this result and is destroyed when the function returns.
+ 28 |   int local = 99;
+    |       ^~~~~
+help: Return an owned value, or borrow storage supplied by the caller. A lifetime annotation cannot extend local storage past the return.
+main.gti:38:10: error[GTI-S2017]: A returned borrow is not covered by the result's lifetime contract.
+ 38 |   return values; //~ ERROR GTI-S2017 A returned borrow is not covered by the result's lifetime contract.
+    |          ^~~~~~
+help: Return an owned value, or ensure every possible retained owner is permitted by the result's lifetime contract.
