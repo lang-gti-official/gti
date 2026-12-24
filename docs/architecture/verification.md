@@ -381,7 +381,9 @@ report. An acceptance of a program Rust rejects counts against it even if nothin
 confirms that it checked every body.
 
 Every function that stores is called, by a caller that rustc accepts and by one that it
-rejects. A rejected program has one fault. If a store involves several owners, a separate
+rejects. A rejected program has one fault. The names in rustc's errors do not show that,
+since two faults may be about one variable: a run fails if rustc reports two kinds of error,
+or rejects the same program without its event. If a store involves several owners, a separate
 caller ends or changes each while the others stay alive, and rustc judges each caller. The
 Rust text writes every relation a store needs. A few routes leave one out on purpose; Rust
 rejects those functions for any caller, which is reported as `no relation` and never as
@@ -397,12 +399,20 @@ says. The end of a block and a move do not show in the IR, so the check writes t
 its copy of the program. To measure what it can see, it also runs a twin of each rejected
 program with raw pointers in place of the borrows. The table gives the detection rate for
 each shape. `rust_borrow_undetected.json` says why each missed kind cannot be seen at run
-time, for example a read beside a live `mut` borrow of an owner that is still alive. For
-those only Rust's verdict and the reason stand. The check needs the `clang` of the LLVM
+time, for example a read beside a live `mut` borrow of an owner that is still alive. Each
+reason names the routes it is true for, and every name has to be needed. For those only Rust's verdict and the reason stand. The check needs the `clang` of the LLVM
 that built the compiler; `--memory none` skips it.
 
 `rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
-model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
+model covers only the shapes it builds. "No unsafe program accepted" says nothing about:
+
+- a value whose type shows no lifetime although its contents have one, such as an owner of
+  raw storage or a type-erased wrapper. No shape builds one yet;
+- wrappers, nested containers, exchanges, globals and generics, which have no shape yet;
+- variables that the memory check could not follow. The run counts the accepted programs
+  that ran without every variable watched;
+- `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some
+  caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
 ## Past use-after-free reports

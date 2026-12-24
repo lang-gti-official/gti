@@ -349,6 +349,9 @@ class Route:
     # The fault is inside: what ends is not `o`. An event that also ends or changes `o`
     # would give the program a second reason to be rejected and hide the first.
     inner: bool = False
+    # The stored borrow is a `mut` one, so a loop that stores it twice is wrong without any
+    # event, and an event that is wrong too would be a second fault.
+    exclusive: bool = False
     # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
     # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
     second: str = ""
@@ -757,7 +760,9 @@ def admissible(case: Case) -> bool:
     if case.event == "ends_second" and route.second != "keeps":
         return False
     # A function that is wrong in itself needs no wrong caller beside it.
-    alone = route.inner or (route.unrelated and route.second)
+    alone = route.inner or route.unrelated
+    if route.exclusive and case.control == "loop" and case.event != "none":
+        return False
     return not alone or case.event in ("none", "write_after_use")
 
 

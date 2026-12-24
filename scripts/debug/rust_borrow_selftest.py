@@ -64,7 +64,11 @@ class ModelTest(unittest.TestCase):
 
     def test_unknown_and_inadmissible_keys_are_refused(self) -> None:
         for key in ("int/class/push/once/none", "int/class/push/once/none/other",
-                    "int/class/push/once/move/value", "int/enum/assign/once/none/value"):
+                    "int/class/push/once/move/value", "int/enum/assign/once/none/value",
+                    # The loop alone is wrong, so the event would be a second fault.
+                    "string/class/drop_through_mut.writes/loop/move/whole",
+                    "string/class/drop_through_mut.writes/loop/write_after_use/whole",
+                    "int/class/mut_in_object.through_function/loop/read/value"):
             with self.assertRaises((ValueError, TypeError)):
                 model.parse_key(key)
 
@@ -200,20 +204,24 @@ class ReviewedListTest(unittest.TestCase):
         def missed(twin: str, entries=()) -> list[str]:
             return self.failures(comparison.check_undetected, "UNDETECTED", list(entries),
                                  [self.result(self.KEYS[1], "reject", "reject", twin)], True)
-        entry = {"match": "*/mut_reference.local/*", "events": ["write"], "reason": "why"}
+        entry = {"routes": ["mut_reference.local"], "events": ["write"], "reason": "why"}
         self.assertEqual(missed("bad access"), [])
         self.assertEqual(len(missed("clean")), 1)
         self.assertEqual(missed("clean", [entry]), [])
         self.assertEqual(len(missed("clean", [{**entry, "events": ["move"]}])), 2)
         self.assertEqual(len(missed("bad access", [entry])), 1)
+        # Each name has to be needed.
+        wide = {**entry, "routes": ["mut_reference.local", "mut_reference.reborrow"]}
+        self.assertEqual(len(missed("clean", [wide])), 1)
 
     def test_the_recorded_lists_are_valid(self) -> None:
-        keys = [case.key for case in model.shape_cases()]
+        cases = list(model.cases())
         for entry in json.loads(comparison.UNDETECTED.read_text(encoding="utf-8")):
             self.assertTrue(entry["reason"].strip())
             self.assertLessEqual(set(entry["events"]), set(model.SHAPE_EVENTS))
-            self.assertTrue(any(comparison.fnmatchcase(key, entry["match"]) for key in keys),
-                            f"{entry['match']} matches no case")
+            for name in entry["routes"]:
+                events = {c.event for c in cases if comparison.fnmatchcase(c.route, name)}
+                self.assertTrue(events & set(entry["events"]), f"{name} matches no case")
         entries = comparison.load_one_sided(comparison.ONE_SIDED)
         self.assertEqual(len(entries), len({(e.where, e.checker, e.missing) for e in entries}))
 
@@ -306,13 +314,35 @@ class RunTest(unittest.TestCase):
             comparison.classify_rust(1, dies.format("o") + dies.format("p"), source).blamed,
             ["o", "p"])
 
+    def test_two_faults_on_one_variable(self) -> None:
+        """What rustc said of `drop_through_mut.writes/loop/move`, about `o` both times."""
+        case = model.parse_key("string/class/push/loop/move/value")
+        again = "error[E0499]: cannot borrow `o` as mutable more than once at a time\n --> p.rs:5:3\n"
+        moved = "error[E0505]: cannot move out of `o` because it is borrowed\n --> p.rs:6:3\n"
+        source = "fn main() {\n" + "\n" * 9 + "}\n"
+
+        def fault(output: str, quiet: str) -> str:
+            tools = comparison.Tools("", self.script("rustc", quiet), self.root)
+            verdict = comparison.classify_rust(1, output, source)
+            self.assertEqual(verdict.blamed, ["o"])
+            return comparison.second_fault(case, verdict, tools)
+        self.assertIn("E0499, E0505", fault(again + moved, "exit 0"))
+        # One kind of error may still be two faults.
+        self.assertIn("without the event", fault(moved, "echo 'error[E0505]: x' >&2; exit 1"))
+        self.assertEqual(fault(moved, "exit 0"), "")
+
+    def test_an_override_that_asks_for_more(self) -> None:
+        text = "error[E0308]: method not compatible with trait\n --> p.rs:1:1\n  | ^^ {}\n"
+        for note, kind in (("lifetime mismatch", "reject"), ("expected `i32`, found `u8`", "other")):
+            self.assertEqual(comparison.classify_rust(1, text.format(note)).kind, kind)
+
     def test_each_unsafe_caller_ends_one_owner(self) -> None:
         by_route: dict[str, set[str]] = {}
         for case in model.cases():
             by_route.setdefault(case.route, set()).add(case.event)
         for name, events in by_route.items():
             route = model.find_route(name)
-            if route.inner or (route.unrelated and route.second):  # its own fault is the only one
+            if route.inner or route.unrelated:  # its own fault is the only one
                 self.assertEqual(events, {"none", "write_after_use"}, name)
                 continue
             self.assertEqual("write_second" in events, bool(route.second), name)

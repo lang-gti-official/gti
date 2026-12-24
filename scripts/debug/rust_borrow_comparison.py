@@ -62,7 +62,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
 import json
 import os
@@ -79,8 +79,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
 from debug import region_check
 from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
-from debug.rust_borrow_model import (FIRST_SET, Case, cases, find_route, group_of, parse_key,
-                                     render, render_raw, sample, shape_of, shapes)
+from debug.rust_borrow_model import (FIRST_SET, ROUTES, Case, cases, find_route, group_of,
+                                     parse_key, render, render_raw, sample, shape_of, shapes)
 
 ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
@@ -94,6 +94,9 @@ RUST_BORROW = frozenset({
     "E0106", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
     "E0597", "E0621", "E0700", "E0712", "E0713", "E0716"})
 RUST_LIFETIME = "lifetime may not live long enough"
+# An override that asks more of its caller than the trait. Any other mismatch of a method
+# and its trait has the same code and first line, so the note has to name lifetimes.
+RUST_OVERRIDE = "method not compatible with trait"
 # What rustc says when a signature does not promise what the body needs.
 FUNCTION = "a function"
 RUST_RELATION = frozenset({"lifetime", "E0106", "E0521", "E0621", "E0700"})
@@ -142,6 +145,8 @@ class Result:
     # What the memory check found in the program, and in its twin with raw pointers.
     memory: Finding | None = None
     twin: Finding | None = None
+    # Why the Rust program seems to have more than one fault.
+    second_fault: str = ""
 
     @property
     def misbehaves(self) -> bool:
@@ -211,7 +216,8 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
               if not text.startswith(("aborting due to", "could not compile"))]
     codes = sorted({code or "lifetime" for code, _ in errors})
     foreign = [text for code, text in errors
-               if code not in RUST_BORROW and not (not code and RUST_LIFETIME in text)]
+               if code not in RUST_BORROW and not (not code and RUST_LIFETIME in text)
+               and not (text == RUST_OVERRIDE and "lifetime mismatch" in output)]
     if foreign or not errors:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
     before_main = source.count("\n", 0, max(source.find("fn main()"), 0))
@@ -294,19 +300,48 @@ class Tools:
 WATCHED = ("o", "p", "local", "c", "x")
 
 
+def judge_rust(name: str, source: str, tools: Tools) -> Verdict:
+    file, metadata = tools.work / f"{name}.rs", tools.work / f"{name}.rmeta"
+    file.write_text(source, encoding="utf-8")
+    verdict = classify_rust(*invoke(
+        [tools.rustc, "--edition", "2021", "--crate-name", "pair", "--emit",
+         f"metadata={metadata}", file.name], tools.work), source)
+    metadata.unlink(missing_ok=True)
+    return verdict
+
+
+def second_fault(case: Case, rust: Verdict, tools: Tools) -> str:
+    """Why the program seems to have more than one fault, or "".
+
+    Two faults may be about one variable, so the names that rustc gives do not tell. Two
+    kinds of error do, and so does an error that is there without the event.
+    """
+    if rust.kind != REJECT:
+        return ""
+    if len(rust.blamed) > 1:
+        return f"rustc blames {', '.join(rust.blamed)}"
+    if len(rust.codes) > 1:
+        return f"rustc reports {', '.join(rust.codes)}"
+    route = find_route(case.route)
+    if case.event == "none" or route.inner or route.never or route.unrelated:
+        return ""
+    quiet = replace(case, event="none")
+    alone = judge_rust(quiet.key.replace("/", "-") + "-quiet-" + case.event,
+                       render(quiet).rust, tools)
+    if alone.kind == REJECT:
+        return f"rustc reports {', '.join(alone.codes)} without the event"
+    return ""
+
+
 def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
     program, name, work = render(case), case.key.replace("/", "-"), tools.work
-    gti_file, rust_file = work / f"{name}.gti", work / f"{name}.rs"
+    gti_file = work / f"{name}.gti"
     gti_file.write_text(program.gti, encoding="utf-8")
-    rust_file.write_text(program.rust, encoding="utf-8")
     gti = classify_gti(*invoke([tools.compiler, gti_file.name, "--emit-mir", "-o", os.devnull],
                                work))
-    metadata = work / f"{name}.rmeta"
-    rust = classify_rust(*invoke(
-        [tools.rustc, "--edition", "2021", "--crate-name", "pair", "--emit",
-         f"metadata={metadata}", rust_file.name], work), program.rust)
-    metadata.unlink(missing_ok=True)
-    result = Result(case.key, outcome(gti, rust), gti, rust)
+    rust = judge_rust(name, program.rust, tools)
+    result = Result(case.key, outcome(gti, rust), gti, rust,
+                    second_fault=second_fault(case, rust, tools))
     if tools.new:
         mir = work / f"{name}.mir"
         status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, tools.new,
@@ -435,10 +470,12 @@ def check_kinds(results: list[Result], checkers: list[str], complete: bool) -> l
     return failures
 
 
-def check_undetected(results: list[Result], complete: bool) -> list[str]:
+def check_undetected(results: list[Result], complete: bool, all_ran: bool = False) -> list[str]:
     """Failures of the rule that whatever the memory check misses has a written reason.
 
-    An entry covers the cases that `match` names, a glob, with one of its `events`.
+    An entry covers the `routes` that it names with one of its `events`. A name may be
+    a glob for routes that the reason is equally true for. Every name has to be needed,
+    which for a route of the first set shows only if all its cases ran.
     """
     entries = json.loads(UNDETECTED.read_text(encoding="utf-8"))
     if any(not entry["reason"].strip() for entry in entries):
@@ -447,14 +484,16 @@ def check_undetected(results: list[Result], complete: bool) -> list[str]:
     failures, used = [], set()
     for result in missed:
         event = parse_key(result.key).event
-        found = next((e["match"] for e in entries if event in e["events"]
-                      and fnmatchcase(result.key, e["match"])), None)
+        found = next(((index, name) for index, e in enumerate(entries) if event in e["events"]
+                      for name in e["routes"] if fnmatchcase(parse_key(result.key).route, name)),
+                     None)
         used.add(found)
         if found is None:
             failures.append(f"the memory check misses {result.key} and nothing says why")
     if complete:
-        failures += [f"stale undetected entry: {entry['match']}"
-                     for entry in entries if entry["match"] not in used]
+        failures += [f"stale undetected entry: {name} ({', '.join(entry['events'])})"
+                     for index, entry in enumerate(entries) for name in entry["routes"]
+                     if (index, name) not in used and (all_ran or name not in ROUTES)]
     return failures
 
 
@@ -603,7 +642,7 @@ def run(args: argparse.Namespace) -> int:
     whole = [r for r in results if not args.sample or shape_of(parse_key(r.key)) != FIRST_SET]
     kinds = check_kinds(whole, checkers, complete) if complete or args.kinds else []
     if clang:
-        kinds += check_undetected(results, complete)
+        kinds += check_undetected(results, complete, args.memory == "all" and not args.sample)
     # The reviewed list is about today's checker. The new one may accept none of these.
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
               if r.new_outcome in (UNSOUND, RELATION)]
@@ -611,8 +650,7 @@ def run(args: argparse.Namespace) -> int:
               for r in results if r.new and r.new.kind != r.rust.kind
               and find_route(parse_key(r.key).route).required]
     # A checker that sees only one of two faults would still be right about the program.
-    kinds += [f"two faults ({', '.join(r.rust.blamed)}): {r.key}" for r in results
-              if len(r.rust.blamed) > 1]
+    kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated]
     if kinds:

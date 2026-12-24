@@ -119,7 +119,7 @@ def setters(name: str, body: str | None, rust_body: str = "") -> Route:
         + (f"impl<'a> Drop for Setter<'a> {{ fn drop(&mut self) {{ {rust_body} }} }}"
            if body is not None else "")),
         vector("Setter<_>"), T("out.push_back(Setter<_>($W));", "out.push(Setter::new($W));"),
-        T("$D(out[0u64].target)", "$D(out[0].target)"), holders=ONE)
+        T("$D(out[0u64].target)", "$D(out[0].target)"), holders=ONE, exclusive=True)
 
 
 def flushes(name: str, item: str, never: bool) -> Route:
@@ -183,7 +183,8 @@ DESTRUCTORS = Group(
             setters("writes", "$S(this.target)", "$S(self.target)"),
             setters("reads", "this.seen = $D(this.target);", "self.seen = $D(self.target);"),
             setters("plain", None)),
-              also=("int/class/drop_through_mut.reads/once/none/value",)),
+              also=("int/class/drop_through_mut.reads/once/none/value",
+                    "string/class/drop_through_mut.plain/once/none/value")),
         Shape("drop_stores", (flushes("same", "a", False), flushes("unrelated", "b", True))),
     ))
 
@@ -384,7 +385,8 @@ SLOT = ("class Slot<lifetime a> {\npublic:\n  $X to;\n  Slot($X to) : to(to) {}\
 
 def exclusive(name: str, functions=NONE, before=NONE, store=("", ""), read=("", ""),
               **options) -> Route:
-    return variant(name, functions, before, T(*store), T(*read), holders=ONE, **options)
+    return variant(name, functions, before, T(*store), T(*read), holders=ONE, exclusive=True,
+                   **options)
 
 
 MUT_BORROWS = Group(
