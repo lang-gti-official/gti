@@ -184,6 +184,11 @@ std::optional<SourceSpan> extentOf(const HirProgram &hir,
 
 } // namespace
 
+// An error is matched to a body by where it points. That misses code from a
+// macro: `int uses() { return clash!(4); }` holds the expanded statements, but
+// a borrow error in them points into the definition of `clash` and names no
+// invocation, so an accepted `uses` would stay accepted. Lowering knows which
+// body it stops in; its own mark has to replace this rule.
 void discountRefusedBodies(const FrontendResult &result,
                            RegionCheckReport &report) {
   std::vector<const SourceSpan *> places;
