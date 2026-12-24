@@ -131,9 +131,6 @@ if(TARGET gti_lsp)
   add_test(NAME procedural_html_lsp
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/procedural_html_lsp_test.py"
       $<TARGET_FILE:gti_lsp> $<TARGET_FILE:gti>)
-  add_test(NAME native_macro_lsp
-    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/native_macro_lsp_test.py"
-      $<TARGET_FILE:gti_lsp>)
 endif()
 find_program(GTI_MACRO_SYNTAX_NEOVIM_EXECUTABLE nvim)
 if(GTI_MACRO_SYNTAX_NEOVIM_EXECUTABLE)

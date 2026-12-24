@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gti_lsp runs macros natively, and an editor never pays for it.
 
-usage: native_macro_lsp_test.py GTI_LSP
+usage: check.py GTI, whose directory has gti_lsp
 
 Against the real server and its workers: the engine is native by default; a
 macro native code refuses and a lost worker are diagnostics, after which the
@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 
-LSP = os.path.abspath(sys.argv[1])
+LSP = str(Path(sys.argv[1]).resolve().with_name("gti_lsp"))
 SCALE = max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
 HOME = Path(pwd.getpwuid(os.geteuid()).pw_dir)
 MACRO = '''import "library.gti";
