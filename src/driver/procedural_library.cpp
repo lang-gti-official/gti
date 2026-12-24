@@ -299,8 +299,6 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     } else if (req[Detail] == ArgumentBudget &&
                result.steps == req[StepLimit] && !origin) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
-      result.detail =
-          "Constant argument does not have the exact parameter type.";
     } else if (result.steps <= req[StepLimit] &&
                ((req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
                  !origin) ||

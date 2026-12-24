@@ -1413,7 +1413,7 @@ What one engine made never answers for the other. The project's saved tables,
 objects and finished builds are keyed on the engine through the artifact
 identity, a compiled package through its library identity, and a GTI build script
 through the script's identity. After a switch the build makes them again. The
-file inventory in `macro-inputs-v1` and the verified programs in
+file inventory in `macro-inputs-v2` and the verified programs in
 `staged-macros-v1` hold no results.
 
 A compiled package given as a file may come from either engine, since selecting

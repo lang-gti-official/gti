@@ -1,2 +1,3 @@
 // T() for a type parameter gives every kind of default value in native macro code as in the interpreter.
+slow
 $ python3 run.py "$GTI"

@@ -157,7 +157,7 @@ def switched():
 CACHE = "app/build/gti/cache/"
 RECORDS = [CACHE + kind for kind in (
     "verified-units-v1", "verified-expansions-v1", "staged-macros-v1", "frontend-v3", "parsed-bodies-v1",
-    "records-v1", "checked-v1", "macro-inputs-v1", "codegen-unit-v1")] + ["app/build/gti/packages"]
+    "records-v1", "checked-v1", "macro-inputs-v2", "codegen-unit-v1")] + ["app/build/gti/packages"]
 # Without these, the tables of expansions and macro programs are asked first.
 AHEAD = (CACHE + "records-v1", CACHE + "checked-v1", CACHE + "codegen-unit-v1", "app/build/gti/packages",
          "app/build/gti/dev")

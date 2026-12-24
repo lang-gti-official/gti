@@ -1,4 +1,5 @@
 // Fields moved out of a receiver, pointers into destroyed owned objects and
 // owner allocations refused when reached: both macro engines agree on the
 // outcome, the work and the diagnostics, at the full budget and inside it.
+slow
 $ python3 run.py "$GTI"

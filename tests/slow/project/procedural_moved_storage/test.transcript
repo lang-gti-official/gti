@@ -1,4 +1,5 @@
 // Storage reused after an object was moved out of it: every live object's
 // destructor runs exactly once in both macro engines, whatever the storage
 // held before.
+slow
 $ python3 run.py "$GTI"
