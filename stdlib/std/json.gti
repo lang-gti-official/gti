@@ -152,7 +152,7 @@ export struct decode_options {
 
 /// `[[std::json::name("key")]]`: the object key of a field.
 export [[attribute]] struct name {
-  std::string_view key = "";
+  std::string_view<static> key = "";
 };
 
 /// `[[std::json::ignore]]`: the field is not part of the text.
@@ -620,7 +620,7 @@ error located(errc code, std::string_view text, std::size_t offset) {
 
 /// The field's object key: the `name` attribute when applied, else the
 /// declared name.
-std::string_view key_of<T, uint64_t I>(std::meta::field<T, I> field) {
+std::string_view<static> key_of<T, uint64_t I>(std::meta::field<T, I> field) {
   if constexpr (std::meta::field<T, I>().has_attribute<name>()) {
     return std::meta::field<T, I>().attribute<name>().key;
   } else {
