@@ -2197,9 +2197,9 @@ def main():
             assert cache_key(rerestored) == resolved_key
             run([gti, "run"], cwd=cache_native)
 
-            # A name with no candidate in any declared directory would resolve
-            # through the linker's implicit system directories, which the driver
-            # does not model.
+            # A name with no candidate in any declared directory resolves through
+            # the linker's implicit system directories. Only Apple's linker names
+            # the stub that it selects there.
             cache_native_manifest(
                 [
                     'include-dirs = ["native/include"]',
@@ -2208,11 +2208,15 @@ def main():
                 ]
             )
             unresolved_bypass = cache_native_build()
-            assert "gti: cache bypassed" in unresolved_bypass.stderr
-            assert (
-                "native library '-lm' does not resolve inside the declared "
-                "native library search directories"
-            ) in unresolved_bypass.stderr
+            if sys.platform == "darwin":
+                assert "gti: cache miss " in unresolved_bypass.stderr
+                assert "gti: cache hit " in cache_native_build().stderr
+            else:
+                assert "gti: cache bypassed" in unresolved_bypass.stderr
+                assert (
+                    "native library '-lm' does not resolve inside the declared "
+                    "native library search directories"
+                ) in unresolved_bypass.stderr
 
             # Two modeled candidates in one directory: which file the linker
             # prefers is a guess, so resolution refuses rather than guessing.
@@ -2335,11 +2339,15 @@ def main():
                 ]
             )
             named_bypass = cache_native_build()
-            assert "gti: cache bypassed" in named_bypass.stderr
-            assert (
-                "native library '-lm' does not resolve inside the declared "
-                "native library search directories"
-            ) in named_bypass.stderr
+            if sys.platform == "darwin":
+                assert "gti: cache miss " in named_bypass.stderr
+                assert "gti: cache hit " in cache_native_build().stderr
+            else:
+                assert "gti: cache bypassed" in named_bypass.stderr
+                assert (
+                    "native library '-lm' does not resolve inside the declared "
+                    "native library search directories"
+                ) in named_bypass.stderr
 
             # A declared library search directory joins as a full tree identity,
             # so it participates instead of bypassing, and any file added below it

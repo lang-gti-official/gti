@@ -1028,6 +1028,8 @@ add_library(
   "src/driver/install.cpp"
   "src/driver/macos_bundle.cpp"
   "src/driver/registry_commands.cpp"
+  "src/driver/package_documentation.cpp"
+  "src/driver/documentation_html.cpp"
   "src/driver/test_runner.cpp"
   "src/driver/test_report.cpp"
   "src/driver/project.cpp"
