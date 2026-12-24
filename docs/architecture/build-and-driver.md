@@ -1486,7 +1486,9 @@ cannot keep a borrowed argument: forming its pointer is rejected
 (GTI-S2017).
 `GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
 whole program. It aborts unless the diagnostics, the inventory and the
-verified MIR of every compiled body are equal. The inventory may differ only
+verified MIR of every compiled body are equal, and unless the recorded data
+that the edit links to equals the whole program's: static storage, the code
+that initializes it before `main` and the dispatch tables. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
@@ -1531,8 +1533,29 @@ native substitution.
 
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by
-name. Equal text literals are weak symbols named by their content, so they
-keep one address. Edits accumulate against the last complete build, whose
+name and defines none of its own, so that storage must be what the edited
+source declares. The record describes each static, global and thread-local
+datum as the backend lays it out: type, size, alignment, mutability, linkage,
+thread-local mode, initial bytes and the targets of its addresses, and whether
+code initializes or cleans it up. For thread-local storage it also has the
+initializer's MIR. A datum's identity is its name and the function that
+declares it. Before an edit is accepted, every datum that it sees must have
+the recorded description. It does not see the statics of functions that it
+leaves alone. Those keep their values, because a change of anything that a
+constant can be computed from, such as a `constexpr` function, compiles its
+users again. A datum that appears, disappears or cannot be described makes the
+build compile everything.
+
+The other data that the kept code names cannot disagree. Text literals are weak
+symbols named by their content, so equal ones also keep one address. Bytes of
+an embedded file are storage, and a changed file is an earlier reason to
+compile everything. Constants of one body, base-class descriptors and generated
+cleanup, relocation and callback functions are private to an object, which has
+a copy for its own code. A dispatch table depends only on declarations, and its
+entries lead to overridable functions; the record keeps what each selects and
+compares it. The failure table is replaced whenever a line moves. The code that
+initializes globals before `main` lies outside functions, and calls them by
+name. Edits accumulate against the last complete build, whose
 record stays until the next one.
 
 **When the build compiles everything.** An edit is compiled in full if it
@@ -3368,18 +3391,66 @@ public registry name from a canonical manifest name such as `gti-libc`.
 `--dry-run` reports file count, size and checksum without reading credentials,
 uploading, executing native hooks, compiling or retaining a cache entry.
 
-The GTI-owned `.gtipkg` v1 container is deterministic and deliberately bounded,
-not tar/zip or a general archive extractor: ASCII magic `GTIPKG1\n`, little-endian
-32-bit file count, then records with 32-bit path-byte count, 64-bit content-byte
-count, one executable byte (`0`/`1`), UTF-8 path bytes restricted to portable ASCII
-in version 1, and exact content bytes. Records are sorted by path. The reader
-rejects trailing bytes and invalid/truncated records. Limits are 10,000 regular
-files, 4,096 path bytes, 64 MiB per file, 256 MiB per archive, 256 resolved
-packages, 1,024 metadata queries, 32 MiB of metadata and 8,192 solver attempts.
-No compression, timestamps, ownership,
-symlink/device entry or extraction command is interpreted. This narrow format
-avoids a platform archive-tool dependency; another codec requires a versioned
-GTI protocol change, not a Gitea-dependent parser.
+#### Local source packages and archive format
+
+Run `gti package` in a Git-tracked project to produce
+`build/<name>-<version>.gtipkg`. Choose another destination with
+`gti package --output PATH`. Use a fresh output path. The CLI uses the
+publication inventory and validates the relocated package. The following
+commands work offline without credentials, uploads or package execution.
+
+```sh
+gti package --output example.gtipkg
+gti package inspect example.gtipkg
+gti package verify example.gtipkg
+```
+
+Inspection lists files, format, size and checksum. Verification also checks
+the package manifest and its references after relocation. Neither command
+authenticates the publisher. Use the locked archive checksum for identity.
+GTI programs can import `std.package.archive` to read and write binary
+archives in memory. The module validates the container. Package semantics
+and registry publication policy belong to the driver.
+
+New packages use **GTIPKG2**. All integers are unsigned and little-endian.
+The header is eight ASCII bytes `GTIPKG2\n` (last byte LF), a u32 file
+count, a u64 index byte length and a u64 payload byte length. The index
+immediately follows the header, then the payload. No padding or trailing
+bytes are allowed. Each index record contains, in order,
+
+| Field | Encoding |
+| --- | --- |
+| Path length | u32 |
+| Offset from start of payload | u64 |
+| Stored length | u64 |
+| Original length | u64 |
+| Flags | u8, bit 0 executable, bit 1 LZ4, all other bits zero |
+| SHA-256 of original file bytes | 32 binary bytes |
+| Relative path | Exactly the declared length, portable ASCII, no terminator |
+
+Paths are strictly increasing in byte order. Payloads are contiguous in
+index order starting at offset zero. A raw file has equal lengths. A
+compressed file occupies one independent [raw LZ4 block](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) with no frame or
+dictionary and must be strictly smaller than its original. Writers choose
+compression per file. Readers check the full layout and expansion budget,
+then decode and verify each digest. The non-executable root `gti.toml`
+holds the authored manifest. Keeping the separately downloadable normalized
+`package.toml` outside the archive permits metadata-only dependency solving
+and avoids embedding a checksum of the archive inside itself.
+
+Readers also accept **GTIPKG1** with its original bytes and checksums.
+After `GTIPKG1\n` and a u32 count, each record contains a u32 path length,
+u64 file length, u8 executable flag (0 or 1), path and uncompressed content.
+Older clients require an upgrade before consuming v2. Do not repack
+published v1 releases or regenerate existing locks for this transition.
+
+Both formats accept 1–10,000 regular files, at most 4,096 bytes per path
+and 64 MiB per file. Encoded bytes and expanded v1-equivalent size
+(12 bytes plus 13 bytes per file, paths and uncompressed data) are each
+limited to 256 MiB. No links, devices, timestamps or owner records are
+encoded.
+Registry limits remain 256 resolved packages, 1,024 metadata queries,
+32 MiB of metadata and 8,192 solver attempts.
 
 Registry closures use lock-version 2; pure Git closures retain byte-compatible
 v1 serialization and both are readable. Registry entries carry logical registry,

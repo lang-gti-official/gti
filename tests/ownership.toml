@@ -1286,6 +1286,10 @@ area = "driver-registry"
 paths = [
   "src/driver/registry_*",
   "src/driver/package_archive.cpp",
+  "src/driver/package_archive_codec.h",
+  "runtime/src/package_archive.cpp",
+  "runtime/include/gti/package_archive.h",
+  "tests/ui/stdlib/package/*.gti",
   "src/driver/package_license.h",
   "src/driver/spdx_ids.h",
   "scripts/generate_spdx_ids.py",
