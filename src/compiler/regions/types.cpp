@@ -1030,30 +1030,38 @@ Typed TypeTable::base(const Typed &object, std::size_t position) {
   return {};
 }
 
-void TypeTable::observe(const Typed &value, bool exact,
-                        const std::function<void(Region)> &mark,
-                        std::vector<std::size_t> &path) {
+// Another class may stand behind an owner of a polymorphic one. A variable, a
+// field, a base and an element are of exactly their type.
+bool TypeTable::open(const SemanticType &type) const {
+  if (type.kind != Kind::Class)
+    return false;
+  const auto instance = program.findClassByType(type);
+  return instance != program.classInstances().end() &&
+         (instance->polymorphic || instance->abstract);
+}
+
+void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
   if (value.regions.empty())
     return;
   const auto everything = [&] {
     for (const Region region : value.regions)
-      mark(region);
+      into.mark(region);
   };
   switch (value.type.kind) {
   case Kind::Array:
   case Kind::TypePack:
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      observe(argument(value, i), exact, mark, path);
+      observe(argument(value, i), exact, into);
     return;
   case Kind::UniqueOwner:
   case Kind::SharedPointer:
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      observe(argument(value, i), false, mark, path);
+      observe(argument(value, i), false, into);
     return;
   case Kind::Lambda:
     // Captures are destroyed one by one; a captured reference is not.
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      observe(capture(value, i), true, mark, path);
+      observe(capture(value, i), true, into);
     return;
   case Kind::Class:
   case Kind::Enum: {
@@ -1063,30 +1071,29 @@ void TypeTable::observe(const Typed &value, bool exact,
       everything();
       return;
     }
-    const auto instance = value.type.kind == Kind::Class
-                              ? program.findClassByType(value.type)
-                              : program.classInstances().end();
-    // Another class may stand behind an owner of a polymorphic one. A variable,
-    // a field, a base and an element are of exactly their type.
-    const bool open = !exact && instance != program.classInstances().end() &&
-                      (instance->polymorphic || instance->abstract);
-    const std::size_t id = value.type.kind == Kind::Class
-                               ? value.type.classId * 2
-                               : value.type.enumId * 2 + 1;
-    if (open || path.size() >= depthLimit ||
-        std::count(path.begin(), path.end(), id) > 2) {
+    if (!exact && open(value.type)) {
       everything();
       return;
     }
-    path.push_back(id);
+    if (into.tooDeep || into.depth >= depthLimit) {
+      into.tooDeep = true;
+      everything();
+      fail("a type whose parts nest too deeply to judge its destruction");
+      return;
+    }
+    std::tuple state{value.type, value.regions, exact};
+    if (std::find(into.met.begin(), into.met.end(), state) != into.met.end())
+      return;
+    into.met.push_back(std::move(state));
+    ++into.depth;
     for (const auto &[member, inner] : members(value))
-      observe(inner, true, mark, path);
+      observe(inner, true, into);
     // A destructor that promises not to look at the elements still destroys
     // them, and they are judged by their own destructors.
     if (scheme->destructor.written)
       for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-        observe(argument(value, i), false, mark, path);
-    path.pop_back();
+        observe(argument(value, i), false, into);
+    --into.depth;
     return;
   }
   default:
@@ -1103,16 +1110,55 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
     Typed value{.type = type};
     for (Region i = 0; i < count; ++i)
       value.regions.push_back(i + 1);
-    std::vector<std::size_t> path;
-    observe(
-        value, true,
-        [&](Region region) {
-          if (region != staticRegion && region <= count)
-            result[region - 1] = true;
-        },
-        path);
+    Observation into{.mark = [&](Region region) {
+      if (region != staticRegion && region <= count)
+        result[region - 1] = true;
+    }};
+    observe(value, true, into);
     return result;
   });
+}
+
+bool TypeTable::runsDestructor(const Typed &value,
+                               std::vector<SemanticType> &met,
+                               std::size_t depth) {
+  if (depth >= depthLimit)
+    return true;
+  switch (value.type.kind) {
+  case Kind::Array:
+  case Kind::TypePack:
+  case Kind::UniqueOwner:
+  case Kind::SharedPointer:
+    for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+      if (const Typed owned = argument(value, i);
+          ((value.type.kind == Kind::UniqueOwner ||
+            value.type.kind == Kind::SharedPointer) &&
+           open(owned.type)) ||
+          runsDestructor(owned, met, depth + 1))
+        return true;
+    return false;
+  case Kind::Lambda:
+    for (std::size_t i = 0; i < captures(value.type); ++i)
+      if (runsDestructor(capture(value, i), met, depth + 1))
+        return true;
+    return false;
+  case Kind::Class:
+  case Kind::Enum: {
+    const RegionScheme *scheme = declaration(value.type);
+    if (!scheme ||
+        (scheme->destructor.written && !scheme->destructor.unobserved))
+      return true;
+    if (std::find(met.begin(), met.end(), value.type) != met.end())
+      return false;
+    met.push_back(value.type);
+    for (const auto &[member, child] : members(value))
+      if (runsDestructor(child, met, depth + 1))
+        return true;
+    return false;
+  }
+  default:
+    return false;
+  }
 }
 
 void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
@@ -1131,8 +1177,16 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
     return;
   case Kind::UniqueOwner:
   case Kind::SharedPointer:
-    if (!value.type.arguments.empty())
-      inner(argument(value, 0), {.kind = Projection::Kind::Owner});
+    if (!value.type.arguments.empty()) {
+      const Typed owned = argument(value, 0);
+      if (open(owned.type)) {
+        path.push_back({.kind = Projection::Kind::Owner});
+        found.push_back(path);
+        path.pop_back();
+      } else {
+        inner(owned, {.kind = Projection::Kind::Owner});
+      }
+    }
     return;
   case Kind::Lambda:
     for (std::size_t i = 0; i < captures(value.type); ++i)
@@ -1146,10 +1200,16 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
     const std::size_t id = value.type.kind == Kind::Class
                                ? value.type.classId * 2
                                : value.type.enumId * 2 + 1;
-    if ((scheme->destructor.written && !scheme->destructor.unobserved) ||
-        classes.size() >= depthLimit ||
-        std::find(classes.begin(), classes.end(), id) != classes.end()) {
+    if (scheme->destructor.written && !scheme->destructor.unobserved) {
       found.push_back(path);
+      return;
+    }
+    // Further objects of the class are parts of this one as a whole.
+    if (classes.size() >= depthLimit ||
+        std::find(classes.begin(), classes.end(), id) != classes.end()) {
+      std::vector<SemanticType> met;
+      if (runsDestructor(value, met, 0))
+        found.push_back(path);
       return;
     }
     classes.push_back(id);

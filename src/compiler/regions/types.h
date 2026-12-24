@@ -21,6 +21,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -271,10 +272,21 @@ private:
   void flatten(const RegionType &type, std::vector<Region> &regions) const;
   [[nodiscard]] std::optional<Typed> concrete(const RegionType &type,
                                               const SemanticType &actual);
+  // Marks what destroying one value observes. A type can own another value of
+  // itself; what that one observes is in the marks already if it was met with
+  // the same lifetimes, so the marks end as the least set that covers all.
+  struct Observation {
+    std::function<void(Region)> mark;
+    std::vector<std::tuple<SemanticType, std::vector<Region>, bool>> met;
+    std::size_t depth = 0;
+    bool tooDeep = false;
+  };
+  [[nodiscard]] bool open(const SemanticType &type) const;
   // Whether the object is of exactly its type is unknown behind an owner.
-  void observe(const Typed &value, bool exact,
-               const std::function<void(Region)> &mark,
-               std::vector<std::size_t> &path);
+  void observe(const Typed &value, bool exact, Observation &into);
+  // Whether destroying the value runs a destructor of the program's.
+  bool runsDestructor(const Typed &value, std::vector<SemanticType> &met,
+                      std::size_t depth);
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
