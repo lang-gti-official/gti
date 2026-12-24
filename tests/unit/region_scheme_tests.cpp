@@ -1,6 +1,7 @@
 // RFC 0021 lifetime schemes: what a declaration's written types say about
 // lifetimes, checked through the text `gti-test --region-schemes` prints.
 #include "gti/frontend.h"
+#include "gti/hir.h"
 #include "gti/region_scheme_printer.h"
 #include "gti/semantic_analyzer.h"
 #include "unit_test.h"
@@ -17,14 +18,15 @@ using namespace lang;
 
 using Inspect = std::function<void(SemanticVisitor &, const FrontendResult &)>;
 
-bool analyze(const std::string &source, const Inspect &inspect) {
+bool analyze(const std::string &source, const Inspect &inspect,
+             FrontendPhase phase = FrontendPhase::Semantics) {
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()
                         .parent_path() /
                     "stdlib";
   FrontendOptions options;
-  options.stopAfter = FrontendPhase::Semantics;
+  options.stopAfter = phase;
   bool inspected = false;
   options.inspectSemantics = [&](SemanticVisitor &semantics,
                                  const FrontendResult &program) {
@@ -417,6 +419,157 @@ GTI_UNIT_TEST(region_scheme_unborrowed_parameters) {
   if (!stated)
     std::cerr << printed;
   return !stated;
+}
+
+// Arguments can select a definition with slots of its own. What fills them
+// comes from the arguments: one region is that region, several give a bounded
+// one.
+GTI_UNIT_TEST(region_scheme_specializations) {
+  const std::string source = R"(
+struct Two<T, U> { T a; U b; };
+struct Slot<T, U> { U value; };
+struct Slot<void, U> {
+  std::string_view text;
+  Slot(std::string_view text) : text(text) {}
+};
+struct Exact<T> { T value; };
+struct Exact<T&> { T& value; Exact(T& value) : value(value) {} };
+struct Use<T> { Exact<T> exact; Slot<T, T> open; };
+int main() { return 0; }
+)";
+  int failures = 0;
+  failures += !analyze(source, [&](SemanticVisitor &semantics,
+                                   const FrontendResult &program) {
+    const auto owners =
+        semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+    const RegionScheme *use = nullptr;
+    const RegionScheme *two = nullptr;
+    for (const SchemeOwner &owner : owners) {
+      if (owner.kind != SchemeOwner::Kind::Class)
+        continue;
+      const auto &name =
+          semantics.model().findClassType(owner.id)->qualifiedName;
+      const RegionScheme &scheme = semantics.regionScheme(owner);
+      if (scheme.incomplete) {
+        ++failures;
+        std::cerr << name << ": " << *scheme.incomplete << '\n';
+      } else if (name == "Use") {
+        use = &scheme;
+      } else if (name == "Two") {
+        two = &scheme;
+      }
+    }
+    if (use == nullptr || two == nullptr) {
+      ++failures;
+      return;
+    }
+    const auto reference = [](SchemeRegion region) {
+      RegionType type;
+      type.erased =
+          SemanticType::referenceTo(SemanticType::Int32, AccessMode::ReadOnly);
+      type.regions = {region};
+      type.arguments.push_back({.erased = SemanticType::Int32});
+      return type;
+    };
+    SchemeRegion next = 100;
+    const RegionSource fresh = [&] { return next++; };
+    const auto member = [&](const RegionType &type, RegionType argument) {
+      RegionSubstitution substitution;
+      substitution.types.emplace(use->typeParameters.front().id,
+                                 std::move(argument));
+      return semantics.substituteRegionTypes({type}, substitution, {}, fresh);
+    };
+    const RegionTypes one = member(use->members[0].type, reference(40));
+    if (one.incomplete || !one.bounds.empty() ||
+        one.types.front().regions != std::vector<SchemeRegion>{40}) {
+      ++failures;
+      std::cerr << "the reference specialization lost its argument's region: "
+                << one.incomplete.value_or("") << '\n';
+    }
+    // `Slot<void, U>` is chosen only once the first argument is known.
+    const SemanticType &open = use->members[1].type.erased;
+    RegionType late = use->members[1].type;
+    late.arguments[0] = {.erased = SemanticType::Void};
+    late.erased = SemanticType::classType(
+        open.classId, {SemanticType::Void, open.arguments[1]});
+    RegionSubstitution both;
+    both.types.emplace(two->typeParameters[0].id, reference(41));
+    both.types.emplace(two->typeParameters[1].id, reference(42));
+    const RegionTypes pair =
+        semantics.substituteRegionTypes({*two->receiver}, both, {}, fresh);
+    if (pair.incomplete) {
+      ++failures;
+      std::cerr << *pair.incomplete << '\n';
+      return;
+    }
+    const RegionTypes text = member(late, pair.types.front());
+    if (text.incomplete || text.bounds.size() != 2 ||
+        text.types.front().regions.empty() ||
+        text.types.front().regions.front() < 100) {
+      ++failures;
+      std::cerr << "the pair specialization is not bounded by both regions: "
+                << text.incomplete.value_or("") << '\n';
+    }
+  });
+  return failures;
+}
+
+// A lambda that only an instance checks still says which captures it borrows.
+GTI_UNIT_TEST(region_scheme_instance_lambdas) {
+  int failures = 0;
+  std::size_t borrowing = 0;
+  std::size_t copying = 0;
+  failures += !analyze(
+      R"(
+struct Marked {
+  int mark;
+  Marked(int mark) : mark(mark) {}
+  int marked() { return this.mark; }
+};
+concept HasMark<T> = requires(T& value) { { value.marked() } -> int; };
+int run<T>(T input) {
+  int near = 1;
+  if constexpr (HasMark<T>) {
+    auto borrows = [&near]() -> int { return near; };
+    return borrows();
+  } else {
+    auto copies = [near]() -> int { return near; };
+    auto same = [](x) { return x; };
+    [[discard]] same(input);
+    return copies();
+  }
+  return 0;
+}
+int main() {
+  Marked marked{1};
+  return run(marked) + run(2);
+}
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        SchemeRegion next = 1;
+        for (const HirLambda &lambda : program.hir.lambdaInstances()) {
+          const SchemeRegion before = next;
+          const RegionTypes type =
+              semantics.freshRegionType(lambda.type, [&] { return next++; });
+          if (type.incomplete) {
+            ++failures;
+            std::cerr << *type.incomplete << '\n';
+          } else if (lambda.type.lambdaCaptureTypes().empty()) {
+            continue;
+          } else if (next == before) {
+            ++copying;
+          } else {
+            ++borrowing;
+          }
+        }
+      },
+      FrontendPhase::Hir);
+  if (borrowing != 1 || copying != 1) {
+    ++failures;
+    std::cerr << borrowing << " borrowing and " << copying
+              << " copying lambdas\n";
+  }
+  return failures;
 }
 
 GTI_UNIT_TEST(region_scheme_destructors) {

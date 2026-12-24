@@ -5389,6 +5389,8 @@ private:
 
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
+  // Whether a written type names a lifetime anywhere in it.
+  [[nodiscard]] static bool writesLifetimes(const TypeRef &type);
   [[nodiscard]] std::optional<LambdaInfo>
   lambdaInfoFor(const SemanticType &type) const;
 
@@ -8640,6 +8642,9 @@ private:
     using InstanceLambdaCalls =
         std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
     std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
+    // The same for a generic lambda's checked bodies in an instance. Only
+    // lifetime schemes read these.
+    std::shared_ptr<InstanceLambdaCalls> specializedLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;

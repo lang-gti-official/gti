@@ -1309,9 +1309,14 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
     for (std::size_t index = owner.typeParameters.size();
          index < scheme.typeParameters.size(); ++index) {
       const lang::GenericParameterId id = scheme.typeParameters[index].id;
+      const std::function<bool(const lang::RegionType &)> names =
+          [&](const lang::RegionType &type) {
+            return type.erased.genericParameterId == id ||
+                   std::ranges::any_of(type.arguments, names);
+          };
       const bool pack = std::ranges::any_of(
           scheme.parameters, [&](const lang::RegionType &type) {
-            return type.packExpansion && type.erased.genericParameterId == id;
+            return type.packExpansion && names(type);
           });
       parameters.push_back({.id = id, .pack = pack});
     }

@@ -169,6 +169,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   nextLambdaId = 1;
   requestSession.sourceLambdaIdentities.clear();
   requestSession.instanceLambdaCalls.reset();
+  requestSession.specializedLambdaCalls.reset();
   nextPlaceSelectionId = 1;
   instanceSymbolCeiling = 0;
   instanceLambdaCeiling = 0;

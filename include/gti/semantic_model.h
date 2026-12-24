@@ -1190,6 +1190,11 @@ struct LambdaInfo {
   // provided. Its owner has no name the compiler can track, so a call's
   // result may be used locally but never returned or stored (L-OWN-02).
   bool capturedTextResult = false;
+  // For the call record of a lambda that only an instance checks, which has no
+  // declaration or captures: how each capture is taken, and whether the written
+  // form names a lifetime.
+  std::vector<LambdaCaptureMode> captureModes;
+  bool writesLifetimes = false;
 };
 
 // Project the checked instance type. Only the invocation capability comes
