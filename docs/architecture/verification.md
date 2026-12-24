@@ -397,7 +397,8 @@ judged. `JUDGED NONE` marks a shape about which its zero says nothing.
 An interface is a trait and a call through it a call on `dyn Trait`, so those shapes are
 exact. A base class has no counterpart in Rust. Instead, GTI is compared with itself: the
 same program with the members of the base in the derived class, and with direct calls in
-place of virtual ones, must get the same verdict. A run fails if it does not.
+place of virtual ones, must get the same verdict. A run fails if it does not, also if only
+one of the two is an internal error, unless `CRASHES_IN_ONE_FORM` lists an issue for it.
 
 Every shape needs a program that both compilers accept and one that both reject, and so
 does every choice within a group. Otherwise a checker could pass by never looking.

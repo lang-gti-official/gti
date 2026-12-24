@@ -484,16 +484,34 @@ def check_kinds(results: list[Result], checkers: list[str], complete: bool) -> l
     return failures
 
 
+# Pairs where only the program with inheritance, or only the one without, is an internal
+# error, with the issue about it.
+CRASHES_IN_ONE_FORM = {
+    (checker, key): issue for checker in (CURRENT, NEW) for key, issue in {
+        "field/nested/virtual_store.local_through_interface/if/write_after_use/whole": 1383,
+    }.items()}
+
+
 def flat_differences(results: list[Result]) -> list[str]:
-    """Programs that inheritance or a virtual call makes a checker judge differently."""
+    """Programs that inheritance or a virtual call makes a checker judge differently.
+
+    An internal error of only one form is a difference too, unless an issue is listed for it.
+    """
     failures = []
     for result in results:
         for checker, verdict, flat in ((CURRENT, result.gti, result.flat),
                                        (NEW, result.new, result.new_flat)):
-            # An internal error is no verdict, and is counted as one of those already.
-            if verdict and flat and {verdict.kind, flat.kind} == {ACCEPT, REJECT}:
+            if not (verdict and flat):
+                continue
+            kinds = {verdict.kind, flat.kind}
+            issue = CRASHES_IN_ONE_FORM.get((checker, result.key))
+            crash = ICE in kinds and len(kinds) == 2
+            if kinds == {ACCEPT, REJECT} or crash and not issue:
                 failures.append(f"inheritance: {checker} says {verdict.kind}, and {flat.kind} "
                                 f"without it: {result.key}")
+            elif issue and not crash:
+                failures.append(f"inheritance: no crash of {checker} in only one form, but "
+                                f"#{issue} is listed: {result.key}")
     return failures
 
 

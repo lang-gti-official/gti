@@ -128,14 +128,23 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(comparison.classify_gti(65, text + other).kind, "other")
 
     def test_inheritance_may_not_change_a_verdict(self) -> None:
-        def differences(kind: str, flat: str) -> int:
-            result = comparison.Result("k", "", comparison.Verdict(kind), comparison.Verdict("reject"))
+        def differences(kind: str, flat: str, key: str = "k") -> int:
+            result = comparison.Result(key, "", comparison.Verdict(kind), comparison.Verdict("reject"))
             result.flat = comparison.Verdict(flat)
             return len(comparison.flat_differences([result]))
         self.assertEqual(differences("accept", "reject"), 1)
         self.assertEqual(differences("reject", "accept"), 1)
         self.assertEqual(differences("reject", "reject"), 0)
-        self.assertEqual(differences("ice", "accept"), 0)  # no verdict, and counted as such
+        self.assertEqual(differences("ice", "accept"), 1)
+        self.assertEqual(differences("reject", "ice"), 1)
+        self.assertEqual(differences("ice", "ice"), 0)
+        self.assertEqual(differences("unsupported", "accept"), 0)
+        for _, listed in comparison.CRASHES_IN_ONE_FORM:
+            model.parse_key(listed)
+            self.assertEqual(differences("ice", "accept", listed), 0)
+            self.assertEqual(differences("accept", "reject", listed), 1)
+            # A listed crash that is gone has to leave the list.
+            self.assertEqual(differences("accept", "accept", listed), 1)
         for case in model.shape_cases():
             if model.shape_of(case) in ("base_field", "virtual_store"):
                 route = model.find_route(case.route)
