@@ -4,6 +4,7 @@
 #include "gti/frontend.h"
 #include "unit_test.h"
 
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -30,8 +31,14 @@ int check(std::string_view what, const std::string &source,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
   };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
   const FrontendResult result =
-      Frontend(options).analyze("regions.gti", source);
+      Frontend(options).analyze(std::filesystem::current_path() / "regions.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
   int failures = 0;
   const auto fail = [&](std::string_view function, std::string_view why) {
     std::cerr << what << ": " << function << ": " << why << '\n';
@@ -310,4 +317,95 @@ int main() {
                 {"whole", rejected, "conflicts with a borrow"},
                 {"again", accepted},
                 {"twoPhase", accepted}}) != 0;
+}
+
+// Borrows that one statement makes and uses later: the reference to a row of
+// an assigned element, and the iterator of a range loop.
+GTI_UNIT_TEST(region_check_later_uses) {
+  return check("later uses", R"(
+import std.vector;
+class Line {
+  mut int cells[2] = {1, 2};
+public:
+  Line() = default;
+  mut int& operator[](int i) mut { return this.cells[i]; }
+  int& operator[](int i) { return this.cells[i]; }
+};
+class Grid {
+  mut Line lines[2] = {Line(), Line()};
+public:
+  Grid() = default;
+  mut Line& operator[](int i) mut { return this.lines[i]; }
+  Line& operator[](int i) { return this.lines[i]; }
+  void clear() mut { this.lines[0][0] = 0; }
+};
+int cleared(mut Grid& grid) { grid.clear(); return 1; }
+void nested(mut Grid& grid) { grid[0][1] = grid[1][0]; }
+void changes(mut Grid& grid) { grid[0][1] = cleared(grid); }
+void each(mut std::vector<int>& values) {
+  for (mut int& value : values) { value = value + 1; }
+}
+void grows(mut std::vector<int>& values) {
+  for (mut int& value : values) { values.push_back(value); }
+}
+int main() {
+  mut Grid grid{};
+  nested(grid);
+  changes(grid);
+  mut std::vector<int> values{};
+  each(values);
+  grows(values);
+  return 0;
+}
+)",
+               {{"nested", accepted},
+                {"changes", rejected, "conflicts with a borrow"},
+                {"each", accepted},
+                {"grows", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// The type arguments of the instance decide what a signature's types are, in
+// a pack and in a specialization too. A constructor's object is an input.
+GTI_UNIT_TEST(region_check_instances) {
+  return check("instances", classes + R"(
+class Pick<T, K> {
+  T item;
+public:
+  Pick(T item) : item(item) {}
+  T get() { return this.item; }
+};
+class Pick<void, K> {
+public:
+  Pick() = default;
+  int get() { return 0; }
+};
+int read<T, K>(Pick<T, K>& pick) { return 1; }
+class Lease<lifetime held> {
+  View<held> view;
+public:
+  Lease(View<_> view) : view(view) {}
+  int get() { return this.view.get(); }
+};
+int count<Args...>(Args&... args) { return 1; }
+int forward<Args...>(Args&... args) { return count(args...); }
+int many() {
+  int x = 1;
+  View<_> view{x};
+  Pick<View<_>, int> pick{view};
+  Pick<void, int> none{};
+  return forward(x, view, pick) + read(none);
+}
+int leased() {
+  mut int x = 1;
+  Lease<_> lease{View<_>(x)};
+  x = 2;
+  return lease.get();
+}
+int main() { return many() + leased(); }
+)",
+               {{"many", accepted},
+                {"forward", accepted},
+                {"read", accepted},
+                {"Lease::constructor", accepted},
+                {"leased", rejected, "conflicts with a borrow"}}) != 0;
 }

@@ -272,6 +272,13 @@ Problem randomProblem(std::mt19937 &random) {
     b.borrow(pick(regions), pick(p.pointCount), pick(3), pick(2) == 0);
   for (unsigned n = pick(8); n > 0; --n)
     b.access(pick(p.pointCount), pick(3), static_cast<AccessKind>(pick(4)));
+  for (Loan &loan : p.loans)
+    loan.local = pick(2) == 0;
+  for (unsigned n = pick(3); n > 0; --n)
+    p.accesses.push_back({.at = pick(p.pointCount),
+                          .place = {},
+                          .kind = AccessKind::EndBody,
+                          .through = std::nullopt});
   for (unsigned n = pick(3); n > 0; --n)
     p.known.emplace_back(pick(regions), pick(regions));
   std::erase_if(p.known, [&](const auto &pair) {
@@ -449,6 +456,14 @@ GTI_UNIT_TEST(region_place_conflicts) {
   expect("an ended mut reference", hit(true, {unique}, End, {}), false);
   expect("a moved reference", hit(false, {shared}, Exclusive, {}), false);
   expect("a replaced owner", hit(false, {owner}, Write, {}), true);
+  const Access exit{.place = {}, .kind = EndBody};
+  expect("a local at an exit",
+         conflicts({.place = place({a}), .local = true}, exit), true);
+  expect("a global at an exit", conflicts({.place = place({a})}, exit), false);
+  expect("a referent at an exit",
+         conflicts({.place = place({unique}), .exclusive = true, .local = true},
+                   exit),
+         false);
   expect("an ended owner", hit(false, {owner, a}, End, {}), true);
   return failures;
 }
