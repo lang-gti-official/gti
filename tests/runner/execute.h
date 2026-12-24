@@ -25,7 +25,9 @@ int writeAdmissionEvidence(const char *self,
 
 // Developer inspection of RFC 0021 lifetime schemes: prints those of each
 // source's own declarations, or with --all of the whole program. --incomplete
-// lists only the ones that could not be described, and a count.
+// lists only the ones that could not be described, and a count. --instances
+// instead applies each scheme to every concrete use in the program and lists
+// those whose result differs from the type the compiler recorded.
 int printRegionSchemes(const char *self,
                        const std::vector<std::string> &arguments);
 

@@ -88,17 +88,10 @@ public:
       line(memberName(member), type(member.type));
     if (scheme.variable)
       line("type", type(*scheme.variable));
-    std::string bounds;
-    for (const SchemeOutlives &bound : scheme.declared) {
-      separate(bounds);
-      bounds += (std::holds_alternative<SchemeRegion>(bound.longer)
-                     ? names[std::get<SchemeRegion>(bound.longer)]
-                     : parameter(std::get<GenericParameterId>(bound.longer))) +
-                ": " + names[bound.shorter];
-    }
-    line("outlives", bounds);
+    line("outlives", relations(scheme.declared));
     if (scheme.destructor.written)
-      line("destructor", scheme.destructor.unobserved ? "unobserved" : "written");
+      line("destructor",
+           scheme.destructor.unobserved ? "unobserved" : "written");
     return out;
   }
 
@@ -139,9 +132,9 @@ private:
       return "function " + (info == nullptr ? "?" : info->qualifiedName);
     }
     case SchemeOwner::Kind::Constructor:
-      return "constructor " +
-             (scheme.receiver ? className(scheme.receiver->erased.classId)
-                              : "?");
+      return "constructor " + (scheme.receiver
+                                   ? className(scheme.receiver->erased.classId)
+                                   : "?");
     case SchemeOwner::Kind::Destructor:
       return "destructor " + className(scheme.owner.id);
     case SchemeOwner::Kind::Class:
@@ -169,7 +162,8 @@ private:
   std::string memberName(const SchemeMember &member) const {
     switch (member.kind) {
     case SchemeMember::Kind::Field: {
-      const SymbolRecord *symbol = model.database().findSymbol(member.selection);
+      const SymbolRecord *symbol =
+          model.database().findSymbol(member.selection);
       return (scheme.owner.kind == SchemeOwner::Kind::Lambda ? "capture "
                                                              : "field ") +
              (symbol == nullptr ? "?" : symbol->name);
@@ -222,13 +216,28 @@ private:
     return list.empty() ? name : name + "<" + list + ">";
   }
 
+  std::string relations(const std::vector<SchemeOutlives> &bounds) const {
+    std::string list;
+    for (const SchemeOutlives &bound : bounds) {
+      separate(list);
+      list += (std::holds_alternative<SchemeRegion>(bound.longer)
+                   ? names[std::get<SchemeRegion>(bound.longer)]
+                   : parameter(std::get<GenericParameterId>(bound.longer))) +
+              ": " + names[bound.shorter];
+    }
+    return list;
+  }
+
   std::string call(const RegionType &type, std::size_t parameters) const {
     std::string list;
     for (std::size_t index = 1; index <= parameters; ++index) {
       separate(list);
       list += this->type(type.arguments[index]);
     }
-    return (type.binder.empty() ? "" : "for<" + regionList(type.binder) + "> ") +
+    std::string binder = regionList(type.binder);
+    if (!type.bounds.empty())
+      binder += " where " + relations(type.bounds);
+    return (binder.empty() ? "" : "for<" + binder + "> ") +
            this->type(type.arguments.front()) + "(" + list + ")";
   }
 

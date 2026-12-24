@@ -3346,7 +3346,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       semantic.setApplicationBodies(nullptr);
       if (options.inspectSemantics && result.sourceValid &&
           result.semanticValid)
-        options.inspectSemantics(semantic, result.sourceGraph);
+        options.inspectSemantics(semantic, result);
       result.semantics = semantic.takeModel();
       applyAuditPolicy();
       if (options.retainBodyQueryContext && result.stoppedAtPrimaryCheck &&
@@ -3538,7 +3538,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       semantic.setApplicationBodies(nullptr);
       if (options.inspectSemantics && result.sourceValid &&
           result.semanticValid)
-        options.inspectSemantics(semantic, result.sourceGraph);
+        options.inspectSemantics(semantic, result);
       result.semantics = semantic.takeModel();
       if (reuse && result.canGenerateCode() && !result.cancelled &&
           !result.hadSuppressedDiagnostics && result.diagnostics.empty() &&

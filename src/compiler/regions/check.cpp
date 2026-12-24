@@ -294,9 +294,12 @@ private:
     const auto name = [&](Region region, auto position) -> std::string {
       if (region == staticRegion)
         return "static";
-      return position == generated.positionOf.end()
-                 ? "the result's lifetime"
-                 : "lifetime #" + std::to_string(position->second);
+      if (position == generated.positionOf.end())
+        return "the result's lifetime";
+      const std::vector<std::string> &names = generated.signature->names;
+      if (position->second < names.size() && !names[position->second].empty())
+        return "'" + names[position->second] + "'";
+      return "lifetime #" + std::to_string(position->second);
     };
     const MirInstructionId at =
         missing.path.empty() ? 0

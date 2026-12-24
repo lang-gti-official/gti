@@ -86,7 +86,8 @@ struct FrontendOptions {
   FrontendPhase stopAfter = FrontendPhase::Mir;
   // Developer inspection of a program that passed analysis, before its
   // semantic state is released. No build, check or editor request sets it.
-  std::function<void(SemanticVisitor &, const SourceGraph &)> inspectSemantics;
+  std::function<void(SemanticVisitor &, const FrontendResult &)>
+      inspectSemantics;
   // The same for MIR, with the program's lifetime schemes still available. It
   // sees MIR that the borrow checker rejected too.
   std::function<void(RegionSchemeProvider &, const HirProgram &,

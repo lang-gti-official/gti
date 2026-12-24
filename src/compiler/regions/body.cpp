@@ -1240,7 +1240,7 @@ private:
         // A slot of a type argument is the caller's choice wherever it
         // occurs, so its relations are inferred.
         if (region == staticRegion ||
-            output.positionOf.at(region) >= shape->own)
+            output.positionOf.at(region) >= shape->names.size())
           continue;
         const Region copy = callerRegion();
         if (layout.variance[i] != RegionVariance::Contravariant)

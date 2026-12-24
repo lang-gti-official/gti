@@ -429,6 +429,28 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     written.push_back(kind != SchemeRegionKind::Elided);
   }
 
+  // LC-7: a constructor's object is an input, and its lifetimes are written
+  // only where a parameter names them.
+  if (scheme.owner.kind == SchemeOwner::Kind::Constructor) {
+    std::vector<bool> named(scheme.regions.size());
+    const std::function<void(const RegionType &)> name =
+        [&](const RegionType &type) {
+          for (const SchemeRegion region : type.regions)
+            named[region] = true;
+          for (const RegionType &argument : type.arguments)
+            name(argument);
+        };
+    for (const RegionType &parameter : scheme.parameters)
+      name(parameter);
+    std::size_t position = 0;
+    for (SchemeRegion region = 1; region < scheme.regions.size(); ++region)
+      if (scheme.regions[region].kind != SchemeRegionKind::Bound) {
+        if (!named[region])
+          written[position] = false;
+        ++position;
+      }
+  }
+
   const auto bind = [&](const RegionType &open, const SemanticType &actual) {
     const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
     if (numbered.incomplete)
@@ -599,7 +621,10 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   };
   for (std::size_t i = 0; i < own.size(); ++i)
     number(own[i], !written[i]);
-  shape.own = own.size();
+  for (SchemeRegion region = 1; region < scheme.regions.size(); ++region)
+    if (scheme.regions[region].kind != SchemeRegionKind::Bound)
+      shape.names.push_back(scheme.regions[region].name);
+  shape.names.resize(own.size());
   const auto slotsOf = [&](GenericParameterId id) {
     std::vector<Region> regions;
     if (const auto bound = substitution.types.find(id);

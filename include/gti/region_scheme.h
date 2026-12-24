@@ -29,6 +29,16 @@ namespace lang {
 using SchemeRegion = std::uint32_t;
 inline constexpr SchemeRegion staticSchemeRegion = 0;
 
+// `longer: shorter`.
+struct SchemeOutlives {
+  using Term = std::variant<SchemeRegion, GenericParameterId>;
+  Term longer = staticSchemeRegion;
+  SchemeRegion shorter = staticSchemeRegion;
+
+  friend bool operator==(const SchemeOutlives &,
+                         const SchemeOutlives &) = default;
+};
+
 // A type with its regions. `erased` is the declared type before instance
 // substitution; it may name type parameters.
 //
@@ -42,8 +52,14 @@ struct RegionType {
   std::vector<RegionType> arguments;
   // On a callable signature: the scheme regions bound here, of kind Bound. Each
   // call through the value gets fresh ones; they are not caller lifetimes and
-  // must not reach the environment (LC-9).
+  // must not reach the environment (LC-9). One named `this` is the borrow of
+  // the callable itself: a caller cannot choose it, so a conversion may assume
+  // nothing about how long it lasts.
   std::vector<SchemeRegion> binder;
+  // On a callable signature: what each call requires of the regions it binds,
+  // such as that every argument its result may borrow outlives the result.
+  // Without these the bound regions are independent.
+  std::vector<SchemeOutlives> bounds;
   // This type repeats once for each element of the parameter packs it names.
   // An element's regions replace the pack parameter position by position, so
   // LC-2 holds for each element. In `RegionScheme::parameters` it stands for
@@ -102,23 +118,14 @@ struct SchemeTypeParameter {
                          const SchemeTypeParameter &) = default;
 };
 
-// `longer: shorter`.
-struct SchemeOutlives {
-  using Term = std::variant<SchemeRegion, GenericParameterId>;
-  Term longer = staticSchemeRegion;
-  SchemeRegion shorter = staticSchemeRegion;
-
-  friend bool operator==(const SchemeOutlives &,
-                         const SchemeOutlives &) = default;
-};
-
 // A stored part of a class or an enum payload element.
 struct SchemeMember {
   enum class Kind : std::uint8_t { Field, Base, Payload };
   Kind kind = Kind::Field;
-  // Field: its symbol. Base: its position. Payload: the variant.
+  // Field: its symbol, or 0 for a capture that only an instance has. Base: its
+  // position. Payload: the variant.
   std::size_t selection = 0;
-  // Payload only: the element's position in the variant.
+  // Payload: the element's position in the variant. Capture: its position.
   std::size_t element = 0;
   RegionType type;
 
@@ -165,7 +172,9 @@ struct RegionScheme {
   std::vector<SchemeRegionInfo> regions;
   std::vector<SchemeTypeParameter> typeParameters;
 
-  // Declared `outlives` clauses and the bounds the types imply. Relations a
+  // Declared `outlives` clauses and `[[unborrowed]]` parameters, and the bounds
+  // the types imply. A relation that names an elided region of a type that
+  // repeats for a pack holds for each element. Relations a
   // body needs and its signature does not write (LC-7) are not here: they
   // belong to one erased instance and relate individual slots, which can lie
   // inside type arguments, so the checker keeps them beside its instances.
@@ -241,6 +250,13 @@ public:
   // was not written.
   [[nodiscard]] virtual RegionTypes
   freshRegionType(const SemanticType &type, const RegionSource &fresh) = 0;
+
+  // The scheme of a lambda type. It is the lambda's own scheme except in
+  // generic code where a capture's or the result's type is known only for one
+  // instance. Then the lambda's own scheme is incomplete, and this one
+  // describes the instance's type.
+  [[nodiscard]] virtual const RegionScheme &
+  lambdaScheme(const SemanticType &type) = 0;
 };
 
 } // namespace lang

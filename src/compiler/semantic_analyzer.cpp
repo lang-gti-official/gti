@@ -163,8 +163,7 @@ const RegionScheme &SemanticVisitor::regionScheme(const SchemeOwner &owner) {
   return impl->regionScheme(owner);
 }
 
-RegionTypes
-SemanticVisitor::substituteRegionTypes(
+RegionTypes SemanticVisitor::substituteRegionTypes(
     const std::vector<RegionType> &types,
     const RegionSubstitution &substitution,
     const std::unordered_set<SchemeRegion> &repeated,
@@ -172,13 +171,17 @@ SemanticVisitor::substituteRegionTypes(
   return impl->substituteRegionTypes(types, substitution, repeated, fresh);
 }
 
-RegionTypes
-SemanticVisitor::freshRegionType(const SemanticType &type,
-                                 const RegionSource &fresh) {
+RegionTypes SemanticVisitor::freshRegionType(const SemanticType &type,
+                                             const RegionSource &fresh) {
   return impl->freshRegionType(type, fresh);
 }
 
-std::vector<SchemeOwner> SemanticVisitor::regionSchemeOwners(SourceUnitId unit) {
+const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
+  return impl->lambdaScheme(type);
+}
+
+std::vector<SchemeOwner>
+SemanticVisitor::regionSchemeOwners(SourceUnitId unit) {
   return impl->regionSchemeOwners(unit);
 }
 
