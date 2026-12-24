@@ -1,0 +1,7 @@
+// A build that stops in a dependency names the targets it did not reach, so
+// that the verdicts on the ones before do not pass for the whole build.
+env GTI_REGION_CHECK=1
+$ gti build client
+? 65
+stderr: region-check NOT JUDGED: the build stopped before target middle
+stderr: region-check NOT JUDGED: the build stopped before target client

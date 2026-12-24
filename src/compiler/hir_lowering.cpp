@@ -1809,8 +1809,7 @@ private:
                       return baseModel->containsProceduralSyntax(type);
                     }))
       return;
-    if (!owner || !owner->genericParameters.empty() ||
-        !owner->genericArgumentPatterns.empty() || !declaration.body() ||
+    if (!owner || !owner->genericParameters.empty() || !declaration.body() ||
         info.compilerPrivate || info.parameterPack ||
         !info.genericParameters.empty())
       return;
@@ -1818,7 +1817,9 @@ private:
         (info.kind != ConstructorKind::Ordinary || info.borrowParameter ||
          !info.borrowParameters.empty() || info.completeBorrow))
       return;
-    const SemanticType type = SemanticType::classType(info.owner);
+    // A class for one form of argument, as `Box<int>`, is named by it.
+    const SemanticType type =
+        SemanticType::classType(info.owner, owner->genericArgumentPatterns);
     const auto instance = enqueueClass(type);
     if (!instance || (!uncalledConstructors &&
                       output.program.classes[*instance - 1].polymorphic))

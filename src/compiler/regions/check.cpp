@@ -627,7 +627,7 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody) {
   // After an internal error nobody knows whether the check read the program's
-  // real MIR. An ordinary error says nothing against the verdicts.
+  // real MIR. For an ordinary error see `discountRefusedBodies`.
   const Diagnostic *internal = nullptr, *first = nullptr;
   for (const Diagnostic &diagnostic : result.diagnostics) {
     if (diagnostic.severity != DiagnosticSeverity::Error)
@@ -653,6 +653,12 @@ bool regionCheckRequested() {
   return std::getenv("GTI_REGION_CHECK") != nullptr;
 }
 
+void printUnreachedTarget(std::string_view target) {
+  if (regionCheckRequested())
+    std::cerr << "region-check NOT JUDGED: the build stopped before target "
+              << target << '\n';
+}
+
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
@@ -676,9 +682,11 @@ std::optional<std::set<std::string>> printRegionCheck(
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
-    report->settled = settledRegionBodies(hir, mir);
+    settleRegionBodies(hir, mir, *report);
   };
   const FrontendResult result = analyze(options);
+  if (report)
+    discountRefusedBodies(result, *report);
   const RegionCheckReport *checked = report ? &*report : nullptr;
   const std::string text =
       formatRegionCheck(result, checked, std::string_view(requested) == "all");

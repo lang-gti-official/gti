@@ -4,8 +4,10 @@
 #include "gti/hir.h"
 #include "gti/instance_identities.h"
 #include "gti/region_check.h"
+#include "gti/semantic_model.h"
 
 #include <algorithm>
+#include <map>
 #include <sstream>
 
 namespace lang {
@@ -32,6 +34,12 @@ bool omitted(const HirProgram &hir, MirBodyAddress address) {
   default:
     return false;
   }
+}
+
+// One of several bodies that share a name. Which is which is not known, only
+// how many there are.
+std::string numbered(const std::string &name, std::size_t index) {
+  return name + " #" + std::to_string(index);
 }
 
 class BodyNames {
@@ -71,6 +79,12 @@ public:
     return "body";
   }
 
+  // Whether the source has the body. The compiler's own members do not, and
+  // nothing tells one of them from another.
+  bool written(MirBodyAddress address) const {
+    return !declaration(address).ends_with(generated);
+  }
+
   // The one instance, or empty if its identity is not known.
   std::string instance(MirBodyAddress address) const {
     const auto pick = [&](const std::vector<std::string> &rows) {
@@ -102,6 +116,7 @@ public:
   }
 
 private:
+  static constexpr std::string_view generated = "a generated member";
   const HirProgram &hir;
   PersistentInstanceIdentities identities;
 
@@ -121,23 +136,84 @@ private:
       if (row && row->declaration)
         return at(row->declaration->name());
     }
-    return "a generated member";
+    return std::string(generated);
   }
 };
 
 } // namespace
 
-std::vector<MirBodyAddress> settledRegionBodies(const HirProgram &hir,
-                                                const MirProgram &mir) {
-  std::vector<MirBodyAddress> result;
+void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        RegionCheckReport &report) {
+  std::set<std::pair<MirBodyKind, std::size_t>> judged;
+  for (const RegionBodyReport &body : report.bodies)
+    judged.emplace(body.address.kind, body.address.owner);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(mir)) {
+    if (judged.contains({address.kind, address.owner}))
+      continue;
     const MirBody *body = findMirBody(mir, address);
-    const RegionRelations *row = mir.regionRelations(address);
-    if (omitted(hir, address) ? row && row->determined
-                              : body && !hasCode(*body))
-      result.push_back(address);
+    (body && !hasCode(*body) && !omitted(hir, address) ? report.settled
+                                                       : report.unjudged)
+        .push_back(address);
   }
-  return result;
+}
+
+namespace {
+
+// Where a body is written, or nothing if that is not known.
+std::optional<SourceSpan> extentOf(const HirProgram &hir,
+                                   MirBodyAddress address) {
+  const auto of = [](const auto *row) {
+    return row && row->source ? row->source->extent() : std::nullopt;
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return of(hir.findFunctionInstance(address.owner));
+  case MirBodyKind::Constructor:
+    return of(hir.findConstructorInstance(address.owner));
+  case MirBodyKind::Destructor:
+    return of(hir.findDestructorInstance(address.owner));
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    return address.owner && address.owner <= hir.classInstances().size()
+               ? of(&hir.classInstances()[address.owner - 1])
+               : std::nullopt;
+  default:
+    return std::nullopt;
+  }
+}
+
+} // namespace
+
+void discountRefusedBodies(const FrontendResult &result,
+                           RegionCheckReport &report) {
+  std::vector<const SourceSpan *> places;
+  bool unplaced = false;
+  for (const Diagnostic &diagnostic : result.diagnostics) {
+    if (diagnostic.severity != DiagnosticSeverity::Error)
+      continue;
+    unplaced |= diagnostic.primary.source.empty();
+    places.push_back(&diagnostic.primary);
+    for (const RelatedDiagnostic &related : diagnostic.related)
+      places.push_back(&related.span);
+  }
+  if (places.empty())
+    return;
+  for (RegionBodyReport &body : report.bodies) {
+    if (body.verdict != RegionVerdict::Accepted)
+      continue;
+    const auto extent = extentOf(result.hir, body.address);
+    const auto inside = [&](const SourceSpan *place) {
+      return place->source == extent->source && place->start < extent->end &&
+             place->end > extent->start;
+    };
+    if (unplaced || !extent || std::ranges::any_of(places, inside)) {
+      body.verdict = RegionVerdict::Unsupported;
+      ++body.unsupported[extent && !unplaced
+                             ? "today's checker reported an error in the body"
+                             : "today's checker reported an error that may be "
+                               "in the body"];
+    }
+  }
 }
 
 std::set<std::string> accountedRegionBodies(const FrontendResult &result,
@@ -146,15 +222,28 @@ std::set<std::string> accountedRegionBodies(const FrontendResult &result,
   if (!report || !result.hirValid)
     return found;
   const BodyNames names(result);
-  const auto add = [&](MirBodyAddress address) {
-    if (auto one = names.instance(address); !one.empty())
-      found.insert(std::move(one));
-    found.insert(names.declaration(address));
+  // Bodies that share a name are accounted for only together.
+  std::map<std::string, std::pair<std::size_t, bool>> shared;
+  const auto add = [&](MirBodyAddress address, bool accounted) {
+    if (auto one = names.instance(address); !one.empty()) {
+      if (accounted)
+        found.insert(std::move(one));
+    } else if (names.written(address)) {
+      auto &[count, all] =
+          shared.try_emplace(names.declaration(address), 0, true).first->second;
+      ++count;
+      all = all && accounted;
+    }
   };
   for (const RegionBodyReport &body : report->bodies)
-    add(body.address);
+    add(body.address, true);
   for (const MirBodyAddress address : report->settled)
-    add(address);
+    add(address, true);
+  for (const MirBodyAddress address : report->unjudged)
+    add(address, false);
+  for (const auto &[name, bodies] : shared)
+    for (std::size_t i = 1; bodies.second && i <= bodies.first; ++i)
+      found.insert(numbered(name, i));
   return found;
 }
 
@@ -163,6 +252,7 @@ std::string formatLinkedBodies(const FrontendResult &built,
   const BodyNames names(built);
   std::size_t bodies = 0, byDeclaration = 0;
   std::vector<std::string> missing;
+  std::map<std::string, std::size_t> shared;
   for (const MirBodyAddress address : enumerateMirBodyAddresses(built.mir)) {
     const MirBody *body = findMirBody(built.mir, address);
     // The compiler writes the startup, which only calls `main`.
@@ -171,9 +261,10 @@ std::string formatLinkedBodies(const FrontendResult &built,
       continue;
     ++bodies;
     std::string name = names.instance(address);
-    if (name.empty()) {
+    if (name.empty() && names.written(address)) {
       ++byDeclaration;
       name = names.declaration(address);
+      name = numbered(name, ++shared[name]);
     }
     if (!accounted.contains(name))
       missing.push_back(names.declaration(address));

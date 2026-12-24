@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace lang;
 
@@ -98,7 +100,7 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
-    report->settled = settledRegionBodies(hir, mir);
+    settleRegionBodies(hir, mir, *report);
   };
   const FrontendResult checked = Frontend(options).analyze("main.gti", source);
   int failures = 0;
@@ -137,5 +139,155 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
     std::cerr << "a program that was not judged at all looks clean\n";
     ++failures;
   }
+  return failures;
+}
+
+namespace {
+
+// The check's verdicts on `source`, as the report has them.
+std::map<std::string, std::vector<RegionVerdict>>
+verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
+  std::optional<RegionCheckReport> report;
+  FrontendOptions options;
+  options.lowerReachableOnly = true;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+  };
+  FrontendResult result = Frontend(options).analyze("main.gti", source);
+  std::map<std::string, std::vector<RegionVerdict>> found;
+  if (report) {
+    discountRefusedBodies(result, *report);
+    for (const RegionBodyReport &body : report->bodies)
+      found[body.name].push_back(body.verdict);
+  }
+  if (analysed)
+    *analysed = std::move(result);
+  return found;
+}
+
+} // namespace
+
+// The constructor of a class for one form of argument needs no arguments to be
+// chosen, so it is judged even if nothing calls it. For a class whose argument
+// is a borrow the checker says that it cannot judge the constructor yet.
+GTI_UNIT_TEST(region_check_specialized_constructors) {
+  const std::string classes =
+      "class Reading<lifetime a> { int&<a> value; public:\n"
+      "  Reading(int&<a> value) : value(value) {} };\n"
+      "class Kept<lifetime a> { mut Reading<a> item; public:\n"
+      "  Kept(Reading<a> item) : item(item) {}\n"
+      "  void set(Reading<a> next) mut { this.item = next; } };\n"
+      "namespace kit { struct Box<T> { T value; Box(T v) : value(v) {} }; }\n"
+      "int main() { return 0; }\n";
+  const std::string stores = "{ int local = 1; out.set(Reading<_>(local)); }";
+  const std::string reads = "{ int local = 1; Reading<_> own{local}; }";
+  const std::string whole =
+      "struct kit::Box<int> { int n = 0; Box(mut Kept<_>& out) ";
+  const std::string borrow = "struct Fixed<int&<source>> { int&<source> value;"
+                             " Fixed(int&<source> input, mut Kept<_>& out)"
+                             " : value(input) ";
+  int failures = 0;
+  const auto expect = [&](const std::string &name, const std::string &text,
+                          RegionVerdict verdict) {
+    const auto found = verdictsOf(classes + text + " };\n");
+    const auto one = found.find(name + "::constructor");
+    if (one == found.end() || one->second != std::vector{verdict}) {
+      std::cerr << text << (one == found.end() ? ": missing" : ": other")
+                << '\n';
+      ++failures;
+    }
+  };
+  expect("Box", whole + reads, RegionVerdict::Accepted);
+  expect("Box", whole + stores, RegionVerdict::Rejected);
+  expect("Fixed", borrow + reads, RegionVerdict::Unsupported);
+  expect("Fixed", borrow + stores, RegionVerdict::Unsupported);
+  return failures;
+}
+
+// Today's checker can stop the lowering of a body that it refuses, so that an
+// accepted verdict on it says nothing. A rejection and other bodies' verdicts
+// stay.
+GTI_UNIT_TEST(region_check_refused_bodies) {
+  const std::string source =
+      "class Reading<lifetime a> { int&<a> value; public:\n"
+      "  Reading(int&<a> value) : value(value) {}\n"
+      "  int get() { return this.value; } };\n"
+      "class Kept<lifetime a> { mut Reading<a> item; public:\n"
+      "  Kept(Reading<a> item) : item(item) {}\n"
+      "  void set(Reading<a> next) mut { this.item = next; }\n"
+      "  int get() { return this.item.get(); } };\n"
+      "void put(mut Kept<_>& kept, int& value) { kept.set(Reading<_>(value)); "
+      "}\n"
+      "int twice() { mut int x = 1; mut int& a = x; mut int& b = x; a = 2; b = "
+      "3; return a; }\n"
+      "int size() { int one = 1; return one; }\n"
+      "int main() { int x = 1; mut Kept<_> kept{Reading<_>(x)}; put(kept, x); "
+      "return kept.get() + size() + twice(); }\n";
+  FrontendResult result;
+  auto found = verdictsOf(source, &result);
+  int failures = 0;
+  if (std::ranges::count(result.diagnostics, DiagnosticSeverity::Error,
+                         &Diagnostic::severity) != 2) {
+    std::cerr << "the program does not have its two errors\n";
+    ++failures;
+  }
+  for (const auto &[name, verdict] :
+       {std::pair("put", RegionVerdict::Unsupported),
+        std::pair("size", RegionVerdict::Accepted),
+        std::pair("twice", RegionVerdict::Rejected),
+        std::pair("main", RegionVerdict::Accepted)})
+    if (found[name] != std::vector{verdict}) {
+      std::cerr << name << ": another verdict\n";
+      ++failures;
+    }
+  return failures;
+}
+
+// One closure called with several types is several bodies, and only the first
+// has a name of its own.
+// Nothing says which of them has no verdict, so none is accounted for then.
+GTI_UNIT_TEST(region_check_shared_names) {
+  const std::string source =
+      "int tick(mut int& calls) { calls += 1; return 1; }\n"
+      "int main() { mut int n = 0;\n"
+      "  mut auto next = [mut seen = tick(n)](x) { seen += 1; return seen; };\n"
+      "  int a = next(true); int b = next(42);\n"
+      "  int c = next(7u64); return c - b - a + n; }\n";
+  std::optional<RegionCheckReport> report;
+  FrontendOptions options;
+  options.lowerReachableOnly = true;
+  const FrontendResult built = Frontend(options).analyze("main.gti", source);
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, *report);
+  };
+  const FrontendResult checked = Frontend(options).analyze("main.gti", source);
+  const auto linked = [&] {
+    return formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
+  };
+  if (!built.canGenerateCode() || !report) {
+    std::cerr << "the program was not analysed\n";
+    return 1;
+  }
+  int failures = 0;
+  const auto expect = [&](std::string_view counts, std::string_view what) {
+    if (const std::string text = linked(); !text.contains(counts)) {
+      std::cerr << what << ": " << text;
+      ++failures;
+    }
+  };
+  expect(" by-declaration=2 unaccounted=0\n", "all judged");
+  const auto one =
+      std::ranges::max_element(report->bodies, {}, [](const auto &body) {
+        return body.address.kind == MirBodyKind::Lambda ? body.address.owner
+                                                        : 0;
+      });
+  report->unjudged.push_back(one->address);
+  report->bodies.erase(one);
+  expect(" by-declaration=2 unaccounted=2\n", "one without a verdict");
   return failures;
 }
