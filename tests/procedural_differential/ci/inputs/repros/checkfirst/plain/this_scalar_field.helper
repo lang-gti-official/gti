@@ -1,0 +1,8 @@
+export class Counter { public: mut int n; constexpr Counter() : n(0) {}
+  constexpr void bump(int k) mut { this.n = this.n + k; }
+  constexpr int get() { return this.n; } };
+constexpr int helper() {
+  mut Counter c = Counter();
+  c.bump(40); c.bump(2);
+  return c.get();
+}

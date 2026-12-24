@@ -1,0 +1,9 @@
+constexpr int helper() {
+  mut int t = 0;
+  for (mut int k = 0; k < 3; k++) {
+    mut std::string[2] a{};
+    a[1].append("x");
+    t = t + int(a[1].size()) + int(a[0].size());
+  }
+  return t + 39;
+}

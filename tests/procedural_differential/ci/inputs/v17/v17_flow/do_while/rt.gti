@@ -1,0 +1,20 @@
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+import std.format;
+enum class E { A(int a), B, C(int a) };
+class D { public: mut int x = 1; constexpr D(int k) : x(k) {} ~D() { if (this.x > 1) { this.x = 0; } else { while (this.x < 3) { this.x = this.x + 1; } } } };
+class K { public: mut int t = 0; mut D d = D(2); constexpr K(int n) { for (mut int i = 0; i < n; i++) { if (i == 1) { continue; } this.t = this.t + i; } } };
+constexpr int early(int n) {
+  if (n > 3 && n < 9 || n == 0) { return 1; }
+  while (true) { if (n < 2) { break; } return 2; }
+  return 3;
+}
+constexpr int sw(E e) { switch (e) { case E::A(v): return v; case E::B: return 5; case E::C(v): return v * 2; } }
+constexpr int rec(int n) { return n <= 0 ? 0 : rec(n - 1) + 1; }
+constexpr int isw(int n) { mut int r = 0; switch (n) { case 1: r = 1; break; case 2: r = 2; break; default: r = 9; break; } return r; }
+
+int helper() { mut int n = 0; do { n = n + 2; } while (n < 7); return n; }
+int main() { std::println("{}", helper()); return 0; }

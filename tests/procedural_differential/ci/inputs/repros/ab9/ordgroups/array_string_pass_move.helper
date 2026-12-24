@@ -1,0 +1,12 @@
+// array/string/pass_move
+constexpr std::string mkstr(int n) { mut std::string s{}; mut int i = 0; while (i < n) { s.push_back('a'); i = i + 1; } return s; }
+constexpr int sc_string(std::string& x) { return int(x.size()); }
+constexpr int pm_1(mut std::string v) { return sc_string(v); }
+constexpr int helper() {
+  mut int r = 0;
+  mut std::string[2] s = {mkstr(3), mkstr(5)};
+  r = r + pm_1(std::move(s[1]));
+  s[1] = mkstr(5);
+  r = r + sc_string(s[1]);
+  return r;
+}

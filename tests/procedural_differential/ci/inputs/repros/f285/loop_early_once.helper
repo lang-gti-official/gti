@@ -1,0 +1,14 @@
+constexpr std::string mk(int i) {
+  mut std::string r{};
+  if (i == 1) return std::string("xyz");
+  r.append("ab");
+  return r;
+}
+constexpr int helper() {
+  mut int n = 0;
+  for (mut int i = 1; i < 2; i++) {
+    auto v = mk(i);
+    n = n + int(v.size());
+  }
+  return n + 39;
+}

@@ -1,0 +1,4 @@
+constexpr int helper() {
+  auto p = std::make_unique<std::string>(std::string("abc"));
+  return int(p->size()) + 39;
+}

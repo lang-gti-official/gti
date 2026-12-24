@@ -1,0 +1,311 @@
+{
+ "tools_commit": "2f53afcb36a6fc8f13d378e223415822afd49ecd",
+ "files": {
+  "ci/cases_cover.py": {
+   "source_sha256": "7c59dc5e2716c83b7ff66394dd1ca618490a71fe3b857e0d0117f2fdb4a5c0e8",
+   "exported_sha256": "7c59dc5e2716c83b7ff66394dd1ca618490a71fe3b857e0d0117f2fdb4a5c0e8",
+   "substitutions": []
+  },
+  "ci/final_ci.py": {
+   "source_sha256": "8beb84ba977f0ddb141fcd1c8f435cc301a5b34537690e8893ad144689c1b318",
+   "exported_sha256": "8beb84ba977f0ddb141fcd1c8f435cc301a5b34537690e8893ad144689c1b318",
+   "substitutions": []
+  },
+  "ci/final_ci_test.py": {
+   "source_sha256": "0e573ed541a0833dd827c848f65e79bf353d87da5ff7fd54c5ba3a9b20dc2be6",
+   "exported_sha256": "0e573ed541a0833dd827c848f65e79bf353d87da5ff7fd54c5ba3a9b20dc2be6",
+   "substitutions": []
+  },
+  "ci/pins.json": {
+   "source_sha256": "8fe96fdb7d67d90f1949b5dd97a31411682e99a365004fa83e4aab03c7a2c39d",
+   "exported_sha256": "8fe96fdb7d67d90f1949b5dd97a31411682e99a365004fa83e4aab03c7a2c39d",
+   "substitutions": []
+  },
+  "ci/ruled-failures.json": {
+   "source_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+   "exported_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+   "substitutions": []
+  },
+  "ci/README.md": {
+   "source_sha256": "302b99573129d0c5bed3ed929af8d17e68ba0c8d938f0c88d318f58f5b6c4b7a",
+   "exported_sha256": "302b99573129d0c5bed3ed929af8d17e68ba0c8d938f0c88d318f58f5b6c4b7a",
+   "substitutions": []
+  },
+  "charge_shards.py": {
+   "source_sha256": "b56beda3898ba338ef32c3913817b5219917b1721c9a98190270dff6fb0a6c99",
+   "exported_sha256": "b56beda3898ba338ef32c3913817b5219917b1721c9a98190270dff6fb0a6c99",
+   "substitutions": []
+  },
+  "charge_sweep.py": {
+   "source_sha256": "224757607a95285d73e87d0a55807a97e3abf1f03e32b4f1d72156e04a4f1d3c",
+   "exported_sha256": "224757607a95285d73e87d0a55807a97e3abf1f03e32b4f1d72156e04a4f1d3c",
+   "substitutions": []
+  },
+  "check_rulings.py": {
+   "source_sha256": "a8c803c3785db1dcd9cfb5e54012ad9158607585f1e3f1ecc10927c4acf769e4",
+   "exported_sha256": "a8c803c3785db1dcd9cfb5e54012ad9158607585f1e3f1ecc10927c4acf769e4",
+   "substitutions": []
+  },
+  "criterion.py": {
+   "source_sha256": "be6013d929c2670e6afd784ee0b887564d864d77f0311c974a78e3508ad65ad2",
+   "exported_sha256": "be6013d929c2670e6afd784ee0b887564d864d77f0311c974a78e3508ad65ad2",
+   "substitutions": []
+  },
+  "depth_lane.py": {
+   "source_sha256": "a5261bd145b2861a42c26a7cff7e2dd2d339524c46a3ee380cf4d7d690fedb4d",
+   "exported_sha256": "a5261bd145b2861a42c26a7cff7e2dd2d339524c46a3ee380cf4d7d690fedb4d",
+   "substitutions": []
+  },
+  "host_rerun.py": {
+   "source_sha256": "6734a5bd6b68768af2e7862602de5e14716e970cf7b99ad323d120a7f1d2835f",
+   "exported_sha256": "6734a5bd6b68768af2e7862602de5e14716e970cf7b99ad323d120a7f1d2835f",
+   "substitutions": []
+  },
+  "isolation.py": {
+   "source_sha256": "ec61112c1aef88d42cb811a9c5f6ce9b021047646ccc48cf460797d08718e32f",
+   "exported_sha256": "ec61112c1aef88d42cb811a9c5f6ce9b021047646ccc48cf460797d08718e32f",
+   "substitutions": []
+  },
+  "lang_cases.py": {
+   "source_sha256": "8d2d6ca2394183964bd59fc6669de32ff22304cb8961daf5ba73fdaff728bc61",
+   "exported_sha256": "8d2d6ca2394183964bd59fc6669de32ff22304cb8961daf5ba73fdaff728bc61",
+   "substitutions": []
+  },
+  "lifetimes.py": {
+   "source_sha256": "583e0732c7c9150637780d8e082a9dd6b4efd12113272a366abf6a24c8422a03",
+   "exported_sha256": "583e0732c7c9150637780d8e082a9dd6b4efd12113272a366abf6a24c8422a03",
+   "substitutions": []
+  },
+  "native_gate.py": {
+   "source_sha256": "232b36eaa725159049232cacb8127bdc13add49a8847765a7a5817df30b5c98c",
+   "exported_sha256": "fbea8cec50ca22b43f4ebbf68dd06726e7ed731abe4044802a407a923591d8d0",
+   "substitutions": [
+    {
+     "old_sha256": "d424a5cfa2704f487d3ec81441dd13718bac5dab13cb20fa01f95780ed9340bc",
+     "old_lines": 2,
+     "new": "PROBES = Path(__import__(\"os\").environ[\"PD_PROBES\"])  # CI: ci/inputs/probes"
+    }
+   ]
+  },
+  "real_macros.py": {
+   "source_sha256": "09f0f6e47383baac2d564ad27dc2c4ca72ff31325d96493e31c3e94372110909",
+   "exported_sha256": "753020b7068e90610d22b83d61d2ad40609ce8bab4ee33451a741825c1a2d420",
+   "substitutions": [
+    {
+     "old_region_sha256": "e562997e58e7faed60dea0630910ac8ded10e60096c61687ed2068a7de5a7f59",
+     "old_region_lines": 24,
+     "new": "\"\"\"The shared macro-trace reader (requests, host_unavailable, unfinished,\nwrong_engine) of the real-macro check. The public copy leaves out the\ncheck's probe specifications, which quote projects that are not public;\nits main() is not used here.\"\"\"\n"
+    },
+    {
+     "old_region_sha256": "0aef5f32af98fd5e8dee61f4be5a13f584cd9d4e01887995ff3b25bc94ffd3ae",
+     "old_region_lines": 90,
+     "new": "PROBES: dict = {}  # left out of the public copy (projects that are not public)\n\n"
+    }
+   ]
+  },
+  "step_trace.py": {
+   "source_sha256": "a06386a005f256c06c3d2f115249e796f74c2d603780137073978477faa0c9b6",
+   "exported_sha256": "a06386a005f256c06c3d2f115249e796f74c2d603780137073978477faa0c9b6",
+   "substitutions": []
+  },
+  "syntax_diff.py": {
+   "source_sha256": "d792f70ea1283effcb348aad5f3781c3697a9a482ca74f8d9dc063e4ab436110",
+   "exported_sha256": "d792f70ea1283effcb348aad5f3781c3697a9a482ca74f8d9dc063e4ab436110",
+   "substitutions": []
+  },
+  "syntax_ops.py": {
+   "source_sha256": "d0d6054002c3874cd73cdba4288f1c17aceafe10b76ddcb745223d18b7e54738",
+   "exported_sha256": "d0d6054002c3874cd73cdba4288f1c17aceafe10b76ddcb745223d18b7e54738",
+   "substitutions": []
+  },
+  "verifier_corpus.py": {
+   "source_sha256": "4d6d4b3176af4418ce756eab56c6516d2bc666f75e2864a2a1035e45a64c9e48",
+   "exported_sha256": "4d6d4b3176af4418ce756eab56c6516d2bc666f75e2864a2a1035e45a64c9e48",
+   "substitutions": []
+  },
+  "verifier_corpus.json": {
+   "source_sha256": "db96cbdc2e9b0c4d3fbab0b0346c28f46379eaff1469f8714dbd4c4ef4f8a7ce",
+   "exported_sha256": "db96cbdc2e9b0c4d3fbab0b0346c28f46379eaff1469f8714dbd4c4ef4f8a7ce",
+   "substitutions": []
+  },
+  "rulings.json": {
+   "source_sha256": "1932a16e734d60d0f4833d59b28baedc1e2bb1e9d6a253ec5c68732547279501",
+   "exported_sha256": "1932a16e734d60d0f4833d59b28baedc1e2bb1e9d6a253ec5c68732547279501",
+   "substitutions": []
+  },
+  "sw_cases.json": {
+   "source_sha256": "df81b003bc7cb3509691599e4c13b63e83e08079b1074338e8d349ab66d5cb44",
+   "exported_sha256": "df81b003bc7cb3509691599e4c13b63e83e08079b1074338e8d349ab66d5cb44",
+   "substitutions": []
+  },
+  "gate/build_record.py": {
+   "source_sha256": "31d39749e0168b626cde0b954757e1ab9e1517f709a1fda67d6ad901761d5b70",
+   "exported_sha256": "31d39749e0168b626cde0b954757e1ab9e1517f709a1fda67d6ad901761d5b70",
+   "substitutions": []
+  },
+  "gate/capped.py": {
+   "source_sha256": "ceac10500ee72c7422bb545a06fd1a608ddf84c73c801e110303231166a0013d",
+   "exported_sha256": "ceac10500ee72c7422bb545a06fd1a608ddf84c73c801e110303231166a0013d",
+   "substitutions": []
+  },
+  "gate/forced_native.py": {
+   "source_sha256": "1fd726251e2704e3129c7d32527a7f320f76d15eee6b496cb44a3a4600d9798d",
+   "exported_sha256": "1fd726251e2704e3129c7d32527a7f320f76d15eee6b496cb44a3a4600d9798d",
+   "substitutions": []
+  },
+  "gate/native_lists.py": {
+   "source_sha256": "695efcde1719ca431c2b54eea253b6fe8c3699f84e7afa6d1bebd18c37929fbb",
+   "exported_sha256": "695efcde1719ca431c2b54eea253b6fe8c3699f84e7afa6d1bebd18c37929fbb",
+   "substitutions": []
+  },
+  "gate/prefix_pin.py": {
+   "source_sha256": "659f40b68bddd402bef41332e364a542257e17df7e760a554c59b46ad117a479",
+   "exported_sha256": "659f40b68bddd402bef41332e364a542257e17df7e760a554c59b46ad117a479",
+   "substitutions": []
+  },
+  "gate/requests.py": {
+   "source_sha256": "81c80b0de91c96296fbdc415a6d650667d4036b537cf49c7defb12e2ceb91bf1",
+   "exported_sha256": "81c80b0de91c96296fbdc415a6d650667d4036b537cf49c7defb12e2ceb91bf1",
+   "substitutions": []
+  },
+  "gate/isolation-from.json": {
+   "source_sha256": "ba26b253574bff4fe473ef0697ccf768d39fe141a161ef85bf747733f1c1c97c",
+   "exported_sha256": "ba26b253574bff4fe473ef0697ccf768d39fe141a161ef85bf747733f1c1c97c",
+   "substitutions": []
+  },
+  "phase6/artifacts.py": {
+   "source_sha256": "9aa5fd394a833af3c20870989585cc542af7afeb5f57b7e4203e2d1b60458a83",
+   "exported_sha256": "9aa5fd394a833af3c20870989585cc542af7afeb5f57b7e4203e2d1b60458a83",
+   "substitutions": []
+  },
+  "phase6/callsites.py": {
+   "source_sha256": "c0f41f7237630f2ca34f9e6f692ae0ec77b2a2f69825408b429ba51055969f16",
+   "exported_sha256": "c0f41f7237630f2ca34f9e6f692ae0ec77b2a2f69825408b429ba51055969f16",
+   "substitutions": []
+  },
+  "phase6/isolation_warm.py": {
+   "source_sha256": "f28c9ff86d7b11ee484c3c33e8fbae24a9c30179f66e93283015e53af2d4d4a1",
+   "exported_sha256": "f28c9ff86d7b11ee484c3c33e8fbae24a9c30179f66e93283015e53af2d4d4a1",
+   "substitutions": []
+  },
+  "phase6/mutations.py": {
+   "source_sha256": "e8d0aa99180bb4cdaeebb9fa93ff32f918c68c3f7da94d85cf8f888307859bc6",
+   "exported_sha256": "e8d0aa99180bb4cdaeebb9fa93ff32f918c68c3f7da94d85cf8f888307859bc6",
+   "substitutions": []
+  },
+  "phase6/mutations.json": {
+   "source_sha256": "524ed73204624805e77f939c730950361cc7afa4d0f0652d4b7d717f686f44ff",
+   "exported_sha256": "524ed73204624805e77f939c730950361cc7afa4d0f0652d4b7d717f686f44ff",
+   "substitutions": []
+  },
+  "phase6/native_texts.py": {
+   "source_sha256": "f3f936f0fb1db3e8e13b153629ba8afc72d4482c671c3add7ddb9a4258d084c9",
+   "exported_sha256": "f3f936f0fb1db3e8e13b153629ba8afc72d4482c671c3add7ddb9a4258d084c9",
+   "substitutions": []
+  },
+  "phase6/p6trace.py": {
+   "source_sha256": "c9eac66c50cb7225d58801bc05e1637857a8c8e353e31dd0c0c0347115f4072c",
+   "exported_sha256": "c9eac66c50cb7225d58801bc05e1637857a8c8e353e31dd0c0c0347115f4072c",
+   "substitutions": []
+  },
+  "phase6/phase5_tests.py": {
+   "source_sha256": "4c7412443b6b562f1c78bf65100ee804e5d81dfe49f8190ba5192a44f53346a7",
+   "exported_sha256": "63bfb892fe79d51b80fe3193a11d0e4d1d07f01593248449189e67d73f2b78d3",
+   "substitutions": [
+    {
+     "old_sha256": "8ef68d8562ae1ef48ffd25071d090445a6891ed3ac2f6ae47f476112a0b0e329",
+     "old_lines": 1,
+     "new": "CORPUS, CORPUS_COUNT = (\"procedural\", \"macro\"), 382  # ci/pins.json"
+    }
+   ]
+  },
+  "phase6/project.py": {
+   "source_sha256": "05e39d8295268a14b53dd6573b47f8ba442232737c246665391ed2ddfb08f9e5",
+   "exported_sha256": "1fa5eff1ae3f05cc880be00befdea870d4bda5c6ad7bdda398aaf0b2de724c28",
+   "substitutions": [
+    {
+     "old_sha256": "0c87395b5dc6c344fa30c2ad462b18f91ec01dc821b87a4213cd28a08802177d",
+     "old_lines": 1,
+     "new": "SSD = Path(\"/nonexistent\")  # a local folder in the private copy; CI sets P6_REMOVED"
+    }
+   ]
+  },
+  "phase6/refusals.py": {
+   "source_sha256": "b21f1e61ee00706bd1e9f617ddcf2e04813814df3bd616f5c1de668a28d303ef",
+   "exported_sha256": "b21f1e61ee00706bd1e9f617ddcf2e04813814df3bd616f5c1de668a28d303ef",
+   "substitutions": []
+  },
+  "phase6/refusals.json": {
+   "source_sha256": "1a7ca7207bed0cd288640e07f69c906bffc128c160229d814c39c6578e3c1330",
+   "exported_sha256": "1a7ca7207bed0cd288640e07f69c906bffc128c160229d814c39c6578e3c1330",
+   "substitutions": []
+  },
+  "phase6/resident.py": {
+   "source_sha256": "613cf074713d9d3d89de7cf0f5ab8044a2ccfff50820d5a3808de07b3e0d88c4",
+   "exported_sha256": "613cf074713d9d3d89de7cf0f5ab8044a2ccfff50820d5a3808de07b3e0d88c4",
+   "substitutions": []
+  },
+  "phase6/storage_gate.py": {
+   "source_sha256": "5bdfe748aa0da45a8f56a75cebcc2179108d3ca93ebb2362168e75879832c5c8",
+   "exported_sha256": "5bdfe748aa0da45a8f56a75cebcc2179108d3ca93ebb2362168e75879832c5c8",
+   "substitutions": []
+  },
+  "phase6/sweep.py": {
+   "source_sha256": "d354cee497b3ac23ef0725ad6032112d57717ff4cb25fc5550ba710ba225c994",
+   "exported_sha256": "d354cee497b3ac23ef0725ad6032112d57717ff4cb25fc5550ba710ba225c994",
+   "substitutions": []
+  },
+  "phase6/table.py": {
+   "source_sha256": "ae48067ffab48601be5d6697e718c355824eb49be1c0fc2f8b072c0881f3ed73",
+   "exported_sha256": "ae48067ffab48601be5d6697e718c355824eb49be1c0fc2f8b072c0881f3ed73",
+   "substitutions": []
+  },
+  "phase7/counted_sets.py": {
+   "source_sha256": "ccd39284b67b732dd21a75db7557e0f007a6b061ecbc97b4a5826a89126da5ef",
+   "exported_sha256": "ccd39284b67b732dd21a75db7557e0f007a6b061ecbc97b4a5826a89126da5ef",
+   "substitutions": []
+  },
+  "phase7/lsp_counted.py": {
+   "source_sha256": "5f1f90cb2f7d24ec7d6c695cae33e6f3c60a9e9443600aef7ec60f23552b558a",
+   "exported_sha256": "5f1f90cb2f7d24ec7d6c695cae33e6f3c60a9e9443600aef7ec60f23552b558a",
+   "substitutions": []
+  },
+  "phase7/parity.py": {
+   "source_sha256": "05d54a24a9cf192f76351504d4f47cb68ee6bafe86f0392c6936a7e3a7ceba23",
+   "exported_sha256": "05d54a24a9cf192f76351504d4f47cb68ee6bafe86f0392c6936a7e3a7ceba23",
+   "substitutions": []
+  },
+  "phase7/pinned.json": {
+   "source_sha256": "40293661d514b891e7db1aebfb9858f95c7759a21c07687302a5ea095f5d3aaf",
+   "exported_sha256": "40293661d514b891e7db1aebfb9858f95c7759a21c07687302a5ea095f5d3aaf",
+   "substitutions": []
+  },
+  "phase7/switch.py": {
+   "source_sha256": "e12c8425b8115d73eb54512faa117f46f31cbf63755d838f623989664c573645",
+   "exported_sha256": "e12c8425b8115d73eb54512faa117f46f31cbf63755d838f623989664c573645",
+   "substitutions": []
+  },
+  "phase7/v89_deadassign.py": {
+   "source_sha256": "93ebcb02d93abb27dd1c659cdf1eb2cf0f753ae821a558d2322aabe66a0790cb",
+   "exported_sha256": "93ebcb02d93abb27dd1c659cdf1eb2cf0f753ae821a558d2322aabe66a0790cb",
+   "substitutions": []
+  },
+  "phase7/v90_size.py": {
+   "source_sha256": "0e75f59cb4384c851d16c24aef9b0a30a0da690272d1447c7dc5d5282f90b135",
+   "exported_sha256": "0e75f59cb4384c851d16c24aef9b0a30a0da690272d1447c7dc5d5282f90b135",
+   "substitutions": []
+  },
+  "phase7/v91_frame.py": {
+   "source_sha256": "38f2805052845c825499ffaff3b6bd382eaa400c4576832de2048dcc9ac735c0",
+   "exported_sha256": "38f2805052845c825499ffaff3b6bd382eaa400c4576832de2048dcc9ac735c0",
+   "substitutions": []
+  }
+ },
+ "inputs": {
+  "sets": 27,
+  "probes": 8,
+  "repros": 49,
+  "v17": 33
+ },
+ "workflow_sha256": "1b77965058d834f8f09f30e40db99761fdda078fa66dc908935801691b894344"
+}

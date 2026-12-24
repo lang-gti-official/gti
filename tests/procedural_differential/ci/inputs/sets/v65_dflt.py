@@ -1,0 +1,36 @@
+"""v65_dflt: T() of a generic parameter with the default-initialization capability (G5, found by worker L from the audit's list of
+built-in operations). Each value kind, and each place the T() can stand."""
+from vharness import main
+c={}
+Z='constexpr T zero<T>() requires std::default_initializable<T> { return T(); }\n'
+K='class K { public: mut int n = 2; mut int m = 5; constexpr K() {} };\n'
+def u(n,b,w=-1,p=''): c[n]=(Z+p,b,w)
+u('int','return zero<int>() + 1;',1)
+u('bool','return zero<bool>() ? 1 : 2;',2)
+u('char','char ch = zero<char>(); return ch == \'a\' ? 1 : 2;',2)
+u('u8','return int(zero<uint8_t>()) + 1;',1)
+u('u64','return int(zero<uint64_t>()) + 1;',1)
+u('i64','return int(zero<int64_t>()) + 1;',1)
+u('float','float f = zero<float>(); return f > 0.5 ? 1 : 2;',2)
+u('double','double d = zero<double>(); return d > 0.5f64 ? 1 : 2;',2)
+u('ptr','unsafe { const int* p = zero<const int*>(); return p == nullptr ? 1 : 2; }',1)
+u('sv','return int(zero<std::string_view<static>>().size()) + 1;',1)
+u('enum_plain','return zero<Co>() == Co::A ? 1 : 2;',1,'enum class Co { A, B };\n')
+u('class','return zero<K>().m;',5,K)
+u('string','std::string s = zero<std::string>(); return int(s.size()) + 1;',1)
+u('vector','std::vector<int> v = zero<std::vector<int>>(); return int(v.size()) + 1;',1)
+u('optional','std::optional<int> o = zero<std::optional<int>>(); return o.has_value() ? 1 : 2;',2)
+u('local','return mk<int>() + mk<K>().n;',2,K+'constexpr T mk<T>() requires std::default_initializable<T> { T v = T(); return v; }\n')
+u('field','Box<int> b = Box<int>(); return b.v + 1;',1,'class Box<T> requires std::default_initializable<T> { public: mut T v = T(); constexpr Box() {} };\n')
+u('field_sv','Box<std::string_view<static>> b = Box<std::string_view<static>>(); return int(b.v.size()) + 1;',1,'class Box<T> requires std::default_initializable<T> { public: mut T v = T(); constexpr Box() {} };\n')
+u('field_class','Box<K> b = Box<K>(); return b.v.n;',2,K+'class Box<T> requires std::default_initializable<T> { public: mut T v = T(); constexpr Box() {} };\n')
+u('nested','return outer<int>() + 1;',1,'constexpr T outer<T>() requires std::default_initializable<T> { return zero<T>(); }\n')
+u('two','return int(pairsum<int, uint8_t>()) + 1;',1,'constexpr int pairsum<A, B>() requires std::default_initializable<A> && std::default_initializable<B> { A a = A(); B b = B(); return int(a) + int(b); }\n')
+u('assign','mut int x = 5; x = zero<int>(); return x + 1;',1)
+u('arg','return take(zero<int>()) + take(int(zero<uint8_t>()));',2,'constexpr int take(int v) { return v + 1; }\n')
+u('untaken','mut int k = 1; if (k == 2) { return zero<int>(); } return k;',1)
+u('in_optional','std::optional<int> o = zero<int>(); return o.value() + 1;',1)
+u('in_vector','mut std::vector<int> v{}; v.push_back(zero<int>()); v.push_back(zero<int>()); return int(v.size()) + v[1u64];',2)
+u('in_penum','PE e = PE::A(zero<int>()); switch (e) { case PE::A(a): return a + 1; case PE::B(b): return b; }',1,'enum class PE { A(int a), B(int b) };\n')
+u('no_capability','return bad<int>() + 1;',-1,'constexpr T bad<T>() { return T(); }\n')
+main(c)

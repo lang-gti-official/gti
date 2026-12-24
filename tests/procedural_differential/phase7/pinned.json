@@ -1,0 +1,688 @@
+{
+ "source": "the verifier's first run on the tied mini prefix h-d25bf8862 (phase4/review/verifier/v58/RT9-first, 2026-12-23); linux: the same but the issue-1100 row (verifier: the VM refuses it by L-2)",
+ "sets": {
+  "v89_deadassign": {
+   "cases": {
+    "tok_local_destroy_assign": {
+     "kind": "fail5"
+    },
+    "tok_local_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "tok_local_destroy_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "tok_local_take_assign": {
+     "kind": "fail5"
+    },
+    "tok_local_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "tok_local_take_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "tok_local_reloc_assign": {
+     "kind": "fail5"
+    },
+    "tok_local_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "tok_local_reloc_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "tok_field_destroy_assign": {
+     "kind": "fail5"
+    },
+    "tok_field_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "tok_field_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "tok_field_take_assign": {
+     "kind": "fail2"
+    },
+    "tok_field_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "tok_field_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "tok_field_reloc_assign": {
+     "kind": "fail2"
+    },
+    "tok_field_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "tok_field_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "tok_array_destroy_assign": {
+     "kind": "fail5"
+    },
+    "tok_array_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "tok_array_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "tok_array_take_assign": {
+     "kind": "fail2"
+    },
+    "tok_array_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "tok_array_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "tok_array_reloc_assign": {
+     "kind": "fail2"
+    },
+    "tok_array_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "tok_array_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "tok_vecptr_destroy_assign": {
+     "kind": "fail5"
+    },
+    "tok_vecptr_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "tok_vecptr_destroy_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "tok_vecptr_take_assign": {
+     "kind": "fail5"
+    },
+    "tok_vecptr_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "tok_vecptr_take_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "tok_vecptr_reloc_assign": {
+     "kind": "fail5"
+    },
+    "tok_vecptr_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "tok_vecptr_reloc_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "own_local_destroy_assign": {
+     "kind": "fail3"
+    },
+    "own_local_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "own_local_destroy_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "own_local_take_assign": {
+     "kind": "fail3"
+    },
+    "own_local_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "own_local_take_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "own_local_reloc_assign": {
+     "kind": "fail3"
+    },
+    "own_local_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "own_local_reloc_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "own_field_destroy_assign": {
+     "kind": "fail3"
+    },
+    "own_field_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "own_field_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "own_field_take_assign": {
+     "kind": "fail2"
+    },
+    "own_field_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "own_field_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "own_field_reloc_assign": {
+     "kind": "fail2"
+    },
+    "own_field_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "own_field_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "own_array_destroy_assign": {
+     "kind": "fail3"
+    },
+    "own_array_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "own_array_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "own_array_take_assign": {
+     "kind": "fail2"
+    },
+    "own_array_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "own_array_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "own_array_reloc_assign": {
+     "kind": "fail2"
+    },
+    "own_array_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "own_array_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "own_vecptr_destroy_assign": {
+     "kind": "fail3"
+    },
+    "own_vecptr_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "own_vecptr_destroy_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "own_vecptr_take_assign": {
+     "kind": "fail3"
+    },
+    "own_vecptr_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "own_vecptr_take_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "own_vecptr_reloc_assign": {
+     "kind": "fail3"
+    },
+    "own_vecptr_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "own_vecptr_reloc_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "int_local_destroy_assign": {
+     "kind": "ok"
+    },
+    "int_local_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "int_local_destroy_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "int_local_take_assign": {
+     "kind": "ok"
+    },
+    "int_local_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "int_local_take_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "int_local_reloc_assign": {
+     "kind": "ok"
+    },
+    "int_local_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "int_local_reloc_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "int_field_destroy_assign": {
+     "kind": "fail3"
+    },
+    "int_field_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "int_field_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "int_field_take_assign": {
+     "kind": "fail2"
+    },
+    "int_field_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "int_field_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "int_field_reloc_assign": {
+     "kind": "fail2"
+    },
+    "int_field_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "int_field_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "int_array_destroy_assign": {
+     "kind": "fail3"
+    },
+    "int_array_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "int_array_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "int_array_take_assign": {
+     "kind": "fail2"
+    },
+    "int_array_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "int_array_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "int_array_reloc_assign": {
+     "kind": "fail2"
+    },
+    "int_array_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "int_array_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "int_vecptr_destroy_assign": {
+     "kind": "fail3"
+    },
+    "int_vecptr_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "int_vecptr_destroy_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "int_vecptr_take_assign": {
+     "kind": "fail3"
+    },
+    "int_vecptr_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "int_vecptr_take_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "int_vecptr_reloc_assign": {
+     "kind": "fail3"
+    },
+    "int_vecptr_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "int_vecptr_reloc_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "str_local_destroy_assign": {
+     "kind": "fail3"
+    },
+    "str_local_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "str_local_destroy_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "str_local_take_assign": {
+     "kind": "fail3"
+    },
+    "str_local_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "str_local_take_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "str_local_reloc_assign": {
+     "kind": "fail3"
+    },
+    "str_local_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "str_local_reloc_ctor_move_assign": {
+     "kind": "ok"
+    },
+    "str_field_destroy_assign": {
+     "kind": "fail3"
+    },
+    "str_field_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "str_field_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "str_field_take_assign": {
+     "kind": "fail2"
+    },
+    "str_field_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "str_field_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "str_field_reloc_assign": {
+     "kind": "fail2"
+    },
+    "str_field_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "str_field_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "str_array_destroy_assign": {
+     "kind": "fail3"
+    },
+    "str_array_destroy_ctor_assign": {
+     "kind": "fail3"
+    },
+    "str_array_destroy_ctor_move_assign": {
+     "kind": "fail3"
+    },
+    "str_array_take_assign": {
+     "kind": "fail2"
+    },
+    "str_array_take_ctor_assign": {
+     "kind": "fail2"
+    },
+    "str_array_take_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "str_array_reloc_assign": {
+     "kind": "fail2"
+    },
+    "str_array_reloc_ctor_assign": {
+     "kind": "fail2"
+    },
+    "str_array_reloc_ctor_move_assign": {
+     "kind": "fail2"
+    },
+    "str_vecptr_destroy_assign": {
+     "kind": "fail3"
+    },
+    "str_vecptr_destroy_ctor_assign": {
+     "kind": "ok"
+    },
+    "str_vecptr_destroy_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "str_vecptr_take_assign": {
+     "kind": "fail3"
+    },
+    "str_vecptr_take_ctor_assign": {
+     "kind": "ok"
+    },
+    "str_vecptr_take_ctor_move_assign": {
+     "kind": "fail13"
+    },
+    "str_vecptr_reloc_assign": {
+     "kind": "fail3"
+    },
+    "str_vecptr_reloc_ctor_assign": {
+     "kind": "ok"
+    },
+    "str_vecptr_reloc_ctor_move_assign": {
+     "kind": "fail13"
+    }
+   }
+  },
+  "v90_size": {
+   "cases": {
+    "own_s8_n1": {
+     "kind": "ok"
+    },
+    "own_s8_n10": {
+     "kind": "ok"
+    },
+    "own_s8_n1000": {
+     "kind": "ok"
+    },
+    "own_s1000_n1": {
+     "kind": "ok"
+    },
+    "own_s1000_n10": {
+     "kind": "ok"
+    },
+    "own_s1000_n1000": {
+     "kind": "ok"
+    },
+    "own_s8000_n1": {
+     "kind": "ok"
+    },
+    "own_s8000_n10": {
+     "kind": "ok"
+    },
+    "own_s8000_n1000": {
+     "kind": "ok"
+    },
+    "own_s8400_n1": {
+     "kind": "ok"
+    },
+    "own_s8400_n10": {
+     "kind": "ok"
+    },
+    "own_s8400_n1000": {
+     "kind": "ok"
+    },
+    "own_s100000_n1": {
+     "kind": "ok"
+    },
+    "own_s100000_n10": {
+     "kind": "ok"
+    },
+    "own_s1000000_n1": {
+     "kind": "ok"
+    },
+    "own_s1000000_n10": {
+     "kind": "ok"
+    },
+    "local_s8_n1": {
+     "kind": "ok"
+    },
+    "local_s8_n10": {
+     "kind": "ok"
+    },
+    "local_s8_n1000": {
+     "kind": "ok"
+    },
+    "local_s1000_n1": {
+     "kind": "ok"
+    },
+    "local_s1000_n10": {
+     "kind": "ok"
+    },
+    "local_s1000_n1000": {
+     "kind": "ok"
+    },
+    "local_s8000_n1": {
+     "kind": "ok"
+    },
+    "local_s8000_n10": {
+     "kind": "ok"
+    },
+    "local_s8000_n1000": {
+     "kind": "ok"
+    },
+    "local_s8400_n1": {
+     "kind": "ok"
+    },
+    "local_s8400_n10": {
+     "kind": "ok"
+    },
+    "local_s8400_n1000": {
+     "kind": "ok"
+    },
+    "local_s100000_n1": {
+     "kind": "ok"
+    },
+    "local_s100000_n10": {
+     "kind": "ok"
+    },
+    "local_s1000000_n1": {
+     "kind": "ok"
+    },
+    "local_s1000000_n10": {
+     "kind": "ok"
+    },
+    "deep_s8_n1": {
+     "kind": "ok"
+    },
+    "deep_s8_n10": {
+     "kind": "ok"
+    },
+    "deep_s8_n1000": {
+     "kind": "fail4"
+    },
+    "deep_s1000_n1": {
+     "kind": "ok"
+    },
+    "deep_s1000_n10": {
+     "kind": "ok"
+    },
+    "deep_s1000_n1000": {
+     "kind": "fail4"
+    },
+    "deep_s8000_n1": {
+     "kind": "ok"
+    },
+    "deep_s8000_n10": {
+     "kind": "ok"
+    },
+    "deep_s8400_n1": {
+     "kind": "ok"
+    },
+    "deep_s8400_n10": {
+     "kind": "ok"
+    },
+    "deep_s100000_n1": {
+     "kind": "ok"
+    },
+    "deep_s100000_n10": {
+     "kind": "ok"
+    },
+    "deep_s1000000_n1": {
+     "kind": "ok"
+    },
+    "deep_s1000000_n10": {
+     "kind": "ok"
+    },
+    "vec_s8_n1": {
+     "kind": "ok"
+    },
+    "vec_s8_n10": {
+     "kind": "ok"
+    },
+    "vec_s8_n1000": {
+     "kind": "ok"
+    },
+    "vec_s1000_n1": {
+     "kind": "ok"
+    },
+    "vec_s1000_n10": {
+     "kind": "ok"
+    },
+    "vec_s1000_n1000": {
+     "kind": "ok"
+    },
+    "vec_s8000_n1": {
+     "kind": "ok"
+    },
+    "vec_s8000_n10": {
+     "kind": "ok"
+    },
+    "vec_s8000_n1000": {
+     "kind": "ok"
+    },
+    "vec_s8400_n1": {
+     "kind": "ok"
+    },
+    "vec_s8400_n10": {
+     "kind": "ok"
+    },
+    "vec_s8400_n1000": {
+     "kind": "ok"
+    },
+    "vec_s100000_n1": {
+     "kind": "ok"
+    },
+    "vec_s100000_n10": {
+     "kind": "ok"
+    },
+    "vec_s1000000_n1": {
+     "kind": "ok"
+    },
+    "vec_s1000000_n10": {
+     "kind": "ok"
+    }
+   }
+  },
+  "v91_frame": {
+   "cases": {
+    "k20_s1000_d3": {
+     "kind": "ok"
+    },
+    "k4_s1000000_d1": {
+     "kind": "ok"
+    },
+    "k20_s1000000_d1": {
+     "kind": "ok"
+    },
+    "k20_s1000000_d3": {
+     "kind": "ok"
+    },
+    "k20_s1000000_d12": {
+     "kind": "ok"
+    },
+    "k20_s1000000_d13": {
+     "kind": "ok"
+    },
+    "k20_s1000000_d14": {
+     "kind": "limit"
+    },
+    "k100_s1000000_d1": {
+     "kind": "ok"
+    },
+    "k100_s1000000_d2": {
+     "kind": "ok"
+    },
+    "k100_s1000000_d3": {
+     "kind": "limit"
+    },
+    "k250_s1000000_d1": {
+     "kind": "ok"
+    },
+    "k270_s1000000_d1": {
+     "kind": "limit"
+    },
+    "k300_s1000000_d1": {
+     "kind": "limit"
+    },
+    "k600_s1000000_d1": {
+     "kind": "limit"
+    },
+    "k140_s2000000_d1": {
+     "kind": "limit"
+    },
+    "k300_s2000000_d1": {
+     "kind": "limit"
+    }
+   },
+   "linux": {
+    "k600_s1000000_d1": {
+     "kind": "limit"
+    }
+   }
+  }
+ }
+}

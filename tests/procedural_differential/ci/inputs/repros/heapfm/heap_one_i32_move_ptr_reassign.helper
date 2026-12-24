@@ -1,0 +1,10 @@
+constexpr int sc_i32(int& x) { return x; }
+export class H_1 { public: mut int f; mut int k; constexpr H_1(int f, int k) : f(std::move(f)), k(k) {} };
+constexpr int helper() {
+  mut int r = 0;
+  mut std::unique_ptr<H_1> p = std::make_unique<H_1>(5, 3);
+  auto q = std::move(p);
+  p = std::make_unique<H_1>(7, 3);
+  r = r + sc_i32(q->f) + sc_i32(p->f);
+  return r;
+}

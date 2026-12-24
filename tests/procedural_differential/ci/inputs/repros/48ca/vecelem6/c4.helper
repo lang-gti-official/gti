@@ -1,0 +1,17 @@
+// vector_elem/string/elem_const/after/relocate_src/scope_exit/function
+constexpr std::string mkstr(int n) { mut std::string s{}; mut int i = 0; while (i < n) { s.push_back('a'); i = i + 1; } return s; }
+constexpr int sc_string(std::string& x) { return int(x.size()); }
+constexpr int helper() {
+  mut int r = 0;
+  mut std::vector<std::string> s{};
+  s.push_back(mkstr(3));
+  s.push_back(mkstr(5));
+  unsafe {
+    mut std::string d_ = mkstr(5);
+    std::destroy_at(&d_);
+    std::relocate_at(&d_, &s[1]);
+    r = r + sc_string(d_);
+    mut std::string* p = &s[1];
+  }
+  return r;
+}

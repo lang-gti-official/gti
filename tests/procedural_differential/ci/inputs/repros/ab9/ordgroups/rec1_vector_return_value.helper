@@ -1,0 +1,14 @@
+// rec1/vector/return_value
+constexpr std::vector<int> mkvec(int n) { mut std::vector<int> v{}; mut int i = 0; while (i < n) { v.push_back(i); i = i + 1; } return v; }
+constexpr int sc_vector(std::vector<int>& x) { return int(x.size()); }
+export class R1_1 { public: mut std::vector<int> f; constexpr R1_1(std::vector<int> f) : f(std::move(f)) {}  };
+constexpr std::vector<int> rv_1(int k) { if (k == 0) { return mkvec(1); } return mkvec(2); }
+constexpr int helper() {
+  mut int r = 0;
+  mut R1_1 s{mkvec(1)};
+  s.f = rv_1(1);
+  r = r + sc_vector(s.f);
+  s.f = rv_1(0);
+  r = r + sc_vector(s.f);
+  return r;
+}

@@ -1,0 +1,8 @@
+export class Log { public: mut std::string s; constexpr Log() : s(std::string("")) {}
+  constexpr void add() mut { this.s.append("xy"); }
+  constexpr int size() { return int(this.s.size()); } };
+constexpr int helper() {
+  mut Log l = Log();
+  l.add(); l.add();
+  return l.size() + 38;
+}

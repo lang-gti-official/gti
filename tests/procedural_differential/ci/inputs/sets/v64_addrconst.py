@@ -1,0 +1,30 @@
+"""v64_addrconst: module-level constants that contain an address (G4, found by worker L). Which shapes does the interpreter complete?"""
+from vharness import main
+c={}
+def u(n,b,w=-1,p=''): c[n]=(p,b,w)
+K='class K { public: int n = 2; int m = 5; constexpr K() {} };\n'
+O='constexpr int one = 3;\nconstexpr int two = 4;\n'
+u('ptr_scalar','unsafe { return *where; }',3,O+'constexpr const int* where = &one;\n')
+u('ptr_scalar_copy','unsafe { const int* p = where; return *p; }',3,O+'constexpr const int* where = &one;\n')
+u('ptr_scalar_helper','return rd(where);',3,O+'constexpr const int* where = &one;\nconstexpr int rd(const int* p) { unsafe { return *p; } }\n')
+u('ptr_null','unsafe { return np == nullptr ? 1 : 0; }',1,'constexpr const int* np = nullptr;\n')
+u('ptr_eq','unsafe { return (pa == pb ? 1 : 0) + (pa == pc ? 2 : 0); }',1,O+'constexpr const int* pa = &one;\nconstexpr const int* pb = &one;\nconstexpr const int* pc = &two;\n')
+u('ptr_arr_elem','unsafe { return *pe + *(pe + 1); }',5,'constexpr int[3] T = {1, 2, 3};\nconstexpr const int* pe = &T[1];\n')
+u('ptr_arr_index','unsafe { return pe[1]; }',3,'constexpr int[3] T = {1, 2, 3};\nconstexpr const int* pe = &T[1];\n')
+u('ptr_arr_diff','unsafe { return int(pb - pa); }',2,'constexpr int[3] T = {1, 2, 3};\nconstexpr const int* pa = &T[0];\nconstexpr const int* pb = &T[2];\n')
+u('ptr_class','unsafe { return pk->n + (*pk).m; }',7,K+'constexpr K G = K();\nconstexpr const K* pk = &G;\n')
+u('ptr_class_field','unsafe { return *pf; }',5,K+'constexpr K G = K();\nconstexpr const int* pf = &G.m;\n')
+u('ptr_ptr','unsafe { return **pp; }',3,O+'constexpr const int* where = &one;\nconstexpr const int* const* pp = &where;\n')
+u('ptr_array_of','unsafe { return *ps[0] + *ps[1]; }',7,O+'constexpr const int*[2] ps = {&one, &two};\n')
+u('ptr_in_class','unsafe { return *H.p; }',3,O+'class Hd { public: const int* p; constexpr Hd(const int* a) : p(a) {} };\nconstexpr Hd H = Hd(&one);\n')
+u('ptr_in_class_copy','Hd h = H; unsafe { return *h.p; }',3,O+'class Hd { public: const int* p; constexpr Hd(const int* a) : p(a) {} };\nconstexpr Hd H = Hd(&one);\n')
+u('ref_in_class','return RG.r;',3,O+'class Rf { public: int& r; constexpr Rf(int& a) : r(a) {} };\nconstexpr Rf RG = Rf(one);\n')
+u('ref_in_class_copy','Rf x = RG; return x.r;',3,O+'class Rf { public: int& r; constexpr Rf(int& a) : r(a) {} };\nconstexpr Rf RG = Rf(one);\n')
+u('ptr_in_penum','switch (PG) { case PP::A(p): unsafe { return *p; } case PP::Z: return 0; }',3,O+'enum class PP { A(const int* p), Z };\nconstexpr PP PG = PP::A(&one);\n')
+u('ptr_static_member','unsafe { return *C::p; }',3,O+'class C { public: static constexpr const int* p = &one; };\n')
+u('ptr_local_constexpr','constexpr const int* lp = &one; unsafe { return *lp; }',3,O)
+u('ptr_write','unsafe { int* q = (mut int*)where; return 0; }',-1,O+'constexpr const int* where = &one;\n')
+u('ptr_text','unsafe { return int((*ps).size()); }',5,'constexpr std::string_view name = "hello";\nconstexpr const std::string_view* ps = &name;\n')
+u('ptr_past_end','unsafe { const int* q = pe + 5; return *q; }',-1,'constexpr int[3] T = {1, 2, 3};\nconstexpr const int* pe = &T[1];\n')
+u('ptr_untaken','mut int k = 1; if (k == 2) { unsafe { return *where; } } return k;',1,O+'constexpr const int* where = &one;\n')
+main(c)

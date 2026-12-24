@@ -1,0 +1,8 @@
+constexpr int helper() {
+  mut int t = 0;
+  for (mut int k = 0; k < 3; k++) {
+    mut std::string[2][2] a = {{std::string("ab"), std::string("c")}, {std::string("def"), std::string("")}};
+    t = t + int(a[1][0].size());
+  }
+  return t + 33;
+}

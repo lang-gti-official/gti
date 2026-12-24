@@ -1,0 +1,6 @@
+constexpr int helper() {
+  mut bool s = true;
+  mut int r = 0;
+  unsafe { mut bool* p = &s; auto v = (*p); if (v) { r = 7; } }
+  return r;
+}

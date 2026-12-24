@@ -1,0 +1,6 @@
+class Cm { mut int& r; public: constexpr Cm(mut int& x) : r(x) {} constexpr void add(int n) mut { r = r + n; } constexpr int get() { return r; } };
+class Nm { mut Cm c; public: constexpr Nm(Cm x) : c(std::move(x)) {} constexpr void one() mut { c.add(1); } constexpr int g() { return c.get(); } };
+class Om { mut Nm n; public: constexpr Om(Nm x) : n(std::move(x)) {} constexpr void one() mut { n.one(); } };
+constexpr int helper() {
+  mut int x = 1; { mut Cm a{x}; mut Cm b = std::move(a); b.add(5); } return x;
+}

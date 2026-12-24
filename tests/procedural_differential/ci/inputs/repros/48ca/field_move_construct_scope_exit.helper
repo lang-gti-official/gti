@@ -1,0 +1,10 @@
+export class Pc { public: mut int f; constexpr Pc(int f) : f(f) {} };
+export class Po { public: mut Pc a; mut Pc b; constexpr Po(Pc a, Pc b) : a(std::move(a)), b(std::move(b)) {} };
+constexpr int helper() {
+  mut Po x{Pc(5), Pc(7)};
+  unsafe {
+    std::destroy_at(&x.b);
+    std::construct_at(&x.b, std::move(x.a));
+  }
+  return 42;
+}

@@ -1,0 +1,16 @@
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+export class D { public: mut int x = 1; constexpr D(int k) : x(k) {} ~D() { this.x = 0; } };
+export constexpr int take(D d) { return d.x + 1; }
+export constexpr int deeper(D d) { mut int r = 0; { r = take(std::move(d)); } return r; }
+
+constexpr int helper() { return take(D(4)); }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (helper() == 5) return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

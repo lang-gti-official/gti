@@ -1,0 +1,11 @@
+constexpr int sc_i8(int8_t& x) { return int(x); }
+export class H_1 { public: mut int8_t f; mut int k; constexpr H_1(int8_t f, int k) : f(std::move(f)), k(k) {} };
+constexpr int helper() {
+  mut int r = 0;
+  mut std::unique_ptr<H_1> p = std::make_unique<H_1>(int8_t(5), 3);
+  auto y_ = std::move(p->f);
+  r = r + sc_i8(y_);
+  p->f = int8_t(7);
+  r = r + sc_i8(p->f);
+  return r;
+}

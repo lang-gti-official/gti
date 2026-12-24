@@ -1,0 +1,11 @@
+// heap/pointer/loop_reassign
+constexpr int sc_pointer(int*& x) { unsafe { return *x; } }
+constexpr int helper() {
+  mut int r = 0;
+  mut int anchor0 = 3;
+  mut int anchor1 = 4;
+  mut std::unique_ptr<int*> s = std::make_unique<int*>(&anchor0);
+  for (mut int k_ = 0; k_ < 3; k_++) { if (k_ == 1) { *s = &anchor0; } else { *s = &anchor1; } r = r + sc_pointer(*s); }
+  r = r + sc_pointer(*s);
+  return r;
+}

@@ -1,0 +1,434 @@
+name: RFC 0020 final validation (temporary)
+
+# The full final validation of RFC 0020 Phases 4 to 7 after their merge into
+# main, on GitHub's hosted runners (owner decision 2026-12-24). This file lives
+# only on the temporary branch codex/rfc0020-final-validation, which is main's
+# merged commit plus this workflow and tests/procedural_differential (the
+# final-run tools and their inputs); deleting the branch removes it. main never
+# carries it.
+#
+# The plan is tests/procedural_differential/ci/final_ci.py: final.py's parts
+# for the Mac mini and the VM, Glazier and Agency left out (not public), the
+# Mac mini's own parts on macos-26, the VM's on ubuntu-24.04, the common parts
+# on both. One build a platform (and main's build at the pinned base on macOS
+# for ibasefull and depthfull), passed to every shard as an artifact with its
+# SHA-256, which every shard checks. The verdict job proves that the shards
+# together ran every part of the plan exactly once, passed, on one commit, with
+# one compiler a platform. A lost runner or a timeout leaves its parts missing:
+# never a pass. Re-run a failed shard alone ("Re-run failed jobs"), then the
+# cover and verdict jobs run again on its new evidence.
+#
+# It opens no issue, touches no release, channel, cache entry or durations
+# table, and reads only: contents: read, cache restore only.
+on:
+  push:
+    branches:
+      - codex/rfc0020-final-validation
+
+cache-mode: read
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rfc0020-final-validation
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Source and plan
+    if: github.repository == 'lang-gti-official/gti'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      product: ${{ steps.source.outputs.product }}
+      base: ${{ steps.source.outputs.base }}
+      tools: ${{ steps.source.outputs.tools }}
+      matrix: ${{ steps.source.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The branch is the pinned main commit plus the tools and this workflow
+        id: source
+        run: |
+          set -euo pipefail
+          pins=tests/procedural_differential/ci/pins.json
+          product=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['product_commit'])" "${pins}")
+          base=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['base_commit'])" "${pins}")
+          tools=$(git rev-parse HEAD)
+          [[ "${product}" =~ ^[0-9a-f]{40}$ ]] || { echo "pins.json product_commit is not a commit: ${product}" >&2; exit 1; }
+          [[ "${base}" =~ ^[0-9a-f]{40}$ ]] || { echo "pins.json base_commit is not a commit: ${base}" >&2; exit 1; }
+          [ "$(git rev-parse --verify HEAD^1)" = "${product}" ] || { echo "the branch head's parent is not the pinned product ${product}" >&2; exit 1; }
+          [ "$(git rev-parse --verify "${product}^1")" = "${base}" ] || { echo "the pinned base is not the product's first parent" >&2; exit 1; }
+          git fetch --no-tags --depth=1000 origin main
+          git merge-base --is-ancestor "${product}" origin/main || { echo "${product} is not on main" >&2; exit 1; }
+          bad=$(git diff --name-only "${product}" HEAD | grep -vxE '\.github/workflows/rfc0020-final-validation\.yml|tests/procedural_differential/.*' || true)
+          [ -z "${bad}" ] || { echo "the branch changes more than the tools and this workflow:" >&2; echo "${bad}" >&2; exit 1; }
+          {
+            echo "product=${product}"
+            echo "base=${base}"
+            echo "tools=${tools}"
+            echo "matrix=$(python3 tests/procedural_differential/ci/final_ci.py matrix)"
+          } >> "${GITHUB_OUTPUT}"
+          python3 tests/procedural_differential/ci/final_ci.py table | tee -a "${GITHUB_STEP_SUMMARY}"
+          # The verdict's rules on synthetic reports, re-runs included (verifier C-H1).
+          python3 tests/procedural_differential/ci/final_ci_test.py
+
+  build:
+    # The product on each platform, and main's build at the pinned base on
+    # macOS. The product's build job also runs the plan parts that need its
+    # build tree (phase5_tests' unit cases and ctest set).
+    name: Build (${{ matrix.role }} ${{ matrix.platform }})
+    needs: [source]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, platform: linux, role: product}
+          - {os: macos-26, platform: macos, role: product}
+          - {os: macos-26, platform: macos, role: base}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    env:
+      COMMIT: ${{ matrix.role == 'product' && needs.source.outputs.product || needs.source.outputs.base }}
+    steps:
+      - name: Check out the source to build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          path: src
+          # The commit and its first parent: final_ci.py's preflight reads
+          # the parent (C-H5); depth 1 has no parent (run 51574381700 attempt 1).
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.tools }}
+          path: tools
+          persist-credentials: false
+      - name: Configure runner resources
+        shell: bash
+        working-directory: src
+        env:
+          GTI_MEMORY_PER_JOB_MIB: 3072
+          GTI_MEMORY_PER_TEST_MIB: 3072
+        run: bash scripts/configure_ci_resources.sh
+      - name: Install the reviewed compiler, Ninja and LLVM
+        working-directory: src
+        run: bash scripts/configure_ci_toolchain.sh
+      - name: Configure compiler object cache
+        working-directory: src
+        env:
+          GTI_CACHE_DIRECTORY: ${{ runner.temp }}/gti-ccache/release
+        run: bash scripts/configure_ci_cache.sh
+      - name: Restore the prebuilt LLVM/Clang and release object cache
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: gti-ccache-v2-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/CMakeLists.txt', 'src/cmake/**', 'src/scripts/configure_ci_toolchain.sh') }}
+          restore-keys: |
+            gti-ccache-v2-release-${{ runner.os }}-${{ runner.arch }}-
+      - name: Configure release build
+        working-directory: src
+        run: >-
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DGTI_RELEASE_BUILD=ON
+          -DGTI_ENABLE_THREAD_SANITIZER_TESTS=OFF
+      - name: Build
+        working-directory: src
+        run: cmake --build build --config Release --parallel "${GTI_JOBS}"
+      - name: Install a read-only prefix and record it
+        id: prefix
+        shell: bash
+        env:
+          ROLE: ${{ matrix.role }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          prefix="${RUNNER_TEMP}/gti-${ROLE}"
+          cmake --install src/build --config Release --prefix "${prefix}" --component gti_toolchain
+          # gti-test beside gti, from the same build (build_record.py, verifier V42).
+          cp src/build/gti-test "${prefix}/bin/gti-test"
+          printf 'RFC 0020 final validation %s build of %s, %s, Release, GTI_RELEASE_BUILD.\n' "${ROLE}" "${COMMIT}" "${PLATFORM}" > "${prefix}/NOTE.txt"
+          (cd "${prefix}" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS)
+          tar -C "${RUNNER_TEMP}" -czf "${RUNNER_TEMP}/gti-${ROLE}-${PLATFORM}.tar.gz" "gti-${ROLE}"
+          chmod -R a-w "${prefix}"
+          gti_sha=$(shasum -a 256 "${prefix}/bin/gti" | cut -d' ' -f1)
+          tar_sha=$(shasum -a 256 "${RUNNER_TEMP}/gti-${ROLE}-${PLATFORM}.tar.gz" | cut -d' ' -f1)
+          printf '{"role": "%s", "platform": "%s", "commit": "%s", "gti_sha256": "%s", "tar_sha256": "%s"}\n' \
+            "${ROLE}" "${PLATFORM}" "${COMMIT}" "${gti_sha}" "${tar_sha}" > "${RUNNER_TEMP}/identity-${ROLE}-${PLATFORM}.json"
+          cat "${RUNNER_TEMP}/identity-${ROLE}-${PLATFORM}.json" | tee -a "${GITHUB_STEP_SUMMARY}"
+          echo "gti_sha=${gti_sha}" >> "${GITHUB_OUTPUT}"
+      - name: Upload the prefix and its identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rfc0020-gti-${{ matrix.role }}-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/gti-${{ matrix.role }}-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/identity-${{ matrix.role }}-${{ matrix.platform }}.json
+          if-no-files-found: error
+          # Never replaced: a build job re-run after its upload fails here, so
+          # every shard of every attempt uses the one build (verifier C-H1).
+          overwrite: false
+          retention-days: 30
+      - name: Run the plan parts that need the build tree
+        if: matrix.role == 'product'
+        # The shards need this job's build even when one of these parts fails:
+        # the failure is in this job's report, which the verdict reads, so it
+        # fails the run. Re-running this job builds again: a new compiler, so
+        # every shard must run again with it (the verdict checks one compiler).
+        continue-on-error: true
+        shell: bash
+        env:
+          CI_PLATFORM: ${{ matrix.platform }}
+          CI_COMMIT: ${{ needs.source.outputs.product }}
+          CI_GTI_SHA256: ${{ steps.prefix.outputs.gti_sha }}
+        run: |
+          set -euo pipefail
+          export CI_TREE="${GITHUB_WORKSPACE}/src" CI_PREFIX="${RUNNER_TEMP}/gti-product" CI_OUT="${RUNNER_TEMP}/ci-out"
+          export CI_UNITS="${GITHUB_WORKSPACE}/src/build/gti_unit_tests" CI_JOBS="${GTI_TEST_JOBS}"
+          bash src/scripts/runner_monitor.sh 60 &
+          monitor=$!
+          trap 'pkill -P "${monitor}" 2>/dev/null || true; kill "${monitor}" 2>/dev/null || true' EXIT
+          python3 tools/tests/procedural_differential/ci/final_ci.py run "${CI_PLATFORM}-build" \
+            --tools "${{ needs.source.outputs.tools }}" --report "${RUNNER_TEMP}/ci-out/report-${CI_PLATFORM}-build-a${GITHUB_RUN_ATTEMPT}.json"
+      - name: Upload the build parts' evidence
+        if: always() && matrix.role == 'product'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rfc0020-shard-${{ matrix.platform }}-build-a${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-out/**/*.json
+            ${{ runner.temp }}/ci-out/**/*.jsonl
+            ${{ runner.temp }}/ci-out/**/*.log
+            ${{ runner.temp }}/ci-out/**/*.txt
+          retention-days: 30
+          if-no-files-found: ignore
+          # Every attempt's evidence is kept under its own name (verifier C-H1).
+          overwrite: false
+
+  shards:
+    name: Shard ${{ matrix.shard }} (${{ matrix.parts }} parts, about ${{ matrix.estimate }} min)
+    # Only on builds that succeeded: a shard checks its compiler against them.
+    needs: [source, build]
+    strategy:
+      fail-fast: false
+      # The merge queue shares the runners: at most 18 shards at once.
+      max-parallel: 18
+      matrix: ${{ fromJSON(needs.source.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    steps:
+      - name: Check out the tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.tools }}
+          path: tools
+          persist-credentials: false
+      - name: Check out the product source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.product }}
+          path: product
+          fetch-depth: 2  # preflight reads the product's first parent (C-H5)
+          persist-credentials: false
+      - name: Install the reviewed compiler, Ninja and LLVM
+        working-directory: product
+        run: bash scripts/configure_ci_toolchain.sh
+      - name: Download the product build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rfc0020-gti-product-${{ matrix.platform }}
+          path: ${{ runner.temp }}/artifacts
+      - name: Download main's build at the base
+        if: matrix.platform == 'macos'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rfc0020-gti-base-macos
+          path: ${{ runner.temp }}/artifacts
+      - name: Check and unpack the builds
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PRODUCT: ${{ needs.source.outputs.product }}
+          BASE: ${{ needs.source.outputs.base }}
+        run: |
+          set -euo pipefail
+          a="${RUNNER_TEMP}/artifacts"
+          unpack() {  # ROLE COMMIT: check the tarball against the build job's identity, unpack it read-only
+            local id="${a}/identity-$1-${PLATFORM}.json" tar="${a}/gti-$1-${PLATFORM}.tar.gz"
+            python3 -c '
+          import hashlib, json, sys
+          ident, tar, commit, role = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3], sys.argv[4]
+          got = hashlib.sha256(open(tar, "rb").read()).hexdigest()
+          assert ident["commit"] == commit and ident["role"] == role, ident
+          assert got == ident["tar_sha256"], (tar, got, ident)
+          ' "${id}" "${tar}" "$2" "$1"
+            tar -C "${RUNNER_TEMP}" -xzf "${tar}"
+            chmod -R a-w "${RUNNER_TEMP}/gti-$1"
+            sha=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['gti_sha256'])" "${id}")
+            [ "$(shasum -a 256 "${RUNNER_TEMP}/gti-$1/bin/gti" | cut -d' ' -f1)" = "${sha}" ]
+          }
+          unpack product "${PRODUCT}"
+          echo "CI_GTI_SHA256=${sha}" >> "${GITHUB_ENV}"
+          if [ "${PLATFORM}" = macos ]; then
+            unpack base "${BASE}"
+            { echo "CI_BASE_PREFIX=${RUNNER_TEMP}/gti-base"; echo "CI_BASE_COMMIT=${BASE}"; echo "CI_BASE_SHA256=${sha}"; } >> "${GITHUB_ENV}"
+          fi
+      - name: Run this shard
+        shell: bash
+        env:
+          CI_PLATFORM: ${{ matrix.platform }}
+          CI_COMMIT: ${{ needs.source.outputs.product }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          export CI_TREE="${GITHUB_WORKSPACE}/product" CI_PREFIX="${RUNNER_TEMP}/gti-product" CI_OUT="${RUNNER_TEMP}/ci-out"
+          export CI_JOBS=$(getconf _NPROCESSORS_ONLN)
+          mkdir -p "${CI_OUT}"
+          bash product/scripts/runner_monitor.sh 60 &
+          monitor=$!
+          trap 'pkill -P "${monitor}" 2>/dev/null || true; kill "${monitor}" 2>/dev/null || true' EXIT
+          python3 tools/tests/procedural_differential/ci/final_ci.py run "${SHARD}" \
+            --tools "${{ needs.source.outputs.tools }}" --report "${CI_OUT}/report-${SHARD}-a${GITHUB_RUN_ATTEMPT}.json"
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rfc0020-shard-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-out/**/*.json
+            ${{ runner.temp }}/ci-out/**/*.jsonl
+            ${{ runner.temp }}/ci-out/**/*.log
+            ${{ runner.temp }}/ci-out/**/*.txt
+          retention-days: 30
+          if-no-files-found: ignore
+          # Every attempt's evidence is kept under its own name (verifier C-H1).
+          overwrite: false
+
+  covers:
+    # Every program exactly once across each sharded part (final.py's and the
+    # gate's covers), from the shards' report.json files.
+    name: Covers (${{ matrix.platform }})
+    needs: [source, build, shards]
+    # Only when every build and shard succeeded: a cover over a lost or
+    # failed shard would only fail. A re-run of failed jobs runs it again.
+    if: needs.build.result == 'success' && needs.shards.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, platform: linux}
+          - {os: macos-26, platform: macos}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.tools }}
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.product }}
+          path: product
+          fetch-depth: 2  # preflight reads the product's first parent (C-H5)
+          persist-credentials: false
+      - name: Download the builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rfc0020-gti-*-${{ matrix.platform }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/artifacts
+      - name: Download the shards' evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rfc0020-shard-${{ matrix.platform }}-*
+          path: ${{ runner.temp }}/shards
+      - name: The latest attempt of each shard
+        shell: bash
+        run: |
+          # Every shard succeeded (this job's condition), so its latest attempt
+          # passed; the verdict lists every attempt (verifier C-H1).
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ci-out"
+          for d in $(ls -d "${RUNNER_TEMP}"/shards/rfc0020-shard-* | sed -E 's/-a([0-9]+)$/ \1/' | sort -k1,1 -k2,2n \
+                     | awk '{last[$1] = $2} END {for (k in last) print k "-a" last[k]}' | LC_ALL=C sort); do
+            echo "${d##*/}"
+            cp -R "${d}/." "${RUNNER_TEMP}/ci-out/"
+          done
+      - name: Run the covers
+        shell: bash
+        env:
+          CI_PLATFORM: ${{ matrix.platform }}
+          CI_COMMIT: ${{ needs.source.outputs.product }}
+          BASE: ${{ needs.source.outputs.base }}
+        run: |
+          set -euo pipefail
+          a="${RUNNER_TEMP}/artifacts"
+          for role in product base; do
+            [ -f "${a}/gti-${role}-${CI_PLATFORM}.tar.gz" ] || continue
+            want=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tar_sha256'])" "${a}/identity-${role}-${CI_PLATFORM}.json")
+            [ "$(shasum -a 256 "${a}/gti-${role}-${CI_PLATFORM}.tar.gz" | cut -d' ' -f1)" = "${want}" ]
+            tar -C "${RUNNER_TEMP}" -xzf "${a}/gti-${role}-${CI_PLATFORM}.tar.gz"
+            chmod -R a-w "${RUNNER_TEMP}/gti-${role}"
+          done
+          export CI_TREE="${GITHUB_WORKSPACE}/product" CI_PREFIX="${RUNNER_TEMP}/gti-product" CI_OUT="${RUNNER_TEMP}/ci-out"
+          export CI_GTI_SHA256=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['gti_sha256'])" "${a}/identity-product-${CI_PLATFORM}.json")
+          export CI_JOBS=$(getconf _NPROCESSORS_ONLN)
+          if [ "${CI_PLATFORM}" = macos ]; then
+            export CI_BASE_PREFIX="${RUNNER_TEMP}/gti-base" CI_BASE_COMMIT="${BASE}"
+            export CI_BASE_SHA256=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['gti_sha256'])" "${a}/identity-base-macos.json")
+          fi
+          python3 tools/tests/procedural_differential/ci/final_ci.py run "${CI_PLATFORM}-cover" \
+            --tools "${{ needs.source.outputs.tools }}" --report "${RUNNER_TEMP}/report-${CI_PLATFORM}-cover-a${GITHUB_RUN_ATTEMPT}.json"
+      - name: Upload the covers' evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rfc0020-cover-${{ matrix.platform }}-a${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/report-${{ matrix.platform }}-cover-a${{ github.run_attempt }}.json
+            ${{ runner.temp }}/ci-out/*-cover.log
+            ${{ runner.temp }}/ci-out/gate-lists.log
+          retention-days: 30
+          if-no-files-found: ignore
+          # Every attempt's evidence is kept under its own name (verifier C-H1).
+          overwrite: false
+
+  verdict:
+    name: RFC 0020 final validation verdict (${{ needs.source.outputs.product }})
+    needs: [source, build, shards, covers]
+    if: always() && needs.source.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.tools }}
+          persist-credentials: false
+      - name: Download every report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rfc0020-*
+          path: ${{ runner.temp }}/all
+      - name: Every part of the plan exactly once, passed, on one commit and one compiler a platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          a="${RUNNER_TEMP}/all"
+          gti() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['gti_sha256'])" "$1"; }
+          linux=$(gti "${a}/rfc0020-gti-product-linux/identity-product-linux.json")
+          macos=$(gti "${a}/rfc0020-gti-product-macos/identity-product-macos.json")
+          base=$(gti "${a}/rfc0020-gti-base-macos/identity-base-macos.json")
+          # Every attempt's report of every shard (verifier C-H1).
+          mapfile -t reports < <(find "${a}" -name 'report-*.json' | LC_ALL=C sort)
+          python3 tests/procedural_differential/ci/final_ci.py cover --gti "linux=${linux},macos=${macos}" --base-gti "${base}" \
+            --tools "${{ needs.source.outputs.tools }}" "${reports[@]}" \
+            | tee -a "${GITHUB_STEP_SUMMARY}"

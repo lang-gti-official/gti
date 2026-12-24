@@ -1,0 +1,5 @@
+export class Holder { public: mut std::unique_ptr<int> o; constexpr Holder(int x) : o(std::make_unique<int>(x)) {} };
+constexpr int helper() {
+  auto p = std::make_unique<Holder>(42);
+  return *p->o;
+}

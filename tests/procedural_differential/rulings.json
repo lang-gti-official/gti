@@ -1,0 +1,2663 @@
+{
+ "_doc": "Exact case names with a ruling. No patterns. check_rulings.py prints them on their own line and stops if a requirement breaks; any other row in a failing class still stops the run.",
+ "lifetimes": {
+  "end_field/ref/direct/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "end_field/ref/ref/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "end_local/direct/direct/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "end_local/direct/ref/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "end_local/ref/direct/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "end_local/ref/ref/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "variant_other/direct/direct/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "variant_other/direct/ref/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "variant_other/ref/direct/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "variant_other/ref/ref/eq/ptralias/one/function": {
+   "class": "runtime-diff",
+   "require": "native-equals-interpreter",
+   "ruling": "Coordinator ruling (Phase 4): native's trace equals the interpreter's and only the running program differs; not a native blocker."
+  },
+  "field/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_str/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "field/rec_vec/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "item/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "item/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "item/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "item/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "item/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "item/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "nested/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator ruling (Phase 4, 8cd0a3756): the interpreter stops on the known bug reassigning a whole moved-from value (the pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrcur/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrfield/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrret/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "arrvia/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_str/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_vec/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "boxarr/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_str/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_vec/swap/control/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "paybind/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec_str/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec_str/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec_str/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec_vec/swap/cmp/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec_vec/swap/read/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "vcur/rec_vec/swap/write/vecitem/one/function": {
+   "class": "native-accepts",
+   "require": "known-moved-from",
+   "ruling": "Coordinator criteria (Phase 4, f1c2ddca5): the interpreter stops on the known bug reassigning a whole moved-from value (each container's pointer-free control fails the same way); native completes with the compiled program's value on both runs."
+  },
+  "tr_and_eval/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    29,
+    3,
+    2,
+    5,
+    15
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_and_eval/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    29,
+    3,
+    2,
+    5,
+    15
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_and_eval/fail/x/one/lang/one/function"
+  },
+  "tr_or_eval/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    31,
+    3,
+    2,
+    7,
+    16
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_or_eval/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    31,
+    3,
+    2,
+    7,
+    16
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_or_eval/fail/x/one/lang/one/function"
+  },
+  "tr_tern_then/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    20,
+    3,
+    2,
+    5,
+    12
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_tern_then/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    20,
+    3,
+    2,
+    5,
+    12
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_tern_then/fail/x/one/lang/one/function"
+  },
+  "tr_tern_else/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    22,
+    3,
+    2,
+    12,
+    26
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_tern_else/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    22,
+    3,
+    2,
+    12,
+    26
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_tern_else/fail/x/one/lang/one/function"
+  },
+  "tr_while/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    24,
+    3,
+    2,
+    8,
+    16
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_while/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    24,
+    3,
+    2,
+    8,
+    16
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_while/fail/x/one/lang/one/function"
+  },
+  "tr_nested/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    34,
+    3,
+    2,
+    7,
+    19
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_nested/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    34,
+    3,
+    2,
+    7,
+    19
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_nested/fail/x/one/lang/one/function"
+  },
+  "tr_nested_skip/ok/x/one/lang/one/function": {
+   "class": "native-accepts",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    31,
+    3,
+    2,
+    7,
+    16
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right."
+  },
+  "tr_nested_skip/fail/x/one/lang/one/function": {
+   "class": "native-fails-elsewhere",
+   "require": "known-conditional-temporary",
+   "interpreter": [
+    31,
+    3,
+    2,
+    7,
+    16
+   ],
+   "ruling": "Coordinator ruling (Phase 4, ffc83d933): known-conditional-temporary. A scalar temporary bound to a reference parameter inside an evaluated conditional operand (right of && or ||, an arm of ?:, a loop condition holding one); the interpreter refuses (failure 3, the same bug main shows as S2057), native is right.",
+   "reference": "tr_named_nested_skip/fail/x/one/lang/one/function"
+  },
+  "lb_array/payload/move_reassign_k1/loop/loopbody/ref/function": {
+   "require": "known-payload-reassign",
+   "ruling": "Coordinator ruling (Phase 4, moved-from payload enum reassigned; named exactly on 20cf55f5a follow-up): a payload enum element moved out and assigned again. The interpreter fails 3 in the helper at exactly the recorded tuple with exactly the profile message (the known-interpreter-bug-payload-reassign form of the moved-from bug); native completes, twice alike where repeated, with the compiled program's value. Temporary until the interpreter fix; listed by --no-interpreter-bugs.",
+   "interpreter": [
+    210,
+    3,
+    2,
+    14,
+    43
+   ]
+  },
+  "lb_array/payload/move_reassign_k1/once/loopbody/ref/function": {
+   "require": "known-payload-reassign",
+   "ruling": "Coordinator ruling (Phase 4, moved-from payload enum reassigned; named exactly on 20cf55f5a follow-up): a payload enum element moved out and assigned again. The interpreter fails 3 in the helper at exactly the recorded tuple with exactly the profile message (the known-interpreter-bug-payload-reassign form of the moved-from bug); native completes, twice alike where repeated, with the compiled program's value. Temporary until the interpreter fix; listed by --no-interpreter-bugs.",
+   "interpreter": [
+    94,
+    3,
+    2,
+    9,
+    34
+   ]
+  }
+ },
+ "probes": {
+  "f31_mvref_temp": {
+   "class": "native-accepts",
+   "require": "known-provenance-loan-after-move",
+   "interpreter": [
+    27,
+    3,
+    0,
+    1,
+    3
+   ],
+   "ruling": "Verifier ruling R5 (V11), extended to the p38 shape by the coordinator after A confirmed the same failing instruction and MIR shape (block 1 instruction 3, readLocation's moved-path check): known-provenance-loan-after-move. Pinned interpreter tuple with exactly the profile message; native completes twice alike with the program's value. PROVISIONAL until the verifier confirms (R5 addendum 2); an interpreter-bug ruling, must be gone for acceptance.",
+   "status": "provisional (R5 addendum 2)"
+  },
+  "f32_mvref_named": {
+   "class": "native-accepts",
+   "require": "known-provenance-loan-after-move",
+   "interpreter": [
+    30,
+    3,
+    0,
+    1,
+    3
+   ],
+   "ruling": "Verifier ruling R5 (V11), extended to the p38 shape by the coordinator after A confirmed the same failing instruction and MIR shape (block 1 instruction 3, readLocation's moved-path check): known-provenance-loan-after-move. Pinned interpreter tuple with exactly the profile message; native completes twice alike with the program's value. PROVISIONAL until the verifier confirms (R5 addendum 2); an interpreter-bug ruling, must be gone for acceptance.",
+   "status": "provisional (R5 addendum 2)"
+  },
+  "f33_mvref_two_temp": {
+   "class": "native-accepts",
+   "require": "known-provenance-loan-after-move",
+   "interpreter": [
+    27,
+    3,
+    0,
+    1,
+    3
+   ],
+   "ruling": "Verifier ruling R5 (V11), extended to the p38 shape by the coordinator after A confirmed the same failing instruction and MIR shape (block 1 instruction 3, readLocation's moved-path check): known-provenance-loan-after-move. Pinned interpreter tuple with exactly the profile message; native completes twice alike with the program's value. PROVISIONAL until the verifier confirms (R5 addendum 2); an interpreter-bug ruling, must be gone for acceptance.",
+   "status": "provisional (R5 addendum 2)"
+  },
+  "f34_mvref_two_named": {
+   "class": "native-accepts",
+   "require": "known-provenance-loan-after-move",
+   "interpreter": [
+    30,
+    3,
+    0,
+    1,
+    3
+   ],
+   "ruling": "Verifier ruling R5 (V11), extended to the p38 shape by the coordinator after A confirmed the same failing instruction and MIR shape (block 1 instruction 3, readLocation's moved-path check): known-provenance-loan-after-move. Pinned interpreter tuple with exactly the profile message; native completes twice alike with the program's value. PROVISIONAL until the verifier confirms (R5 addendum 2); an interpreter-bug ruling, must be gone for acceptance.",
+   "status": "provisional (R5 addendum 2)"
+  },
+  "f35_mvref_vector": {
+   "class": "native-accepts",
+   "require": "known-provenance-loan-after-move",
+   "interpreter": [
+    214,
+    3,
+    0,
+    1,
+    3
+   ],
+   "ruling": "Verifier ruling R5 (V11), extended to the p38 shape by the coordinator after A confirmed the same failing instruction and MIR shape (block 1 instruction 3, readLocation's moved-path check): known-provenance-loan-after-move. Pinned interpreter tuple with exactly the profile message; native completes twice alike with the program's value. PROVISIONAL until the verifier confirms (R5 addendum 2); an interpreter-bug ruling, must be gone for acceptance.",
+   "status": "provisional (R5 addendum 2)"
+  },
+  "f36_mvref_noop": {
+   "class": "native-accepts",
+   "require": "known-provenance-loan-after-move",
+   "interpreter": [
+    27,
+    3,
+    0,
+    1,
+    3
+   ],
+   "ruling": "Verifier ruling R5 (V11), extended to the p38 shape by the coordinator after A confirmed the same failing instruction and MIR shape (block 1 instruction 3, readLocation's moved-path check): known-provenance-loan-after-move. Pinned interpreter tuple with exactly the profile message; native completes twice alike with the program's value. PROVISIONAL until the verifier confirms (R5 addendum 2); an interpreter-bug ruling, must be gone for acceptance.",
+   "status": "provisional (R5 addendum 2)"
+  }
+ },
+ "_scope": "Since 2026-12-17 every refusal line is Phase 4 scope, lines 1 (unsupported local address, nested places) and 3b (pointers to types with cleanup) included: a row the interpreter completes and native refuses blocks the phase. No refusal is ruled or deferred here.",
+ "known_gaps": {
+  "boxarr/rec/assign_vec/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec/pop_push/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec/scope/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_str/assign_vec/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_str/pop_push/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_str/scope/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_vec/assign_vec/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_vec/pop_push/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_vec/scope/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec/reset_loop/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_str/reset_loop/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "boxarr/rec_vec/reset_loop/cmp/vecitem/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "char/payload/byvalue/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/byvalue/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/byvalue/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/copy_first/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/copy_first/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/copy_first/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "char/payload/read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/byvalue/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/byvalue/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/byvalue/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/copy_first/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/copy_first/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/copy_first/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "f32/payload/read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/byvalue/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/byvalue/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/byvalue/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/copy_first/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/copy_first/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/copy_first/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "rec/payload/arrow_read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "rec/payload/arrow_read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "rec/payload/arrow_read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "recd/payload/arrow_read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "recd/payload/arrow_read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "recd/payload/arrow_read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/byvalue/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/byvalue/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/byvalue/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/copy_first/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/copy_first/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/copy_first/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "optional/dtor/value_rv/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "optional/str/value_rv/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/int/null_assign/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/int/reset/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/plain/reset/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/plain/null_assign/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/str/reset/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/str/null_assign/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/dtor/reset/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "unique_ptr/dtor/null_assign/call/stdops/one/function": {
+   "gap": "one step over (unique_ptr assignment, optional rvalue value)",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "bool/payload/byvalue/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/byvalue/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/byvalue/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/copy_first/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/copy_first/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/copy_first/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "bool/payload/read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/byvalue/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/byvalue/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/byvalue/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/copy_first/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/copy_first/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/copy_first/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/read/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/read/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "enum/payload/read/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "v/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "v/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "v/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "v/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "v/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "e/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "e/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "e/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "e/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "e/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fv/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fv/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fv/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fv/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fv/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ov/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ov/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ov/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ov/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ov/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "oe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "oe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffv/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ffv/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ffv/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffv/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffv/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ffe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ffe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fov/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fov/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fov/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fov/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fov/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "foe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "foe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "foe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "foe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "foe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ofv/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ofv/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ofv/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ofv/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ofv/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ofe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ofe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ofe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ofe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ofe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oov/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "oov/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "oov/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oov/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oov/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ooe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ooe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ooe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ooe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ooe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffffe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ffffe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ffffe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffffe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ffffe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ooooe/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ooooe/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "ooooe/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ooooe/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ooooe/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fofov/heap/cmp_sib/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fofov/heap/cmp_parent/scope/nest/one/function": {
+   "gap": "stale heap compare",
+   "owner": "F (merge of main and mismatches)"
+  },
+  "fofov/payload/read/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fofov/payload/write/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fofov/payload/pass/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/inc_star/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/inc_star/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "i32/payload/inc_star/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/inc_star/re_none/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/inc_star/re_same/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "u64/payload/inc_star/re_other/derefref/one/function": {
+   "gap": "payload reassign"
+  },
+  "v/payload/pre_inc/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "v/payload/pre_dec_use/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "e/local/pre_inc/mv_whole/nest/one/function": {
+   "gap": "N3 budget message"
+  },
+  "e/payload/pre_inc/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "e/payload/pre_dec_use/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fv/payload/pre_inc/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fv/payload/pre_dec_use/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fe/payload/pre_inc/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "fe/payload/pre_dec_use/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ov/payload/pre_inc/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "ov/payload/pre_dec_use/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oe/heap/pre_inc/scope/nest/one/function": {
+   "gap": "N3 budget message"
+  },
+  "oe/payload/pre_inc/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  },
+  "oe/payload/pre_dec_use/re_whole/nest/one/function": {
+   "gap": "payload reassign"
+  }
+ },
+ "_known_gaps_doc": "Exact names of open gaps A owns, confirmed by the coordinator (2026-12-17). check_rulings.py lists them apart and does not stop on them; a row that now matches is printed as such. Remove a name once its fix is published and the row matches.",
+ "charges": {
+  "opt_rv_reassign": {
+   "require": "known-moved-from",
+   "interpreter_stop": [
+    729,
+    5,
+    2,
+    12,
+    15
+   ],
+   "value": 10,
+   "ruling": "Coordinator ruling (Phase 4, relayed by agent F with p58): the interpreter is wrong on reassigning a moved-from std::optional (the moved-from assignment bug, InvalidOperands); blocked on D's interpreter fix. Native completes, twice alike, and the ordinary program gives the value."
+  },
+  "opt_rv_reassign_empty": {
+   "require": "known-moved-from",
+   "interpreter_stop": [
+    403,
+    5,
+    2,
+    10,
+    13
+   ],
+   "value": 5,
+   "ruling": "Coordinator ruling (Phase 4, relayed by agent F with p58): the interpreter is wrong on reassigning a moved-from std::optional (the moved-from assignment bug, InvalidOperands); blocked on D's interpreter fix. Native completes, twice alike, and the ordinary program gives the value."
+  },
+  "opt_rv_twice": {
+   "require": "known-moved-from",
+   "interpreter_stop": [
+    729,
+    5,
+    2,
+    12,
+    15
+   ],
+   "value": 15,
+   "ruling": "Coordinator ruling (Phase 4, relayed by agent F with p58): the interpreter is wrong on reassigning a moved-from std::optional (the moved-from assignment bug, InvalidOperands); blocked on D's interpreter fix. Native completes, twice alike, and the ordinary program gives the value."
+  },
+  "rf_nested": {
+   "require": "known-provenance-loan-after-move",
+   "interpreter_stop": [
+    52,
+    3,
+    0,
+    1,
+    6
+   ],
+   "interpreter_diag": [
+    "GTI-S2124: This operation is outside the procedural constant-execution profile."
+   ],
+   "value": 18,
+   "ruling": "Verifier ruling R5 (V11, temporary): the interpreter's operand() reads a Borrow's Loan operand that has no place through the moved carrier's retired path (use-after-move refusal, mir_constant_evaluator.cpp readLocation); a missing interpreter case, to be fixed by agent D on main. Conditions: the pinned interpreter tuple (the Borrow at function 0, block 1, instruction 6) and exactly the profile message; native completes twice alike; the ordinary program gives the value. Interpreter-bug class: must be gone for acceptance."
+  },
+  "rf_nested_mid": {
+   "require": "known-provenance-loan-after-move",
+   "interpreter_stop": [
+    52,
+    3,
+    0,
+    1,
+    6
+   ],
+   "interpreter_diag": [
+    "GTI-S2124: This operation is outside the procedural constant-execution profile."
+   ],
+   "value": 24,
+   "ruling": "Verifier ruling R5 (V11, temporary): the interpreter's operand() reads a Borrow's Loan operand that has no place through the moved carrier's retired path (use-after-move refusal, mir_constant_evaluator.cpp readLocation); a missing interpreter case, to be fixed by agent D on main. Conditions: the pinned interpreter tuple (the Borrow at function 0, block 1, instruction 6) and exactly the profile message; native completes twice alike; the ordinary program gives the value. Interpreter-bug class: must be gone for acceptance."
+  }
+ },
+ "_waiting_doc": "Rows both engines handle alike only because a compiler fix has not landed. Until then they may be both-unstaged or both-refuse-staging; with --final, and in any other class, they block. Once the fix lands they must match (value checked like every match).",
+ "waiting": {
+  "mvb_arr_elem_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_rt_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_rt_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_rt_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_rt_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_rt_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_elem_rt_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_rt_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_rt_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_rt_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_rt_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_rt_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_fld_elem_rt_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_rt_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_rt_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_rt_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_rt_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_rt_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_elem_rt_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_field_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_field_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_field_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_field_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_field_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_arr_field_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_field_cadd/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_field_cadd/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_field_inc/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_field_inc/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_field_post_use/fail/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "mvb_reass_field_post_use/ok/x/one/lang/one/function": {
+   "fix": "moved-beside update: GTI-B0001 'assignment does not preserve its semantic reinitialization event and place identity' in the ordinary build (element updates since before dcb653123, field updates since it); fix b48089eda"
+  },
+  "tr_postinc/fail/x/one/lang/one/function": {
+   "fix": "PR 1097 (x++ / ++x as a reference argument in a conditional operand: GTI-B0001 'instruction has an invalid shape or reference' in the ordinary build)"
+  },
+  "tr_postinc/ok/x/one/lang/one/function": {
+   "fix": "PR 1097 (x++ / ++x as a reference argument in a conditional operand: GTI-B0001 'instruction has an invalid shape or reference' in the ordinary build)"
+  },
+  "tr_preinc/fail/x/one/lang/one/function": {
+   "fix": "PR 1097 (x++ / ++x as a reference argument in a conditional operand: GTI-B0001 'instruction has an invalid shape or reference' in the ordinary build)"
+  },
+  "tr_preinc/ok/x/one/lang/one/function": {
+   "fix": "PR 1097 (x++ / ++x as a reference argument in a conditional operand: GTI-B0001 'instruction has an invalid shape or reference' in the ordinary build)"
+  },
+  "hold_str/field/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/field/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/heap/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/heap/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/item/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/item/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/local/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "hold_str/local/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "str_swap/guard/dz/one/dormant/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "str_swap/reached/dz/one/dormant/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "str_swap/unreached/dz/one/dormant/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/char/swap/call/stdops/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/field/move_out/use/clean/arrow/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/field/move_out/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/field/move_out/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/field/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/field/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/heap/move_out/use/clean/arrow/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/heap/move_out/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/heap/move_out/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/heap/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/heap/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/item/move_out/use/clean/arrow/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/item/move_out/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/item/move_out/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/item/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/item/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/local/move_out/use/clean/arrow/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/local/move_out/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/local/move_out/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/local/swap/use/clean/bind/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "string/local/swap/use/clean/one/function": {
+   "fix": "std::string::swap staging gap (owner E (pointer operations)): constexpr swap through prefix_slots::swap and raw_buffer::swap_allocation; the procedural staging step refuses it in both engines"
+  },
+  "b_array/view/owner_moved_other/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array/view/sibling_change/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array_rec/view/owner_moved_other/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array_rec/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array_rec/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array_rec/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array_rec/view/sibling_change/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_array_rec/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_local/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_local/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_local/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_local/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_loop/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_loop/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_loop/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_loop/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_nested/view/owner_moved_other/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_nested/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_nested/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_nested/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_nested/view/sibling_change/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_nested/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec/view/repoint/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec/view/repoint_sibling/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec_array/view/owner_moved_other/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec_array/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec_array/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec_array/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec_array/view/sibling_change/before/btypes/direct/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_rec_array/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_vector/view/owner_moved_other/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_vector/view/repoint/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_vector/view/repoint_sibling/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  },
+  "b_vector/view/sibling_change/before/btypes/pointer/function": {
+   "fix": "call returning a view, on an element of an array of views with different owners (main)"
+  }
+ },
+ "_not_applicable_doc": "Rows both engines refuse because the language does not allow the construct in a macro. Exact key, the compiler's whole diagnostic (as both engines report it) and the rule. An entry fails if the diagnostic changes; an internal compiler error never qualifies.",
+ "not_applicable": {
+  "lambda_init/fail/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_init/ok/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_loop/fail/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_loop/ok/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_owned/fail/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_owned/ok/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_passed/fail/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_passed/ok/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_string/fail/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_string/ok/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_value/fail/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "lambda_value/ok/x/one/lang/one/function": {
+   "group": "lambda",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "A lambda is not executed by the procedural constant profile: staging excludes lambda call targets (procedural_lowering.cpp, op.lambdaTarget)."
+  },
+  "li_str/mut/break/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/break/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/break/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/call_ref/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/call_ref/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/call_ref/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/continue/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/continue/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/continue/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/empty/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/empty/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/empty/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/nested/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/nested/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/nested/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/read/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/read/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/read/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/return/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/return/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/return/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/write/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/write/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/mut/write/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/break/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/break/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/break/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/call_ref/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/call_ref/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/call_ref/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/continue/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/continue/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/continue/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/empty/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/empty/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/empty/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/nested/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/nested/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/nested/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/read/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/read/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/read/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/return/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/return/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/ref/return/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/break/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/break/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/break/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/call_ref/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/call_ref/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/call_ref/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/continue/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/continue/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/continue/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/empty/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/empty/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/empty/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/nested/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/nested/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/nested/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/read/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/read/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/read/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/return/n0/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/return/n1/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "li_str/val/return/n3/loopit/one/function": {
+   "group": "not constexpr: std::string iteration",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::string::begin() is not constexpr (string.gti storage_iterator), so a macro cannot range-for over a std::string; the string_view form names its non-constexpr begin."
+  },
+  "shared_own/fail/x/one/lang/one/function": {
+   "group": "not constexpr: shared ownership",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::make_shared, shared_ptr and weak_ptr are not constexpr (their counts are std::atomic), so a macro cannot create or use shared ownership."
+  },
+  "shared_own/ok/x/one/lang/one/function": {
+   "group": "not constexpr: shared ownership",
+   "diagnostic": [
+    "GTI-S2124: The procedural closure could not be staged as verified MIR."
+   ],
+   "reason": "std::make_shared, shared_ptr and weak_ptr are not constexpr (their counts are std::atomic), so a macro cannot create or use shared ownership."
+  }
+ },
+ "_index_check_reads_row_doc": "Coordinator ruling on 7549f25c3: the interpreter's index check reads the whole element (mir_constant_evaluator.cpp indexGuard branch, readPlace) and fails 3 when something below it was moved. Accepted only if: the interpreter fails 3 with exactly the profile message in the helper; index_check.py finds from the canonical MIR that the failing instruction is an index check with an earlier move below the checked element; native's value equals the ordinary program's (or hand_value); and the flat-array twin matches.",
+ "index_check_reads_row": {
+  "b_nested/pay/move_change/before/btypes/direct/function": {
+   "twin": "b_array/pay/move_change/before/btypes/direct/function"
+  },
+  "lb_nested/bool/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/bool/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/bool/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/bool/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/char/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/char/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/char/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/char/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/enum/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/enum/move_reassign_k1/loop/loopbody/ref/function",
+   "hand_value": "14"
+  },
+  "lb_nested/enum/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/enum/move_reassign_k1/once/loopbody/ref/function",
+   "hand_value": "6"
+  },
+  "lb_nested/f32/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/f32/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/f32/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/f32/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/f64/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/f64/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/f64/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/f64/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/i32/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/i32/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/i32/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/i32/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/i8/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/i8/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/i8/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/i8/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/owner/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/owner/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/owner/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/owner/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/payload/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "ix_pay_row_loop/ok/x/one/lang/one/function"
+  },
+  "lb_nested/payload/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "ix_pay_row_once/ok/x/one/lang/one/function"
+  },
+  "lb_nested/string/move_reassign_k1/loop/loopbody/method/function": {
+   "twin": "lb_array/string/move_reassign_k1/loop/loopbody/method/function"
+  },
+  "lb_nested/string/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/string/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/string/move_reassign_k1/once/loopbody/method/function": {
+   "twin": "lb_array/string/move_reassign_k1/once/loopbody/method/function"
+  },
+  "lb_nested/string/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/string/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/string_lit/move_reassign_k1/loop/loopbody/method/function": {
+   "twin": "lb_array/string_lit/move_reassign_k1/loop/loopbody/method/function"
+  },
+  "lb_nested/string_lit/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/string_lit/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/string_lit/move_reassign_k1/once/loopbody/method/function": {
+   "twin": "lb_array/string_lit/move_reassign_k1/once/loopbody/method/function"
+  },
+  "lb_nested/string_lit/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/string_lit/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/string_view/move_reassign_k1/loop/loopbody/method/function": {
+   "twin": "lb_array/string_view/move_reassign_k1/loop/loopbody/method/function"
+  },
+  "lb_nested/string_view/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/string_view/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/string_view/move_reassign_k1/once/loopbody/method/function": {
+   "twin": "lb_array/string_view/move_reassign_k1/once/loopbody/method/function"
+  },
+  "lb_nested/string_view/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/string_view/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/u64/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/u64/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/u64/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/u64/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "lb_nested/vector/move_reassign_k1/loop/loopbody/method/function": {
+   "twin": "lb_array/vector/move_reassign_k1/loop/loopbody/method/function"
+  },
+  "lb_nested/vector/move_reassign_k1/loop/loopbody/ref/function": {
+   "twin": "lb_array/vector/move_reassign_k1/loop/loopbody/ref/function"
+  },
+  "lb_nested/vector/move_reassign_k1/once/loopbody/method/function": {
+   "twin": "lb_array/vector/move_reassign_k1/once/loopbody/method/function"
+  },
+  "lb_nested/vector/move_reassign_k1/once/loopbody/ref/function": {
+   "twin": "lb_array/vector/move_reassign_k1/once/loopbody/ref/function"
+  },
+  "ix_nest_bool/ok/x/one/lang/one/function": {
+   "twin": "ix_flat_bool/ok/x/one/lang/one/function"
+  },
+  "ix_nest_int/ok/x/one/lang/one/function": {
+   "twin": "ix_row_replaced/ok/x/one/lang/one/function"
+  },
+  "ix_nest_int_sib/ok/x/one/lang/one/function": {
+   "twin": "ix_row_replaced/ok/x/one/lang/one/function"
+  },
+  "ix_nest_str/ok/x/one/lang/one/function": {
+   "twin": "ix_flat_str/ok/x/one/lang/one/function"
+  },
+  "ix_nest_str_row/ok/x/one/lang/one/function": {
+   "twin": "ix_flat_str/ok/x/one/lang/one/function"
+  },
+  "ix_same_row_read/ok/x/one/lang/one/function": {
+   "twin": "ix_row_replaced/ok/x/one/lang/one/function"
+  }
+ },
+ "charge_refused_before_engine": {
+  "rf_cleanup_before": {
+   "class": "refused before any engine",
+   "issue": "lang-gti-official/gti#1109",
+   "message": "The procedural closure could not be staged as verified MIR.",
+   "ruling": "Verifier ruling V4 (RESULT V4, 2026-12-17): refused before any engine. Main's own build refuses this program too (GTI-S2057 in ordinary constexpr; while staging: the pinned message), lang-gti-official/gti#1109; it is main's behaviour, not missing Phase 4 work. Passes under --final only if neither engine makes a macro request, every error of both engines is exactly the pinned message, and main's build (IBASE) gives the same full messages. Only these two names; a new row needs a new ruling."
+  },
+  "rf_cleanup_after": {
+   "class": "refused before any engine",
+   "issue": "lang-gti-official/gti#1109",
+   "message": "The procedural closure could not be staged as verified MIR.",
+   "ruling": "Verifier ruling V4 (RESULT V4, 2026-12-17): refused before any engine. Main's own build refuses this program too (GTI-S2057 in ordinary constexpr; while staging: the pinned message), lang-gti-official/gti#1109; it is main's behaviour, not missing Phase 4 work. Passes under --final only if neither engine makes a macro request, every error of both engines is exactly the pinned message, and main's build (IBASE) gives the same full messages. Only these two names; a new row needs a new ruling."
+  }
+ },
+ "_charge_refused_before_engine_doc": "charge_sweep programs main itself refuses while staging, before any engine (verifier ruling V4). They pass only if neither engine makes a macro request, every error of both engines is exactly 'message', and main's build (charge_sweep --main-gti, IBASE) gives the same full messages; a row that makes a request is compared like any other.",
+ "_charge_accepted_refusals_doc": "Charge programs whose native refusal is accepted at every budget. Native refuses before running (exactly native_exec and native_diag), and the interpreter does not complete the program either: its unlimited run fails exactly as pinned (interpreter_exec, interpreter_diag, interpreter_messages), and every budget below the pinned step count stops on the step limit. If the interpreter completes, or fails any other way, the entry does not hold and the program blocks (owner decision 2026-12-17, \"The pointer forms cannot wait\": 0 rows the interpreter completes and native refuses). Not an interpreter-bug ruling: it holds under --final (ruling V10).",
+ "charge_accepted_refusals": {},
+ "_interpreter_bugs_doc": "PROFILE=native (coordinator 2026-12-20, the verifier's four conditions): the closed list of ruled interpreter failures, by exact program name, each with its ruling and the exact interpreter failure (failure, function, block, instruction, error text) it excuses. Native completing over exactly that failure is EXCUSED only when native's value equals the ordinary compiled program's, which must build, run and return; it is counted and listed apart from equal. criterion.py EXCUSED is the same list (criterion_test checks).",
+ "interpreter_bugs": {
+  "f31_mvref_temp": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 3,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "f32_mvref_named": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 3,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "f33_mvref_two_temp": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 3,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "f34_mvref_two_named": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 3,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "f35_mvref_vector": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 3,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "f36_mvref_noop": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 3,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "rf_nested": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 6,
+   "message": "This operation is outside the procedural constant-execution profile."
+  },
+  "rf_nested_mid": {
+   "ruling": "Verifier ruling R5 (V11, addendum 2): known-provenance-loan-after-move, the interpreter's moved-path check reading a Borrow's loan operand after the move",
+   "failure": 3,
+   "function": 0,
+   "block": 1,
+   "instruction": 6,
+   "message": "This operation is outside the procedural constant-execution profile."
+  }
+ }
+}

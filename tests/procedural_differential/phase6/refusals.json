@@ -1,0 +1,1953 @@
+{
+ "sets": {
+  "v60_reloc.py": "5ffcb041f9eb23f4e0ca4516178bd2716c383542a27994ed6131405dfe6790ad",
+  "v61_textprod.py": "0b019fbeb5abbb016c28702170b59f7adb9e5e0ab39e9eb7381be3a2e2a90dc6",
+  "v62a_refuse.py": "679e793d69caafc4d18d95b987a75329fe347a3b8d28a0b2f6cbe2acd5227a27",
+  "v62b_refuse.py": "c3282291813e88a4cc8fea9ca76a86ba21fa65457c876366a8664e9e44fe394b",
+  "v62c_refuse.py": "16c5e7a1eb5bab008d9c243fa746258622c980d750bb641178afee9a67b3b929",
+  "v62d_refuse.py": "dac8e014088a2cf64173d4ef10db89c94feff9e24e6a0866df3e0df72d274100",
+  "v62e_refuse.py": "c8bb1b9ddacc23ec6c46423e3fd8e233241e2b3b7197ec3d5adbeeafe39965bc",
+  "v62f_refuse.py": "669c8ea17431665c31e3575d7eec88e214ae1ffd12b2f73c21998336d05e411b",
+  "v63_textdangle.py": "ec8c23ab1c236bb2100977b6a707a971f24189d15bca01eaad0ce9f859acf010",
+  "v64_addrconst.py": "a82288355058b14f933c19e1c0e6989081c742619e44f2c76c567206efe9908b",
+  "v65_dflt.py": "f5d477576c131175a8453202e350d4ec7dd7f293e1e964f9b15122d51c5097f4",
+  "v66_constsel.py": "da262d8f5bcf8c1beb86d7c815661cc387a462c315849926c9805a449f933131",
+  "v67_dflt2.py": "789f077e5dbd7108f8e9bb9c2abe24cbb34b54d217cd581b46a234fdfd86255b",
+  "v69_cleanup.py": "229cd3595ab6e06b1578eb69e502b1437d58391193f9b9f75bdbf11455e5bcdf",
+  "v70_drop.py": "9037862c8dcf32bf8bb3d0c72fc86516e432251f32cd456ecd910a44947a2fb3",
+  "v71_reuse.py": "8e4b373af399b660819aad01f208a6eb6cf490f46fb7d1f1911a9ab95ce28171",
+  "v72_recvroot.py": "196977c8792385d02991ae6c0385c856b439882bcc96963436e3a3fec981db8e",
+  "v73_destructure.py": "278687d6f86b0fe3550e0f95a23230f917bba1d9e294dc392223198986e463fe",
+  "v75_destrarr.py": "a4628b2e2b6590a06ae369c15e90b2a513131a61060d6ad00e304dfd593438de",
+  "v76_addrwrite.py": "9d33df2be53c8e30dc105fb364ad1e4fc44f087647ca810a55208e59964df315",
+  "v77_addrorder.py": "f8d93ef1f69f063e02a01a75d10d718de241d33951c3427669db003fa8fb105a",
+  "v78_textconst.py": "6fa2df087af83f11a8b1f43fa86337acd02bfd50effad0d35bd9f7a7d9430ab6",
+  "v79_penumaddr.py": "c1d18021b52ef49b720516a4cf4d8f5febe54d6fdc43d7ad55dd8bcc76fb7726",
+  "v80_ptrdiff.py": "b5b823867d0e908bd3065bee6d92082929189a8bd73f27f60e48e4c8cb863af1",
+  "v81_addrmore.py": "36f5ed7e03bd990bd838e8fd3ca01864c48815abe336712f340eadd4a519ed8d",
+  "v82_constuse.py": "c4872d94ff6afc6f4e8ce9647f90e85e6de1d847930de3dd11b70a2de3e5a5aa"
+ },
+ "call_places": {
+  "v68_callsite.py": "6872ed0a3c3303e2ccb313ac21c217bfc6832216c77edf99a51530a4014e4a27"
+ },
+ "interpreter_fails": {
+  "v60_reloc/opt_class": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:12:59: error[GTI-S2003]: Cannot assign a value of type 'D' to 'o' of type 'std::optional<D>'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:24:40: note: Evaluation stopped here."
+  ],
+  "v60_reloc/opt_enum": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:12:70: error[GTI-S2003]: Cannot assign a value of type 'E' to 'o' of type 'std::optional<E>'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:24:40: note: Evaluation stopped here."
+  ],
+  "v61_textprod/opt_value_or": [
+   "optional.gti:69:69: error[GTI-S2045]: A dynamic std::string_view cannot escape without one exact owner dependency.",
+   "library.gti:15:112: note: Concrete generic instance requested here.",
+   "library.gti:27:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:26:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/a_partial_class": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:35: error[GTI-S2015]: Fixed array initializer provides 1 elements but 'K[3]' requires exactly 3.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/a_partial_int": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:37: error[GTI-S2015]: Fixed array initializer provides 2 elements but 'int32_t[4]' requires exactly 4.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/a_partial_sv": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:50: error[GTI-S2015]: Fixed array initializer provides 1 elements but 'std::string_view[3]' requires exactly 3.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/a_stdarray": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=6155 failure=0 function=0 block=0 instruction=0",
+   "library.gti:9:31: error[GTI-S2089]: Unknown type 'std::array'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/b_to_int": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:52: error[GTI-S2014]: Cannot explicitly convert 'bool' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/c_arith": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:53: error[GTI-S2014]: Cannot explicitly convert 'char' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/c_cmp": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:63: error[GTI-S2004]: Operator '<' requires ordered operands but found 'char' and 'char'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/e_from_int": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:33: error[GTI-S2001]: Undefined name 'Co'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/e_plain": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:64: error[GTI-S2014]: Cannot explicitly convert 'Co' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/e_switch": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:15: error[GTI-S2031]: Non-void function can reach the end without returning a value of type 'int32_t'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/e_under": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:59: error[GTI-S2014]: Cannot explicitly convert 'Co' to 'uint8_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/f_float": [
+   "library.gti:9:39: error[GTI-L0006]: Unknown numeric literal suffix 'f'. Integer literals accept u8, u16, u32, u64, i8, i16, i32 or i64; decimal literals also accept f32 or f64.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:9:59: error[GTI-L0006]: Unknown numeric literal suffix 'f'. Integer literals accept u8, u16, u32, u64, i8, i16, i32 or i64; decimal literals also accept f32 or f64.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:9:76: error[GTI-L0006]: Unknown numeric literal suffix 'f'. Integer literals accept u8, u16, u32, u64, i8, i16, i32 or i64; decimal literals also accept f32 or f64.",
+   "main.gti:1:1: note: Imported from here.",
+   "main.gti:1:1: error[GTI-I0012]: An import must name an explicit 'export module name;' interface; add a module header and explicit exports to the dependency."
+  ],
+  "v62a_refuse/f_float_double": [
+   "library.gti:9:39: error[GTI-L0006]: Unknown numeric literal suffix 'f'. Integer literals accept u8, u16, u32, u64, i8, i16, i32 or i64; decimal literals also accept f32 or f64.",
+   "main.gti:1:1: note: Imported from here.",
+   "main.gti:1:1: error[GTI-I0012]: An import must name an explicit 'export module name;' interface; add a module header and explicit exports to the dependency."
+  ],
+  "v62a_refuse/g_addr": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:44: error[GTI-S2003]: Cannot initialize 'p' of type 'int32_t*' with a value of type 'const int32_t*'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/i_size_t": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:26: error[GTI-S2000]: Unknown type 'size_t'.",
+   "library.gti:9:40: error[GTI-S2000]: Unknown type 'ptrdiff_t'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/t_data": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:75: error[GTI-S2035]: Unknown std::string_view member 'data'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/t_rangefor": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:98: error[GTI-S2014]: Cannot explicitly convert 'char' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62a_refuse/t_to_string": [
+   "steps=5 failure=13 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: 'std::to_string' is not constexpr.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:61: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/assert": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:37: error[GTI-S2001]: Undefined name 'assert'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/cls_dtor": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/cls_inherit": [
+   "library.gti:9:18: error[GTI-S2040]: Inheritance must be public; write 'public Bs'.",
+   "library.gti:9:31: error[GTI-S2057]: A constexpr constructor requires a structural class or struct with supported fields and no base, polymorphism, union state, stored reference, or unsupported field.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/ctor_delegate": [
+   "library.gti:8:82: error[GTI-S2000]: Unknown constructor initializer target 'B'; expected an immediate field.",
+   "library.gti:8:34: error[GTI-S2000]: Field must be initialized by this constructor.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/ctor_designated": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:29: error[GTI-S2091]: Designated construction requires a struct with public fields, no constructors other than a structural default, and no inheritance; fixed-array, nested borrowed-state, and native-layout fields are not supported here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/ctor_nested_list": [
+   "library.gti:9:51: error[GTI-S2012]: A field constructor initializer requires exactly one argument.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/ctor_nonconstexpr": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/ctor_none": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:29: error[GTI-S2012]: No constructor of 'B' exactly matches argument types ().",
+   "library.gti:8:14: note: Type declared here without a zero-argument constructor.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/ctor_uninit_field": [
+   "library.gti:8:34: error[GTI-S2000]: Field must be initialized by this constructor.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/expected": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:31: error[GTI-S2000]: Unknown type 'std::expected'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/fnptr": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:31: error[GTI-S2024]: Declaration 'std::function_ptr' is not visible; import its public module interface.",
+   "functional.gti:13:14: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/fnptr_named": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:31: error[GTI-S2024]: Declaration 'std::function_ptr' is not visible; import its public module interface.",
+   "functional.gti:13:14: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/generic_class": [
+   "library.gti:8:1: error[GTI-P0002]: 'template' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/generic_fn": [
+   "library.gti:8:1: error[GTI-P0002]: 'template' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/lam_cap_mut": [
+   "main.gti:2:47: error[GTI-S2124]: Compile-time evaluation does not support lambda expressions in the functions it executes.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:54: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/lam_cap_ref": [
+   "main.gti:2:47: error[GTI-S2124]: Compile-time evaluation does not support lambda expressions in the functions it executes.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:50: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/lam_cap_val": [
+   "main.gti:2:47: error[GTI-S2124]: Compile-time evaluation does not support lambda expressions in the functions it executes.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:46: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/lam_generic": [
+   "library.gti:8:1: error[GTI-P0002]: 'template' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/lam_nocap": [
+   "main.gti:2:47: error[GTI-S2124]: Compile-time evaluation does not support lambda expressions in the functions it executes.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:35: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/lam_untaken": [
+   "main.gti:2:47: error[GTI-S2124]: Compile-time evaluation does not support lambda expressions in the functions it executes.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:64: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/m_enum_method": [
+   "library.gti:8:42: error[GTI-P0001]: Expect '}' after scoped enum body.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:8:136: error[GTI-P0001]: Expect a namespace, concept, enum, class, struct, interface, union, function, or variable declaration.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/map": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:35: error[GTI-S2000]: Unknown type 'std::map'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/nonconstexpr": [
+   "steps=5 failure=13 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: 'plain' is not constexpr.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:10:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/opt_char": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:66: error[GTI-S2014]: Cannot explicitly convert 'char' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/opt_double": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:52: error[GTI-S2003]: Cannot initialize 'o' of type 'std::optional<double>' with a value of type 'float'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/opt_ptr": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:20:39: note: The procedural macro is declared here."
+  ],
+  "v62b_refuse/pack_count": [
+   "library.gti:8:1: error[GTI-P0002]: 'template' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:8:80: error[GTI-P0001]: Expect '(' after 'sizeof'.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/pack_fold": [
+   "library.gti:8:1: error[GTI-P0002]: 'template' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:8:78: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/pack_forward": [
+   "library.gti:9:1: error[GTI-P0002]: 'template' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62b_refuse/pair": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=6151 failure=0 function=0 block=0 instruction=0",
+   "library.gti:9:31: error[GTI-S2024]: Declaration 'std::pair' is not visible; import its public module interface.",
+   "utility.gti:25:17: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/panic": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=6127 failure=0 function=0 block=0 instruction=0",
+   "library.gti:9:56: error[GTI-S2089]: Undefined qualified name 'std::panic'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/span": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:57: error[GTI-S2024]: Declaration 'std::span' is not visible; import its public module interface.",
+   "span.gti:234:14: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/stdfunction": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:31: error[GTI-S2024]: Declaration 'std::function' is not visible; import its public module interface.",
+   "functional.gti:418:16: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/sw_penum_char": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:85: error[GTI-S2014]: Cannot explicitly convert 'char' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/sw_penum_double": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:39: error[GTI-S2067]: Payload argument 1 has type 'float'; variant 'A' requires exact type 'double'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/sw_penum_opt": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:87: error[GTI-S2067]: Payload field 1 of variant 'A' has move-only type 'std::optional<int32_t>' and cannot be copied into a non-consuming match binding.",
+   "library.gti:10:98: error[GTI-S2001]: Undefined name 'o'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/sw_penum_string": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:84: error[GTI-S2067]: Payload field 1 of variant 'A' has move-only type 'std::string' and cannot be copied into a non-consuming match binding.",
+   "library.gti:10:99: error[GTI-S2001]: Undefined name 's'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/sw_penum_vec": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:120: error[GTI-S2067]: Payload field 1 of variant 'A' has move-only type 'std::vector<int32_t>' and cannot be copied into a non-consuming match binding.",
+   "library.gti:10:131: error[GTI-S2001]: Undefined name 'w'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/ternary_cls": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:78: error[GTI-S2017]: Reference initializer must be an addressable value, not a temporary.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/tuple": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:31: error[GTI-S2000]: Unknown type 'std::tuple'.",
+   "library.gti:9:68: error[GTI-S2000]: Undefined qualified name 'std::get'.",
+   "library.gti:9:85: error[GTI-S2000]: Undefined qualified name 'std::get'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/unique_double": [
+   "memory_core.gti:310:70: error[GTI-S2018]: Scalar allocation requires one value of the exact pointee type 'double'.",
+   "library.gti:9:59: note: Concrete generic instance requested here.",
+   "library.gti:21:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/unique_sv": [
+   "memory_core.gti:310:60: error[GTI-S2018]: Compiler-private unique allocation currently requires a class, struct, scalar, or generic object type.",
+   "library.gti:9:69: note: Concrete generic instance requested here.",
+   "library.gti:21:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62b_refuse/vec_double": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:67: error[GTI-S2003]: Argument 1 has type 'float' but the parameter requires 'double'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/cls_dtor": [
+   "library.gti:8:72: error[GTI-P0001]: Expect a class member declaration.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/cls_inherit": [
+   "library.gti:9:38: error[GTI-S2057]: A constexpr constructor requires a structural class or struct with supported fields and no base, polymorphism, union state, stored reference, or unsupported field.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62c_refuse/ctor_nested_conv": [
+   "library.gti:9:54: error[GTI-S2003]: Cannot initialize field 'a' of type 'A1' with a value of type 'int32_t'.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62c_refuse/ctor_struct": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62c_refuse/ctor_struct_arr": [
+   "library.gti:10:37: error[GTI-P0001]: Expect '}' after array initializer.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:10:79: error[GTI-P0001]: Expect a namespace, concept, enum, class, struct, interface, union, function, or variable declaration.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:10:94: error[GTI-P0001]: Expect a namespace, concept, enum, class, struct, interface, union, function, or variable declaration.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/ctor_struct_default": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:29: error[GTI-S2012]: No constructor of 'S' exactly matches argument types ().",
+   "library.gti:8:8: note: Type declared here without a zero-argument constructor.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/ctor_struct_nested": [
+   "library.gti:11:37: error[GTI-P0001]: Expect '}' after direct constructor arguments.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:11:67: error[GTI-P0001]: Expect a namespace, concept, enum, class, struct, interface, union, function, or variable declaration.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:11:87: error[GTI-P0001]: Expect a namespace, concept, enum, class, struct, interface, union, function, or variable declaration.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/ctor_struct_sv": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62c_refuse/fnptr": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62c_refuse/gc_opt": [
+   "steps=3 failure=1 function=2 block=1 instruction=1",
+   "library.gti:8:41: error[GTI-S2003]: Cannot initialize 'G' of type 'std::optional<int32_t>' with a value of type 'int32_t'.",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:10:33: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/generic_class": [
+   "library.gti:8:38: error[GTI-S2038]: Direct brace construction is limited to classes and structs.",
+   "library.gti:8:38: error[GTI-S2038]: Direct brace construction is limited to classes and structs.",
+   "library.gti:10:35: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/generic_fn": [
+   "steps=5 failure=13 function=2 block=1 instruction=3",
+   "library.gti:8:45: error[GTI-S2004]: Operator '+' requires numeric operands but found 'T' and 'T'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'twice' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:10:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/generic_ident_sv": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:47: error[GTI-S2030]: Type alias 'std::string_view' does not name a constructible class, numeric, character or raw pointer type.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/opt_struct_sv": [
+   "library.gti:10:48: error[GTI-P0001]: Expect ';' after variable declaration.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/pack_count": [
+   "library.gti:8:68: error[GTI-P0001]: Expect '(' after 'sizeof'.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/pack_fold": [
+   "library.gti:8:66: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/pack_mixed": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:11:47: error[GTI-S2030]: Type alias 'std::string_view' does not name a constructible class, numeric, character or raw pointer type.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:23:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/pack_ref": [
+   "steps=13 failure=2 function=5 block=1 instruction=0",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:9:72: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/panic": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=6127 failure=0 function=0 block=0 instruction=0",
+   "library.gti:10:56: error[GTI-S2024]: Declaration 'std::panic' is not visible; import its public module interface.",
+   "panic.gti:12:18: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/panic_taken": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=20 failure=12 function=2 block=2 instruction=10",
+   "library.gti:10:56: error[GTI-S2024]: Declaration 'std::panic' is not visible; import its public module interface.",
+   "panic.gti:12:18: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/span": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:68: error[GTI-S2012]: No constructor of 'span' exactly matches argument types (int32_t[3]).",
+   "span.gti:257:13: note: Candidate: span(detail::span_owner, const T*, size_t, size_t)",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/sw_penum_ref": [
+   "steps=7 failure=2 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:10:55: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/t_rangefor": [
+   "steps=19 failure=13 function=2 block=1 instruction=13",
+   "main.gti:2:47: error[GTI-S2124]: 'gti_internal::text_view_begin' is not constexpr.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:82: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/unique_penum": [
+   "memory_core.gti:310:60: error[GTI-S2018]: Compiler-private unique allocation currently requires a class, struct, scalar, or generic object type.",
+   "library.gti:10:55: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62c_refuse/unique_struct_sv": [
+   "library.gti:10:70: error[GTI-P0001]: Expect ')' after arguments.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62c_refuse/vec_struct_sv": [
+   "library.gti:10:63: error[GTI-P0001]: Expect ')' after arguments.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62d_refuse/f_rem": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:58: error[GTI-S2004]: Operator '%' requires integer operands but found 'double' and 'double'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/f_rem_float": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:53: error[GTI-S2004]: Operator '%' requires integer operands but found 'float' and 'float'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/f_rem_untaken": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:87: error[GTI-S2004]: Operator '%' requires integer operands but found 'double' and 'double'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/p_arr": [
+   "library.gti:9:61: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:9:65: error[GTI-P0001]: Expect a local binding name or 'this' in lambda capture list.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62d_refuse/p_cmp": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:105: error[GTI-S2004]: Operator '<' requires ordered operands but found 'int32_t*' and 'int32_t*'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/p_u8_view": [
+   "library.gti:9:71: error[GTI-P0002]: 'reinterpret_cast' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62d_refuse/p_vec_data": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:88: error[GTI-S2007]: Member 'data' of 'vector' is private.",
+   "vector.gti:220:36: note: Member declared here.",
+   "library.gti:9:93: error[GTI-S2022]: Type 'std::detail::prefix_owner<int32_t>' does not define operator().",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/p_void": [
+   "library.gti:9:74: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62d_refuse/p_void_conv": [
+   "library.gti:9:73: error[GTI-P0002]: 'static_cast' is a reserved C++ keyword and cannot be used as a GTI identifier.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62d_refuse/r_dtor": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:77: error[GTI-S2003]: Move assignment is unavailable for type 'D'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/r_dtor_array": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:52: error[GTI-S2045]: Borrowed state cannot be nested inside another stored value in the current lifetime model.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/r_dtor_cond_move": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_discard": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:44: error[GTI-S2009]: Function return value must be used or explicitly discarded with '[[discard]]'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/r_dtor_early": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_field": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_loop": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_opt": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:67: error[GTI-S2045]: Construction requires a complete checked dependency contract for every active borrowed field and alternative.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/r_dtor_penum": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_ret": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:22:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_swap": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:87: error[GTI-S2024]: Declaration 'std::swap' is not visible; import its public module interface.",
+   "utility.gti:49:15: note: Declaration is in this source unit.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/r_dtor_temp": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_dtor_unique": [
+   "memory_core.gti:310:70: error[GTI-S2018]: Unique allocation cannot retain checked borrowed state because the owner does not track external borrow dependencies.",
+   "library.gti:8:35: note: Field 'r' can retain a reference to external storage; allocating the containing value does not own that storage.",
+   "library.gti:10:71: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/r_dtor_vec": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/r_optional": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:101: error[GTI-S2003]: Cannot assign a value of type 'std::string' to 'o' of type 'std::optional<std::string>'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/z_arr_1k": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:41: error[GTI-S2038]: Direct brace construction is limited to classes and structs; initialize a fixed array with '= {...}'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/z_arr_1m": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:48: error[GTI-S2038]: Direct brace construction is limited to classes and structs; initialize a fixed array with '= {...}'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/z_arr_64k": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:42: error[GTI-S2038]: Direct brace construction is limited to classes and structs; initialize a fixed array with '= {...}'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/z_chain70": [
+   "library.gti:16:41: error[GTI-S2105]: Generic instantiation exceeded the compiler's discovery-depth limit (64).",
+   "library.gti:15:22: note: Declaration requiring this concrete instance.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:90:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62d_refuse/z_class_big": [
+   "library.gti:8:43: error[GTI-S2038]: Direct brace construction is limited to classes and structs; initialize a fixed array with '= {...}'.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/z_class_big_ptr": [
+   "library.gti:8:43: error[GTI-S2038]: Direct brace construction is limited to classes and structs; initialize a fixed array with '= {...}'.",
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v62d_refuse/z_ptr_big": [
+   "library.gti:9:55: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here.",
+   "library.gti:9:59: error[GTI-P0001]: Expect a local binding name or 'this' in lambda capture list.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v62e_refuse/dflt_class": [
+   "steps=3 failure=13 function=2 block=1 instruction=1",
+   "library.gti:9:39: error[GTI-S2029]: Generic default construction of 'T' requires the default-initialization capability.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'zero' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:41: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/dflt_int": [
+   "steps=3 failure=13 function=2 block=1 instruction=1",
+   "library.gti:8:39: error[GTI-S2029]: Generic default construction of 'T' requires the default-initialization capability.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'zero' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:10:43: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/dflt_local": [
+   "steps=3 failure=13 function=2 block=1 instruction=1",
+   "library.gti:9:36: error[GTI-S2029]: Generic default construction of 'T' requires the default-initialization capability.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'mk' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:41: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/gen_two": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:48: error[GTI-S2030]: Type alias 'std::string_view' does not name a constructible class, numeric, character or raw pointer type.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/opt_take": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:99: error[GTI-S2000]: Unknown member 'take' on 'optional'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/str_vec_take": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:120: error[GTI-S2018]: std::move cannot partially move a field, indexed element, or borrowed place until place-aware initialization tracking is available.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/vec_copy": [
+   "steps=2668 failure=13 function=2 block=4 instruction=10",
+   "main.gti:2:47: error[GTI-S2124]: 'std::vector::clone' is not constexpr.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:97: note: Evaluation stopped here."
+  ],
+  "v62e_refuse/vec_insert_erase": [
+   "steps=7907 failure=13 function=2 block=8 instruction=24",
+   "main.gti:2:47: error[GTI-S2124]: 'std::vector::erase' is not constexpr.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:115: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/box_deduced": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:67: error[GTI-S2026]: Type 'Box' requires 1 generic type argument.",
+   "library.gti:10:67: error[GTI-S2012]: No constructor of 'Box' exactly matches argument types (int32_t).",
+   "library.gti:8:46: note: Candidate: Box(T)",
+   "library.gti:10:84: error[GTI-S2026]: Type 'Box' requires 1 generic type argument.",
+   "library.gti:10:84: error[GTI-S2012]: No constructor of 'Box' exactly matches argument types (int32_t).",
+   "library.gti:8:46: note: Candidate: Box(T)",
+   "library.gti:10:98: error[GTI-S2004]: Operator '+' requires numeric operands but found 'T' and 'T'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/box_mutref_and_val": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:10:79: error[GTI-S2000]: Member is immutable.",
+   "library.gti:8:33: note: Immutable field declared here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:22:40: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/box_ref_and_val": [
+   "library.gti:8:31: error[GTI-S2017]: A reference type substituted into a instance field requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:51: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "library.gti:8:50: error[GTI-S2017]: A reference type substituted into a constructor parameter requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:55: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/box_ref_only": [
+   "library.gti:8:31: error[GTI-S2017]: A reference type substituted into a instance field requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:51: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "library.gti:8:50: error[GTI-S2017]: A reference type substituted into a constructor parameter requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:55: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/fn_ref_arg": [
+   "library.gti:8:18: error[GTI-S2017]: A reference type substituted into a function return type requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:48: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "library.gti:8:28: error[GTI-S2017]: A reference type substituted into a function parameter requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:48: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/opt_ref": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:9:65: error[GTI-S2045]: Construction requires a complete checked dependency contract for every active borrowed field and alternative.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:21:40: note: Evaluation stopped here."
+  ],
+  "v62f_refuse/pair_ref_val": [
+   "library.gti:8:34: error[GTI-S2017]: A reference type substituted into a instance field requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:56: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "library.gti:8:39: error[GTI-S2017]: A reference type substituted into a instance field requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:97: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "library.gti:8:58: error[GTI-S2017]: A reference type substituted into a constructor parameter requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:60: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "library.gti:8:63: error[GTI-S2017]: A reference type substituted into a constructor parameter requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "library.gti:10:101: note: Concrete generic instance requested here.",
+   "library.gti:22:33: note: First required by this non-generic use.",
+   "main.gti:2:47: error[GTI-S2124]: The concrete constexpr instance failed semantic analysis.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/ns_appended": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/ns_cleared": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/ns_moved": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/ns_opt_appended": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/ns_opt_cleared": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/ns_reassigned": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/ns_ret": [
+   "steps=4 failure=13 function=5 block=1 instruction=1",
+   "library.gti:11:147: error[GTI-S2045]: A dynamic std::string_view cannot escape without one exact owner dependency.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'inner' must be available before this constant-evaluated call.",
+   "library.gti:25:39: note: The procedural macro is declared here.",
+   "library.gti:12:57: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/ns_scope": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/st_arr_idx_oob": [
+   "steps=22 failure=5 function=2 block=1 instruction=12",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:85: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_field_ptr_dead": [
+   "steps=33 failure=3 function=2 block=2 instruction=0",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:89: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_moved_enum": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:12:79: error[GTI-S2018]: Value 'e' has already been moved.",
+   "library.gti:12:67: note: Ownership transferred here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:24:40: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_narrow": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/st_opt_ptr_dead": [
+   "steps=38 failure=3 function=2 block=2 instruction=18",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:208: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_opt_ptr_reset": [
+   "steps=59 failure=12 function=6 block=4 instruction=6",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' failed. Compile-time evaluation panicked: \"An empty owner was accessed.\"",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_opt_reset": [
+   "steps=52 failure=12 function=6 block=4 instruction=6",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' failed. Compile-time evaluation panicked: \"An empty owner was accessed.\"",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_ptr_ref_then_switch": [
+   "steps=40 failure=5 function=2 block=3 instruction=18",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:136: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_ref_assign": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:23:39: note: The procedural macro is declared here."
+  ],
+  "v63_textdangle/st_ref_overwrite": [
+   "steps=38 failure=5 function=2 block=3 instruction=18",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:136: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_text_oob": [
+   "steps=16 failure=5 function=2 block=3 instruction=10",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:82: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_unique_reset": [
+   "steps=108 failure=3 function=2 block=4 instruction=0",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:120: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_vec_ptr_clear": [
+   "steps=3008 failure=3 function=2 block=8 instruction=0",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:123: note: Evaluation stopped here."
+  ],
+  "v63_textdangle/st_vec_ptr_grow": [
+   "steps=39018 failure=3 function=2 block=12 instruction=0",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:171: note: Evaluation stopped here."
+  ],
+  "v64_addrconst/ptr_array_of": [
+   "steps=4 failure=1 function=2 block=1 instruction=2",
+   "library.gti:10:37: error[GTI-S2057]: The bounded constexpr evaluator supports fixed-width integers, float, double, bool, char, string_view, and nullptr_t values, scoped enums, concrete fixed arrays, structural aggregates, and checked-integer expected results; type 'const int32_t*[2]' is not supported yet. This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:10:8: note: constexpr binding declared here.",
+   "library.gti:10:37: note: Constant evaluation requested here.",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:45: note: Evaluation stopped here."
+  ],
+  "v64_addrconst/ptr_null": [
+   "main.gti:2:47: error[GTI-S2124]: The procedural closure could not be staged as verified MIR.",
+   "library.gti:21:39: note: The procedural macro is declared here."
+  ],
+  "v64_addrconst/ptr_past_end": [
+   "steps=14 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:53: note: Evaluation stopped here."
+  ],
+  "v64_addrconst/ptr_write": [
+   "library.gti:12:45: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v65_dflt/enum_plain": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:11:42: error[GTI-S2029]: Type 'Co' does not satisfy concept 'std::default_initializable<Co>'.",
+   "library.gti:8:44: note: Constraint on generic parameter 'T' is declared here.",
+   "library.gti:8:44: note: Required application 'std::default_initializable<Co>'.",
+   "prelude.gti:144:49: note: The compiler-verified type fact is not satisfied.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:23:40: note: Evaluation stopped here."
+  ],
+  "v65_dflt/field": [
+   "library.gti:9:21: error[GTI-P0001]: Expect '{' before type body.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v65_dflt/field_class": [
+   "library.gti:10:21: error[GTI-P0001]: Expect '{' before type body.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v65_dflt/field_sv": [
+   "library.gti:9:21: error[GTI-P0001]: Expect '{' before type body.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v65_dflt/no_capability": [
+   "steps=3 failure=13 function=2 block=1 instruction=1",
+   "library.gti:9:38: error[GTI-S2029]: Generic default construction of 'T' requires the default-initialization capability.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'bad' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:42: note: Evaluation stopped here."
+  ],
+  "v65_dflt/two": [
+   "steps=3 failure=13 function=2 block=1 instruction=1",
+   "library.gti:9:145: error[GTI-S2014]: Cannot explicitly convert 'A' to 'int32_t'; numeric conversions require a numeric value.",
+   "library.gti:9:154: error[GTI-S2014]: Cannot explicitly convert 'B' to 'int32_t'; numeric conversions require a numeric value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'pairsum' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:59: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_big": [
+   "steps=15 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:65: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_const": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:44: error[GTI-S2016]: Fixed array index is outside the valid range [0, 3).",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_flat": [
+   "steps=15 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:49: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_inner": [
+   "steps=41 failure=5 function=2 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:58: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_inner_last": [
+   "steps=69 failure=5 function=2 block=4 instruction=9",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:62: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_m_col": [
+   "steps=26 failure=5 function=2 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:52: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_m_col_last": [
+   "steps=26 failure=5 function=2 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:52: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_m_row": [
+   "steps=19 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:49: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_mid": [
+   "steps=30 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:53: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_neg": [
+   "steps=43 failure=5 function=2 block=4 instruction=12",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:66: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_outer": [
+   "steps=47 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:50: note: Evaluation stopped here."
+  ],
+  "v66_constsel/oob_u64": [
+   "steps=15 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:76: note: Evaluation stopped here."
+  ],
+  "v66_constsel/opt_empty": [
+   "steps=33 failure=12 function=5 block=4 instruction=6",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' failed. Compile-time evaluation panicked: \"An empty owner was accessed.\"",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v66_constsel/opt_empty_star": [
+   "steps=39 failure=12 function=11 block=4 instruction=6",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' failed. Compile-time evaluation panicked: \"An empty owner was accessed.\"",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "main.gti:2:47: note: Evaluation stopped here."
+  ],
+  "v66_constsel/pe_elem_oob": [
+   "steps=26 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:53: note: Evaluation stopped here."
+  ],
+  "v66_constsel/pe_text_oob": [
+   "steps=46 failure=5 function=2 block=5 instruction=8",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:68: note: Evaluation stopped here."
+  ],
+  "v66_constsel/ptr_elem_before": [
+   "steps=18 failure=5 function=2 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:68: note: Evaluation stopped here."
+  ],
+  "v66_constsel/ptr_elem_end": [
+   "steps=21 failure=5 function=2 block=2 instruction=9",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:64: note: Evaluation stopped here."
+  ],
+  "v66_constsel/ptr_field_plus": [
+   "steps=29 failure=5 function=2 block=1 instruction=6",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:67: note: Evaluation stopped here."
+  ],
+  "v66_constsel/ptr_inner_cross": [
+   "steps=47 failure=5 function=2 block=4 instruction=11",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:73: note: Evaluation stopped here."
+  ],
+  "v66_constsel/ptr_m_cross": [
+   "steps=32 failure=5 function=2 block=4 instruction=11",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:19:67: note: Evaluation stopped here."
+  ],
+  "v66_constsel/ref_helper": [
+   "library.gti:18:27: error[GTI-P0001]: 'const' is currently supported only as a raw-pointer pointee qualifier, as in 'const T*' or 'T* const*'.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v66_constsel/ref_part": [
+   "library.gti:19:26: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v66_constsel/ref_part_oob": [
+   "library.gti:19:26: error[GTI-P0001]: Expect expression.",
+   "main.gti:1:1: note: Imported from here."
+  ],
+  "v66_constsel/w_compound": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:28: error[GTI-S2000]: Member is immutable.",
+   "library.gti:9:75: note: Immutable field declared here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_copy_ok": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:51: error[GTI-S2002]: Cannot assign through an immutable fixed array binding.",
+   "library.gti:8:66: note: 'a' is declared without mutable access here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_elem": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:27: error[GTI-S2002]: Cannot assign through an immutable fixed array binding.",
+   "library.gti:16:25: note: 'T' is declared without mutable access here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_field": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:28: error[GTI-S2000]: Member is immutable.",
+   "library.gti:9:75: note: Immutable field declared here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_helper": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:20:30: error[GTI-S2017]: Argument 1 requires a mutable value for parameter 'mut int32_t[4]&'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:31:39: note: The procedural macro is declared here.",
+   "library.gti:32:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_inc": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:30: error[GTI-S2000]: Increment and decrement require an assignable value.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_inner": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:51: error[GTI-S2002]: Cannot assign through an immutable fixed array binding.",
+   "library.gti:8:66: note: 'a' is declared without mutable access here.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_ptr": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:44: error[GTI-S2003]: Cannot initialize 'p' of type 'int32_t*' with a value of type 'const int32_t*'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v66_constsel/w_ref": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:19:41: error[GTI-S2017]: A mutable reference requires a mutable initializer.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:30:39: note: The procedural macro is declared here.",
+   "library.gti:31:40: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/arr_class": [
+   "steps=8 failure=2 function=5 block=1 instruction=1",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:8:80: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/arr_class_2d": [
+   "steps=11 failure=2 function=5 block=1 instruction=1",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:8:80: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/arr_idx_oob": [
+   "steps=22 failure=5 function=2 block=1 instruction=8",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:10:76: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/arr_opt": [
+   "steps=8 failure=2 function=5 block=1 instruction=1",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:8:80: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/arr_string": [
+   "steps=8 failure=2 function=5 block=1 instruction=1",
+   "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. ",
+   "library.gti:21:39: note: The procedural macro is declared here.",
+   "library.gti:8:80: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/pack": [
+   "steps=3 failure=13 function=2 block=1 instruction=1",
+   "library.gti:9:137: error[GTI-S2003]: Conditional expression condition must be bool. Found 'B'.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'first' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:50: note: Evaluation stopped here."
+  ],
+  "v67_dflt2/penum_type": [
+   "steps=2 failure=13 function=1 block=1 instruction=1",
+   "library.gti:11:42: error[GTI-S2029]: Type 'PE' does not satisfy concept 'std::default_initializable<PE>'.",
+   "library.gti:8:44: note: Constraint on generic parameter 'T' is declared here.",
+   "library.gti:8:44: note: Required application 'std::default_initializable<PE>'.",
+   "prelude.gti:144:49: note: The compiler-verified type fact is not satisfied.",
+   "main.gti:2:47: error[GTI-S2124]: The constexpr definition of 'helper' must be available before this constant-evaluated call.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:23:40: note: Evaluation stopped here."
+  ],
+  "v71_reuse/ended_Ld": [
+   "steps=251 failure=3 function=5 block=8 instruction=19",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:45:39: note: The procedural macro is declared here.",
+   "library.gti:30:111: note: Evaluation stopped here."
+  ],
+  "v71_reuse/ended_P": [
+   "steps=189 failure=3 function=5 block=4 instruction=19",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:45:39: note: The procedural macro is declared here.",
+   "library.gti:19:108: note: Evaluation stopped here."
+  ],
+  "v71_reuse/endedw_Ld": [
+   "steps=265 failure=3 function=5 block=8 instruction=21",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:45:39: note: The procedural macro is declared here.",
+   "library.gti:31:102: note: Evaluation stopped here."
+  ],
+  "v71_reuse/endedw_P": [
+   "steps=203 failure=3 function=5 block=4 instruction=21",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:45:39: note: The procedural macro is declared here.",
+   "library.gti:20:99: note: Evaluation stopped here."
+  ],
+  "v72_recvroot/oob_after_big": [
+   "steps=130 failure=5 function=6 block=1 instruction=2",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:31:39: note: The procedural macro is declared here.",
+   "library.gti:9:45: note: Evaluation stopped here."
+  ],
+  "v72_recvroot/oob_after_small": [
+   "steps=129 failure=5 function=13 block=1 instruction=2",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:31:39: note: The procedural macro is declared here.",
+   "library.gti:12:45: note: Evaluation stopped here."
+  ],
+  "v73_destructure/arr_ptr": [
+   "steps=109 failure=3 function=5 block=13 instruction=37",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:31:198: note: Evaluation stopped here."
+  ],
+  "v73_destructure/ld_move_ptr": [
+   "steps=314 failure=3 function=5 block=13 instruction=35",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:40:222: note: Evaluation stopped here."
+  ],
+  "v73_destructure/ld_ptr": [
+   "steps=306 failure=3 function=5 block=13 instruction=32",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:38:192: note: Evaluation stopped here."
+  ],
+  "v73_destructure/loop_ptr": [
+   "steps=149 failure=3 function=5 block=13 instruction=30",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:20:180: note: Evaluation stopped here."
+  ],
+  "v73_destructure/loop_ptr_b": [
+   "steps=149 failure=3 function=5 block=13 instruction=30",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:21:182: note: Evaluation stopped here."
+  ],
+  "v73_destructure/mix_ptr": [
+   "steps=235 failure=3 function=5 block=13 instruction=35",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:44:215: note: Evaluation stopped here."
+  ],
+  "v73_destructure/mix_ptr_d": [
+   "steps=239 failure=3 function=5 block=14 instruction=36",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:45:220: note: Evaluation stopped here."
+  ],
+  "v73_destructure/nested_ptr": [
+   "steps=254 failure=3 function=5 block=13 instruction=33",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:29:199: note: Evaluation stopped here."
+  ],
+  "v73_destructure/range_ptr": [
+   "steps=218 failure=3 function=5 block=10 instruction=64",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:33:204: note: Evaluation stopped here."
+  ],
+  "v73_destructure/seq_ptr": [
+   "steps=107 failure=3 function=5 block=6 instruction=30",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:23:167: note: Evaluation stopped here."
+  ],
+  "v73_destructure/seq_ptr_plain": [
+   "steps=79 failure=3 function=5 block=4 instruction=31",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:24:174: note: Evaluation stopped here."
+  ],
+  "v73_destructure/seq_size_ptr": [
+   "steps=111 failure=3 function=5 block=6 instruction=30",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:59:39: note: The procedural macro is declared here.",
+   "library.gti:27:173: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/arr_step_3": [
+   "steps=45 failure=5 function=5 block=1 instruction=22",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:20:123: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/loop_rows": [
+   "steps=135 failure=3 function=5 block=9 instruction=40",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:23:214: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/mem_addr_3": [
+   "steps=91 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:15:88: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/mem_addr_4": [
+   "steps=91 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:15:88: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/mem_idx_3": [
+   "steps=93 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:14:71: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/mem_idx_4": [
+   "steps=93 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:14:71: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/mem_ref_3": [
+   "steps=93 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:16:73: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/mem_ref_4": [
+   "steps=93 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:16:73: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/memb_addr_5": [
+   "steps=91 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:17:89: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/memn_addr_4": [
+   "steps=67 failure=5 function=5 block=2 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:18:86: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/plain_ref_3": [
+   "steps=46 failure=5 function=5 block=2 instruction=15",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:22:92: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/plain_step_3": [
+   "steps=40 failure=5 function=5 block=2 instruction=16",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:21:105: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/row3_addr_2": [
+   "steps=47 failure=5 function=5 block=1 instruction=20",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:13:125: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/row_addr_3": [
+   "steps=44 failure=5 function=5 block=1 instruction=18",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:11:119: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/row_idx_3": [
+   "steps=46 failure=5 function=5 block=1 instruction=18",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:10:102: note: Evaluation stopped here."
+  ],
+  "v75_destrarr/row_ref_3": [
+   "steps=46 failure=5 function=5 block=1 instruction=18",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:36:39: note: The procedural macro is declared here.",
+   "library.gti:12:104: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/diff_other_const": [
+   "steps=17 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:49: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/holder_null_read": [
+   "steps=10 failure=3 function=2 block=1 instruction=2",
+   "main.gti:2:47: error[GTI-S2124]: This operation is outside the procedural constant-execution profile.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:42: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/nest_step": [
+   "steps=21 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:47: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/step_before": [
+   "steps=14 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:53: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/step_beyond": [
+   "steps=14 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:53: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/step_end_read": [
+   "steps=19 failure=5 function=2 block=1 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:65: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/step_field": [
+   "steps=20 failure=5 function=2 block=1 instruction=7",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:69: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/step_scalar": [
+   "steps=11 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:56: note: Evaluation stopped here."
+  ],
+  "v76_addrwrite/step_scalar_read": [
+   "steps=11 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:56: note: Evaluation stopped here."
+  ],
+  "v77_addrorder/holders_walk_past": [
+   "steps=18 failure=5 function=2 block=1 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:25:39: note: The procedural macro is declared here.",
+   "library.gti:14:54: note: Evaluation stopped here."
+  ],
+  "v80_ptrdiff/elem_scalar": [
+   "steps=28 failure=5 function=2 block=2 instruction=19",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:122: note: Evaluation stopped here."
+  ],
+  "v80_ptrdiff/two_arrays": [
+   "steps=37 failure=5 function=2 block=4 instruction=23",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:20:39: note: The procedural macro is declared here.",
+   "library.gti:9:136: note: Evaluation stopped here."
+  ],
+  "v81_addrmore/d_const_formed_other": [
+   "steps=17 failure=5 function=2 block=1 instruction=6",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:69: note: Evaluation stopped here."
+  ],
+  "v81_addrmore/d_const_local": [
+   "steps=18 failure=5 function=2 block=1 instruction=9",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:78: note: Evaluation stopped here."
+  ],
+  "v81_addrmore/d_elem_local_arr": [
+   "steps=30 failure=5 function=2 block=2 instruction=13",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:25:39: note: The procedural macro is declared here.",
+   "library.gti:14:92: note: Evaluation stopped here."
+  ],
+  "v81_addrmore/d_elem_other_arr": [
+   "steps=23 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:25:39: note: The procedural macro is declared here.",
+   "library.gti:14:49: note: Evaluation stopped here."
+  ],
+  "v81_addrmore/d_elem_scalar_const": [
+   "steps=20 failure=5 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:27:39: note: The procedural macro is declared here.",
+   "library.gti:16:49: note: Evaluation stopped here."
+  ],
+  "v81_addrmore/d_local_const": [
+   "steps=18 failure=5 function=2 block=1 instruction=9",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:82: note: Evaluation stopped here."
+  ],
+  "v82_constuse/big_by_ptr_two": [
+   "steps=65555 failure=4 function=2 block=1 instruction=3",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' exceeded the compiler's bounded evaluation limit.",
+   "library.gti:24:39: note: The procedural macro is declared here.",
+   "library.gti:13:49: note: Evaluation stopped here."
+  ],
+  "v82_constuse/three_mid": [
+   "steps=90024 failure=4 function=2 block=6 instruction=9",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' exceeded the compiler's bounded evaluation limit.",
+   "library.gti:23:39: note: The procedural macro is declared here.",
+   "library.gti:12:62: note: Evaluation stopped here."
+  ],
+  "v82_constuse/two_big": [
+   "steps=65550 failure=4 function=2 block=2 instruction=5",
+   "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' exceeded the compiler's bounded evaluation limit.",
+   "library.gti:22:39: note: The procedural macro is declared here.",
+   "library.gti:11:50: note: Evaluation stopped here."
+  ]
+ },
+ "no_value": {
+  "v62e_refuse/dflt_field": [
+   "steps=6138 failure=0 function=0 block=0 instruction=0",
+   "library.gti:8:41: error[GTI-S2029]: Generic default construction of 'T' requires the default-initialization capability."
+  ],
+  "v62e_refuse/dflt_field_class": [
+   "steps=6155 failure=0 function=0 block=0 instruction=0",
+   "library.gti:9:41: error[GTI-S2029]: Generic default construction of 'T' requires the default-initialization capability."
+  ],
+  "v62e_refuse/gen_value": [
+   "steps=6135 failure=0 function=0 block=0 instruction=0",
+   "library.gti:8:26: error[GTI-S2026]: Value generic parameters currently require type uint64_t."
+  ],
+  "v64_addrconst/ptr_in_class": [
+   "steps=6128 failure=0 function=0 block=0 instruction=0",
+   "library.gti:10:38: error[GTI-S2056]: Raw pointer bindings and fields require an explicit initializer; use 'nullptr' when no address is available."
+  ],
+  "v64_addrconst/ptr_in_class_copy": [
+   "steps=6134 failure=0 function=0 block=0 instruction=0",
+   "library.gti:10:38: error[GTI-S2056]: Raw pointer bindings and fields require an explicit initializer; use 'nullptr' when no address is available."
+  ]
+ },
+ "no_reference": {
+  "v63_textdangle/st_ptr_dead": [
+   "5",
+   "ruled: not a reference (no_reference_ruled)",
+   "ruled: not a reference (no_reference_ruled)"
+  ]
+ },
+ "no_ordinary_program": [
+  "v61_textprod/ptr_deref",
+  "v64_addrconst/ptr_text"
+ ],
+ "g4_known": {},
+ "steps_known": {
+  "v75_destrarr/mem_ref_3": [
+   "steps=93 failure=5 function=5 block=2 instruction=7",
+   "steps=91 failure=5 function=5 block=2 instruction=7"
+  ],
+  "v75_destrarr/mem_ref_4": [
+   "steps=93 failure=5 function=5 block=2 instruction=7",
+   "steps=91 failure=5 function=5 block=2 instruction=7"
+  ],
+  "v75_destrarr/plain_ref_3": [
+   "steps=46 failure=5 function=5 block=2 instruction=15",
+   "steps=44 failure=5 function=5 block=2 instruction=15"
+  ],
+  "v75_destrarr/row_ref_3": [
+   "steps=46 failure=5 function=5 block=1 instruction=18",
+   "steps=44 failure=5 function=5 block=1 instruction=18"
+  ]
+ },
+ "ordinary_unstable": {
+  "v76_addrwrite/end_eq_next": [
+   "0",
+   "1"
+  ]
+ },
+ "interpreter_bugs": {
+  "v64_addrconst/ptr_in_penum": {
+   "interpreter": [
+    "steps=20 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:24:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6137 failure=0 function=0 block=0 instruction=0",
+   "sibling": null
+  },
+  "v79_penumaddr/pen_both": {
+   "interpreter": [
+    "steps=21 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:24:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6568 failure=0 function=0 block=0 instruction=0",
+   "sibling": "v79_penumaddr/pen_both_copy"
+  },
+  "v79_penumaddr/pen_in_arr": {
+   "interpreter": [
+    "steps=37 failure=5 function=2 block=5 instruction=5",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:26:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6152 failure=0 function=0 block=0 instruction=0",
+   "sibling": null
+  },
+  "v79_penumaddr/pen_in_class": {
+   "interpreter": [
+    "steps=29 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:27:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6146 failure=0 function=0 block=0 instruction=0",
+   "sibling": null
+  },
+  "v79_penumaddr/pen_int_only": {
+   "interpreter": [
+    "steps=21 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:24:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6142 failure=0 function=0 block=0 instruction=0",
+   "sibling": "v79_penumaddr/pen_int_only_copy"
+  },
+  "v79_penumaddr/pen_switch": {
+   "interpreter": [
+    "steps=20 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:25:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6137 failure=0 function=0 block=0 instruction=0",
+   "sibling": "v79_penumaddr/pen_copy"
+  },
+  "v79_penumaddr/pen_switch_cmp": {
+   "interpreter": [
+    "steps=20 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:25:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6143 failure=0 function=0 block=0 instruction=0",
+   "sibling": null
+  },
+  "v79_penumaddr/pen_switch_noread": {
+   "interpreter": [
+    "steps=20 failure=5 function=2 block=3 instruction=3",
+    "main.gti:2:47: error[GTI-S2124]: The procedural macro 'choose' could not be evaluated during compilation.",
+    "library.gti:25:39: note: The procedural macro is declared here.",
+    "main.gti:2:47: note: Evaluation stopped here."
+   ],
+   "native": "steps=6135 failure=0 function=0 block=0 instruction=0",
+   "sibling": null
+  }
+ },
+ "engines_only": {
+  "v80_ptrdiff/field_in_arr": "7",
+  "v80_ptrdiff/two_class_ptrs": "7",
+  "v80_ptrdiff/two_fields": "7",
+  "v80_ptrdiff/two_locals": "7",
+  "v80_ptrdiff/two_objects": "7",
+  "v80_ptrdiff/two_params": "7",
+  "v81_addrmore/d_fields_one_const": "7"
+ },
+ "profile_ruled": {
+  "v62c_refuse/gc_opt": {
+   "interpreter": "steps=3 failure=1 function=2 block=1 instruction=1",
+   "native": "steps=0 failure=1 function=0 block=0 instruction=0",
+   "interpreter_tail": {
+    "one": [
+     "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+     " 2 | int main() { std::string_view v = choose!({42}); return int(v.size()); }",
+     "   |                                               ^",
+     "library.gti:21:39: note: The procedural macro is declared here.",
+     " 21 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {",
+     "    |                                       ^~~~~~",
+     "library.gti:10:33: note: Evaluation stopped here.",
+     " 10 | constexpr int helper() { return G.has_value() ? 1 : 0; }",
+     "    |                                 ^",
+     "Diagnostics: 2 errors, 0 warnings"
+    ],
+    "resident": [
+     "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+     " 2 | int main() { std::string_view v = choose!({42}); std::string_view w = choose!({43});",
+     "   |                                               ^",
+     "library.gti:21:39: note: The procedural macro is declared here.",
+     " 21 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {",
+     "    |                                       ^~~~~~",
+     "library.gti:10:33: note: Evaluation stopped here.",
+     " 10 | constexpr int helper() { return G.has_value() ? 1 : 0; }",
+     "    |                                 ^",
+     "main.gti:2:83: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+     " 2 | int main() { std::string_view v = choose!({42}); std::string_view w = choose!({43});",
+     "   |                                                                                   ^",
+     "library.gti:21:39: note: The procedural macro is declared here.",
+     " 21 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {",
+     "    |                                       ^~~~~~",
+     "library.gti:10:33: note: Evaluation stopped here.",
+     " 10 | constexpr int helper() { return G.has_value() ? 1 : 0; }",
+     "    |                                 ^",
+     "Diagnostics: 3 errors, 0 warnings"
+    ]
+   },
+   "native_tail": {
+    "one": [
+     "Diagnostics: 1 error, 0 warnings"
+    ],
+    "resident": [
+     "Diagnostics: 1 error, 0 warnings"
+    ]
+   }
+  },
+  "v64_addrconst/ptr_array_of": {
+   "interpreter": "steps=4 failure=1 function=2 block=1 instruction=2",
+   "native": "steps=0 failure=1 function=0 block=0 instruction=0",
+   "interpreter_tail": {
+    "one": [
+     "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+     " 2 | int main() { std::string_view v = choose!({42}); return int(v.size()); }",
+     "   |                                               ^",
+     "library.gti:23:39: note: The procedural macro is declared here.",
+     " 23 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {",
+     "    |                                       ^~~~~~",
+     "library.gti:12:45: note: Evaluation stopped here.",
+     " 12 | constexpr int helper() { unsafe { return *ps[0] + *ps[1]; } }",
+     "    |                                             ^",
+     "Diagnostics: 2 errors, 0 warnings"
+    ],
+    "resident": [
+     "main.gti:2:47: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+     " 2 | int main() { std::string_view v = choose!({42}); std::string_view w = choose!({43});",
+     "   |                                               ^",
+     "library.gti:23:39: note: The procedural macro is declared here.",
+     " 23 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {",
+     "    |                                       ^~~~~~",
+     "library.gti:12:45: note: Evaluation stopped here.",
+     " 12 | constexpr int helper() { unsafe { return *ps[0] + *ps[1]; } }",
+     "    |                                             ^",
+     "main.gti:2:83: error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. This operation is outside the procedural constant-execution profile.",
+     " 2 | int main() { std::string_view v = choose!({42}); std::string_view w = choose!({43});",
+     "   |                                                                                   ^",
+     "library.gti:23:39: note: The procedural macro is declared here.",
+     " 23 | export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {",
+     "    |                                       ^~~~~~",
+     "library.gti:12:45: note: Evaluation stopped here.",
+     " 12 | constexpr int helper() { unsafe { return *ps[0] + *ps[1]; } }",
+     "    |                                             ^",
+     "Diagnostics: 3 errors, 0 warnings"
+    ]
+   },
+   "native_tail": {
+    "one": [
+     "Diagnostics: 1 error, 0 warnings"
+    ],
+    "resident": [
+     "Diagnostics: 1 error, 0 warnings"
+    ]
+   }
+  }
+ },
+ "no_reference_ruled": {
+  "v63_textdangle/st_ptr_dead": {
+   "ordinary": [
+    "5",
+    "5"
+   ],
+   "reason": "P7-LISTS (coordinator and verifier, 2026-12-23): the ordinary program reads *p after the object it points to has gone out of scope. Since main's PR 1142 (207c7e6a3) it compiles, and its 5 at -O0 and -O3 is a read of dead storage, not a reference value."
+  }
+ }
+}

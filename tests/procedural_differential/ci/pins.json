@@ -1,0 +1,9 @@
+{
+ "_note": "Reviewed pins for the final validation run on GitHub's hosted runners: main's 7daf15f57 (base 8b353592f), derived by ci/prepare.py. Every value is checked before any part runs.",
+ "product_commit": "7daf15f57ede8dd73318cd9a63520431946a99e9",
+ "base_commit": "8b353592f4ef4d0e401a9bd221592075e6e996f4",
+ "matrix_sha256": "e85e3e0ead31a34e3f6a28df4b0927322ad4562440e17e931c3802a451709fac",
+ "saved_check_tree_sha256": "7c09101aa71925e764f61d4e7a4d6cac199ae4b94d1d39d258bf10758a2f0964",
+ "corpus_count": 382,
+ "parity_parts": 13
+}

@@ -1,0 +1,19 @@
+// vector_elem/vector/elem_rt/before/relocate_src/sibling/function
+constexpr std::vector<int> mkvec(int n) { mut std::vector<int> v{}; mut int i = 0; while (i < n) { v.push_back(i); i = i + 1; } return v; }
+constexpr int sc_vector(std::vector<int>& x) { return int(x.size()); }
+constexpr int helper() {
+  mut int r = 0;
+  mut uint64_t i = 1u64;
+  mut std::vector<std::vector<int>> s{};
+  s.push_back(mkvec(1));
+  s.push_back(mkvec(2));
+  unsafe {
+    mut std::vector<int>* p = &s[i];
+    mut std::vector<int> d_ = mkvec(2);
+    std::destroy_at(&d_);
+    std::relocate_at(&d_, p);
+    r = r + sc_vector(d_);
+    r = r + sc_vector(s[0]);
+  }
+  return r;
+}

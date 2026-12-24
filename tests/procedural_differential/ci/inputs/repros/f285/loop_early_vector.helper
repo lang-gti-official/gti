@@ -1,0 +1,14 @@
+constexpr std::vector<int> mk(int i) {
+  mut std::vector<int> r{};
+  if (i == 1) { mut std::vector<int> o{}; o.push_back(1); o.push_back(2); o.push_back(3); return o; }
+  r.push_back(1); r.push_back(2);
+  return r;
+}
+constexpr int helper() {
+  mut int n = 0;
+  for (mut int i = 0; i < 2; i++) {
+    auto v = mk(i);
+    n = n + int(v.size());
+  }
+  return n + 37;
+}

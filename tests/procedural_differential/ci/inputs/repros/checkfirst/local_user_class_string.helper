@@ -1,0 +1,5 @@
+export class Named { public: mut std::string s; mut int v; constexpr Named(int x) : s(std::string("ab")), v(x) {} };
+constexpr int helper() {
+  mut Named n = Named(40);
+  return n.v + int(n.s.size());
+}

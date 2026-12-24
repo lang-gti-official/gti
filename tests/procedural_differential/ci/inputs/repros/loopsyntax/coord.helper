@@ -1,0 +1,6 @@
+constexpr int helper() {
+  mut int t = 0;
+  mut int i = 0;
+  while (i < 3) { mut std::string[2] a = {std::string("abc"), std::string("de")}; t = t + int(a[0].size()); i = i + 1; }
+  return t + 33;
+}

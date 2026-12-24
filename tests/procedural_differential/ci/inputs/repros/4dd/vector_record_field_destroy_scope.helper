@@ -1,0 +1,8 @@
+export class Vr { public: mut std::vector<int> a{}; mut int b = 42; constexpr Vr() {} };
+constexpr int helper() {
+  {
+    mut Vr s{};
+    unsafe { std::destroy_at(&s.b); }
+  }
+  return 42;
+}

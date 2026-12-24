@@ -1,0 +1,8 @@
+export class Bag { public: mut std::vector<int> a{}; constexpr Bag() {}
+  constexpr void add(int x) mut { this.a.push_back(x); }
+  constexpr int first() { return this.a[0]; } };
+constexpr int helper() {
+  mut Bag b = Bag();
+  b.add(42); b.add(1);
+  return b.first();
+}

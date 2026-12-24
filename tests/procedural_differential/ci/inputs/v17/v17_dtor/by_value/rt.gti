@@ -1,0 +1,12 @@
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+import std.format;
+class D { public: mut int x = 1; constexpr D(int k) : x(k) {} ~D() { this.x = 0; } };
+constexpr int take(D d) { return d.x + 1; }
+constexpr int deeper(D d) { mut int r = 0; { r = take(std::move(d)); } return r; }
+
+int helper() { return take(D(4)); }
+int main() { std::println("{}", helper()); return 0; }

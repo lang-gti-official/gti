@@ -1,0 +1,4 @@
+constexpr int helper() {
+  auto p = std::make_unique<std::unique_ptr<int>>(std::make_unique<int>(42));
+  return **p;
+}

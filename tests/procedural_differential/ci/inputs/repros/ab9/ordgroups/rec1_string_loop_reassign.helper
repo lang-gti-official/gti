@@ -1,0 +1,11 @@
+// rec1/string/loop_reassign
+constexpr std::string mkstr(int n) { mut std::string s{}; mut int i = 0; while (i < n) { s.push_back('a'); i = i + 1; } return s; }
+constexpr int sc_string(std::string& x) { return int(x.size()); }
+export class R1_1 { public: mut std::string f; constexpr R1_1(std::string f) : f(std::move(f)) {}  };
+constexpr int helper() {
+  mut int r = 0;
+  mut R1_1 s{mkstr(3)};
+  for (mut int k_ = 0; k_ < 3; k_++) { if (k_ == 1) { s.f = mkstr(3); } else { s.f = mkstr(5); } r = r + sc_string(s.f); }
+  r = r + sc_string(s.f);
+  return r;
+}

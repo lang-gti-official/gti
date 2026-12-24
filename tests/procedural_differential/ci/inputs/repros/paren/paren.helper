@@ -1,0 +1,6 @@
+constexpr int helper() {
+  mut int s = 5;
+  mut int r = 0;
+  unsafe { mut int* p = &s; auto v = (*p); r = r + v; }
+  return r;
+}

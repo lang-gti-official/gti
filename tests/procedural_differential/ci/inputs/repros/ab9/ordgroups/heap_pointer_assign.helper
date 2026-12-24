@@ -1,0 +1,11 @@
+// heap/pointer/assign
+constexpr int sc_pointer(int*& x) { unsafe { return *x; } }
+constexpr int helper() {
+  mut int r = 0;
+  mut int anchor0 = 3;
+  mut int anchor1 = 4;
+  mut std::unique_ptr<int*> s = std::make_unique<int*>(&anchor0);
+  *s = &anchor1;
+  r = r + sc_pointer(*s);
+  return r;
+}

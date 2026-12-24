@@ -1,0 +1,12 @@
+constexpr int helper() {
+  mut std::vector<std::unique_ptr<int>> s{};
+  s.push_back(std::make_unique<int>(1));
+  s.push_back(std::make_unique<int>(2));
+  unsafe {
+    mut std::unique_ptr<int> d = std::make_unique<int>(42);
+    std::destroy_at(&s[1]);
+    std::relocate_at(&s[1], &d);
+    std::construct_at(&d, std::make_unique<int>(0));
+  }
+  return *s[1];
+}

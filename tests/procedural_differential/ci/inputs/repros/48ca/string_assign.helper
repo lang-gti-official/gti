@@ -1,0 +1,5 @@
+constexpr int helper() {
+  mut std::string s = std::string("abc");
+  s = std::string("de");
+  return int(s.size()) + 40;
+}

@@ -1,0 +1,27 @@
+"""v62e_refuse: static-refusal audit, part e: generic default construction and operations the interpreter names but the lowering does not."""
+from vharness import main
+c={}
+def u(n,b,w=-1,p=''): c[n]=(p,b,w)
+K='class K { public: mut int n = 2; mut int m = 5; constexpr K() {} };\n'
+u('dflt_int','return zero<int>() + 1;',1,'constexpr T zero<T>() { return T(); }\n')
+u('dflt_class','return zero<K>().m;',5,K+'constexpr T zero<T>() { return T(); }\n')
+u('dflt_field','Box<int> b = Box<int>(); return b.v + 1;',1,'class Box<T> { public: mut T v = T(); constexpr Box() {} };\n')
+u('dflt_field_class','Box<K> b = Box<K>(); return b.v.n;',2,K+'class Box<T> { public: mut T v = T(); constexpr Box() {} };\n')
+u('dflt_local','return mk<int>() + mk<K>().n;',2,K+'constexpr T mk<T>() { T v = T(); return v; }\n')
+u('gen_add','return add(3, 4) + int(add(1u64, 2u64));',10,'constexpr T add<T>(T a, T b) requires std::integral<T> { return a + b; }\n')
+u('gen_box_sv','Box<std::string_view> b = Box<std::string_view>("abc"); return int(b.get().size());',3,'class Box<T> { public: T v; constexpr Box(T a) : v(a) {} constexpr T get() { return this.v; } };\n')
+u('gen_box_double','Box<double> b = Box<double>(2.5f64); return int(b.get() * 2.0f64);',5,'class Box<T> { public: T v; constexpr Box(T a) : v(a) {} constexpr T get() { return this.v; } };\n')
+u('gen_two','return int(first(std::string_view("ab"), 3).size());',2,'constexpr A first<A, B>(A a, B b) { return a; }\n')
+u('gen_value','return arr<4>();',4,'constexpr int arr<int N>() { int[N] a = {}; return int(a.size()); }\n')
+u('str_take','mut std::string s = std::string("abc"); std::string t = std::move(s); return int(t.size());',3)
+u('str_vec_take','mut std::vector<std::string> v{}; v.push_back(std::string("abc")); std::string t = std::move(v[0u64]); return int(t.size());',3)
+u('str_clear','mut std::string s = std::string("abc"); s.clear(); return int(s.size());',0)
+u('str_reserve','mut std::string s{}; s.reserve(64u64); s.append("ab"); return int(s.size()) + (s.capacity() >= 64u64 ? 1 : 0);',3)
+u('vec_reserve','mut std::vector<K> v{}; v.reserve(8u64); v.push_back(K()); return int(v.size());',1,K)
+u('vec_insert_erase','mut std::vector<int> v{}; v.push_back(1); v.push_back(3); v.insert(1u64, 2); v.erase(0u64); return v[0u64] + int(v.size());',4)
+u('vec_clear','mut std::vector<std::string> v{}; v.push_back(std::string("a")); v.clear(); return int(v.size());',0)
+u('vec_resize','mut std::vector<int> v{}; v.resize(4u64); return int(v.size());',4)
+u('vec_copy','mut std::vector<int> v{}; v.push_back(1); std::vector<int> w = v.clone(); return int(w.size());',1)
+u('opt_take','mut std::optional<std::string> o = std::string("abc"); std::string s = o.take(); return int(s.size()) + (o.has_value() ? 1 : 0);',3)
+u('opt_emplace','mut std::optional<K> o{}; o.emplace(); return o.value().n;',2,K)
+main(c)

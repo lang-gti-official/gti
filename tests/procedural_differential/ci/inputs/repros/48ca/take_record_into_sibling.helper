@@ -1,0 +1,11 @@
+export class Pc { public: mut std::string f; constexpr Pc(std::string f) : f(std::move(f)) {} };
+constexpr int helper() {
+  mut Pc a = Pc(std::string("abc"));
+  mut Pc b = Pc(std::string("hello"));
+  unsafe {
+    std::destroy_at(&b);
+    std::construct_at(&b, std::take_at(&a));
+    std::construct_at(&a, Pc(std::string("x")));
+  }
+  return int(b.f.size()) + 39;
+}

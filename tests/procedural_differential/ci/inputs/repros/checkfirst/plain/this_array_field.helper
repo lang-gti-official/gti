@@ -1,0 +1,8 @@
+export class Grid { public: mut int[2] a; constexpr Grid() : a({1, 2}) {}
+  constexpr void set(int k) mut { this.a[1] = k; }
+  constexpr int sum() { return this.a[0] + this.a[1]; } };
+constexpr int helper() {
+  mut Grid g = Grid();
+  g.set(41);
+  return g.sum();
+}

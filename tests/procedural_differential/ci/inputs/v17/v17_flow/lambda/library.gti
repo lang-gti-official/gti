@@ -1,0 +1,24 @@
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+export enum class E { A(int a), B, C(int a) };
+export class D { public: mut int x = 1; constexpr D(int k) : x(k) {} ~D() { if (this.x > 1) { this.x = 0; } else { while (this.x < 3) { this.x = this.x + 1; } } } };
+export class K { public: mut int t = 0; mut D d = D(2); constexpr K(int n) { for (mut int i = 0; i < n; i++) { if (i == 1) { continue; } this.t = this.t + i; } } };
+export constexpr int early(int n) {
+  if (n > 3 && n < 9 || n == 0) { return 1; }
+  while (true) { if (n < 2) { break; } return 2; }
+  return 3;
+}
+export constexpr int sw(E e) { switch (e) { case E::A(v): return v; case E::B: return 5; case E::C(v): return v * 2; } }
+export constexpr int rec(int n) { return n <= 0 ? 0 : rec(n - 1) + 1; }
+export constexpr int isw(int n) { mut int r = 0; switch (n) { case 1: r = 1; break; case 2: r = 2; break; default: r = 9; } return r; }
+
+constexpr int helper() { auto f = [](int a) { mut int s = 0; while (s < a) { s = s + 1; } return s; }; return f(3); }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (helper() == 3) return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

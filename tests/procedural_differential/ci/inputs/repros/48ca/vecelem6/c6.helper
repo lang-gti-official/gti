@@ -1,0 +1,28 @@
+// vector_elem/string/elem_rt/before/relocate_dst/scope_exit/continue
+constexpr std::string mkstr(int n) { mut std::string s{}; mut int i = 0; while (i < n) { s.push_back('a'); i = i + 1; } return s; }
+constexpr int sc_string(std::string& x) { return int(x.size()); }
+constexpr int helper() {
+  mut int r = 0;
+  mut uint64_t i = 1u64;
+  mut std::string outer_ = mkstr(3);
+  mut std::string* p = &outer_;
+  mut int k_ = 0;
+  while (k_ < 1) {
+    k_ = k_ + 1;
+    mut std::vector<std::string> s{};
+    s.push_back(mkstr(3));
+    s.push_back(mkstr(5));
+    unsafe {
+      p = &s[i];
+      mut std::string d_ = mkstr(5);
+      std::destroy_at(p);
+      std::relocate_at(p, &d_);
+      std::construct_at(&d_, mkstr(5));
+    }
+    continue;
+  }
+  unsafe {
+    
+  }
+  return r;
+}

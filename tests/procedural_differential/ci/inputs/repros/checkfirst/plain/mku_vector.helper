@@ -1,0 +1,6 @@
+constexpr int helper() {
+  mut std::vector<int> v{};
+  v.push_back(40);
+  auto p = std::make_unique<std::vector<int>>(std::move(v));
+  return (*p)[0] + 2;
+}

@@ -1,0 +1,5 @@
+export class Ar { public: mut int[2] a = {1, 42}; constexpr Ar() {} };
+constexpr int helper() {
+  mut Ar s{};
+  unsafe { auto n = std::take_at(&s); return s.a[1]; }
+}

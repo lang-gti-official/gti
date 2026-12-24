@@ -1,0 +1,6 @@
+export class Bag { public: mut std::vector<int> a; mut int v; constexpr Bag(int x) : a(std::vector<int>()), v(x) {} };
+constexpr int helper() {
+  mut auto p = std::make_unique<Bag>(40);
+  p->a.push_back(2);
+  return p->v + p->a[0];
+}

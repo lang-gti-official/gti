@@ -1,0 +1,21 @@
+{
+  "_doc": "Inputs of the saved macro keys. 'where' cites phase6/a/A3-inputs.md or the RFC. Expectations: mutations.py.",
+  "mutations": [
+    {"name": "trace-macro-steps", "expect": "none", "both_orders": true, "where": "A3: stderr only (Addendum 3)", "env": {"GTI_TRACE_MACRO_STEPS": "1"}},
+    {"name": "trace-macro-inventory", "expect": "none", "both_orders": true, "where": "A3: stderr only (Addendum 3)", "env": {"GTI_TRACE_MACRO_INVENTORY": "1"}},
+    {"name": "trace-macro-units-off", "expect": "none", "both_orders": true, "where": "A3: stderr only (Addendum 1)", "env": {"GTI_TRACE_MACRO_UNITS": null}},
+    {"name": "runtime-argument", "expect": "none", "where": "RFC: runtime arguments stay out of the library", "program_args": ["x", "y"]},
+    {"name": "runtime-caller-edit", "expect": "none", "where": "40b375160", "edit": {"file": "main.gti", "old": "return 0;", "new": "return 1 - 1;"}},
+    {"name": "caller-leading-whitespace", "expect": "none", "where": "bfcff17e4", "edit": {"file": "main.gti", "old": "import \"library.gti\";", "new": "\n\n   import \"library.gti\";"}},
+    {"name": "helper-body", "expect": "producer", "where": "RFC row 4", "edit": {"file": "library.gti", "old": "return v + BASE;", "new": "return v + BASE + 1;"}},
+    {"name": "baked-constant", "expect": "producer", "where": "RFC row 4", "edit": {"file": "library.gti", "old": "constexpr int BASE = 40;", "new": "constexpr int BASE = 41;"}},
+    {"name": "constexpr-steps-raised", "expect": "limit", "where": "A3 O2: proofs restage, libraries are kept", "args": ["--constexpr-steps", "50000000"]},
+    {"name": "constexpr-steps-tight", "expect": "limit", "where": "RFC: the limit is enforced on every request", "args": ["--constexpr-steps", "60"], "outcome": "limit"},
+    {"name": "constexpr-depth-raised", "expect": "limit", "where": "A3: proof and expansion keys, not the library", "args": ["--constexpr-depth", "700"]},
+    {"name": "optimisation-level", "expect": "key", "where": "A3 O1: target.build is part of the producer", "args": ["-O2"]},
+    {"name": "link-sdkroot", "expect": "link", "platform": "darwin", "where": "A3 M1", "env": {"SDKROOT": "/nonexistent-sdk"}},
+    {"name": "link-deployment-target", "expect": "link", "platform": "darwin", "where": "A3 M1", "env": {"MACOSX_DEPLOYMENT_TARGET": "13.0"}},
+    {"name": "link-run-path", "expect": "link", "platform": "linux", "where": "A3 M1", "env": {"LD_RUN_PATH": "/nonexistent-run-path"}},
+    {"name": "compiler-replaced", "expect": "swap", "where": "A3 M2"}
+  ]
+}
