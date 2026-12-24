@@ -4517,6 +4517,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           tie(instance->borrowParameter);
         for (const auto index : instance->borrowParameters)
           tie(index);
+        // References that only some alternatives of an enum field hold are
+        // named by the complete contract instead, one supplier each.
+        if (instance->completeBorrow)
+          for (const auto &supplied : instance->completeBorrow->dependencies)
+            if (supplied.origin == BorrowOriginKind::Argument)
+              tie(supplied.parameter);
         // RFC 0003 M6: a parameter whose written regions let it be stored
         // in the object, or in an input the object is tied to, lives as long
         // as the object's region, as `std::vector<View<a>>&<a> src` beside

@@ -18878,13 +18878,16 @@ private:
     if (retained.groups.empty())
       return;
     // Only what this store writes replaces anything. Contents the binding
-    // already held keep their own endpoints.
-    const auto written = retained.groups;
+    // already held keep their own endpoints, also when a call may write them
+    // back, as an override may store what its object holds in that object.
+    auto written = retained.groups;
     if (widen)
       if (const auto previous = bindingLoans.find(binding);
           previous != bindingLoans.end())
-        retained.groups.insert(previous->second.groups.begin(),
-                               previous->second.groups.end());
+        for (const auto id : previous->second.groups) {
+          retained.groups.insert(id);
+          written.erase(id);
+        }
     for (const auto id : retained.groups) {
       const auto *loan = output.findLoan(id);
       if (!loan || loan->kind != MirLoanKind::Stored || loan->escapes)
