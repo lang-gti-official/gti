@@ -5230,6 +5230,12 @@ private:
   // Walks of holdsOpaqueBorrows cut short at a type already being walked. A
   // negative answer reached without one is complete and may be remembered.
   mutable std::size_t opaqueBorrowCycleCuts = 0;
+  // Walks that gave up on a type whose nested types never repeat.
+  mutable std::size_t opaqueBorrowLimitHits = 0;
+  // Open types that the current walk proved to hold no opaque borrow of an
+  // access.
+  mutable std::vector<std::pair<SemanticType, std::optional<AccessMode>>>
+      opaqueBorrowFreeTypes;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
