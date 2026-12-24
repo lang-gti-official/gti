@@ -26,6 +26,12 @@ $ gti check client
 ? 65
 stderr: GTI-S2017
 $ cp ../variants/element_argument.gti src/main.gti
+$ gti run client
+$ cp ../variants/element_owner_cleared.gti src/main.gti
 $ gti check client
 ? 65
-stderr: GTI-S2045
+stderr: GTI-S2017
+$ cp ../variants/element_owner_replaced.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
