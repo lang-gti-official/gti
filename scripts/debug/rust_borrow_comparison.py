@@ -99,7 +99,7 @@ RUST_LIFETIME = "lifetime may not live long enough"
 RUST_OVERRIDE = "method not compatible with trait"
 # What rustc says when a signature does not promise what the body needs.
 FUNCTION = "a function"
-RUST_RELATION = frozenset({"lifetime", "E0106", "E0521", "E0621", "E0700"})
+RUST_RELATION = frozenset({"lifetime", "E0308", "E0106", "E0521", "E0621", "E0700"})
 
 # Types that may not hold a borrow: a unique allocation, and `std::function` over one.
 RESTRICTIONS = ("Unique allocation cannot retain checked borrowed state",
@@ -145,6 +145,9 @@ class Result:
     # What the memory check found in the program, and in its twin with raw pointers.
     memory: Finding | None = None
     twin: Finding | None = None
+    # The verdicts on the program without inheritance or a virtual call, if the route has one.
+    flat: Verdict | None = None
+    new_flat: Verdict | None = None
     # Why the Rust program seems to have more than one fault.
     second_fault: str = ""
 
@@ -220,7 +223,8 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
                and not (text == RUST_OVERRIDE and "lifetime mismatch" in output)]
     if foreign or not errors:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
-    before_main = source.count("\n", 0, max(source.find("fn main()"), 0))
+    start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
+    before_main = source.count("\n", 0, start.start() if start else 0)
     blamed = set()
     for text, line in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):\d+$",
                                  output, re.M):
@@ -333,23 +337,33 @@ def second_fault(case: Case, rust: Verdict, tools: Tools) -> str:
     return ""
 
 
+def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | None]:
+    """What today's checker says and, if there is one, the new one."""
+    file, mir = tools.work / f"{name}.gti", tools.work / f"{name}.mir"
+    file.write_text(source, encoding="utf-8")
+    gti = classify_gti(*invoke([tools.compiler, file.name, "--emit-mir", "-o", os.devnull],
+                               tools.work))
+    if not tools.new:
+        return gti, None
+    status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, tools.new, file.name,
+                             "--emit-mir", "-o", mir.name], tools.work)
+    new, _ = judge_new(status, output, source,
+                       mir.read_text(encoding="utf-8") if mir.exists() else None)
+    mir.unlink(missing_ok=True)
+    return gti, new
+
+
 def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
     program, name, work = render(case), case.key.replace("/", "-"), tools.work
     gti_file = work / f"{name}.gti"
-    gti_file.write_text(program.gti, encoding="utf-8")
-    gti = classify_gti(*invoke([tools.compiler, gti_file.name, "--emit-mir", "-o", os.devnull],
-                               work))
+    gti, new = judge_gti(name, program.gti, tools)
     rust = judge_rust(name, program.rust, tools)
     result = Result(case.key, outcome(gti, rust), gti, rust,
                     second_fault=second_fault(case, rust, tools))
-    if tools.new:
-        mir = work / f"{name}.mir"
-        status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, tools.new,
-                                 gti_file.name, "--emit-mir", "-o", mir.name], work)
-        result.new, _ = judge_new(status, output, program.gti,
-                                  mir.read_text(encoding="utf-8") if mir.exists() else None)
-        result.new_outcome = outcome(result.new, rust)
-        mir.unlink(missing_ok=True)
+    if new:
+        result.new, result.new_outcome = new, outcome(new, rust)
+    if flat := find_route(case.route).flat:
+        result.flat, result.new_flat = judge_gti(f"{name}-flat", render(case, route=flat).gti, tools)
     if result.outcome == UNSOUND:
         for level in ("-O0", "-O3"):
             binary = work / f"{name}{level}"
@@ -470,6 +484,19 @@ def check_kinds(results: list[Result], checkers: list[str], complete: bool) -> l
     return failures
 
 
+def flat_differences(results: list[Result]) -> list[str]:
+    """Programs that inheritance or a virtual call makes a checker judge differently."""
+    failures = []
+    for result in results:
+        for checker, verdict, flat in ((CURRENT, result.gti, result.flat),
+                                       (NEW, result.new, result.new_flat)):
+            # An internal error is no verdict, and is counted as one of those already.
+            if verdict and flat and {verdict.kind, flat.kind} == {ACCEPT, REJECT}:
+                failures.append(f"inheritance: {checker} says {verdict.kind}, and {flat.kind} "
+                                f"without it: {result.key}")
+    return failures
+
+
 def check_undetected(results: list[Result], complete: bool, all_ran: bool = False) -> list[str]:
     """Failures of the rule that whatever the memory check misses has a written reason.
 
@@ -497,12 +524,23 @@ def check_undetected(results: list[Result], complete: bool, all_ran: bool = Fals
     return failures
 
 
+def acceptances(results: list[Result], checker: str) -> str:
+    """How many programs that rustc rejects a checker accepts, and of how many it judged."""
+    verdicts = [r.judged(checker)[0].kind for r in results if r.rust.kind == REJECT]
+    judged = [kind for kind in verdicts if kind in (ACCEPT, REJECT, UNCONFIRMED_ACCEPT)]
+    if verdicts and not judged:
+        return f"JUDGED NONE of {len(verdicts)}"
+    accepted = sum(kind.startswith(ACCEPT) for kind in judged)
+    return f"{accepted} of {len(judged)} judged" + (
+        f", {len(verdicts) - len(judged)} not judged" if len(judged) < len(verdicts) else "")
+
+
 def table(results: list[Result], checker: str) -> None:
     by_shape: dict[str, list[Result]] = defaultdict(list)
     for result in results:
         by_shape[shape_of(parse_key(result.key))].append(result)
     print(f"\n{checker}:\n  {'':<24}{'both':>7}{'both':>8}" + "".join(
-        f"{name.split()[0]:>12}" for name in OUTCOMES[1:]))
+        f"{name.split()[0]:>12}" for name in OUTCOMES[1:]) + "  wrong programs accepted")
     print(f"  {'shape':<24}{'accept':>7}{'reject':>8}")
     for shape, approximate in shapes().items():
         members = by_shape.get(shape, [])
@@ -511,7 +549,8 @@ def table(results: list[Result], checker: str) -> None:
         counts = Counter(m.judged(checker)[1] for m in members)
         agreed = Counter(m.rust.kind for m in members if m.judged(checker)[1] == AGREE)
         print(f"  {shape + (' ~' if approximate else ''):<24}{agreed[ACCEPT]:>7}"
-              f"{agreed[REJECT]:>8}" + "".join(f"{counts[name]:>12}" for name in OUTCOMES[1:]))
+              f"{agreed[REJECT]:>8}" + "".join(f"{counts[name]:>12}" for name in OUTCOMES[1:])
+              + f"  {acceptances(members, checker)}")
     if any(shapes()[shape] for shape in by_shape):
         print("  ~ the Rust program has another structure; agreement there proves nothing")
 
@@ -592,6 +631,16 @@ def run(args: argparse.Namespace) -> int:
     for name in OUTCOMES:
         print(f"  {name:<14}" + "".join(
             f"{sum(r.judged(checker)[1] == name for r in results):>18}" for checker in checkers))
+    for checker in checkers:
+        print(f"  programs rustc rejects that {checker} accepts: {acceptances(results, checker)}")
+    for checker in checkers:
+        pairs = [(r.gti, r.flat) if checker == CURRENT else (r.new, r.new_flat)
+                 for r in results if r.flat]
+        both = sum({a.kind, b.kind} <= {ACCEPT, REJECT} for a, b in pairs)
+        same = sum(a.kind == b.kind for a, b in pairs if {a.kind, b.kind} <= {ACCEPT, REJECT})
+        if pairs:
+            print(f"  the same verdict without inheritance from {checker}: {same} of {both}"
+                  f" judged, {len(pairs) - both} not judged")
     proven = sum(r.misbehaves for r in results)
     print(f"  {proven} accepted programs misbehave when they run")
     for checker in checkers:
@@ -651,6 +700,7 @@ def run(args: argparse.Namespace) -> int:
               and find_route(parse_key(r.key).route).required]
     # A checker that sees only one of two faults would still be right about the program.
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
+    kinds += flat_differences(results)
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated]
     if kinds:

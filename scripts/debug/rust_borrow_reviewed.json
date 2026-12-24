@@ -58,5 +58,11 @@
     "outcome": "UNSOUND?",
     "issue": 1369,
     "reason": "The function stores the result of a call on the object although its signature relates no lifetimes."
+  },
+  {
+    "match": "*/held_or_own.parameter_own/*",
+    "outcome": "UNSOUND?",
+    "issue": 1385,
+    "reason": "The result is a part of the argument. The caller ties it only to what the argument holds."
   }
 ]

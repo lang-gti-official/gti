@@ -384,7 +384,7 @@ class NewCheckerRunTest(unittest.TestCase):
         self.assertEqual(output.count(": 0 right"), 2, output)
         rejected = sum(e.name.startswith("i46_") and e.expect == "reject"
                        for e in tool.reported())
-        self.assertIn(f"  {rejected} of the programs that must be rejected are accepted", output)
+        self.assertIn(f"  {rejected} of the {rejected} judged programs that must be rejected are accepted", output)
 
     def test_a_rejection_with_its_pair_proves_nothing(self):
         # Selecting the rejected program measures its valid pair as well.

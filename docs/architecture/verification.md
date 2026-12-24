@@ -352,7 +352,9 @@ fragment is written once for both languages. Lifetimes GTI elides or infers are
 written out in the Rust text.
 
 `rust_borrow_shapes.py` adds destructors, closures and callables, inheritance, `mut`
-borrows, and functions that store a borrow of an object they get by reference. Its cases cover each pair of choices once instead of every combination.
+borrows, functions that store a borrow of an object they get by reference, generic classes
+and functions, and results that borrow the receiver, a parameter or what an object holds.
+Its cases cover each pair of choices once instead of every combination.
 Each group says how its GTI constructs are written in Rust. Where the Rust program has
 another structure, the shape is marked `approximate`, and agreement there is no evidence
 that GTI is right.
@@ -389,6 +391,14 @@ Rust text writes every relation a store needs. A few routes leave one out on pur
 rejects those functions for any caller, which is reported as `no relation` and never as
 unsafe. A run fails if a program breaks one of these rules.
 
+The number of unsafe programs a checker accepts is always printed with the number that it
+judged. `JUDGED NONE` marks a shape about which its zero says nothing.
+
+An interface is a trait and a call through it a call on `dyn Trait`, so those shapes are
+exact. A base class has no counterpart in Rust. Instead, GTI is compared with itself: the
+same program with the members of the base in the derived class, and with direct calls in
+place of virtual ones, must get the same verdict. A run fails if it does not.
+
 Every shape needs a program that both compilers accept and one that both reject, and so
 does every choice within a group. Otherwise a checker could pass by never looking.
 `rust_borrow_one_sided.json` explains each exception.
@@ -408,7 +418,7 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
 
 - a value whose type shows no lifetime although its contents have one, such as an owner of
   raw storage or a type-erased wrapper. No shape builds one yet;
-- wrappers, nested containers, exchanges, globals and generics, which have no shape yet;
+- wrappers, nested containers, exchanges, globals and async functions, which have no shape yet;
 - variables that the memory check could not follow. The run counts the accepted programs
   that ran without every variable watched;
 - `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some

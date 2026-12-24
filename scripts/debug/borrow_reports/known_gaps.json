@@ -426,6 +426,21 @@
    "report": "RFC 0021 accepts it"
   },
   {
+   "name": "i1381_own_text_under_class_lifetime",
+   "got": "accept",
+   "report": "#1381"
+  },
+  {
+   "name": "i1382_nested_field_under_held_lifetime",
+   "got": "accept",
+   "report": "#1382"
+  },
+  {
+   "name": "i1385_part_of_object_holding_reference",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
    "name": "i935_stored_through_pointer_to_global",
    "got": "accept",
    "report": "#935"

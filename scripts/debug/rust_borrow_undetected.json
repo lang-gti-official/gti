@@ -21,6 +21,15 @@
   },
   {
     "routes": [
+      "generic_destructor.drops"
+    ],
+    "events": [
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: this destructor does not read the borrow. Rust still needs the owner, because a destructor of a generic class may use whatever `T` holds."
+  },
+  {
+    "routes": [
       "drop_through_mut.plain",
       "drop_through_mut.reads",
       "drop_through_mut.writes"
@@ -71,8 +80,10 @@
       "base_field.inherited_method",
       "base_field.own_method",
       "base_field.read_through_base",
+      "between_boxes.*",
       "out_parameter",
-      "own_*.assign_*"
+      "own_*.assign_*",
+      "user_container.set"
     ],
     "events": [
       "write_second"
@@ -81,6 +92,8 @@
   },
   {
     "routes": [
+      "held_or_own.*_own",
+      "method_result.receiver",
       "own_*.*_accessor",
       "own_*.*_field",
       "own_*.*_helper",
@@ -94,6 +107,8 @@
   },
   {
     "routes": [
+      "held_or_own.*_own",
+      "method_result.receiver",
       "own_*.*_accessor",
       "own_*.*_field",
       "own_*.*_helper",

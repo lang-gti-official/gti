@@ -402,8 +402,13 @@ def run(args: argparse.Namespace) -> int:
         counts = Counter(results[e.name] for e in entries if e.expect == expect)
         print(f"  must {expect}: {counts.pop(expect, 0)} right"
               + "".join(f", {count} {got}" for got, count in sorted(counts.items())))
-    accepted = sum(e.expect == REJECT and results[e.name].startswith(ACCEPT) for e in entries)
-    print(f"  {accepted} of the programs that must be rejected are accepted, confirmed or not")
+    # Never the first number without the second: a checker that judges nothing accepts nothing.
+    wrong_ones = [results[e.name] for e in entries if e.expect == REJECT]
+    unjudged = sum(got not in (REJECT, WITH_PAIR, WRONG_PLACE, NO_PLACE)
+                   and not got.startswith(ACCEPT) for got in wrong_ones)
+    print(f"  {sum(got.startswith(ACCEPT) for got in wrong_ones)} of the "
+          f"{len(wrong_ones) - unjudged} judged programs that must be rejected are accepted, "
+          f"confirmed or not; {unjudged} were not judged")
     if new:
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")
