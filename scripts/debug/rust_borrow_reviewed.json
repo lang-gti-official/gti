@@ -109,5 +109,20 @@
     "outcome": "too strict",
     "issue": 1317,
     "reason": "Today's checker cannot express that the owner must outlive the list, so it refuses the function that stores the inner list. RFC 0021 infers the relation and rejects only the wrong caller."
+  },
+  {
+    "match": "*/own_name.*",
+    "outcome": "too strict",
+    "reason": "In the result of a method, today's checker does not read the enclosing class's own name as the class with this object's lifetimes. RFC 0021 does."
+  },
+  {
+    "match": "*/own_name.other_class/*",
+    "outcome": "UNSOUND?",
+    "reason": "Today's checker sees that the result refers to text that outlives the receiver. By the signature, the result borrows the receiver, as in Rust."
+  },
+  {
+    "match": "*/own_name.parameter/*",
+    "outcome": "relation?",
+    "reason": "Today's checker follows the text through the call. The signature does not relate the argument to the result, which RFC 0021 and Rust require."
   }
 ]

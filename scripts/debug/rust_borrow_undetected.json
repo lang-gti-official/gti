@@ -241,7 +241,8 @@
       "places.*",
       "mut_loop.*",
       "in_object.*",
-      "failures.*"
+      "failures.*",
+      "late_receiver.*"
     ],
     "events": [
       "none",
@@ -278,5 +279,16 @@
       "write_after_use"
     ],
     "reason": "Not caught: the destructor writes the value that is there already, or only reads, and the owner is still alive. A write of another value would make every program of the shape wrong."
+  },
+  {
+    "routes": [
+      "own_name.other_class",
+      "own_name.parameter"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: only the signature says that the result borrows the receiver, or is unrelated to the argument. What the result refers to is still alive."
   }
 ]

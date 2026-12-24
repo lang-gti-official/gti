@@ -1,0 +1,17 @@
+// A method call borrows its receiver after its arguments, so an argument can move it away.
+//@ check-fail
+struct Decoder {
+  mut int n = 1;
+  Decoder() = default;
+  void decode(int x) mut { this.n = this.n + x; }
+};
+struct Case { mut Decoder inner{}; Case() = default; };
+int eat(Decoder d) { return d.n; }
+
+int main() {
+  mut Decoder d{};
+  d.decode(eat(std::move(d)));  //~ ERROR GTI-S2018
+  mut Case c{};
+  c.inner.decode(eat(std::move(c.inner)));  //~ ERROR GTI-S2018
+  return 0;
+}

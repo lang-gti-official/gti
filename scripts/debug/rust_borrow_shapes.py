@@ -2244,6 +2244,150 @@ PLACES = Group(
             for late, end in ((False, "read_first"), (True, "read_last")))),
     ))
 
+# Decided differences ----------------------------------------------------------------------
+
+OWN_NAME = "a class's own name"
+LATE = "a receiver borrowed after the arguments"
+
+
+def own_name(name: str, method: tuple[str, str], store: tuple[str, str], direct: str = "",
+             read=("read(d.item)", "read(&d.item)"), **options) -> Route:
+    """A method returns an object of its own class. Its receiver ends before the result."""
+    def route(rust: str, **more) -> Route:
+        return variant(name, T(
+            "class Cursor<lifetime a> {\npublic:\n  mut $H(a) item;\n"
+            f"  Cursor($H(a) item) : item(item) {{}}\n  {method[0]}\n}};",
+            "#[derive(Clone, Copy)]\nstruct Cursor<'a> { item: $H(a) }\nimpl<'a> Cursor<'a> {\n"
+            f"  {rust}\n}}"),
+            T("mut Cursor<_> d{$M($V;_)};", "let mut d = Cursor { item: $M($V;_) };"),
+            T("{\n    mut Cursor<_> first{$M($O;_)};\n    " + store[0] + "\n  }",
+              "{\n    let mut first = Cursor { item: $M($O;_) };\n    " + store[1] + "\n  }"),
+            Pair(*read), None, assigns=True, holders=COPYABLE, **more, **options)
+    if not direct:
+        return route(method[1])
+    return route(method[1], difference=OWN_NAME,
+                 direct=route(method[1].replace(direct, direct.replace("Self", "Cursor"))))
+
+
+DECODER = ("class Seen<lifetime a> { public: int&<a> n; Seen(int&<a> n) : n(n) {} };\n"
+           "struct Decoder {\n  mut int n = 1;\n  Decoder() = default;\n"
+           "  int step() mut { this.n = this.n + 1; return this.n; }\n"
+           "  int& part() { return this.n; }\n"
+           "  void decode(int x) mut { this.n = this.n + x; }\n"
+           "  void keep(int& x) mut { this.n = 5; this.n = x; }\n"
+           "  void read(Seen<_> x) mut { this.n = 5; this.n = x.n; }\n"
+           "  void inside() mut { $1 }\n};\n"
+           "int bump(mut Decoder& d) { return d.step(); }\n"
+           "void feed(mut Decoder& d, int x) { d.decode(x); }\n"
+           "struct Case {\n  mut Decoder inner{};\n  Case() = default;\n"
+           "  void inside() mut { $2 }\n};\n",
+           "struct Seen<'a> { n: &'a i32 }\nstruct Decoder { n: i32 }\nimpl Decoder {\n"
+           "  fn step(&mut self) -> i32 { self.n += 1; self.n }\n  fn part(&self) -> &i32 { &self.n }\n"
+           "  fn decode(&mut self, x: i32) { self.n += x; }\n"
+           "  fn keep(&mut self, x: &i32) { self.n = 5; self.n = *x; }\n"
+           "  fn read(&mut self, x: Seen) { self.n = 5; self.n = *x.n; }\n"
+           "  fn inside(&mut self) { $1 }\n}\n"
+           "fn bump(d: &mut Decoder) -> i32 { d.step() }\n"
+           "fn feed(d: &mut Decoder, x: i32) { d.decode(x) }\n"
+           "struct Case { inner: Decoder }\nimpl Case { fn inside(&mut self) { $2 } }\n")
+LINK = ("class Link<lifetime a> {\npublic:\n  mut Decoder&<a> to;\n"
+        "  Link(mut Decoder&<a> to) : to(to) {}\n};\n"
+        "int turn<lifetime a>(mut std::vector<Link<a>>& links, mut Decoder&<a> other) {\n"
+        "  links.clear();\n  links.push_back(Link<a>(other));\n  return 1;\n}",
+        "struct Link<'a> { to: &'a mut Decoder }\n"
+        "fn turn<'a>(links: &mut Vec<Link<'a>>, other: &'a mut Decoder) -> i32 {\n"
+        "  links.clear();\n  links.push(Link { to: other });\n  1\n}")
+
+
+def late(name: str, gti: str, rust: str, direct: str = "", make=("", ""), inside: int = 0,
+         never: bool = False, extra=("", "")) -> Route:
+    """`gti` is a call whose argument uses its receiver. `rust` says in which order."""
+    def route(text: str, **more) -> Route:
+        bodies = [["", ""], ["", ""]]
+        if inside:
+            bodies[0][inside - 1], bodies[1][inside - 1] = gti, text
+        functions = [part.replace("$1", body[0]).replace("$2", body[1]) + more_text
+                     for part, body, more_text in zip(DECODER, bodies, extra)]
+        here = (gti, text) if not inside else (
+            ("d.inside();", "d.inside();") if inside == 1 else ("c.inside();", "c.inside();"))
+        return variant(name, T(*functions), NONE, T(
+            f"mut Decoder d{{}};\n  mut Decoder e{{}};\n  mut Case c{{}};\n  {make[0]}{here[0]}",
+            "let mut d = Decoder { n: 1 };\n  let mut e = Decoder { n: 1 };\n"
+            f"  let mut c = Case {{ inner: Decoder {{ n: 1 }} }};\n  {make[1]}{here[1]}"),
+            Pair("1", "1"), None, repeatable=False, inner=True, never=never, owners=("int",),
+            holders=ONE, twin="late_receiver.local" if never else "", **more)
+    if not direct:
+        return route(rust)
+    return route(rust, difference=LATE, direct=route(direct))
+
+
+def in_order(receiver: str, argument: str = "") -> tuple[str, str]:
+    """The argument in a local first, and the same words as in GTI."""
+    argument = argument or f"{receiver}.step()"
+    return (f"let x = {argument}; {receiver}.decode(x);", f"{receiver}.decode({argument});")
+
+
+DIFFERENCES = Group(
+    "These rules are decided and are not Rust's, so the Rust text says what the rule means. "
+    "rustc judges the same words as well, and the programs that it refuses are counted as a "
+    "decided difference. The enclosing class's own name without lifetimes, in the result of a "
+    "method, is the class with this object's lifetimes, so Rust has `Self`; with the bare name "
+    "the result would borrow the receiver. A call borrows a plain receiver after its arguments, "
+    "so Rust puts the argument in a local first.", (
+        Shape("own_name", (
+            own_name("result", ("Cursor next() { return Cursor(this.item); }",
+                                "fn next(&self) -> Self { Cursor { item: self.item } }"),
+                     ("d = first.next();", "d = first.next();"), direct="-> Self"),
+            own_name("result_mut", ("Cursor next() mut { return Cursor(this.item); }",
+                                    "fn next(&mut self) -> Self { Cursor { item: self.item } }"),
+                     ("d = first.next();", "d = first.next();"), direct="-> Self"),
+            own_name("result_in_list", (
+                "std::vector<Cursor> all() {\n    mut std::vector<Cursor<a>> out{};\n"
+                "    out.push_back(Cursor<a>(this.item));\n    return out;\n  }",
+                "fn all(&self) -> Vec<Self> { vec![Cursor { item: self.item }] }"),
+                ("mut auto all = first.all(); d = all[0u64];", "let all = first.all(); d = all[0];"),
+                direct="Vec<Self>"),
+            # The name of another class is an unwritten borrow, which is of the receiver.
+            own_name("other_class", ("$H(e) peek() { return this.item; }",
+                                     "fn peek(&self) -> $H(_) { self.item }"),
+                     ("d.item = first.peek();", "d.item = first.peek();"), never=True, inner=True,
+                     twin="own_name.result"),
+            # In a parameter the name is a class with lifetimes of its own.
+            own_name("parameter", ("Cursor pass(Cursor other) { return Cursor(other.item); }",
+                                   "fn pass(&self, other: Cursor<'_>) -> Self { Cursor { item: other.item } }"),
+                     ("d = d.pass(first);", "d = d.pass(first);"), never=True, unrelated=True,
+                     twin="own_name.parameter_written"),
+            own_name("parameter_written", (
+                "Cursor pass(Cursor<a> other) { return Cursor(other.item); }",
+                "fn pass(&self, other: Self) -> Self { Cursor { item: other.item } }"),
+                ("d = d.pass(first);", "d = d.pass(first);")))),
+        Shape("late_receiver", (
+            late("local", "d.decode(d.step());", *in_order("d")),
+            late("local_passed", "d.decode(bump(d));", "let x = bump(&mut d); d.decode(x);",
+                 "d.decode(bump(&mut d));"),
+            late("this", "this.decode(this.step());", *in_order("self"), inside=1),
+            late("reference", "r.decode(r.step());", *in_order("r"),
+                 make=("mut Decoder& r = d;\n  ", "let r = &mut d;\n  ")),
+            late("field", "c.inner.decode(c.inner.step());", *in_order("c.inner")),
+            late("field_of_this", "this.inner.decode(this.inner.step());", *in_order("self.inner"),
+                 inside=2),
+            # Wrong: the argument still holds a borrow of the receiver.
+            late("argument_borrows", "d.keep(d.part());", "let x = d.part(); d.keep(x);", never=True),
+            late("argument_holds", "d.read(Seen<_>(d.part()));",
+                 "let x = Seen { n: d.part() }; d.read(x);", never=True),
+            # The borrow is there before the call.
+            late("earlier_reference", "r.decode(d.step());", "let x = d.step(); r.decode(x);",
+                 make=("mut Decoder& r = d;\n  ", "let r = &mut d;\n  "), never=True),
+            # The receiver is reached through a reference that the argument replaces.
+            late("argument_replaces", "links[0u64].to.decode(turn(links, e));",
+                 "let r = &mut *links[0].to; let x = turn(&mut links, &mut e); r.decode(x);",
+                 make=("mut std::vector<Link<_>> links{};\n  links.push_back(Link<_>(d));\n  ",
+                       "let mut links = vec![Link { to: &mut d }];\n  "), never=True, extra=LINK),
+            # Only the receiver of a method is borrowed late.
+            late("first_parameter", "feed(d, d.step());",
+                 "let r = &mut d; let x = d.step(); feed(r, x);", never=True))),
+    ))
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
@@ -2253,7 +2397,7 @@ GROUPS: dict[str, Group] = {
     "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC,
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
-    "failures": FAILURES}
+    "failures": FAILURES, "decided differences": DIFFERENCES}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

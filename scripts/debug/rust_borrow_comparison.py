@@ -162,6 +162,8 @@ class Result:
     # The verdicts on the program without inheritance or a virtual call, if the route has one.
     flat: Verdict | None = None
     new_flat: Verdict | None = None
+    # rustc's verdict on the same words, for a route with a named difference.
+    direct: Verdict | None = None
     # Why the Rust program seems to have more than one fault.
     second_fault: str = ""
 
@@ -389,6 +391,8 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
         result.new, result.new_outcome = new, outcome(new, rust)
     if flat := find_route(case.route).flat:
         result.flat, result.new_flat = judge_gti(f"{name}-flat", render(case, route=flat).gti, tools)
+    if direct := find_route(case.route).direct:
+        result.direct = judge_rust(f"{name}-direct", render(case, route=direct).rust, tools)
     # A program that leaves out bodies is judged, and the one that has them is run.
     whole, runs_file = program.gti, work / f"{name}.gti"
     if linked := find_route(case.route).linked:
@@ -551,6 +555,32 @@ def flat_differences(results: list[Result]) -> list[str]:
                 failures.append(f"inheritance: no crash of {checker} in only one form, but "
                                 f"#{issue} is listed: {result.key}")
     return failures
+
+
+def named_differences(results: list[Result]) -> tuple[list[str], list[str]]:
+    """Lines that count the decided differences between the languages, and failures.
+
+    A program differs when rustc accepts what the rule means and rejects the same words. Were
+    it the other way round, the Rust text would not mean what the rule says.
+    """
+    routes: dict[tuple[str, str], list[Result]] = {}
+    for result in results:
+        if result.direct:
+            route = find_route(parse_key(result.key).route)
+            routes.setdefault((route.difference, parse_key(result.key).route), []).append(result)
+    lines, failures = [], []
+    for (name, route), group in routes.items():
+        differ = [r for r in group if (r.rust.kind, r.direct.kind) == (ACCEPT, REJECT)]
+        codes = sorted({code for r in differ for code in r.direct.codes})
+        counts = ", ".join(f"{checker} accepts {sum(r.judged(checker)[0].kind == ACCEPT for r in differ)}"
+                           for checker in (CURRENT, NEW) if checker == CURRENT or group[0].new)
+        lines.append(f"  {name}: {route}: {len(differ)} of {len(group)}, {' '.join(codes)}; {counts}")
+        if any(r.rust.kind == ACCEPT for r in group) and not differ:
+            failures.append(f"no difference: rustc accepts the same words too: {route}")
+        failures += [f"the Rust text is not what the rule means: {r.key}" for r in group
+                     if (r.rust.kind, r.direct.kind) not in
+                     ((ACCEPT, REJECT), (ACCEPT, ACCEPT), (REJECT, REJECT))]
+    return lines, failures
 
 
 def check_undetected(results: list[Result], complete: bool, all_ran: bool = False) -> list[str]:
@@ -754,6 +784,10 @@ def run(args: argparse.Namespace) -> int:
                 print(f"  {r.memory.kind} ({r.memory.detail}): {r.key}")
     known = Counter((r.outcome, e.issue, e.reason) for r in differences
                     if (e := explained[id(r)]) is not None)
+    named, wrongly_named = named_differences(results)
+    if named:
+        print("\ndecided differences, valid in GTI and refused by rustc in the same words:")
+        print("\n".join(named))
     if known:
         print("\nexplained:")
     for (kind, issue, reason), count in known.most_common():
@@ -804,7 +838,7 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"{UNCHECKED}: {r.key}" for r in results if r.new_outcome == UNCHECKED]
     # A checker that sees only one of two faults would still be right about the program.
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
-    kinds += flat_differences(results)
+    kinds += flat_differences(results) + wrongly_named
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated]
     if kinds:

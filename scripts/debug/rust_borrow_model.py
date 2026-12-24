@@ -367,6 +367,10 @@ class Route:
     # The same without inheritance or a virtual call. GTI has to judge both alike, which
     # needs no Rust.
     flat: "Route | None" = None
+    # A difference between the languages that is decided, and its name. `direct` is what Rust
+    # says about the same words. The route's own Rust text is what the rule means.
+    difference: str = ""
+    direct: "Route | None" = None
     # `main` is an async function, so the store and the last read may await.
     awaits: bool = False
     # The new checker has to judge every program of the route as rustc does.

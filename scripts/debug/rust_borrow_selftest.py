@@ -208,6 +208,26 @@ class VerdictTest(unittest.TestCase):
                 self.assertEqual(program.partition("int main()")[2],
                                  model.render(case).gti.partition("int main()")[2])
 
+    def test_a_decided_difference_is_counted_and_has_to_exist(self) -> None:
+        key = "int/class/late_receiver.local/once/none/value"
+
+        def differences(rust: str, direct: str) -> tuple[list[str], list[str]]:
+            result = comparison.Result(key, comparison.AGREE, comparison.Verdict("accept"),
+                                       comparison.Verdict(rust))
+            result.direct = comparison.Verdict(direct, ["E0499"])
+            return comparison.named_differences([result])
+        lines, failures = differences("accept", "reject")
+        self.assertIn("late_receiver.local: 1 of 1, E0499; today's checker accepts 1", lines[0])
+        self.assertEqual(failures, [])
+        self.assertEqual(differences("reject", "reject")[1], [])
+        self.assertEqual(len(differences("accept", "accept")[1]), 1)
+        # The Rust text of the route is stricter than the same words: it says something else.
+        self.assertEqual(len(differences("reject", "accept")[1]), 1)
+        self.assertGreater(len(differences("accept", "other")[1]), 0)
+        for case in model.shape_cases():
+            route = model.find_route(case.route)
+            self.assertEqual(bool(route.direct), bool(route.difference), case.route)
+
     def test_a_long_run_says_at_once_what_is_wrong(self) -> None:
         def result(kind: str, fault: str = "") -> comparison.Result:
             return comparison.Result("k", kind, comparison.Verdict("accept"),
