@@ -1760,7 +1760,42 @@ int other() { return 1; }
 int main() { return number() + truth() + other(); }
 )",
       {{"number", unsupported}, {"truth", unsupported}, {"other", accepted}});
-  return instances +
+  // The error points into the macro, and the mark is on the body that uses it.
+  const int expanded = check("a macro", R"(
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int&<a> ref() { return this.value; }
+  int get() { return this.value; }
+};
+class One<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  One(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+class Two<lifetime a, lifetime b> {
+public:
+  mut std::vector<View<a>> lefts;
+  mut std::vector<View<b>> rights;
+  Two(int&<a> x, int&<b> y) {
+    this.lefts.push_back(View<a>(x));
+    this.rights.push_back(View<b>(y));
+  }
+};
+#macro int first(int x, int y) {
+  Two<_, _> t{x, y};
+  View<_> v = t.lefts[0];
+  int& r = v.ref();
+  return r;
+}
+int uses(int& x, int& y) { return first!(x, y); }
+int other() { return 1; }
+int main() { int x = 1; int y = 2; return uses(x, y) + other(); }
+)",
+                             {{"uses", unsupported}, {"other", accepted}});
+  return instances + expanded +
              check("incomplete bodies", R"(
 class View {
 public:
