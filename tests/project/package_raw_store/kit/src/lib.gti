@@ -1,0 +1,26 @@
+export module kit;
+import std.string;
+
+export namespace kit {
+    struct Slot {
+        mut std::string_view label = "none";
+        Slot() = default;
+    };
+
+    struct Surface {
+        mut Slot* slot = nullptr;
+        mut std::string_view label = "none";
+        Surface() = default;
+    };
+
+    int keep(Surface surface, int by) {
+        unsafe {
+            surface.slot->label = surface.label;
+        }
+        return 42 / by;
+    }
+
+    int size(Surface surface, int by) {
+        return int(surface.label.size()) / by;
+    }
+}
