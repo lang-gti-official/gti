@@ -1,0 +1,10 @@
+// The edited function shares library instances with recorded callbacks. Their
+// bodies are omitted from the edit, so their recorded effects must stand.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 4
+$ python3 edit.py "int main() {" "int main() {@@  int extra = 1;"
+$ gti run --verbose
+? 4
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
