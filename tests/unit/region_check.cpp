@@ -638,6 +638,37 @@ int main() { return constructed() + constructedOwn() + moved(); }
                 {"moved", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// LC-10: what a callee without a body needs is unknown, not nothing.
+GTI_UNIT_TEST(region_check_missing_bodies) {
+  return check("missing bodies", classes + R"(
+void put(mut View<_>& to, View<_> value);
+void putWritten<lifetime a>(mut View<a>& to, View<a> value);
+int look(View<_> value);
+int unknown() {
+  int y = 1; mut View<_> seen{y};
+  { int x = 2; put(seen, View<_>(x)); }
+  return seen.get();
+}
+int written() {
+  int y = 1; mut View<_> seen{y};
+  { int x = 2; putWritten(seen, View<_>(x)); }
+  return seen.get();
+}
+int writtenOwn() {
+  int y = 1; int x = 2; mut View<_> seen{y};
+  putWritten(seen, View<_>(x));
+  return seen.get();
+}
+int looked() { int x = 2; return look(View<_>(x)); }
+int main() { return unknown() + written() + writtenOwn() + looked(); }
+)",
+               {{"unknown", unsupported},
+                // The borrow of `to` itself is still unwritten.
+                {"written", unsupported},
+                {"writtenOwn", unsupported},
+                {"looked", accepted}});
+}
+
 // LC-9: a caller through the interface sees only the interface's signature.
 GTI_UNIT_TEST(region_check_overrides) {
   const std::string keeper = R"(

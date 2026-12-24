@@ -1609,6 +1609,16 @@ private:
     return result;
   }
 
+  // LC-10: without the callee's body, a relation that it needs and does not
+  // write is unknown, not absent.
+  template <typename Instance>
+  void needBody(const Instance &callee, const SignatureShape &shape) {
+    if ((callee.definitionKind != MirDefinitionKind::Source ||
+         callee.body.blocks.empty()) &&
+        shape.canInfer())
+      unsupported("a call of a function without a body here");
+  }
+
   // Fresh lifetimes for one call, with what the callee requires of them.
   std::vector<Region> applySignature(const SignatureShape &shape,
                                      std::pair<MirBodyKind, std::size_t> callee,
@@ -1668,6 +1678,10 @@ private:
       unsupported("a call through a callable");
       return;
     }
+    // Callers of a virtual method have its signature, and each override is
+    // compared with that.
+    if (!callee->virtualMethod && !callee->overrideMethod)
+      needBody(*callee, *signature);
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Function, callee->id}, at);
     std::size_t next = 0;
@@ -1930,6 +1944,7 @@ private:
       unsupported("a call with a different number of arguments");
       return std::nullopt;
     }
+    needBody(*callee, *signature);
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Constructor, callee->id}, at);
     for (std::size_t i = 0; i < values.size(); ++i)

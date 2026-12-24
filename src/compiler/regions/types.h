@@ -13,6 +13,7 @@
 #include "gti/region_check.h"
 #include "problem.h"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -69,6 +70,15 @@ struct SignatureShape {
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
+
+  // LC-7: whether a body could need a relation that this does not write. The
+  // shorter side is unwritten, or is `static` for a slot of a type argument.
+  [[nodiscard]] bool canInfer() const {
+    return unwritten.size() > names.size() ||
+           (unwritten.size() > 1 &&
+            std::find(unwritten.begin(), unwritten.end(), true) !=
+                unwritten.end());
+  }
 };
 
 class TypeTable {

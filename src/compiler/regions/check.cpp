@@ -362,11 +362,9 @@ private:
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor) {
       const SignatureShape *signature = generated.signature;
-      if (!signature || signature->unwritten.size() > signature->names.size() ||
-          (signature->result && !signature->result->regions.empty()) ||
-          (signature->unwritten.size() > 1 &&
-           std::find(signature->unwritten.begin(), signature->unwritten.end(),
-                     true) != signature->unwritten.end()))
+      // A pointer in the result can hide what a body does with it, too.
+      if (!signature || signature->canInfer() ||
+          (signature->result && !signature->result->regions.empty()))
         relating.insert(key);
     }
     if (problem.blocks.empty())
