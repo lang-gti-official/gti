@@ -781,6 +781,13 @@ with such a type is a formal of its own: its entry loan has the same guarded
 paths, alternatives and external referents as an ordinary formal's, and
 `completeBorrowParameterEntryFact` proves them for that element.
 
+Caller storage rejects an enum that refers to storage of the body, as it does a
+class. The check looks at the value that produced the stored loan, so it needs
+no knowledge of the container. An enum that publishes the text of a view
+parameter keeps that text's owner, which the caller sees stored, and is
+allowed. A declared lifetime allows a value that refers to several parameters
+only when each of those stores is declared.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary
