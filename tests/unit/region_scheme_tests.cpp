@@ -1552,6 +1552,138 @@ int main() { return 0; }
        {"function Page::hold", "call: (string_view<'a>) -> Hold<'a>"}});
 }
 
+// The class's own name in a method's result means this object's lifetimes, as
+// `Self` does in Rust. With a written lifetime, `_` included, it does not.
+GTI_UNIT_TEST(region_scheme_own_class_results) {
+  return check(
+      R"(
+import std.functional;
+import std.optional;
+import std.utility;
+import std.vector;
+struct Pair<A, B> { A first; B second; };
+class List {
+  int& value;
+public:
+  List(int& value) : value(value) {}
+  std::vector<std::vector<List>> deep() {
+    mut std::vector<std::vector<List>> lists{};
+    return std::move(lists);
+  }
+};
+struct Other { int& value; Other(int& value) : value(value) {} };
+class Out {
+  int& value;
+public:
+  using Same = Out;
+  class Part { public: int& value; Part(int& value) : value(value) {} };
+  Out(int& value) : value(value) {}
+  virtual mut Out& put(int n) mut = 0;
+  virtual Out& peek() = 0;
+  virtual Out copy() = 0;
+  virtual std::optional<Out> maybe() = 0;
+  virtual Pair<Out, Out> both() = 0;
+  virtual Out* address() = 0;
+  virtual std::function<Out(Out)> maker() = 0;
+  virtual Same alias() = 0;
+  virtual Outside outside() = 0;
+  virtual std::optional<Out, _> elided() = 0;
+  virtual Out<_> open() = 0;
+  virtual Out<_>& opened() = 0;
+  virtual Part part() = 0;
+  virtual Other other() = 0;
+  virtual int with(Out& before, Out after) = 0;
+};
+using Outside = Out;
+class Box<T, lifetime a> {
+  int&<a> value;
+public:
+  using Same = Box<T>;
+  Box(int&<a> value) : value(value) {}
+  virtual mut Box<T>& set(T held) mut = 0;
+  virtual Box<int> number() = 0;
+  virtual Box<int>::Same through() = 0;
+};
+int main() { return 0; }
+)",
+      {{"function Out::put", "call: (int32_t) -> mut Out<'1>&<'this>"},
+       {"function Out::peek", "call: () -> Out<'1>&<'this>"},
+       {"function Out::copy", "call: () -> Out<'1>"},
+       {"function Out::maybe", "call: () -> std::optional<Out<'1>>"},
+       {"function List::deep",
+        "call: () -> std::vector<std::vector<List<'1>>>"},
+       {"function Out::both", "call: () -> Pair<Out<'1>, Out<'1>>"},
+       {"function Out::address", "call: () -> Out<'1>*"},
+       {"function Out::maker", "call: () -> std::function<Out<'1>(Out<'1>)>"},
+       {"function Out::alias", "call: () -> Out<'1>"},
+       {"function Out::outside", "call: () -> Out<'1>"},
+       {"function Out::elided", "call: () -> std::optional<Out<'this>>"},
+       {"function Out::open", "call: () -> Out<'this>"},
+       {"function Out::opened", "call: () -> Out<'this>&<'this>"},
+       {"function Out::part", "call: () -> Out::Part<'this>"},
+       {"function Out::other", "call: () -> Other<'this>"},
+       {"function Out::with", "call: (Out<'4>&<'3>, Out<'5>) -> int32_t"},
+       {"function Box::set", "call: (T) -> mut Box<T, 'a>&<'this>"},
+       {"function Box::number", "call: () -> Box<int32_t, 'this>"},
+       {"function Box::through", "call: () -> Box<int32_t, 'this>"}});
+}
+
+// Without an object the name keeps the ordinary reading, and each occurrence
+// has its own lifetime. That includes a conformance block's functions. In a
+// derived class the base's name is another class's.
+GTI_UNIT_TEST(region_scheme_own_class_without_object) {
+  const std::string source = R"(
+struct Pair<A, B> { A first; B second; };
+class Base {
+  int& value;
+public:
+  Base(int& value) : value(value) {}
+  static Base of(int& value) { return Base(value); }
+  static int two(Base& one, Base& other) { return one.value; }
+  virtual Base& same() { return this; }
+};
+class Derived : public Base {
+public:
+  Derived(int& value) : Base(value) {}
+  Base& same() override { return this; }
+};
+concept Copies<T> { T copied(T& item, int other); };
+for concept Copies<Base> {
+  Base copied(Base& item, int other) { return item; }
+};
+int main() { return 0; }
+)";
+  bool copied = false;
+  int failures =
+      analyze(source,
+              [&](SemanticVisitor &semantics, const FrontendResult &program) {
+                // The block's scope has a generated name.
+                for (const SchemeOwner &owner : semantics.regionSchemeOwners(
+                         program.sourceGraph.entryUnit())) {
+                  const std::string text = printRegionScheme(
+                      semantics.regionScheme(owner), semantics.model());
+                  if (text.find("::copied\n") != std::string::npos)
+                    copied =
+                        text.find(
+                            "call: (Base<'2>&<'1>, int32_t) -> Base<'1>\n") !=
+                        std::string::npos;
+                }
+              })
+          ? 0
+          : 1;
+  if (!copied) {
+    ++failures;
+    std::cerr << "a conformance block's function reads its own class\n";
+  }
+  return failures +
+         check(source,
+               {{"function Base::of", "call: (int32_t&<'2>) -> Base<'2>"},
+                {"function Base::two",
+                 "call: (Base<'3>&<'2>, Base<'5>&<'4>) -> int32_t"},
+                {"function Base::same", "call: () -> Base<'1>&<'this>"},
+                {"function Derived::same", "call: () -> Base<'this>&<'this>"}});
+}
+
 // A member alias means its class's lifetimes, whatever has the same name where
 // it is used.
 GTI_UNIT_TEST(region_choice_member_aliases) {

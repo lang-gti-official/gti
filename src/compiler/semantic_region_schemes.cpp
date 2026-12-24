@@ -380,6 +380,9 @@ private:
     std::vector<SchemeOutlives> *declared = nullptr;
     // A class argument pattern introduces the lifetimes it names.
     bool pattern = false;
+    // The object whose method this is the result of: its class's name without
+    // lifetimes means this object's, as `Self` does in Rust.
+    const RegionType *self = nullptr;
   };
 
   // A class or enum being built with the others it is mutually recursive with.
@@ -466,6 +469,7 @@ private:
   // Written types.
   RegionType describe(const TypeRef &type, Frame &frame);
   RegionType describeBase(const TypeRef &type, Frame &frame);
+  static bool namesLifetimes(const TypeRef &type);
   RegionType describeSignature(const TypeRef &type, Frame &frame);
   RegionType describeNominal(Kind kind, std::size_t id, const TypeRef &type,
                              Frame &frame);
@@ -604,6 +608,16 @@ auto SemanticVisitor::Impl::RegionSchemes::named(const TypeRef &argument,
   return named(argument.name.last().lexeme, frame);
 }
 
+// Whether a class's name comes with any written lifetime, `_` included.
+bool SemanticVisitor::Impl::RegionSchemes::namesLifetimes(const TypeRef &type) {
+  return !type.lifetimeArguments.empty() ||
+         std::any_of(type.arguments.begin(), type.arguments.end(),
+                     [](const TypeRef &argument) {
+                       return argument.referenceLifetime.has_value() ||
+                              namesLifetimes(argument);
+                     });
+}
+
 // Lifetime arguments on a type that declares no parameters for them, such as
 // `T<a>` or `optional<T, a>`: they name the type's unwritten slots, and what
 // its type parameters hold outlives them.
@@ -618,6 +632,7 @@ auto SemanticVisitor::Impl::RegionSchemes::withLifetimes(
     regions.push_back(named(lifetime, frame));
   Frame inner = frame;
   inner.computed = {};
+  inner.self = nullptr;
   std::size_t used = 0;
   inner.elide = [&regions, &used] {
     if (regions.size() == 1)
@@ -956,6 +971,10 @@ auto SemanticVisitor::Impl::RegionSchemes::describeNominal(Kind kind,
       result.erased.kind != SemanticType::Enum)
     return skeleton(result.erased, frame);
 
+  if (frame.self != nullptr && result.erased == frame.self->erased &&
+      !namesLifetimes(type))
+    return *frame.self;
+
   const std::vector<GenericParameterInfo> &parameters =
       parametersOf({kind, id});
   const bool positional =
@@ -1083,6 +1102,8 @@ auto SemanticVisitor::Impl::RegionSchemes::describeAlias(
           inner.names.emplace(open.regions[region].name, bound->second);
     // The names now stand for the object's own regions.
     owner.regions.clear();
+    // It may be another instance of the same class.
+    inner.self = nullptr;
   } else if (registered.ownerClass != 0) {
     inner.names = frame.ownerNames;
   }
@@ -2185,6 +2206,12 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
       suppliers.regions.push_back(other);
     return bounded(suppliers);
   };
+  // A static method has no object.
+  std::optional<RegionType> self;
+  if (scheme.receiver) {
+    self = this->scheme({Kind::Class, function.ownerClass}).receiver;
+    frame.self = &*self;
+  }
   if (function.isAsync) {
     // The task holds everything the call was given.
     Suppliers inputs;

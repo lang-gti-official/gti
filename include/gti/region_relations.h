@@ -32,7 +32,7 @@ inline constexpr std::size_t staticRelationPosition =
 struct RegionRelations {
   // Whether the check accepted the body. If not, the pairs say nothing.
   bool determined = false;
-  // Digest of the numbering that the pairs use.
+  // Digest of the signature that the pairs use the numbering of.
   std::string positions;
   RegionRelationPairs pairs;
 
@@ -44,8 +44,10 @@ struct RegionRelations {
 // like one whose row is not determined.
 using PackageRelations = std::map<std::string, RegionRelations>;
 
-// The row of an accepted body. `positions` describes the numbering in full:
-// the checker's text for this instance's signature.
+// The row of an accepted body. `positions` is the checker's text for this
+// instance's whole signature. The numbering alone is not enough: a result can
+// come to mean another lifetime (as a class's own name did) under the same
+// numbers, and what the body was checked against is then another promise.
 [[nodiscard]] RegionRelations
 determinedRegionRelations(std::string_view positions,
                           RegionRelationPairs pairs);

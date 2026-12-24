@@ -113,6 +113,14 @@ brk('associated type family arguments refreshed','substitution.types.emplace(fam
 brk('member alias: names of the use, not of the class','    inner.names = frame.ownerNames;','    inner.names = BROKEN ? frame.names : frame.ownerNames;')
 brk('member alias: owner regions applied twice','    owner.regions.clear();','    if (!BROKEN) owner.regions.clear();')
 brk('text view ignores its written lifetime', 'return withLifetimes(type.lifetimeArguments, frame, [&](Frame &inner) {\n      return describeAlias(', 'return withLifetimes(BROKEN ? std::vector<TypeRef>{} : type.lifetimeArguments, frame, [&](Frame &inner) {\n      return describeAlias(')
+# --- the class's own name in a method's result
+brk("own class: elided",'if (frame.self != nullptr && result.erased','if (!BROKEN && frame.self != nullptr && result.erased')
+brk("own class: a written lifetime is ignored",'      !namesLifetimes(type))\n    return *frame.self;','      (BROKEN || !namesLifetimes(type)))\n    return *frame.self;')
+brk("own class: any instance of it",'result.erased == frame.self->erased &&','(BROKEN ? result.erased.classId == frame.self->erased.classId : result.erased == frame.self->erased) &&')
+brk("own class: lifetimes of the outer type are ignored",'  inner.self = nullptr;\n  std::size_t used = 0;','  if (!BROKEN) inner.self = nullptr;\n  std::size_t used = 0;')
+brk("own class: an alias read through another instance",'    inner.self = nullptr;\n  } else if','    if (!BROKEN) inner.self = nullptr;\n  } else if')
+brk("own class: also in a static method",'  if (scheme.receiver) {\n    self =','  if (scheme.receiver || (BROKEN && function.ownerClass != 0)) {\n    self =')
+brk("own class: also in parameters",'  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);','  const std::optional<RegionType> brokenSelf = scheme.receiver ? this->scheme({Kind::Class, function.ownerClass}).receiver : std::nullopt;\n  if (BROKEN && brokenSelf) frame.self = &*brokenSelf;\n  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);')
 # --- unwritten
 brk('two unwritten slots share one region','frame.elide = [add = frame.add] { return add({}); };','frame.elide = [add = frame.add, &scheme] { return BROKEN && scheme.regions.size() > 1 && scheme.regions.back().kind == SchemeRegionKind::Elided ? static_cast<SchemeRegion>(scheme.regions.size() - 1) : add({}); };')
 brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.shared++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.shared > 0 ? group.shared - 1 : group.shared++));')
