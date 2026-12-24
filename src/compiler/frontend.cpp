@@ -3344,6 +3344,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         options.stopAfter == FrontendPhase::Semantics) {
       result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       semantic.setApplicationBodies(nullptr);
+      if (options.inspectSemantics && result.sourceValid &&
+          result.semanticValid)
+        options.inspectSemantics(semantic, result.sourceGraph);
       result.semantics = semantic.takeModel();
       applyAuditPolicy();
       if (options.retainBodyQueryContext && result.stoppedAtPrimaryCheck &&
@@ -3533,6 +3536,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             options.cancellation->load(std::memory_order_relaxed)))
         application->publish();
       semantic.setApplicationBodies(nullptr);
+      if (options.inspectSemantics && result.sourceValid &&
+          result.semanticValid)
+        options.inspectSemantics(semantic, result.sourceGraph);
       result.semantics = semantic.takeModel();
       if (reuse && result.canGenerateCode() && !result.cancelled &&
           !result.hadSuppressedDiagnostics && result.diagnostics.empty() &&

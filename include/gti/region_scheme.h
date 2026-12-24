@@ -14,8 +14,11 @@
 #include "gti/semantic_core.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -63,9 +66,9 @@ enum class SchemeRegionKind : std::uint8_t {
   // Written by the declaration or its enclosing class.
   Declared,
   // Not written; elision or an unnamed stored reference introduced it. Only
-  // these and slots
-  // that arrive through a type argument can receive an inferred relation
-  // (LC-7).
+  // these and slots that arrive through a type argument can receive an
+  // inferred relation (LC-7). An elided region inside a type that repeats for
+  // a parameter pack is a different region in each element.
   Elided,
   // Bound by a callable signature inside the declaration; see
   // RegionType::binder.
@@ -74,7 +77,8 @@ enum class SchemeRegionKind : std::uint8_t {
 
 struct SchemeRegionInfo {
   SchemeRegionKind kind = SchemeRegionKind::Elided;
-  // The written name; empty for an elided region.
+  // The written name; empty for an elided region, except `this` for the borrow
+  // of a method's receiver.
   std::string name;
   // Meaningful in a class or enum scheme only.
   RegionVariance variance = RegionVariance::Unused;
@@ -88,6 +92,11 @@ struct SchemeRegionInfo {
 struct SchemeTypeParameter {
   GenericParameterId id = 0;
   RegionVariance variance = RegionVariance::Unused;
+  // In a class or enum scheme: some member can keep a value of this type, so
+  // its slots stay the same for the object's life. When false, as for the
+  // arguments of an erased callable, only signatures mention the parameter: a
+  // Bound region that substitution puts in it is fresh at each method call.
+  bool held = false;
 
   friend bool operator==(const SchemeTypeParameter &,
                          const SchemeTypeParameter &) = default;
@@ -150,6 +159,9 @@ struct SchemeDestructor {
 
 struct RegionScheme {
   SchemeOwner owner;
+  // In a class or enum scheme its own regions follow `static`, in the order of
+  // `receiver->regions`; a member function's scheme starts with the same ones
+  // under the same numbers.
   std::vector<SchemeRegionInfo> regions;
   std::vector<SchemeTypeParameter> typeParameters;
 
@@ -160,7 +172,9 @@ struct RegionScheme {
   std::vector<SchemeOutlives> declared;
 
   // Functions, constructors, destructors and lambdas. For a constructor the
-  // receiver is the object being built.
+  // receiver is the object being built. A class or enum publishes its own open
+  // type here: its regions and type parameters, or its argument patterns, in
+  // the places where an application supplies them (see bindRegionType).
   std::optional<RegionType> receiver;
   std::vector<RegionType> parameters;
   std::optional<RegionType> result;
@@ -178,6 +192,55 @@ struct RegionScheme {
   std::optional<std::string> incomplete;
 
   friend bool operator==(const RegionScheme &, const RegionScheme &) = default;
+};
+
+// What one use of a declaration supplies for its regions and type parameters.
+// A concrete parameter pack is a TypePack whose `arguments` are its elements.
+struct RegionSubstitution {
+  std::unordered_map<SchemeRegion, SchemeRegion> regions;
+  std::unordered_map<GenericParameterId, RegionType> types;
+  std::unordered_map<GenericParameterId, CompileTimeValue> values;
+};
+
+// Records what `actual` supplies for each region and type parameter of `open`.
+// The first occurrence decides. False means the shapes differ.
+[[nodiscard]] bool bindRegionType(const RegionType &open,
+                                  const RegionType &actual,
+                                  RegionSubstitution &substitution);
+
+// Types that a use of a scheme produced, or why they cannot be described.
+struct RegionTypes {
+  std::vector<RegionType> types;
+  std::optional<std::string> incomplete;
+};
+
+// Supplies the next region of a use.
+using RegionSource = std::function<SchemeRegion()>;
+
+// Schemes on demand. Building one never changes the analysis, and a program
+// that asks for none does none of this work.
+class RegionSchemeProvider {
+public:
+  virtual ~RegionSchemeProvider() = default;
+
+  [[nodiscard]] virtual const RegionScheme &
+  regionScheme(const SchemeOwner &owner) = 0;
+
+  // `types` with `substitution` applied: packs expand, and an associated type
+  // whose arguments became concrete is replaced by the conformance's type. A
+  // region without an entry in the substitution keeps its number, except that
+  // each element of an expanded pack takes its own region from `fresh` for
+  // every region listed in `repeated`.
+  [[nodiscard]] virtual RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh) = 0;
+
+  // `type` with a region from `fresh` in every slot, for a value whose type
+  // was not written.
+  [[nodiscard]] virtual RegionTypes
+  freshRegionType(const SemanticType &type, const RegionSource &fresh) = 0;
 };
 
 } // namespace lang

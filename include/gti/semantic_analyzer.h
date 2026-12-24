@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compile_limits.h"
+#include "gti/region_scheme.h"
 #include "gti/semantic_model.h"
 
 #include <atomic>
@@ -91,7 +92,8 @@ public:
   }
 };
 
-class SemanticVisitor final : public SemanticInstanceProvider {
+class SemanticVisitor final : public SemanticInstanceProvider,
+                              public RegionSchemeProvider {
 public:
   explicit SemanticVisitor(
       TargetInfo target = TargetInfo::host(),
@@ -222,6 +224,22 @@ public:
   // Deferred bodies a compile-time path needed where they could not be made
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
+
+  // RFC 0021 lifetime schemes, built when asked for. Valid after check()
+  // succeeded and until takeModel().
+  [[nodiscard]] const RegionScheme &
+  regionScheme(const SchemeOwner &owner) override;
+  [[nodiscard]] RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh) override;
+  [[nodiscard]] RegionTypes
+  freshRegionType(const SemanticType &type, const RegionSource &fresh) override;
+  // Every declaration that has a scheme, in declaration order, or those of
+  // one source unit.
+  [[nodiscard]] std::vector<SchemeOwner>
+  regionSchemeOwners(SourceUnitId unit = 0);
 
 private:
   friend class Frontend;

@@ -83,6 +83,9 @@ struct FrontendOptions {
   // declarations. Its partial result cannot be used to generate code.
   bool memberCompletionQuery = false;
   FrontendPhase stopAfter = FrontendPhase::Mir;
+  // Developer inspection of a program that passed analysis, before its
+  // semantic state is released. No build, check or editor request sets it.
+  std::function<void(SemanticVisitor &, const SourceGraph &)> inspectSemantics;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;

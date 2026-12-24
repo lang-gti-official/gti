@@ -123,6 +123,7 @@ void SemanticVisitor::Impl::validateCodegenAttributes(
 }
 
 auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
+  regionSchemes.reset();
   reflectedMethodTargets.clear();
   macroLookup.clear();
   macroLookupBase = nullptr;

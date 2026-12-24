@@ -158,6 +158,7 @@ void usage(std::ostream &out) {
          "[--tidy]\n"
          "       gti-test --llvm-admission-evidence SOURCE NEW_DIRECTORY "
          "O0|O2\n"
+         "       gti-test --region-schemes [--all] [--incomplete] SOURCE...\n"
          "Runs every test under tests/ui, tests/project and tests/lsp (or\n"
          "--root DIR). A positional argument that names a file or directory\n"
          "selects it; any other selects tests whose path contains it.\n"
@@ -650,6 +651,8 @@ int main(int argc, char **argv) {
     return gti_test::writeAdmissionEvidence(argv[0], argv[2], argv[3], argv[4],
                                             {argv + 5, argv + argc});
   }
+  if (argc > 1 && std::string_view(argv[1]) == "--region-schemes")
+    return gti_test::printRegionSchemes(argv[0], {argv + 2, argv + argc});
   Options options;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];
