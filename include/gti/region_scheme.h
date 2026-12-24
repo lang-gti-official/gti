@@ -37,6 +37,15 @@ struct RegionType {
   SemanticType erased = SemanticType::Unknown;
   std::vector<SchemeRegion> regions;
   std::vector<RegionType> arguments;
+  // On a callable signature: the scheme regions bound here, of kind Bound. Each
+  // call through the value gets fresh ones; they are not caller lifetimes and
+  // must not reach the environment (LC-9).
+  std::vector<SchemeRegion> binder;
+  // This type repeats once for each element of the parameter packs it names.
+  // An element's regions replace the pack parameter position by position, so
+  // LC-2 holds for each element. In `RegionScheme::parameters` it stands for
+  // that many consecutive parameters.
+  bool packExpansion = false;
 
   friend bool operator==(const RegionType &, const RegionType &) = default;
 };
@@ -53,8 +62,12 @@ enum class SchemeRegionKind : std::uint8_t {
   Static,
   // Written by the declaration or its enclosing class.
   Declared,
-  // Not written; elision or an unnamed stored reference introduced it.
+  // Not written; elision or an unnamed stored reference introduced it. Only
+  // these can receive an inferred relation (LC-7).
   Elided,
+  // Bound by a callable signature inside the declaration; see
+  // RegionType::binder.
+  Bound,
 };
 
 struct SchemeRegionInfo {
@@ -109,13 +122,28 @@ struct SchemeOwner {
     Class,
     Enum,
     Lambda,
+    // A global, static or thread-local variable.
+    Variable,
   };
   Kind kind = Kind::Function;
   // The semantic identity of `kind`: FunctionId, ConstructorId, ClassId (also
-  // for a destructor), EnumId or LambdaId.
+  // for a destructor), EnumId, LambdaId or SymbolId.
   std::size_t id = 0;
 
   friend bool operator==(const SchemeOwner &, const SchemeOwner &) = default;
+};
+
+// What destroying a class value needs (LC-8). Members are judged by their own
+// schemes in addition to this.
+struct SchemeDestructor {
+  // The class writes a destructor.
+  bool written = false;
+  // `[[unsafe_drop_unobserved]]`: that destructor neither reads nor writes
+  // through anything the object borrows.
+  bool unobserved = false;
+
+  friend bool operator==(const SchemeDestructor &,
+                         const SchemeDestructor &) = default;
 };
 
 struct RegionScheme {
@@ -123,19 +151,24 @@ struct RegionScheme {
   std::vector<SchemeRegionInfo> regions;
   std::vector<SchemeTypeParameter> typeParameters;
 
-  // Declared `outlives` clauses and the bounds the types imply.
+  // Declared `outlives` clauses and the bounds the types imply. Relations a
+  // body needs and its signature does not write (LC-7) are not here: they
+  // belong to one erased instance and relate individual slots, which can lie
+  // inside type arguments, so the checker keeps them beside its instances.
   std::vector<SchemeOutlives> declared;
-  // Relations a body needs that its signature does not write (LC-7). The
-  // checker produces them; semantics leaves them empty.
-  std::vector<SchemeOutlives> inferred;
 
-  // Functions, constructors, destructors and lambdas.
+  // Functions, constructors, destructors and lambdas. For a constructor the
+  // receiver is the object being built.
   std::optional<RegionType> receiver;
   std::vector<RegionType> parameters;
   std::optional<RegionType> result;
 
   // Classes and enums. A lambda lists its captures as fields.
   std::vector<SchemeMember> members;
+  SchemeDestructor destructor;
+
+  // Variables. Every region of the type is `static`.
+  std::optional<RegionType> variable;
 
   // Why this declaration's lifetimes could not be described. A body that uses
   // an incomplete scheme is rejected (LC-10); it is never treated as having no
