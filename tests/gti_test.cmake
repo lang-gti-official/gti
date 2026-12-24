@@ -7,7 +7,8 @@ add_executable(gti-test
   "${PROJECT_SOURCE_DIR}/tests/runner/snapshot.cpp"
   "${PROJECT_SOURCE_DIR}/tests/runner/lsp.cpp"
   "${PROJECT_SOURCE_DIR}/tests/runner/project.cpp"
-  "${PROJECT_SOURCE_DIR}/tests/runner/test_file.cpp")
+  "${PROJECT_SOURCE_DIR}/tests/runner/test_file.cpp"
+  "${PROJECT_SOURCE_DIR}/tests/unit/region_choice.cpp")
 target_link_libraries(gti-test PRIVATE gti_driver)
 # Workers end with _exit; under source coverage they write their profile
 # first, so in-process cases count (docs/architecture/verification.md).

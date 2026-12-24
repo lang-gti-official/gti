@@ -5,6 +5,10 @@
 // An intrinsic has no body. The signature of most says everything about its
 // borrows; this states the rest. Every kind has an answer, and one that no
 // checked call should have says so as `incomplete`.
+//
+// An operation can also keep an input that no other place of its signature
+// shows. Unit cases list every declaration with a result that no input supplies
+// and every one with such an input, each with its reason.
 
 #include "gti/region_scheme.h"
 #include "gti/semantic_model.h"
@@ -40,12 +44,13 @@ struct IntrinsicFlow {
   std::optional<SchemeOwner> declaration;
 
   // Between the use's regions. Slots that become equal appear both ways.
+  //
+  // Restoring an erased reference relates its one region to every slot of the
+  // restored type. That protects what is read through the result. A store
+  // through a mutably restored object is checked against that region only,
+  // since the erased type cannot show the object's own slots: that what is
+  // stored outlives them is the responsibility of the unsafe author (LC-10).
   std::vector<SchemeOutlives> relations;
-  // The same, but `shorter` is a slot of a type that unsafe code named. The
-  // relation gives that slot the loans it hides. Where `shorter` belongs to
-  // the caller of the checked body, the author has asserted it instead, and
-  // the relation does not apply.
-  std::vector<SchemeOutlives> asserted;
 
   // The call constructs an object of this type from the arguments that follow
   // the first `firstArgument` parameters, by the constructor the call selected
@@ -70,12 +75,23 @@ struct IntrinsicFlow {
   struct Conversion {
     RegionType from;
     RegionType to;
+    // Regions `to` binds that are the lifetime of a reference to an erased
+    // object. A function that restores the object requires such a lifetime to
+    // outlive what the object holds. Its callers must show that, but a caller
+    // through `to` cannot even see it: `to` does not name the object's type.
+    // So the author of the unsafe body that restores it asserts it, here and
+    // nowhere else, and only for these regions: `from` may require that one of
+    // them outlives a slot that `to` does not show. Any other requirement of
+    // `from` that `to` does not state is an error, such as an argument stored
+    // in the restored object.
+    std::vector<SchemeRegion> erased;
   };
   std::optional<Conversion> conversion;
 
-  // The result has slots that nothing supplies, because it comes from an
-  // untyped address. Its unsafe author is responsible for them (LC-10).
-  bool unverified = false;
+  // Slots of the result that nothing supplies, because it comes from an untyped
+  // address. The checker must report them where the program is not unsafe; its
+  // unsafe author is responsible for them (LC-10).
+  std::vector<SchemeOutlives::Term> unverified;
 
   std::optional<std::string> incomplete;
 };

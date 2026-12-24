@@ -3,6 +3,7 @@
 #include "project.h"
 #include "snapshot.h"
 
+#include "../unit/region_choice.h"
 #include "gti/compile_limits.h"
 #include "gti/driver/build.h"
 #include "gti/driver/compilation.h"
@@ -1192,7 +1193,8 @@ namespace {
 // type the instance has.
 std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
                                  const lang::FrontendResult &result,
-                                 std::size_t &failures) {
+                                 std::size_t &failures,
+                                 std::size_t &unverified) {
   using Kind = lang::SchemeOwner::Kind;
   std::size_t count = 0;
   lang::SchemeRegion next = 1u << 20;
@@ -1219,7 +1221,21 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
         return report(name, "'" + printer.print(types.types[index].erased) +
                                 "' is not '" + printer.print(expected[index]) +
                                 "'");
+    if (types.types.size() == open.size())
+      for (std::size_t index = 0; index < open.size(); ++index)
+        for (const std::string &problem : gti_test::judgeSubstitution(
+                 open[index], substitution, types.types[index]))
+          report(name, problem);
   };
+  // An exact definition such as `Box<int&>` can come without its arguments, and
+  // what a signature requires of its own regions is left in the remainder.
+  const std::function<bool(const lang::RegionType &, const lang::RegionType &)>
+      sameRegions = [&](const auto &left, const auto &right) {
+        return left.regions == right.regions &&
+               (left.arguments.empty() || right.arguments.empty() ||
+                std::ranges::equal(left.arguments, right.arguments,
+                                   sameRegions));
+      };
   const auto bindOwner = [&](const std::string &name,
                              std::optional<lang::HirClassInstanceId> owner,
                              lang::RegionSubstitution &substitution) {
@@ -1241,10 +1257,19 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
     if (!lang::bindRegionType(*open.receiver, self.types.front(), substitution,
                               remainder))
       report(name, "the owner's type does not match its scheme");
-    else
+    else {
       // The slots are fresh, so a definition that names one lifetime twice,
-      // such as `Callback<R&<a>(), a>`, still has to relate them.
+      // such as `Callback<R&<a>(), a>`, still has to relate them. Otherwise
+      // the object's own type comes back.
+      if (remainder.differing.empty()) {
+        const lang::RegionTypes again = semantics.substituteRegionTypes(
+            {*open.receiver}, substitution, {}, fresh);
+        if (again.incomplete ||
+            !sameRegions(again.types.front(), self.types.front()))
+          report(name, "binding and applying the owner changed its lifetimes");
+      }
       return true;
+    }
     return false;
   };
   const auto bindArguments =
@@ -1404,7 +1429,10 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
       if (!problem) {
         use.result = std::move(use.parameters.back());
         use.parameters.pop_back();
-        problem = lang::describeIntrinsicFlow(semantics, use).incomplete;
+        const lang::IntrinsicFlow flow =
+            lang::describeIntrinsicFlow(semantics, use);
+        problem = flow.incomplete;
+        unverified += !flow.unverified.empty();
       }
       if (problem)
         report("an intrinsic call in " + name,
@@ -1453,6 +1481,7 @@ int printRegionSchemes(const char *self,
   std::size_t failures = 0;
   std::size_t declarations = 0;
   std::size_t incomplete = 0;
+  std::size_t unverified = 0;
   // Analyzes one program with the schemes of its declarations reported.
   // `everywhere` includes those of the units it imports.
   const auto inspect = [&](const std::string &name,
@@ -1470,7 +1499,8 @@ int printRegionSchemes(const char *self,
                                    const lang::FrontendResult &program) {
       inspected = true;
       if (instances) {
-        declarations += checkSchemeInstances(semantics, program, incomplete);
+        declarations +=
+            checkSchemeInstances(semantics, program, incomplete, unverified);
         return;
       }
       for (const lang::SchemeOwner &owner : semantics.regionSchemeOwners(
@@ -1478,6 +1508,13 @@ int printRegionSchemes(const char *self,
         const lang::RegionScheme &scheme = semantics.regionScheme(owner);
         ++declarations;
         incomplete += scheme.incomplete.has_value();
+        const std::vector<std::string> problems =
+            gti_test::judgeRegionChoice(scheme, semantics, semantics.model());
+        incomplete += !problems.empty();
+        for (const std::string &problem : problems)
+          std::cout << "wrong region: " << problem << '\n';
+        if (!problems.empty() && incompleteOnly)
+          std::cout << lang::printRegionScheme(scheme, semantics.model());
         if (!incompleteOnly || scheme.incomplete)
           std::cout << lang::printRegionScheme(scheme, semantics.model());
       }
@@ -1595,7 +1632,14 @@ int printRegionSchemes(const char *self,
   }
   if (incompleteOnly)
     std::cout << "declarations " << declarations << ", incomplete "
-              << incomplete << '\n';
+              << incomplete << ", from untyped addresses " << unverified
+              << ", judged written " << gti_test::regionChoiceCounts().written
+              << " unwritten " << gti_test::regionChoiceCounts().unwritten
+              << " results " << gti_test::regionChoiceCounts().results
+              << " text from the receiver "
+              << gti_test::regionChoiceCounts().textFromReceiver << " members "
+              << gti_test::regionChoiceCounts().members << " substituted "
+              << gti_test::regionChoiceCounts().substituted << '\n';
   return failures == 0 ? 0 : 1;
 }
 

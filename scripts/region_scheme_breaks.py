@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Break the lifetime schemes on purpose and show which test notices (RFC 0021).
+
+    region_scheme_breaks.py --build build-release             # every break
+    region_scheme_breaks.py --build build-release --only 3 17
+    region_scheme_breaks.py --check                           # anchors only
+
+Each break makes the producer choose a wrong lifetime: two exchanged, a
+declared one replaced by a new one, or a relation dropped. All of them are
+compiled into one build, and GTI_REGION_BREAK selects one when a test runs.
+The sources are restored as soon as that build ends, also after an error or an
+interrupt, and the broken `gti_unit_tests` is kept outside the build tree. The
+build tree then holds broken objects until its next build.
+
+Run it after changing the producer. The exit status is 1 when no unit case
+catches some break: add a case for it, or remove the code it breaks if the two
+cannot be told apart. A break whose anchor is gone is an error.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PRODUCER = "src/compiler/semantic_region_schemes.cpp"
+INTRINSICS = "src/compiler/region_intrinsic_flow.cpp"
+SELECT = """#include <cstdlib>
+[[maybe_unused]] static int regionBreak() {
+  static const int selected = [] {
+    const char *value = std::getenv("GTI_REGION_BREAK");
+    return value ? std::atoi(value) : 0;
+  }();
+  return selected;
+}
+"""
+CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:scheme|choice|intrinsic)_\w+)\)")
+
+breaks = []  # (name, file, anchor, replacement)
+source = PRODUCER
+
+
+def brk(name, anchor, replacement):
+    """`BROKEN` in the replacement is true while this break is selected."""
+    breaks.append((name, source, anchor, replacement))
+
+
+# --- written lifetimes
+brk('written name -> fresh','found != frame.names.end())\n    return found->second;','found != frame.names.end())\n    return BROKEN ? frame.add({}) : found->second;')
+brk('written name -> another declared one','''  if (name == "static")
+    return staticSchemeRegion;
+  if (const auto found''','''  if (name == "static")
+    return staticSchemeRegion;
+  if (BROKEN)
+    for (const auto &[other, region] : frame.names)
+      if (other != name)
+        return region;
+  if (const auto found''')
+brk("'static -> fresh",'''  if (name == "static")
+    return staticSchemeRegion;''','''  if (name == "static")
+    return BROKEN ? frame.add({}) : staticSchemeRegion;''')
+brk("'_ -> static",'''  if (name == "_")
+    return frame.elide();''','''  if (name == "_")
+    return BROKEN ? staticSchemeRegion : frame.elide();''')
+brk('T<a>: bound to a fresh region','addBound(*frame.declared, parameter, regions.front());','addBound(*frame.declared, parameter, BROKEN ? frame.add({}) : regions.front());')
+brk('optional<T, a, b>: order swapped','''    regions.push_back(named(lifetime, frame));
+  Frame inner = frame;''','''    regions.push_back(named(lifetime, frame));
+  if (BROKEN) std::reverse(regions.begin(), regions.end());
+  Frame inner = frame;''')
+brk('nominal lifetimes swapped','''  for (std::size_t index = 0; index < count; ++index)
+    regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
+                                               : frame.elide());''','''  for (std::size_t index = 0; index < count; ++index)
+    regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
+                                               : frame.elide());
+  if (BROKEN) std::reverse(regions.begin(), regions.end());''')
+brk('nominal lifetimes ignored','''    regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
+                                               : frame.elide());''','''    regions.push_back(index < lifetimes.size() && !BROKEN ? named(lifetimes[index], frame)
+                                               : frame.elide());''')
+brk('recursive nominal lifetimes swapped','''                            : frame.elide());
+    regions.push_back(allSharedRegions);''','''                            : frame.elide());
+    if (BROKEN) std::reverse(regions.begin(), regions.end());
+    regions.push_back(allSharedRegions);''')
+brk('recursive nominal lifetimes ignored','''      regions.push_back(index < lifetimes.size()
+                            ? named(''','''      regions.push_back(index < lifetimes.size() && !BROKEN
+                            ? named(''')
+brk('exact pattern regions swapped','''  for (const SchemeRegion region : pattern->second.regions) {
+    const auto found = bound.regions.find(region);
+    regions.push_back(found == bound.regions.end() ? frame.elide()
+                                                   : found->second);
+  }''','''  const auto mark = regions.size();
+  for (const SchemeRegion region : pattern->second.regions) {
+    const auto found = bound.regions.find(region);
+    regions.push_back(found == bound.regions.end() ? frame.elide()
+                                                   : found->second);
+  }
+  if (BROKEN) std::reverse(regions.begin() + mark, regions.end());''')
+brk('exact pattern regions fresh','regions.push_back(found == bound.regions.end() ? frame.elide()','regions.push_back(found == bound.regions.end() || BROKEN ? frame.elide()')
+brk('alias lifetimes swapped','''        index < type.lifetimeArguments.size()
+            ? named(type.lifetimeArguments[index], frame)''','''        index < type.lifetimeArguments.size()
+            ? named(type.lifetimeArguments[BROKEN ? type.lifetimeArguments.size() - 1 - index : index], frame)''')
+brk('alias lifetimes ignored','''        index < type.lifetimeArguments.size()
+            ? named(''','''        index < type.lifetimeArguments.size() && !BROKEN
+            ? named(''')
+brk("alias owner's lifetimes lost",'if (!open.regions[region].name.empty())','if (!open.regions[region].name.empty() && !BROKEN)')
+brk('default argument gets its own lifetimes','''      result.arguments.push_back(
+          apply(describe(*written[index].defaultType, inner), earlier));''','''      result.arguments.push_back(
+          BROKEN ? skeleton(apply(describe(*written[index].defaultType, inner), earlier).erased, frame) : apply(describe(*written[index].defaultType, inner), earlier));''')
+brk('associated type family arguments refreshed','substitution.types.emplace(family[index].id, std::move(arguments[index]));','substitution.types.emplace(family[index].id, BROKEN ? skeleton(arguments[index].erased, frame) : std::move(arguments[index]));')
+brk('member alias: names of the use, not of the class','    inner.names = frame.ownerNames;','    inner.names = BROKEN ? frame.names : frame.ownerNames;')
+brk('member alias: owner regions applied twice','    owner.regions.clear();','    if (!BROKEN) owner.regions.clear();')
+brk('text view ignores its written lifetime', 'return withLifetimes(type.lifetimeArguments, frame, [&](Frame &inner) {\n      return describeAlias(', 'return withLifetimes(BROKEN ? std::vector<TypeRef>{} : type.lifetimeArguments, frame, [&](Frame &inner) {\n      return describeAlias(')
+# --- unwritten
+brk('two unwritten slots share one region','frame.elide = [add = frame.add] { return add({}); };','frame.elide = [add = frame.add, &scheme] { return BROKEN && scheme.regions.size() > 1 && scheme.regions.back().kind == SchemeRegionKind::Elided ? static_cast<SchemeRegion>(scheme.regions.size() - 1) : add({}); };')
+brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.shared++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.shared > 0 ? group.shared - 1 : group.shared++));')
+# --- signatures
+brk('signature result -> static','''  if (suppliers.regions.empty() && suppliers.parameters.empty())
+    return staticSchemeRegion;''','''  if ((suppliers.regions.empty() && suppliers.parameters.empty()) || BROKEN)
+    return staticSchemeRegion;''')
+brk('signature result: only its first input','const SchemeRegion result = frame.add({.kind = SchemeRegionKind::Bound});','if (BROKEN && !suppliers.regions.empty()) return suppliers.regions.front();\n  const SchemeRegion result = frame.add({.kind = SchemeRegionKind::Bound});')
+brk('result supplied by one of several inputs','''          into.regions.end())
+        into.regions.push_back(region);''','''          into.regions.end() && !(BROKEN && !into.regions.empty()))
+        into.regions.push_back(region);''')
+brk('reference to an erased object is a strong supplier','merge(isErasedReference(*input) ? weak : strong,','merge(isErasedReference(*input) && !BROKEN ? weak : strong,')
+# --- functions
+brk('declared lifetimes numbered under each other\'s names','''  for (const GenericParameter &parameter : parameters)
+    frame.names[parameter.name.lexeme] = frame.add(
+        {.kind = SchemeRegionKind::Declared, .name = parameter.name.lexeme});''','''  for (const GenericParameter &parameter : parameters)
+    frame.names[parameter.name.lexeme] = frame.add(
+        {.kind = SchemeRegionKind::Declared, .name = parameter.name.lexeme});
+  if (BROKEN && parameters.size() > 1)
+    std::swap(frame.names[parameters[0].name.lexeme], frame.names[parameters[1].name.lexeme]);''')
+SWAPPED = '{ std::vector<SchemeRegion> &r = %s; if (r.size() > 1) std::reverse(r.begin(), r.end()); }'
+FRESH = 'for (SchemeRegion &r : %s) r = frame.add({});'
+brk("method: receiver's lifetimes swapped",'receiver.arguments.push_back(self);\n      scheme.receiver','receiver.arguments.push_back(self);\n      if (BROKEN) '+SWAPPED % 'receiver.arguments.back().regions'+'\n      scheme.receiver')
+brk("method: receiver's lifetimes fresh",'receiver.arguments.push_back(self);\n','receiver.arguments.push_back(self);\n      if (BROKEN) '+FRESH % 'receiver.arguments.back().regions'+'\n')
+brk('consuming method: receiver fresh','      scheme.receiver = self;\n','      scheme.receiver = self;\n      if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
+brk('elided result: fresh','''    if (supplied)
+      return *supplied;
+    if (receiverRegion)''','''    if (BROKEN) return unwritten();
+    if (supplied)
+      return *supplied;
+    if (receiverRegion)''')
+brk('elided result: static','''    if (supplied)
+      return *supplied;
+    if (receiverRegion)''','''    if (BROKEN) return staticSchemeRegion;
+    if (supplied)
+      return *supplied;
+    if (receiverRegion)''')
+brk('elided result: parameters before the receiver','return *(supplied = receiverRegion);','{ std::vector<const RegionType *> in; for (const RegionType &p : scheme.parameters) in.push_back(&p); const Suppliers h = resultSuppliers(in); return *(supplied = BROKEN && !h.regions.empty() ? h.regions.front() : *receiverRegion); }')
+brk('elided result of several inputs: no bounds','''    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);''')
+brk('elided result: type parameter bound missing','''    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);''')
+brk('computed result: only the call\'s borrow','      freeTerms(source, suppliers);\n    const SchemeRegion other','      if (!BROKEN) freeTerms(source, suppliers);\n    const SchemeRegion other')
+brk('task: receiver missing','''    if (scheme.receiver)
+      add(*scheme.receiver);''','''    if (scheme.receiver && !BROKEN)
+      add(*scheme.receiver);''')
+brk('task: parameters missing','''    for (const RegionType &parameter : scheme.parameters)
+      add(parameter);''','''    if (!BROKEN) for (const RegionType &parameter : scheme.parameters)
+      add(parameter);''')
+brk("written bound: direction swapped",'addBound(bounds, *start, *end);','if (BROKEN) addBound(bounds, *end, *start); else addBound(bounds, *start, *end);')
+brk('implied bound: content behind a reference missing','''    for (const SchemeRegion region : behind.regions)
+      addBound(bounds, region, type.regions.front());''','''    if (!BROKEN) for (const SchemeRegion region : behind.regions)
+      addBound(bounds, region, type.regions.front());''')
+brk('implied bound: direction swapped','addBound(bounds, region, type.regions.front());','BROKEN ? addBound(bounds, type.regions.front(), region) : addBound(bounds, region, type.regions.front());')
+brk("implied bound: a nominal's own lost",'addBound(bounds, from->second, to);','if (!BROKEN) addBound(bounds, from->second, to);')
+# --- constructors, destructors
+brk('constructor: object swapped','  scheme.receiver = open.receiver;\n  if (constructor','  scheme.receiver = open.receiver;\n  if (BROKEN) '+SWAPPED % 'scheme.receiver->regions'+'\n  if (constructor')
+brk('constructor: object fresh','  if (constructor.kind != ConstructorKind::Ordinary) {\n','  if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n  if (constructor.kind != ConstructorKind::Ordinary) {\n')
+brk('generated copy: source swapped','      RegionType source = *open.receiver;\n','      RegionType source = *open.receiver;\n      if (BROKEN) '+SWAPPED % 'source.regions'+'\n')
+brk('generated copy: source fresh','      RegionType source = *open.receiver;\n','      RegionType source = *open.receiver;\n      if (BROKEN) '+FRESH % 'source.regions'+'\n')
+brk('destructor: object swapped','  scheme.destructor = open.destructor;\n','  scheme.destructor = open.destructor;\n  if (BROKEN) '+SWAPPED % 'scheme.receiver->regions'+'\n')
+brk('destructor: object fresh','  scheme.destructor = open.destructor;\n','  scheme.destructor = open.destructor;\n  if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
+# --- lambdas
+brk("closure: a by-value capture's region not shown",'    self.arguments.push_back(type);\n','    self.arguments.push_back(BROKEN ? skeleton(capture.type, frame) : type);\n')
+brk('closure result: captures ignored','''      for (const SchemeMember &capture : scheme.members)
+        freeTerms(capture.type, suppliers);''','''      if (!BROKEN) for (const SchemeMember &capture : scheme.members)
+        freeTerms(capture.type, suppliers);''')
+brk('closure result: parameters ignored','''    Suppliers suppliers = resultSuppliers(inputs);
+    // A returned''','''    if (BROKEN) inputs.clear();
+    Suppliers suppliers = resultSuppliers(inputs);
+    // A returned''')
+brk('closure task: closure borrow missing','    inputs.regions.push_back(closure);\n','    if (!BROKEN) inputs.regions.push_back(closure);\n')
+brk("closure's signature: bounds missing",'contentsOf(self.binder).bounds.push_back(std::move(mapped));','if (!BROKEN) contentsOf(self.binder).bounds.push_back(std::move(mapped));')
+brk("closure's signature: parameters unbound",'    if (region < firstCall || region >= lastCall)\n      return region;','    if (region < firstCall || region >= lastCall || BROKEN)\n      return region;')
+brk('variable: not static','  frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable','  if (!BROKEN) frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable')
+# --- classes
+brk('own type: declared lifetimes swapped','  open.regions.push_back(allSharedRegions);\n  const auto &parameters','  if (BROKEN) std::reverse(open.regions.begin(), open.regions.end());\n  open.regions.push_back(allSharedRegions);\n  const auto &parameters')
+brk('own type: unwritten slots in another order','regions.push_back(firstShared + static_cast<SchemeRegion>(index));','regions.push_back(firstShared + static_cast<SchemeRegion>(BROKEN && &type == &*scheme.receiver ? group.shared - 1 - index : index));')
+brk('own type: exact pattern regions reversed','        exactPatterns[key.second] = std::move(exact);','        if (BROKEN) std::reverse(exact.regions.begin(), exact.regions.end());\n        exactPatterns[key.second] = std::move(exact);')
+# --- application
+brk('apply: a lifetime is not replaced','    return found == substitution.regions.regions.end() ? region : found->second;','    return found == substitution.regions.regions.end() || BROKEN ? region : found->second;')
+brk('apply: lifetimes swapped','    result.regions.push_back(map(region));\n','    result.regions.push_back(map(region));\n  if (BROKEN) std::reverse(result.regions.begin(), result.regions.end());\n')
+brk("apply: a type argument's lifetimes swapped",'''    RegionType result = found->second;
+    result.packExpansion = type.packExpansion;''','''    RegionType result = found->second;
+    if (BROKEN) std::reverse(result.regions.begin(), result.regions.end());
+    result.packExpansion = type.packExpansion;''')
+brk("apply: a type argument's lifetimes static",'''    RegionType result = found->second;
+''','''    RegionType result = found->second;
+    if (BROKEN) for (SchemeRegion &r : result.regions) r = staticSchemeRegion;
+''')
+brk('apply: pack elements reversed','lane.types.insert_or_assign(id, pack->arguments[index]);','lane.types.insert_or_assign(id, pack->arguments[BROKEN ? count - 1 - index : index]);')
+brk('apply: repeated lifetimes shared by the elements','    for (const SchemeRegion region : repeated)\n      lane','    if (!BROKEN) for (const SchemeRegion region : repeated)\n      lane')
+brk('selected specialization: slot is static','region = held.regions.front();','region = BROKEN ? staticSchemeRegion : held.regions.front();')
+brk('selected specialization: ambiguity not reported','} else if (!held.regions.empty() || !held.parameters.empty()) {','} else if (BROKEN) {\n      region = held.regions.empty() ? staticSchemeRegion : held.regions.front();\n    } else if (!held.regions.empty() || !held.parameters.empty()) {')
+brk('computed type: slots static','frame.elide = [&] { return computed.regions.front(); };','frame.elide = [&] { return BROKEN ? staticSchemeRegion : computed.regions.front(); };')
+brk('bind: lifetimes swapped','.emplace(open.regions[index], actual.regions[index])','.emplace(open.regions[index], actual.regions[BROKEN ? open.regions.size() - 1 - index : index])')
+brk('bind: a disagreement of lifetimes is not reported','    if (pair.first != pair.second &&\n        std::ranges::find(remainder','    if (pair.first != pair.second && !BROKEN &&\n        std::ranges::find(remainder')
+brk('bind: a disagreement of a type parameter is not reported','  if (known != substitution.types.end())\n    return pairRegions','  if (known != substitution.types.end() && BROKEN) return true;\n  if (known != substitution.types.end())\n    return pairRegions')
+brk('call: signature regions swapped','''    regions.emplace(region, fresh(region));
+  RegionType result = signature;''','''    regions.emplace(region, fresh(region));
+  if (BROKEN && regions.size() > 1) std::swap(regions.begin()->second, std::next(regions.begin())->second);
+  RegionType result = signature;''')
+brk('call: signature regions shared','''    regions.emplace(region, fresh(region));''','''    regions.emplace(region, BROKEN && !regions.empty() ? regions.begin()->second : fresh(region));''')
+# --- variance and what a type keeps
+brk('variance: content behind `mut T&` is covariant', """type.erased.referenceAccess == AccessMode::Mutable
+""", """type.erased.referenceAccess == AccessMode::Mutable && !BROKEN
+""")
+brk('variance: content behind a writable `T*` is covariant', """type.erased.pointerAccess == AccessMode::Mutable
+""", """type.erased.pointerAccess == AccessMode::Mutable && !BROKEN
+""")
+brk("variance: a callable's parameter is covariant", 'index == 0 || captured ? variance : flip(variance),', 'index == 0 || captured || BROKEN ? variance : flip(variance),')
+brk('variance: untyped storage is covariant', '    return {RegionVariance::Invariant, true};\n  }\n', '    return {BROKEN ? RegionVariance::Covariant : RegionVariance::Invariant, true};\n  }\n')
+brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed);', '                    held && (captured || BROKEN), scheme, changed);')
+brk('held: a function pointer keeps what it mentions', '    return {RegionVariance::Covariant, false};', '    return {RegionVariance::Covariant, BROKEN};')
+brk('held: a stored value is not kept', 'parameter.held || (held && variance != RegionVariance::Unused);', 'parameter.held || (held && !BROKEN && variance != RegionVariance::Unused);')
+# --- requirements and destructors
+brk('unborrowed: a declared parameter need not be static', '  for (const std::size_t index : syntax.unborrowedParameters())\n', '  if (!BROKEN) for (const std::size_t index : syntax.unborrowedParameters())\n')
+brk("unborrowed: a thread's task need not be static", 'function.intrinsic == IntrinsicKind::ThreadSpawn)', 'function.intrinsic == IntrinsicKind::ThreadSpawn && !BROKEN)')
+brk('unborrowed: a released task need not be static', 'function.intrinsic == IntrinsicKind::AsyncTaskRelease)', 'function.intrinsic == IntrinsicKind::AsyncTaskRelease && !BROKEN)')
+brk('unborrowed: an adopted task need not be static', 'function.intrinsic == IntrinsicKind::AsyncTaskAdopt)', 'function.intrinsic == IntrinsicKind::AsyncTaskAdopt && !BROKEN)')
+brk('destructor: whether it is written is flipped', '    const ClassTypeInfo *published =\n', '    if (BROKEN) scheme.destructor.written = !scheme.destructor.written;\n    const ClassTypeInfo *published =\n')
+brk('destructor: its promise not to use the borrows is flipped', '.unobserved = info.unobservedDrop}', '.unobserved = info.unobservedDrop != BROKEN}')
+
+
+source = INTRINSICS
+brk('intrinsic: a restored object lost what it held', '          relate(ownRegion(argument(0)), *region, flow.relations);', '          if (!BROKEN) relate(ownRegion(argument(0)), *region, flow.relations);')
+brk('intrinsic: an erased object lost what it held', '        flow.relations.push_back({term, ownRegion(argument(0))});', '        if (!BROKEN) flow.relations.push_back({term, ownRegion(argument(0))});')
+brk('intrinsic: a hidden slot need not be static', '        relate(term, staticSchemeRegion, flow.relations);', '        if (!BROKEN) relate(term, staticSchemeRegion, flow.relations);')
+brk('intrinsic: an owner forgets what it stores', '  const Terms held = freeTerms(object);\n  if (held.empty())', '  const Terms held = freeTerms(object);\n  if (held.empty() || BROKEN)')
+brk("intrinsic: an owner's object holds nothing", '  for (const RegionType *place : found)\n    flowInto(*place, object, relations);', '  if (!BROKEN) for (const RegionType *place : found)\n    flowInto(*place, object, relations);')
+brk('intrinsic: a value constructed in a slot starts one argument late', '      flow.construction = {.object = pointee(0), .firstArgument = 1};', '      flow.construction = {.object = pointee(0), .firstArgument = BROKEN ? 2U : 1U};')
+brk('intrinsic: a reference to a slot forgets its owner', '      relate(ownRegion(argument(1)), ownRegion(use.result), flow.relations);', '      if (!BROKEN) relate(ownRegion(argument(1)), ownRegion(use.result), flow.relations);')
+brk('intrinsic: a reference to a slot forgets what it holds', '      equate(pointee(0), use.result.arguments.at(0), flow.relations);', '      if (!BROKEN) equate(pointee(0), use.result.arguments.at(0), flow.relations);')
+brk('intrinsic: an untyped address is not reported', '        flow.unverified = freeTerms(use.result);', '        flow.unverified = BROKEN ? Terms{} : freeTerms(use.result);')
+brk('intrinsic: an unrelated pointer is not reported', '      else if (use.result.arguments.at(0).erased != SemanticType::Void)', '      else if (use.result.arguments.at(0).erased != SemanticType::Void && !BROKEN)')
+brk("intrinsic: a pointer's slots flow one way", '        equate(argument(0), use.result, flow.relations);\n      else if', '        BROKEN ? flowInto(argument(0), use.result, flow.relations) : equate(argument(0), use.result, flow.relations);\n      else if')
+brk('intrinsic: a trampoline does not name its erased lifetime', '      found.push_back(parameter.regions.front());', '      if (!BROKEN) found.push_back(parameter.regions.front());')
+
+
+def broken_sources():
+    """The text of each source with every break in it."""
+    texts = {}
+    for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
+        text = texts.get(path) or (ROOT / path).read_text()
+        if anchor not in text:
+            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
+        texts[path] = text.replace(
+            anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+    return {path: SELECT + text for path, text in texts.items()}
+
+
+def build(directory, jobs, binary):
+    broken = broken_sources()
+    kept = {path: (ROOT / path).read_bytes() for path in broken}
+
+    def stop(number, _frame):
+        raise SystemExit(128 + number)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        for path, text in broken.items():
+            (ROOT / path).write_text(text)
+        result = subprocess.run(
+            [sys.executable, "scripts/build_window.py", "--kind", "build", "--", "cmake", "--build",
+             str(directory), "-j", str(jobs), "--target", "gti_unit_tests"],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    finally:
+        for path, data in kept.items():
+            (ROOT / path).write_bytes(data)
+    if result.returncode:
+        sys.exit(result.stdout[-6000:])
+    shutil.copy2(directory / "gti_unit_tests", binary)
+
+
+def caught_by(binary, cases, number):
+    environment = dict(os.environ, GTI_REGION_BREAK=str(number))
+    caught = []
+    for case in cases:
+        try:
+            result = subprocess.run([binary, "--test", case], cwd=ROOT, env=environment,
+                                    capture_output=True, timeout=30)
+            failed = result.returncode != 0
+        except subprocess.TimeoutExpired:
+            failed = True
+        if failed:
+            caught.append(case)
+    return caught
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--build", type=Path, help="configured build tree")
+    parser.add_argument("--only", type=int, nargs="+", metavar="N", help="these breaks")
+    parser.add_argument("--jobs", type=int, default=4, help="tests at a time (default 4)")
+    parser.add_argument("--build-jobs", type=int, default=6)
+    parser.add_argument("--check", action="store_true", help="only check that every break still applies")
+    options = parser.parse_args()
+    if options.check:
+        broken_sources()
+        print(f"{len(breaks)} breaks apply")
+        return 0
+    if options.build is None:
+        parser.error("--build is required")
+    cases = sorted(case for path in (ROOT / "tests/unit").glob("region_*.cpp")
+                   for case in CASE.findall(path.read_text()))
+    with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
+        binary = Path(scratch) / "gti_unit_tests"
+        build(options.build.resolve(), options.build_jobs, binary)
+        if failing := caught_by(binary, cases, 0):
+            sys.exit("error: cases fail without a break: " + " ".join(failing))
+        numbers = options.only or range(1, len(breaks) + 1)
+        missed = 0
+        with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
+            for number, caught in zip(numbers, pool.map(lambda n: caught_by(binary, cases, n), numbers)):
+                missed += not caught
+                print(f"{number}\t{breaks[number - 1][0]}\t{' '.join(caught) or 'NOT CAUGHT'}", flush=True)
+    print(f"{len(numbers)} breaks, {missed} not caught")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

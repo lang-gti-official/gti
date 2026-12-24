@@ -48,8 +48,7 @@ struct SchemeOutlives {
 // it lasts.
 //
 // Without `bounds` the bound regions would look independent, so a call takes
-// both through instantiateSignature. describe() is for code that writes,
-// compares or prints a signature.
+// both through instantiateSignature, and nothing else gives them out.
 class RegionBinder {
 public:
   struct Description {
@@ -63,12 +62,13 @@ public:
   };
 
   [[nodiscard]] bool empty() const { return bound.regions.empty(); }
-  [[nodiscard]] const Description &describe() const { return bound; }
-  [[nodiscard]] Description &describe() { return bound; }
+  // For showing a signature. A call has to use instantiateSignature.
+  [[nodiscard]] const Description &printable() const { return bound; }
 
   friend bool operator==(const RegionBinder &, const RegionBinder &) = default;
 
 private:
+  friend struct RegionBinderContents;
   Description bound;
 };
 

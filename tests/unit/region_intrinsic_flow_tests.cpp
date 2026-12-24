@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -66,9 +67,7 @@ int withFlow(const std::string &source, IntrinsicKind kind,
         adjust(semantics, use);
       const IntrinsicFlow flow = describeIntrinsicFlow(semantics, use);
       held = holds(flow, use);
-      described = flow.incomplete ? *flow.incomplete
-                                  : text(flow.relations) + " asserted " +
-                                        text(flow.asserted);
+      described = flow.incomplete ? *flow.incomplete : text(flow.relations);
     }
   };
   const auto result = Frontend(options).analyze(
@@ -83,13 +82,11 @@ int withFlow(const std::string &source, IntrinsicKind kind,
 }
 
 int related(const std::string &source, IntrinsicKind kind,
-            const std::string &relations, const std::string &asserted = "",
-            const Adjust &adjust = {}) {
+            const std::string &relations, const Adjust &adjust = {}) {
   return withFlow(
       source, kind,
       [&](const IntrinsicFlow &flow, const IntrinsicUse &) {
-        return !flow.incomplete && text(flow.relations) == relations &&
-               text(flow.asserted) == asserted;
+        return !flow.incomplete && text(flow.relations) == relations;
       },
       adjust);
 }
@@ -175,11 +172,11 @@ GTI_UNIT_TEST(region_intrinsic_erased_references) {
     erased(semantics, use);
   };
   return related(source + "void sample(Other& object) {}\n",
-                 IntrinsicKind::EraseReference, "2:1 3:1", "", erased) +
+                 IntrinsicKind::EraseReference, "2:1 3:1", erased) +
          related(source + "void sample(Plain& object, Other& result) {}\n",
-                 IntrinsicKind::RestoreReference, "", "1:3 1:4", restored) +
+                 IntrinsicKind::RestoreReference, "1:3 1:4", restored) +
          related(source + "void sample(Plain& object, Plain& result) {}\n",
-                 IntrinsicKind::RestoreReference, "", "", restored);
+                 IntrinsicKind::RestoreReference, "", restored);
 }
 
 // LC-9: a base class shows the slots that the object gives it and hides the
@@ -224,7 +221,7 @@ public:
     return related(classes + "void sample(" + object +
                        "<std::string_view>& object, " + target +
                        "<std::string_view>& target) {}\n",
-                   IntrinsicKind::UniqueOwnerUpcast, expected, "", own);
+                   IntrinsicKind::UniqueOwnerUpcast, expected, own);
   };
   return cast("Direct", "Reader", "2:4 4:2") +
          cast("Counting", "Reader", "2:5 3:static 5:2") +
@@ -265,14 +262,270 @@ GTI_UNIT_TEST(region_intrinsic_constructions_and_calls) {
                         flow.construction->firstArgument == 2 &&
                         text(flow.relations) == "1:static 2:static";
                });
-  // A pointer to another type says nothing about what is behind it.
-  failures += withFlow(
-      "unsafe Other* sample(int* object) { return nullptr; }\n" + owners,
-      IntrinsicKind::RawPointerConversion,
-      [](const IntrinsicFlow &flow, const IntrinsicUse &) {
-        return flow.unverified && flow.relations.empty();
-      });
   return failures;
+}
+
+// The same flows for an owner that a program writes over raw storage. What is
+// constructed in a slot goes into the slots of the pointer's element, which are
+// the ones that the owner's `T` shows.
+GTI_UNIT_TEST(region_intrinsic_user_storage) {
+  const std::string source = R"(
+import std.memory;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Slot<std::layout_queryable T> {
+  mut std::uninitialized<T> bytes{};
+public:
+  Slot() {}
+};
+)";
+  int failures = 0;
+  // `construct_at(address, value)`: 1 the element's borrow, then the value's.
+  for (const char *element : {"View<_>", "std::string_view"})
+    failures +=
+        withFlow(source + "unsafe void sample(" + element + "* address, " +
+                     element + " value) {}\n",
+                 IntrinsicKind::ObjectConstruct,
+                 [](const IntrinsicFlow &flow, const IntrinsicUse &use) {
+                   return !flow.incomplete && flow.construction &&
+                          flow.construction->firstArgument == 1 &&
+                          flow.construction->object.regions.front() == 1 &&
+                          use.parameters[1].regions.front() == 2 &&
+                          flow.unverified.empty();
+                 });
+  // 1 the element's borrow, 2 the owner's reference, 3 its element's borrow.
+  failures += withFlow(
+      source + "unsafe void sample(View<_>* address, mut Slot<View<_>>& owner, "
+               "View<_> value) {}\n",
+      IntrinsicKind::ObjectConstructOwned,
+      [](const IntrinsicFlow &flow, const IntrinsicUse &) {
+        return !flow.incomplete && flow.construction &&
+               flow.construction->firstArgument == 2 &&
+               text(flow.relations) == "1:3";
+      });
+  failures += related(
+      source + "unsafe void sample(View<_>* address, mut Slot<View<_>>& owner, "
+               "View<_> value) {}\n",
+      IntrinsicKind::ObjectInitializeOwned, "1:3");
+  // `*address` returned under the owner's borrow, as in `assume_ref`: 4 is the
+  // result's borrow and 5 what it refers to holds.
+  failures +=
+      related(source + "unsafe void sample(const View<_>* address, "
+                       "Slot<View<_>>& owner, View<_>& result) {}\n",
+              IntrinsicKind::RawBorrow, "1:5 2:4 3:1 5:1", lastIsResult);
+  failures +=
+      related(source + "unsafe void sample(View<_>* address, mut "
+                       "Slot<View<_>>& owner, mut View<_>& result) {}\n",
+              IntrinsicKind::RawBorrowMut, "1:3 1:5 2:4 3:1 5:1", lastIsResult);
+  return failures;
+}
+
+// What a restored object holds is a relation like any other. Only the type of a
+// function pointer can hide the object, and there the one region that carries
+// it is named, never the regions of ordinary arguments.
+GTI_UNIT_TEST(region_intrinsic_erased_trampolines) {
+  std::size_t pointers = 0;
+  const Adjust pointer = [&](SemanticVisitor &semantics, IntrinsicUse &use) {
+    for (const SchemeOwner &owner : semantics.regionSchemeOwners())
+      if (owner.kind == SchemeOwner::Kind::Class &&
+          semantics.model().findClassType(owner.id)->qualifiedName ==
+              "std::function_ref") {
+        const RegionScheme &scheme = semantics.regionScheme(owner);
+        if (scheme.members.size() < 2)
+          continue;
+        ++pointers;
+        use.result = scheme.members[1].type;
+      }
+  };
+  const int failures = withFlow(
+      "import std.functional;\n" + owners + "void sample(Other object) {}\n",
+      IntrinsicKind::FunctionPointerFromItem,
+      [](const IntrinsicFlow &flow, const IntrinsicUse &use) {
+        if (flow.incomplete || !flow.conversion)
+          return false;
+        const RegionType &signature = use.result.arguments.at(0);
+        return flow.relations.empty() &&
+               flow.conversion->erased ==
+                   std::vector<SchemeRegion>{
+                       signature.arguments.at(1).regions.at(0)};
+      },
+      pointer);
+  return failures + (pointers == 0);
+}
+
+// A typed pointer keeps its slots only as the same type. An untyped address
+// supplies none, which is reported rather than taken as "no borrow".
+GTI_UNIT_TEST(region_intrinsic_pointer_conversions) {
+  const auto convert =
+      [&](const std::string &from, const std::string &to,
+          const std::function<bool(const IntrinsicFlow &)> &holds) {
+        return withFlow("unsafe " + to + " sample(" + from +
+                            " object) { return nullptr; }\n" + owners,
+                        IntrinsicKind::RawPointerConversion,
+                        [&](const IntrinsicFlow &flow, const IntrinsicUse &) {
+                          return holds(flow);
+                        });
+      };
+  const auto kept = [](const IntrinsicFlow &flow) {
+    return !flow.incomplete && flow.unverified.empty() &&
+           flow.relations.size() == 4;
+  };
+  const auto nothing = [](const IntrinsicFlow &flow) {
+    return !flow.incomplete && flow.unverified.empty() &&
+           flow.relations.empty();
+  };
+  return convert("Other*", "Other*", kept) +
+         convert("Other*", "const Other*", kept) +
+         convert("Other*", "void*", nothing) +
+         convert("void*", "Plain*", nothing) +
+         convert("void*", "Other*",
+                 [](const IntrinsicFlow &flow) {
+                   return !flow.incomplete && flow.relations.empty() &&
+                          !flow.unverified.empty();
+                 }) +
+         // The front end allows none of these.
+         convert("Plain*", "Other*", [](const IntrinsicFlow &flow) {
+           return flow.incomplete.has_value();
+         });
+}
+
+// "The signature says everything" is a claim about every declaration that has
+// no other flow: whatever its result can hold, a parameter supplies.
+GTI_UNIT_TEST(region_intrinsic_signatures_show_every_borrow) {
+  std::vector<std::string> unsupplied;
+  std::vector<std::string> unseen;
+  std::size_t declarations = 0;
+  FrontendOptions options;
+  options.stopAfter = FrontendPhase::Semantics;
+  options.inspectSemantics = [&](SemanticVisitor &semantics,
+                                 const FrontendResult &) {
+    for (int kind = 1; kind < static_cast<int>(IntrinsicKind::Count); ++kind)
+      for (const SchemeOwner &owner :
+           semantics.intrinsicDeclarations(static_cast<IntrinsicKind>(kind))) {
+        const RegionScheme &scheme = semantics.regionScheme(owner);
+        const std::string &name =
+            semantics.model().findFunction(owner.id)->qualifiedName;
+        ++declarations;
+        if (scheme.incomplete || !scheme.result) {
+          unsupplied.push_back(name + ": incomplete");
+          continue;
+        }
+        std::set<std::string> supplied{"static"};
+        std::set<std::string> held;
+        const std::function<void(const RegionType &, std::set<std::string> &)>
+            visit = [&](const RegionType &type, std::set<std::string> &into) {
+              for (const SchemeRegion region : type.regions)
+                into.insert(text(region));
+              if (type.erased.kind == SemanticType::TypeParameter ||
+                  type.erased.kind == SemanticType::TypePack)
+                into.insert("T" +
+                            std::to_string(type.erased.genericParameterId));
+              for (const RegionType &argument : type.arguments)
+                visit(argument, into);
+            };
+        for (const RegionType &parameter : scheme.parameters)
+          visit(parameter, supplied);
+        visit(*scheme.result, held);
+        // A region that several inputs bound is supplied by each of them.
+        for (const SchemeOutlives &bound : scheme.declared)
+          supplied.insert(text(bound.shorter));
+        // One that has to be `static` needs no input to supply it.
+        std::set<std::string> lasting{"static"};
+        for (const SchemeOutlives &bound : scheme.declared)
+          if (bound.shorter == staticSchemeRegion)
+            lasting.insert(bound.longer.index() == 0
+                               ? text(bound.longer)
+                               : "T" +
+                                     std::to_string(std::get<1>(bound.longer)));
+        supplied.insert(lasting.begin(), lasting.end());
+        if (!std::ranges::includes(supplied, held))
+          unsupplied.push_back(name);
+        // A value that is passed in and shown nowhere else is either dropped
+        // before the call ends or kept where nobody can see it.
+        for (std::size_t index = 0; index < scheme.parameters.size(); ++index) {
+          if (scheme.parameters[index].erased.kind == SemanticType::Reference)
+            continue;
+          std::set<std::string> given;
+          std::set<std::string> shown = held;
+          visit(scheme.parameters[index], given);
+          for (std::size_t other = 0; other < scheme.parameters.size(); ++other)
+            if (other != index)
+              visit(scheme.parameters[other], shown);
+          shown.insert(lasting.begin(), lasting.end());
+          if (!std::ranges::includes(shown, given)) {
+            unseen.push_back(name);
+            break;
+          }
+        }
+      }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  static_cast<void>(Frontend(options).analyze(
+      std::filesystem::current_path() / "region_intrinsic_flow.gti",
+      "import std;\nint main() { return 0; }\n", {root / "prelude.gti"}, {},
+      {root}));
+  std::ranges::sort(unsupplied);
+  unsupplied.erase(std::unique(unsupplied.begin(), unsupplied.end()),
+                   unsupplied.end());
+  const std::vector<std::string> expected{
+      // The flow states what the result holds.
+      "gti_internal::allocate_unique_owner",
+      // An integer of the enum's own type.
+      "gti_internal::enum_underlying_value",
+      "gti_internal::function_pointer_from_item", // stated by the flow
+      "gti_internal::meta_construct",             // stated by the flow
+      "gti_internal::meta_enumerator_value",      // an integer
+      "gti_internal::restore_reference",          // stated by the flow
+      "gti_internal::restore_reference_mut",      // stated by the flow
+      "gti_internal::shared_owner_empty",         // holds no object
+      "gti_internal::shared_owner_upcast",        // stated by the flow
+      "gti_internal::thread_result_handle_empty", // holds no object
+      "gti_internal::unique_owner_upcast",        // stated by the flow
+  };
+  std::ranges::sort(unseen);
+  unseen.erase(std::unique(unseen.begin(), unseen.end()), unseen.end());
+  const std::vector<std::string> dropped{
+      "gti_internal::allocate_unique_owner",      // stated by the flow
+      "gti_internal::async_task_take",            // the task ends in the call
+      "gti_internal::constant_construct_text",    // copies the characters
+      "gti_internal::enum_underlying_value",      // only a number is read
+      "gti_internal::function_pointer_from_item", // stated by the flow
+      "gti_internal::macro_dependency",           // read while compiling
+      "gti_internal::macro_has_dependency",       // read while compiling
+      "gti_internal::macro_read",                 // read while compiling
+      "gti_internal::meta_construct",             // stated by the flow
+      "gti_internal::object_construct",           // stated by the flow
+      "gti_internal::object_construct_owned",     // stated by the flow
+      "gti_internal::object_destroy",             // the object ends in the call
+      "gti_internal::panic",                      // does not return
+      "gti_internal::polymorphic_storage_construct", // stated by the flow
+      "gti_internal::shared_owner_upcast",           // stated by the flow
+      "gti_internal::source_expression_text",        // the argument is not used
+      "gti_internal::source_expression_text_or",     // the argument is not used
+      "gti_internal::thread_scope",        // the tasks end in the call
+      "gti_internal::unique_owner_upcast", // stated by the flow
+      // Macros read the rest while compiling.
+      "std::syntax::fail",
+      "std::syntax::fail_related",
+      "std::syntax::fresh",
+      "std::syntax::identifier",
+      "std::syntax::keyword",
+      "std::syntax::literal",
+      "std::syntax::punctuation",
+      "std::syntax::string_literal",
+  };
+  if (declarations > 100 && unsupplied == expected && unseen == dropped)
+    return 0;
+  std::cerr << declarations << " declarations\n";
+  for (const std::string &name : unsupplied)
+    std::cerr << "  " << name << '\n';
+  std::cerr << "inputs shown nowhere else\n";
+  for (const std::string &name : unseen)
+    std::cerr << "  " << name << '\n';
+  return 1;
 }
 
 // The new thread calls the task. Two functions declare the operation, and the

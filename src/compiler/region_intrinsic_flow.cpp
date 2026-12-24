@@ -1,6 +1,8 @@
 // RFC 0021: the borrow flow of compiler intrinsics.
 #include "gti/region_intrinsic_flow.h"
 
+#include "region_binder_contents.h"
+
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
@@ -24,7 +26,7 @@ Terms freeTerms(const RegionType &type) {
   };
   const std::function<void(const RegionType &)> visit =
       [&](const RegionType &part) {
-        const auto &binds = part.binder.describe().regions;
+        const auto &binds = contentsOf(part.binder).regions;
         bound.insert(binds.begin(), binds.end());
         if (part.erased.kind == SemanticType::TypeParameter ||
             (part.erased.kind == SemanticType::TypePack &&
@@ -39,8 +41,6 @@ Terms freeTerms(const RegionType &type) {
   visit(type);
   return terms;
 }
-
-bool hasRegions(const RegionType &type) { return !freeTerms(type).empty(); }
 
 SchemeRegion ownRegion(const RegionType &reference) {
   if (reference.erased.kind != SemanticType::Reference ||
@@ -182,6 +182,30 @@ std::optional<SchemeOwner> declarationFor(RegionSchemeProvider &schemes,
   return found->owner;
 }
 
+// The regions a signature binds as the lifetime of an erased object.
+std::vector<SchemeRegion> erasedRegions(RegionSchemeProvider &schemes,
+                                        const RegionType &signature) {
+  std::vector<SchemeRegion> found;
+  const auto owners =
+      schemes.intrinsicDeclarations(IntrinsicKind::EraseReference);
+  if (owners.empty())
+    return found;
+  const RegionScheme &erase = schemes.regionScheme(owners.front());
+  if (erase.incomplete)
+    return found;
+  const SemanticType &object = erase.result->arguments.at(0).erased;
+  const auto &bound = contentsOf(signature.binder).regions;
+  // The result comes first.
+  for (std::size_t index = 1; index < signature.arguments.size(); ++index) {
+    const RegionType &parameter = signature.arguments[index];
+    if (parameter.erased.kind == SemanticType::Reference &&
+        parameter.arguments.at(0).erased == object &&
+        std::ranges::find(bound, parameter.regions.at(0)) != bound.end())
+      found.push_back(parameter.regions.front());
+  }
+  return found;
+}
+
 } // namespace
 
 std::optional<RegionType> regionTypeOfBase(RegionSchemeProvider &schemes,
@@ -293,8 +317,11 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       flow.basis = Basis::Operation;
       if (pointee(0).erased == use.result.arguments.at(0).erased)
         equate(argument(0), use.result, flow.relations);
-      else
-        flow.unverified = hasRegions(use.result);
+      else if (pointee(0).erased == SemanticType::Void)
+        flow.unverified = freeTerms(use.result);
+      else if (use.result.arguments.at(0).erased != SemanticType::Void)
+        flow.incomplete = "a pointer conversion between types whose borrows "
+                          "cannot be related";
       break;
     case IntrinsicKind::RawBorrow:
     case IntrinsicKind::RawBorrowMut:
@@ -341,11 +368,14 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       break;
     case IntrinsicKind::RestoreReference:
     case IntrinsicKind::RestoreReferenceMut:
-      // Erasure put what the object borrows into the reference's region.
+      // Erasure put what the object borrows into the reference's region. This
+      // holds as well where the object's type is the caller's: a function that
+      // restores a `T` requires it of its callers (LC-7). See the header for
+      // what it does not cover.
       for (const SchemeOutlives::Term &term :
            freeTerms(use.result.arguments.at(0)))
         if (const auto *region = std::get_if<SchemeRegion>(&term))
-          relate(ownRegion(argument(0)), *region, flow.asserted);
+          relate(ownRegion(argument(0)), *region, flow.relations);
       break;
     case IntrinsicKind::UniqueOwnerUpcast:
     case IntrinsicKind::SharedOwnerUpcast:
@@ -355,7 +385,10 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       upcast(argument(1), referent(0).arguments.at(0));
       break;
     case IntrinsicKind::FunctionPointerFromItem:
-      flow.conversion = {.from = argument(0), .to = use.result.arguments.at(0)};
+      flow.conversion = {
+          .from = argument(0),
+          .to = use.result.arguments.at(0),
+          .erased = erasedRegions(schemes, use.result.arguments.at(0))};
       break;
     case IntrinsicKind::FunctionPointerInvoke:
       flow.invocations.push_back({.callee = referent(0).arguments.at(0),
