@@ -1,0 +1,18 @@
+// A result with mutable reference fields in two regions keeps its first region's suppliers.
+class MutPair<lifetime a, lifetime b> {
+  mut int&<a> first;
+  mut int&<b> second;
+public:
+  MutPair(mut int&<a> x, mut int&<b> y) : first(x), second(y) {}
+};
+// Exclusive results have no per-part contract yet, so `y` supplies nothing;
+// Rust accepts this factory.
+MutPair<a, b> make<lifetime a, lifetime b>(mut int&<a> x, mut int&<b> y) {
+  return MutPair<a, b>(x, y);  //~ ERROR GTI-S2085
+}
+int main() {
+  mut int x = 1;
+  mut int y = 2;
+  MutPair<_, _> pair = make(x, y);
+  return 0;
+}

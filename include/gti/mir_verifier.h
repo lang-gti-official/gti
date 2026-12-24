@@ -60,6 +60,18 @@ enum class MirBorrowRejectionKind {
   UnresolvedStore,
   // As CallerRetention, for an object that holds a reference.
   CallerReference,
+  // A result whose regions name different suppliers for different parts
+  // returns a value whose owner per part MIR cannot reconstruct.
+  UnprovedResultPath,
+  // A return puts in some part of the result an owner that the result's
+  // regions do not name for that part.
+  UnnamedResultSupplier,
+  // An object holding a borrow its constructor stored goes into a container
+  // whose element borrows MIR does not record.
+  ContainedConstructorStore,
+  // A borrow is read through a container element that a constructor filled
+  // with borrowed referents; MIR cannot tell which referent it names.
+  ConstructorStoreElementBorrow,
 };
 
 struct MirBorrowRejection {

@@ -967,6 +967,47 @@ bool isPayloadFieldMove(const MirInstruction &stage) {
          !source.value && !source.literal;
 }
 
+bool publishesHierarchyTemporary(const MirBody &body,
+                                 const MirInstruction &stage) {
+  if (stage.kind != MirInstructionKind::Initialize || !stage.destination ||
+      stage.operands.size() != 1 || stage.lifecycle.size() != 1 ||
+      stage.operation != MirOperation::None || stage.constructorInitializer ||
+      stage.replacementCleanup || stage.receiver || stage.loan || stage.result)
+    return false;
+  const auto &input = stage.operands.front();
+  const auto &event = stage.lifecycle.front();
+  if (input.kind != MirOperandKind::Value ||
+      input.type.kind != SemanticType::Class ||
+      event.kind != MirLifecycleEventKind::Reparent || event.conditional ||
+      event.failureCleanup || body.usesOf(input.value).size() != 1)
+    return false;
+  const auto *from = body.findDropObligation(event.source);
+  const auto *to = body.findDropObligation(event.target);
+  if (!from || !to || from->kind != MirDropObligationKind::Value ||
+      to->kind != MirDropObligationKind::Binding ||
+      to->place != *stage.destination || to->initiallyActive ||
+      from->initiallyActive || from->dropType != to->dropType ||
+      from->dropType.type != input.type)
+    return false;
+  const auto *local = body.findPlace(to->place);
+  const auto *slot = body.findPlace(from->place);
+  if (!local || local->root != MirPlaceRootKind::Binding || !local->binding ||
+      local->binding != to->binding || local->initiallyAvailable ||
+      local->capture || local->foreignStorage || !local->projections.empty() ||
+      local->type != input.type || !slot ||
+      slot->root != MirPlaceRootKind::Temporary || slot->type != input.type ||
+      slot->capture || slot->foreignStorage || !slot->projections.empty())
+    return false;
+  // Match the value actually materialized in the hidden slot, not a
+  // borrowed base view or a later read of an unrelated temporary.
+  const auto result = findMirTemporaryMaterialization(body, *slot, from->value);
+  return result && result.value->id == input.value &&
+         result.producer->kind == MirInstructionKind::Move &&
+         result.producer->operands.size() == 1 &&
+         result.producer->operands.front().kind == MirOperandKind::Move &&
+         result.producer->operands.front().place == slot->id;
+}
+
 bool isFreshHierarchyTransferProducer(const MirInstruction &stage) {
   if (isPayloadFieldMove(stage))
     return true;
@@ -2976,6 +3017,10 @@ bool carrierLoanDependency(
       !loan.additionalDependencies.empty() || !loan.conditions.empty())
     return false;
   if (loan.kind == MirLoanKind::Local) {
+    if (const auto alias =
+            mir_detail::byValueFormalStoredFieldAlias(body, loan);
+        alias && alias->entry == stored)
+      return true;
     const auto *source = body.findPlace(loan.source);
     return !loan.escapes && source && source->binding &&
            source->root == MirPlaceRootKind::Binding &&

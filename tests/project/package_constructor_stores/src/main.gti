@@ -1,0 +1,7 @@
+import indices;
+int main() {
+    int first = 40;
+    int second = 2;
+    indices::Index<_> index{first, second};
+    return index.sum() == 42 ? 0 : 1;
+}

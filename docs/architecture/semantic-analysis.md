@@ -136,7 +136,9 @@ expansions share the outer macro limits. Procedural MIR work and syntax copying
 share the request's `constexpr-steps`; syntax nodes, bytes, tokens and nesting
 have separate configurable bounds. Cancellation is checked at instruction and
 syntax traversal boundaries. A library failure retains invocation and definition
-traces, and a resource failure identifies its configurable limit.
+traces, and a resource failure identifies its configurable limit. A limit
+reached while validating a call argument or receiver remains a resource failure
+with its execution location; it does not become an argument type error.
 
 A successful procedural result is reused within one analysis. A procedural body
 observes only its definition, the compile limits and its argument tokens (kinds,
@@ -1593,9 +1595,12 @@ carrier production uses the production's own access, as a fresh-temporary
 receiver does, so consuming a read-only carrier claims no exclusive access to
 its owners.
 
-Dependent generic type defaults retain their resolved symbolic semantic type.
-Only while resolving that default, constraints on open type arguments defer;
-name lookup, arity, and closed constraints remain checked immediately. Selecting
+Generic type defaults retain their resolved semantic type during registration.
+Name lookup and arity are checked there. Closed constraint applications in
+class, enum and function defaults are validated at the declaration's lexical
+position after class members and concept predicates are available, including
+unused defaults. Constraints on open type arguments wait for substitution.
+Selecting
 an omitted argument substitutes the earlier arguments, then checks nested class
 constraints and the defaulted parameter's constraint. An explicit argument
 bypasses the unused default. Ordinary symbolic fields do not enter this context.

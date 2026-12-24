@@ -1,0 +1,2 @@
+// Waiting spends no meaningful CPU but still reaches the wall backstop.
+$ python3 -c "import time; time.sleep(30)"

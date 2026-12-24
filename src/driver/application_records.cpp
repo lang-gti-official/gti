@@ -24,7 +24,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-10";
+constexpr std::string_view schema = "gti-application-records-15";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -61,6 +61,14 @@ public:
     const auto size = number();
     if (size > bytes.size())
       throw std::invalid_argument("truncated application record");
+    std::string value(bytes.substr(0, size));
+    bytes.remove_prefix(size);
+    return value;
+  }
+  std::string boundedText(std::size_t limit) {
+    const auto size = number();
+    if (size > limit || size > bytes.size())
+      throw std::invalid_argument("invalid application graph text");
     std::string value(bytes.substr(0, size));
     bytes.remove_prefix(size);
     return value;
@@ -466,7 +474,14 @@ void ApplicationRecords::save(
   const auto ids = persistentInstanceIdentities(built.semantics, built.hir);
   const auto recorded = applicationBodies(built.semantics, graph, built.hir,
                                           built.mir, nullptr, &ids);
-  const auto &inventory = recorded.inventory;
+  // A complete program without a separate diagnostic HIR uses the same
+  // inventory for executable admission and diagnostic borrow checking.
+  std::optional<ApplicationInventory> completeInventory;
+  if (!built.hadSeparateDiagnosticHir && !recorded.inventory)
+    completeInventory =
+        applicationInventory(built.semantics, graph, built.hir, built.mir, ids);
+  const auto &inventory =
+      recorded.inventory ? recorded.inventory : completeInventory;
   auto indirect = indirectTargets(graph, built.hir, built.mir, ids);
   if (indirect)
     for (auto &[owner, facts] : indirect->lambdaOwners)
@@ -584,6 +599,10 @@ void ApplicationRecords::save(
     const bool own = text && unit.role == SourceUnitRole::Application &&
                      unit.packageIdentity == entry->packageIdentity;
     out.text(own ? *text : "");
+    out.number(own ? unit.proceduralSourceGroups.size() : 0);
+    if (own)
+      for (const auto offset : unit.proceduralSourceGroups)
+        out.number(offset);
     auto &found = bodies[path];
     if (!own)
       found.clear();
@@ -597,7 +616,9 @@ void ApplicationRecords::save(
       out.number(body.checked.nativeEntry);
       out.number(static_cast<unsigned>(body.recheck));
     }
-    const auto parsedUnit = own ? readSource(*text, path) : std::nullopt;
+    const auto parsedUnit =
+        own ? readSource(*text, path, unit.proceduralSourceGroups)
+            : std::nullopt;
     out.number(parsedUnit.has_value());
     if (parsedUnit) {
       std::map<std::string, std::vector<FunctionUse>> uses;
@@ -751,6 +772,59 @@ void ApplicationRecords::save(
       }
     }
   }
+  // The full executable inventory is also the checked diagnostic inventory
+  // when there was no separate diagnostic HIR.
+  const auto &diagnosticInventory =
+      built.hadSeparateDiagnosticHir ? built.diagnosticInventory : inventory;
+  out.number(built.hadSeparateDiagnosticHir);
+  out.number(diagnosticInventory.has_value());
+  if (diagnosticInventory) {
+    out.number(diagnosticInventory->pointerTargets.size());
+    for (const auto &target : diagnosticInventory->pointerTargets)
+      out.text(target);
+    out.number(diagnosticInventory->implementations.size());
+    for (const auto &[view, entries] : diagnosticInventory->implementations) {
+      out.text(view);
+      out.number(entries.size());
+      for (const auto &[type, empty] : entries) {
+        out.text(type);
+        out.number(empty);
+      }
+    }
+  }
+  const ApplicationDemandGraph *demandGraph =
+      built.applicationDemands && built.applicationDemands->complete &&
+              validApplicationDemandGraph(*built.applicationDemands)
+          ? &*built.applicationDemands
+          : nullptr;
+  out.number(demandGraph != nullptr);
+  if (demandGraph) {
+    out.number(demandGraph->roots.size());
+    for (const auto &root : demandGraph->roots) {
+      out.number(static_cast<unsigned>(root.kind));
+      out.number(static_cast<unsigned>(root.phase));
+      out.number(root.source.has_value());
+      if (root.source) {
+        out.text(root.source->source);
+        out.number(root.source->start);
+        out.number(root.source->end);
+        out.number(static_cast<std::uint64_t>(root.source->line));
+      }
+    }
+    out.number(demandGraph->nodes.size());
+    for (const auto &node : demandGraph->nodes) {
+      out.number(static_cast<unsigned>(node.kind));
+      out.text(node.identity);
+      out.number(node.unresolvedOwner);
+      out.text(node.shape);
+    }
+    out.number(demandGraph->edges.size());
+    for (const auto &edge : demandGraph->edges) {
+      out.number(edge.from);
+      out.number(edge.to);
+      out.number(static_cast<unsigned>(edge.phase));
+    }
+  }
   out.number(indirect.has_value());
   if (indirect) {
     for (const auto *names :
@@ -892,6 +966,19 @@ bool ApplicationRecords::read() {
       unit.sourceObservers.emplace_back(token, in.number());
     }
     unit.text = in.text();
+    const auto selectedCount = in.number();
+    if (selectedCount > unit.text.size() || selectedCount > 250'000)
+      throw std::invalid_argument("oversized procedural source group record");
+    unit.proceduralSourceGroups.reserve(
+        static_cast<std::size_t>(selectedCount));
+    for (std::uint64_t i = 0; i < selectedCount; ++i) {
+      const auto offset = in.number();
+      if (offset >= unit.text.size() || unit.text[offset] != '{' ||
+          (!unit.proceduralSourceGroups.empty() &&
+           offset <= unit.proceduralSourceGroups.back()))
+        throw std::invalid_argument("invalid procedural source group record");
+      unit.proceduralSourceGroups.push_back(static_cast<std::size_t>(offset));
+    }
     unit.bodies.resize(in.number());
     for (auto &body : unit.bodies) {
       body.name = in.number();
@@ -970,6 +1057,93 @@ bool ApplicationRecords::read() {
         entries.emplace(type, in.number() != 0);
       }
     }
+  }
+  const auto diagnosticSuffixPresent = in.number();
+  if (diagnosticSuffixPresent > 1)
+    throw std::invalid_argument("invalid diagnostic suffix marker");
+  diagnosticSuffixPresent_ = diagnosticSuffixPresent != 0;
+  if (in.number()) {
+    diagnosticInventory_.emplace();
+    for (auto count = in.number(); count != 0; --count)
+      diagnosticInventory_->pointerTargets.insert(in.text());
+    for (auto count = in.number(); count != 0; --count) {
+      auto &entries = diagnosticInventory_->implementations[in.text()];
+      for (auto size = in.number(); size != 0; --size) {
+        const auto type = in.text();
+        entries.emplace(type, in.number() != 0);
+      }
+    }
+  }
+  const auto demandGraphPresent = in.number();
+  if (demandGraphPresent > 1)
+    throw std::invalid_argument("invalid application demand graph marker");
+  if (demandGraphPresent == 1) {
+    using Graph = ApplicationDemandGraph;
+    auto &graph = demandGraph_.emplace();
+    graph.complete = true; // Only complete producer graphs are serialized.
+    std::size_t rows = 0;
+    std::size_t stringBytes = 0;
+    const auto count = [&] {
+      const auto value = in.number();
+      if (value > Graph::maxRows - rows)
+        throw std::invalid_argument("oversized application demand graph");
+      rows += static_cast<std::size_t>(value);
+      return static_cast<std::size_t>(value);
+    };
+    const auto text = [&](std::size_t limit) {
+      auto value = in.boundedText(limit);
+      if (value.size() > Graph::maxStringBytes - stringBytes)
+        throw std::invalid_argument("oversized application demand strings");
+      stringBytes += value.size();
+      return value;
+    };
+    const auto small = [&](std::uint64_t limit) {
+      const auto value = in.number();
+      if (value > limit)
+        throw std::invalid_argument("invalid application demand field");
+      return value;
+    };
+    const auto roots = count();
+    graph.roots.reserve(roots);
+    for (std::size_t i = 0; i < roots; ++i) {
+      HirDemandTrace::Root root{
+          static_cast<HirDemandTrace::Root::Kind>(small(static_cast<unsigned>(
+              HirDemandTrace::Root::Kind::EditedDeclaration))),
+          std::nullopt,
+          static_cast<HirDemandTrace::Phase>(
+              small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)))};
+      if (small(1)) {
+        const auto source = text(Graph::maxSourcePathBytes);
+        const auto start = in.number();
+        const auto end = in.number();
+        const auto line = small(std::numeric_limits<int>::max());
+        root.source = SourceSpan{source, start, end, static_cast<int>(line)};
+      }
+      graph.roots.push_back(std::move(root));
+    }
+    const auto nodes = count();
+    graph.nodes.reserve(nodes);
+    for (std::size_t i = 0; i < nodes; ++i) {
+      const auto kind = static_cast<HirDemandTrace::Kind>(
+          small(static_cast<unsigned>(HirDemandTrace::Kind::Enum)));
+      auto identity = text(Graph::maxIdentityBytes);
+      const bool unresolved = small(1) != 0;
+      auto shape = text(Graph::maxIdentityBytes);
+      graph.nodes.push_back(
+          {kind, std::move(identity), unresolved, std::move(shape)});
+    }
+    const auto edges = count();
+    graph.edges.reserve(edges);
+    for (std::size_t i = 0; i < edges; ++i) {
+      const auto from = small(Graph::maxRows);
+      const auto to = small(Graph::maxRows);
+      const auto phase = static_cast<HirDemandTrace::Phase>(
+          small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)));
+      graph.edges.push_back({static_cast<Graph::Index>(from),
+                             static_cast<Graph::Index>(to), phase});
+    }
+    if (!validApplicationDemandGraph(graph))
+      return miss("invalid application demand graph");
   }
   if (in.number()) {
     indirect_.emplace();
@@ -1080,7 +1254,9 @@ const SourceText *ApplicationRecords::read(const std::string &path) {
   const auto [row, inserted] = read_.try_emplace(path);
   if (inserted)
     if (const auto *text = sources_->find(path))
-      row->second = readSource(*text, path);
+      if (const auto groups = currentSourceGroups_.find(path);
+          groups != currentSourceGroups_.end())
+        row->second = readSource(*text, path, groups->second);
   return row->second ? &*row->second : nullptr;
 }
 
@@ -1214,7 +1390,8 @@ void ApplicationRecords::restore(const Unit &unit, const Body &body,
 }
 
 bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
-  const auto before = readSource(unit.text, unit.path);
+  const auto before =
+      readSource(unit.text, unit.path, unit.proceduralSourceGroups);
   const auto *now = read(unit.path);
   if (!before || !now)
     return miss("a file has errors");
@@ -1269,7 +1446,7 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
   if (file_.empty())
     return false;
   try {
-    if (!inputs.diagnostics.empty() || !read())
+    if (!inputs.sourceValid || !inputs.diagnostics.empty() || !read())
       return false;
   } catch (const std::exception &) {
     return miss("the last build is damaged");
@@ -1284,6 +1461,16 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
     if (units[i].path.string() != unit.path || unit.digest == 0)
       return miss("the imported files changed");
     unit.ordinary = !inputs.sourceGraph.isCompilerTrusted(units[i].id);
+    if (!currentSourceGroups_
+             .emplace(unit.path, units[i].proceduralSourceGroups)
+             .second)
+      return miss("the imported files changed");
+    // A byte-identical unit can still select a different procedural input
+    // grammar after a binding change in another unit. Never restore its old
+    // functions under that different selection.
+    if (!unit.text.empty() && units[i].sourceDigest == unit.digest &&
+        unit.proceduralSourceGroups != units[i].proceduralSourceGroups)
+      return miss("a procedural source input selection changed");
     if (embeddedIn(units[i]) != unit.embedded)
       return miss("an embedded file changed or moved");
     const auto *text = inputs.sources.find(unit.path);
@@ -1346,8 +1533,16 @@ ApplicationRecords::entries() const {
   result->scope = applicationScope;
   result->application = true;
   result->edited = edited_;
+  result->applicationRootsStable = !redeclared_ && removed_.empty();
   if (inventory_)
     result->implementations = inventory_->implementations;
+  result->diagnosticInventoryKnown = diagnosticInventory_.has_value();
+  result->diagnosticSuffixPresent = diagnosticSuffixPresent_;
+  if (diagnosticInventory_)
+    result->diagnosticImplementations = diagnosticInventory_->implementations;
+  if (demandGraph_)
+    result->applicationDemands =
+        std::make_shared<const ApplicationDemandGraph>(*demandGraph_);
   if (indirect_) {
     result->pointerFunctions = indirect_->pointerFunctions;
     result->addressTakenLambdas = indirect_->addressTakenLambdas;
@@ -1500,11 +1695,18 @@ bool ApplicationRecords::checkDiagnosticPointers(
 std::optional<LlvmReplacement>
 ApplicationRecords::replacement(const FrontendResult &built,
                                 bool closeCallers) {
+  if (built.diagnosticDemandProofMissing)
+    return miss("the diagnostic demand closure changed or lacks provenance"),
+           std::nullopt;
   if (testSuite_ && built.testCases != testCases_)
     return miss("the test catalog changed"), std::nullopt;
   if (!std::ranges::includes(macroInputs_,
                              observedMacroInputs(built.sourceGraph)))
     return miss("a procedural macro file input changed"), std::nullopt;
+  if (built.reusedDiagnosticInventory &&
+      (!diagnosticInventory_ || !built.diagnosticInventory ||
+       !diagnosticInventory_->covers(*built.diagnosticInventory)))
+    return miss("the diagnostic dynamic call targets changed"), std::nullopt;
   const auto &hir = built.hir;
   const auto ids = persistentInstanceIdentities(built.semantics, hir);
   base_.bodies.clear();

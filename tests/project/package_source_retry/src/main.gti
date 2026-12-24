@@ -1,0 +1,19 @@
+import meter;
+
+mut int cleaned = 0;
+
+struct Cleanup {
+    Cleanup() = default;
+    ~Cleanup() { cleaned = 1; }
+};
+
+int main() {
+    {
+        Cleanup cleanup{};
+        mut int& held = meter::state.left;
+        int update = meter::bump_right();
+        held += update;
+        if (held != 42) return 1;
+    }
+    return cleaned == 1 ? 0 : 2;
+}

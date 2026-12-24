@@ -279,9 +279,24 @@ struct FrontendResult {
   bool preferredPackageSources = false;
   // The ordinary complete build rejected package effects and tried source.
   bool retriedPackageSources = false;
+  // Whether a distinct diagnostic HIR was checked before executable trim.
+  // This is independent of whether pointer formations were omitted.
+  bool hadSeparateDiagnosticHir = false;
   // A reachable prefix cannot certify call targets lost from diagnostic MIR.
   bool omittedPointerFormations = false;
   std::optional<DiagnosticPointerReceipt> diagnosticPointers;
+  // Complete, borrow-checked application view inventory before executable
+  // prefix trimming. An edited program's partial inventory is not a seal.
+  std::optional<ApplicationInventory> diagnosticInventory;
+  // Stable, pointer-free demand graph from the paired complete HIR snapshot.
+  // It is evidence for later authentication, not permission to omit checks.
+  std::optional<ApplicationDemandGraph> applicationDemands;
+  // A partial edit admitted the producer's diagnostic implementations after
+  // matching every rechecked body's stable demand closure.
+  bool reusedDiagnosticInventory = false;
+  // A recorded diagnostic suffix exists, but its changed demand closure did
+  // not qualify for partial reuse. The driver must retry the full source.
+  bool diagnosticDemandProofMissing = false;
 
   [[nodiscard]] bool
   needsLibraryBodyConfirmation(std::size_t omittedBodies) const {
@@ -414,13 +429,16 @@ private:
   static void append(std::vector<Diagnostic> &destination,
                      const std::vector<DiagnosticType> &source);
 
-  HirLoweringResult lowerHir(const FrontendResult &result,
-                             SemanticVisitor &semantic,
-                             bool includeLibraryBodies, bool bindPackages,
-                             LoweringReuse *reuse) const;
-  void verifyLowering(const std::filesystem::path &entryPath,
-                      FrontendResult &result, HirLoweringResult &hir,
-                      const SemanticModel &model, LoweringReuse *reuse) const;
+  HirLoweringResult
+  lowerHir(const FrontendResult &result, SemanticVisitor &semantic,
+           bool includeLibraryBodies, bool bindPackages,
+           const std::unordered_set<const FunctionDecl *> &packageSources,
+           LoweringReuse *reuse) const;
+  void
+  verifyLowering(const std::filesystem::path &entryPath, FrontendResult &result,
+                 HirLoweringResult &hir, const SemanticModel &model,
+                 LoweringReuse *reuse,
+                 std::unordered_set<const FunctionDecl *> &retrySources) const;
 
   FrontendOptions options;
 };

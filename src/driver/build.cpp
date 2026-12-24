@@ -1857,12 +1857,21 @@ nativeInputsIdentity(detail::NativeDependencyFingerprints &fingerprints,
   return identity.finish();
 }
 
+// An object can be keyed before compilation for lookup, then finalized from
+// the same source and policy snapshot once all macro reads are known.
+std::string compilationObjectKey(IdentityBuilder identity,
+                                 std::string_view macroInputs) {
+  if (!macroInputs.empty())
+    identity.add("macro.inputs", macroInputs);
+  return identity.finish();
+}
+
 std::optional<std::string>
 buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               const ExecutableBuildRequest &request,
               const CompilationInputs &inputs, const BuildCachePolicy &policy,
               const NativeLinkIdentityPlan &linkPlan, std::string &errorMessage,
-              std::string &policyBypassDetail, bool compilationOnly,
+              std::string &policyBypassDetail, IdentityBuilder *objectIdentity,
               std::string *unitProducer,
               std::vector<NativeObjectInput> *nativeKeys = nullptr,
               detail::EditableInputs *editable = nullptr,
@@ -2060,7 +2069,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     return std::nullopt;
   }
 
-  if (compilationOnly) {
+  if (objectIdentity) {
     // Keep the compiler queries available when an unresolved library forces
     // a relink. Native inputs are rebuilt and never authorized by this key.
     identity.add("artifact.kind", "llvm-compilation-object-v2");
@@ -2075,7 +2084,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     identity.add("native.inputs", *native);
   }
   // The standalone object and the executable both observe macro reads.
-  if (!editable && !macroInputs.empty())
+  if (!objectIdentity && !editable && !macroInputs.empty())
     identity.add("macro.inputs", macroInputs);
   if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
@@ -2135,10 +2144,16 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     editable->recordKey = locator.finish();
     if (!macroInputs.empty()) {
       locator.add("macro.inputs", macroInputs);
-      identity.add("macro.inputs", macroInputs);
+      if (!objectIdentity)
+        identity.add("macro.inputs", macroInputs);
     }
     editable->key = locator.finish();
     detail::appendBuildSourceMaterialsIdentity(identity, editable->materials);
+  }
+  if (objectIdentity) {
+    // Finalize with the same source snapshot when compilation discovers files.
+    *objectIdentity = identity;
+    return compilationObjectKey(identity, macroInputs);
   }
   return identity.finish();
 }
@@ -5182,6 +5197,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   detail::EditableInputs editableInputs;
   bool hasEditObject = false;
   std::optional<std::filesystem::path> cacheEntry;
+  IdentityBuilder objectIdentity;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
   bool reusedObject = false;
@@ -5198,7 +5214,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (request.cache() && request.managedOutput()) {
     IdentityBuilder name;
     name.add("output", request.output().string());
-    const auto file = request.cache()->root / "macro-inputs-v1" / name.finish();
+    const auto file = request.cache()->root / "macro-inputs-v2" / name.finish();
     if (!managedPathDiagnostic(*request.managedOutput(), file, true)) {
       macroInputRecord = file;
       std::error_code missing;
@@ -5254,9 +5270,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         std::string error, policyDetail;
         if (const auto key = buildCacheKey(
                 fingerprints, request, compilationInputs, *request.cache(),
-                linkIdentityPlan, error, policyDetail, true, &unitProducer,
-                nullptr, reusesChecks ? &editableInputs : nullptr,
-                macroInputIdentity)) {
+                linkIdentityPlan, error, policyDetail, &objectIdentity,
+                &unitProducer, nullptr,
+                reusesChecks ? &editableInputs : nullptr, macroInputIdentity)) {
           objectEntry = request.cache()->root / "compile-object-v2" / *key;
           if (const auto diagnostic = managedPathDiagnostic(
                   *request.managedOutput(), *objectEntry, false)) {
@@ -5307,7 +5323,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       std::string cachePolicyBypass;
       const std::optional<std::string> key = buildCacheKey(
           fingerprints, request, compilationInputs, *request.cache(),
-          linkIdentityPlan, cacheIdentityError, cachePolicyBypass, false,
+          linkIdentityPlan, cacheIdentityError, cachePolicyBypass, nullptr,
           &unitProducer, wantedNativeKeys,
           reusesChecks ? &editableInputs : nullptr, macroInputIdentity,
           std::move(nativeIdentity));
@@ -5769,10 +5785,18 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         // new set for the next build and publish nothing under them.
         macroInputsHeld = false;
         std::string error;
-        if (!publishTextAtomically(*macroInputRecord,
-                                   renderMacroHostInputs(observed), error))
+        const auto record = renderMacroHostInputs(observed);
+        if (!publishTextAtomically(*macroInputRecord, record, error)) {
           result.cache.warning =
               "gti: could not record procedural macro file inputs: " + error;
+          objectEntry.reset();
+        } else if (objectEntry) {
+          // Only the bare object has an independent key. Use the digests of
+          // the bytes actually compiled, never a second read after codegen.
+          const auto key = compilationObjectKey(
+              objectIdentity, observed.empty() ? std::string_view{} : record);
+          objectEntry = objectEntry->parent_path() / key;
+        }
       }
     }
     if (records)
@@ -6328,7 +6352,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   // Only a diagnostic-free ordinary program can be replayed from bare object
   // bytes. Preserve warning output and test catalogs by recompiling others.
-  if (objectEntry && !reusedObject && macroInputsHeld &&
+  if (objectEntry && !reusedObject && macroInputRecord &&
       result.compilation.diagnostics.empty() &&
       result.compilation.testCases.empty()) {
     const auto object =

@@ -89,7 +89,6 @@ TEST_STEPS = frozenset({
 })
 BUILD_STEPS = frozenset({
     "Configure release build",
-    "Check native driver compilation before LLVM/Clang",
     "Build",
     "Stage toolchain",
     "Create nightly archive from the validated stage",

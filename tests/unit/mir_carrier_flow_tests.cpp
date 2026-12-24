@@ -4,6 +4,7 @@
 // its source-observable cases are tests/ui/mir/borrow_audit cases.
 #include "../../src/compiler/mir_carrier_flow.h"
 #include "../../src/compiler/mir_declared_stores.h"
+#include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/mir_loan_liveness.h"
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../../src/compiler/mir_verification_queries.h"
@@ -2292,4 +2293,47 @@ GTI_UNIT_TEST(mir_class_type_index) {
   expect(!findMirClassByType(program, flag, MirClassTypeMatch::First),
          "a completed scope retains no index over edited MIR");
   return 0;
+}
+
+// The target set belongs to a single immutable program traversal. Keep
+// duplicates, unknown targets, tombstones and an empty next revision honest.
+GTI_UNIT_TEST(mir_pointer_target_queries) {
+  using namespace lang;
+  using carrier_flow_tests::expect;
+  MirProgram program;
+  MirInstruction invoke;
+  invoke.kind = MirInstructionKind::Call;
+  invoke.intrinsic = IntrinsicKind::FunctionPointerInvoke;
+  MirFunctionInstance fn;
+  fn.id = 1;
+  auto &insns = fn.body.blocks.emplace_back().instructions;
+  insns.emplace_back().functionPointerFunctionTarget = 1;
+  insns.emplace_back().functionPointerFunctionTarget = 1;
+  insns.emplace_back().functionPointerLambdaTarget = 3;
+  insns.emplace_back().functionPointerFunctionTarget = 9;
+  insns.back().tombstone = true;
+  MirProgramTestAccess::functions(program, {fn});
+  {
+    mir_detail::MirInvocationQueries query(program);
+    const auto &body = program.functionInstances().front().body;
+    const auto expected = mirInvocationTargets(program, body, invoke);
+    expect(expected.boundary && expected.addresses.size() == 2,
+           "an unavailable lambda keeps the unresolved boundary");
+    for (int i = 0; i < 3; ++i) {
+      auto actual = query.targets(body, invoke);
+      expect(actual.addresses == expected.addresses &&
+                 actual.boundary == expected.boundary &&
+                 query.traits(body, invoke) == effects(program, body, invoke),
+             "repeated pointer calls agree with isolated queries");
+      actual.addresses.clear();
+    }
+  }
+  insns.clear();
+  MirProgramTestAccess::functions(program, {fn});
+  mir_detail::MirInvocationQueries next(program);
+  const auto empty =
+      next.targets(program.functionInstances().front().body, invoke);
+  expect(empty.boundary && empty.addresses.empty(),
+         "the next traversal sees no pointers at the same program address");
+  return failures == 0 ? 0 : 1;
 }

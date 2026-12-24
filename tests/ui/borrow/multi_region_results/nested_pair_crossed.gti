@@ -1,0 +1,17 @@
+// A two-region result wrapped in another constructor keeps each part's
+// region: a parameter of region `b` cannot supply part `a` of the wrapper.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+class Wrap<lifetime a, lifetime b> {
+public:
+  Pair<a, b> p;
+  Wrap(Pair<a, b> q) : p(q) {}
+};
+Wrap<a, b> wrap_crossed<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Wrap<a, b>(Pair<a, b>(y, x));  //~ ERROR GTI-S2127
+}
+int main() { return 0; }

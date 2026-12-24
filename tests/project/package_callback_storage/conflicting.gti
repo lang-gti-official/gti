@@ -1,0 +1,16 @@
+import gears;
+
+mut int total = 0;
+
+int writer(int value) {
+    total = 1;
+    return value;
+}
+
+int main() {
+    gears::Step step{writer};
+    mut int& live = total;
+    int result = gears::forward(step, 9);
+    live = live + result;
+    return live;
+}

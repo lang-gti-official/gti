@@ -2830,6 +2830,9 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
         continue;
       }
       const SemanticType &parameter = selected.parameterTypes[index];
+      ResultUseScope argumentUse(*this, argument.expression->get(),
+                                 std::vector{bindResultUseStep({parameter})},
+                                 ResultUseAccess::Unknown);
       if (isDesignatedArgument(*argument.expression)) {
         argument.type = analyzeInitializer(*argument.expression, parameter);
         if (argument.type == SemanticType::Unknown)
@@ -3172,6 +3175,22 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   }
   if (storedPaths.size() <= 1) {
     storedParameters.clear();
+  }
+  // A constructor whose lifetimes let it keep a borrow of what a read-only
+  // reference parameter refers to, as `Idx(int&<a> x)` may push `View<a>(x)`
+  // into a container field, makes the object borrow each such argument, as
+  // a call of a method with that declared store keeps its argument borrowed.
+  if (!storedParameter && storedPaths.empty() &&
+      selected.kind == ConstructorKind::Ordinary &&
+      selected.constructor != nullptr) {
+    auto referents = selected.constructor->declaredReferentParameters(
+        selected.parameterTypes.size());
+    if (!referents.empty()) {
+      storedParameter = referents.front();
+      storedAccess = AccessMode::ReadOnly;
+      if (referents.size() > 1)
+        storedParameters = std::move(referents);
+    }
   }
   std::vector<BorrowedFieldOrigin> storedFields;
   if (!storedParameters.empty() && selected.constructor != nullptr)
@@ -8096,11 +8115,13 @@ auto SemanticVisitor::Impl::resolveGenericParameterDefaults(
                  "and earlier generic parameters.",
                  "GTI-S2023");
         } else if (type != SemanticType::Unknown) {
-          // Structural member signatures are not complete while generic
-          // parameters are registered. Their exact concept application is
-          // checked by applyGenericDefaults when this default is selected.
+          // Registration may precede the members needed even by an atomic
+          // constraint. The lexical pass checks closed defaults; selecting a
+          // dependent default checks its substituted type.
           if (const auto failed =
-                  firstUnsatisfiedConstraint(type, found->constraints)) {
+                  deferringNominalDefaultConstraints
+                      ? std::optional<GenericConstraintKind>{}
+                      : firstUnsatisfiedConstraint(type, found->constraints)) {
             reportConstraintFailure(
                 parameter.defaultType->name.last(),
                 ConstraintFailure{.parameter = found->name,

@@ -1,0 +1,33 @@
+// A by-value carrier parameter's part keeps its region through an inferred
+// or reference local, a getter, and a callee that relays it.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int&<a> get_first() { return this.first; }
+  int&<b> get_second() { return this.second; }
+};
+// Each puts `p.second`, of region `b`, in part `a` of the result.
+Pair<a, b> inferred_swap<lifetime a, lifetime b>(Pair<a, b> p) {
+  Pair<_, _> t = Pair<_, _>(p.second, p.first);
+  return t;  //~ ERROR GTI-S2127
+}
+Pair<a, b> aliased_swap<lifetime a, lifetime b>(Pair<a, b> p) {
+  int& s = p.second;
+  int& t = p.first;
+  return Pair<_, _>(s, t);  //~ ERROR GTI-S2127
+}
+Pair<a, b> getter_alias_swap<lifetime a, lifetime b>(Pair<a, b> p) {
+  int& u = p.get_second();
+  int& w = p.first;
+  return Pair<_, _>(u, w);  //~ ERROR GTI-S2127
+}
+// A single-region result names only the parts of that region: `q.second`
+// is of region `b`.
+Pair<a, a> getter_inferred_z<lifetime a, lifetime b>(Pair<a, b> q,
+                                                     int&<a> z) {
+  Pair<_, _> t = Pair<_, _>(q.second, q.get_first());
+  return t;  //~ ERROR GTI-S2127
+}
+int main() { return 0; }

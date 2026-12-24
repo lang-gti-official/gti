@@ -1,0 +1,48 @@
+// Callers of relayed two-region results keep each named supplier borrowed.
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+Pair<a, b> either<lifetime a, lifetime b>(int&<a> x, int&<b> y, int&<a> z,
+                                          bool pick) {
+  if (pick) { return Pair<a, b>(x, y); }
+  return Pair<a, b>(z, y);
+}
+Pair<a, b> later<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<c> y)
+  requires outlives<c, b> {
+  return Pair<a, b>(x, y);
+}
+class Maker {
+public:
+  Maker() = default;
+  Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+    return Pair<a, b>(x, y);
+  }
+};
+int branch_supplier() {
+  int x = 40;
+  int y = 2;
+  mut int z = 30;
+  Pair<_, _> pair = either(x, y, z, true);
+  z = 1;  //~ ERROR GTI-S2017
+  return pair.sum();
+}
+int outliving_supplier() {
+  int x = 40;
+  mut int y = 2;
+  Pair<_, _> pair = later(x, y);
+  y = 3;  //~ ERROR GTI-S2017
+  return pair.sum();
+}
+int method_supplier() {
+  int x = 40;
+  mut int y = 2;
+  Maker maker{};
+  Pair<_, _> pair = maker.make(x, y);
+  y = 4;  //~ ERROR GTI-S2017
+  return pair.sum();
+}
+int main() { return branch_supplier() + outliving_supplier() + method_supplier(); }

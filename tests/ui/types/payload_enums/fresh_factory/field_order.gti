@@ -1,0 +1,33 @@
+// Factory forwarding preserves field order, shared aliases and empty variants.
+//@ run-pass
+import std.utility;
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first * 100 + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Pair<a, b>(x, y); }
+Choice<a, b> named<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Choice<a, b>::some(make(x, y));
+}
+Choice<a, b> selected<lifetime a, lifetime b>(bool yes, int&<a> x, int&<b> y) {
+  if (yes) { return named(x, y); }
+  return Choice<a, b>::none;
+}
+int read<lifetime a, lifetime b>(Choice<a, b> value) {
+  switch (value) {
+    case Choice::none: return 0;
+    case Choice::some(auto& pair): return pair.sum();
+  }
+}
+int main() {
+  int first = 7; int second = 3;
+  if (read(named(first, second)) != 703) { return 1; }
+  if (read(named(second, first)) != 307) { return 2; }
+  if (read(named(first, first)) != 707) { return 3; }
+  if (read(selected(true, first, second)) != 703) { return 4; }
+  return read(selected(false, first, second));
+}

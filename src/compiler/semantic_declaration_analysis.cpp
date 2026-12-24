@@ -5319,8 +5319,15 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           return true;
         });
       } else {
-        genericParameters = makeGenericParameters(function->genericParameters(),
-                                                  function->name(), scope);
+        genericParameters = makeGenericParameters(
+            function->genericParameters(), function->name(), scope, false);
+        // Only defaults wait for the completed class/concept catalog. Keep
+        // binder and inline-constraint validation at their ordinary phase.
+        const bool enclosingDeferral = deferringNominalDefaultConstraints;
+        deferringNominalDefaultConstraints = true;
+        resolveGenericParameterDefaults(function->genericParameters(),
+                                        genericParameters, scope);
+        deferringNominalDefaultConstraints = enclosingDeferral;
       }
       functionGenericParameters.insert_or_assign(function, genericParameters);
       const IntrinsicKind intrinsic = trustedIntrinsicKind(
@@ -6682,7 +6689,15 @@ auto SemanticVisitor::Impl::analyzeBaseConstructorInitializer(
   analyzingConstructorInitializer = true;
   std::vector<SemanticType> argumentTypes;
   argumentTypes.reserve(initializer.arguments.size());
-  for (const ExprPtr &argument : initializer.arguments) {
+  const auto argumentUses =
+      constructorArgumentResultUses(baseType, initializer.arguments.size());
+  for (std::size_t index = 0; index < initializer.arguments.size(); ++index) {
+    const ExprPtr &argument = initializer.arguments[index];
+    std::optional<ResultUseScope> argumentUse;
+    if (index < argumentUses.size() && argumentUses[index])
+      argumentUse.emplace(*this, argument.get(),
+                          std::vector{*argumentUses[index]},
+                          ResultUseAccess::Unknown);
     argumentTypes.emplace_back(analyze(argument));
   }
   analyzingConstructorInitializer = enclosingConstructorInitializer;
@@ -7977,6 +7992,15 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
     }
     const auto dependencies =
         storedReferencePaths(SemanticType::classType(owner.id));
+    // A class with a stored reference field takes its constructors' suppliers
+    // from their field initializers. Only a class without one lets a
+    // constructor's declared stores into the object name them.
+    if (!dependencies.empty())
+      for (ConstructorInfo &constructor : owner.constructors)
+        std::erase_if(constructor.declaredStores,
+                      [](const DeclaredStore &store) {
+                        return store.destination == 0 && store.referent;
+                      });
     if (std::any_of(
             dependencies.begin(), dependencies.end(),
             [](const auto &path) { return !path.conditions.empty(); })) {
@@ -10776,6 +10800,7 @@ auto SemanticVisitor::Impl::collectMembers(const StmtList &members,
         continue;
       }
 
+      info.declaredStores = declaredStores(*constructor, owner.id);
       owner.constructors.emplace_back(std::move(info));
       continue;
     }

@@ -3,6 +3,7 @@
 #include "gti/mir_effects.h"
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
+#include "mir_invocation_queries.h"
 #include "mir_verification_support.h"
 
 #include <algorithm>
@@ -45,6 +46,8 @@ struct Node {
   bool requiresClassInventory = false;
   bool unknown = false;
   bool conditionalEffects = false;
+  bool consumerCallback = false;
+  bool requiresSourceForCallbackStorage = false;
 };
 
 bool sourceBody(const MirProgram &program, MirBodyAddress address) {
@@ -488,12 +491,16 @@ storageFreePointerClosure(const MirProgram &program,
   return closure;
 }
 
+enum class StorageExport { Closed, Application, NativePackage };
+
 // With `findings`, every rejected invocation is collected (the audit form);
 // without, the first rejection is the verification result.
 MirVerificationResult analyzePersistentStorageEffects(
     const MirProgram &program, std::vector<MirBorrowAuditFinding> *findings,
-    MirStorageSummaries *exports = nullptr, bool allowNamedStorage = false,
+    MirStorageSummaries *exports = nullptr,
+    StorageExport exportKind = StorageExport::Closed,
     const std::vector<MirBodyAddress> *wanted = nullptr) {
+  const bool nativePackage = exportKind == StorageExport::NativePackage;
   std::vector<SymbolId> persistent;
   for (const auto &step : program.programInitializationPlan().steps)
     persistent.push_back(step.symbol);
@@ -558,8 +565,9 @@ MirVerificationResult analyzePersistentStorageEffects(
   // A package or an incremental build can introduce implementations that
   // were absent here. Propagate that proof dependency through the same
   // transitive call graph as storage effects, including recursive callers.
-  const bool checkInventory = exports && allowNamedStorage;
+  const bool checkInventory = exports && exportKind != StorageExport::Closed;
   std::vector<std::pair<std::size_t, std::size_t>> adapterEdges;
+  mir_detail::MirInvocationQueries invocations(program);
   for (auto &node : nodes) {
     if (node.address.kind == MirBodyKind::Function &&
         program.checkedPackageDefinition(node.address.owner))
@@ -594,18 +602,16 @@ MirVerificationResult analyzePersistentStorageEffects(
         }
       node.direct = node.summary;
     }
-    // A checked package entry (allowNamedStorage) exports exactly the summary
-    // a consumer derives when it checks the same source body: the persistent
-    // roots its places access, transitively, or unknown where that derivation
-    // is itself unknown. Binding the entry therefore admits the same programs
-    // as compiling it from source. Raw dereferences and native callees keep
-    // their explicit unsafe obligations in both forms.
+    // Named storage summaries describe transitive accesses to persistent
+    // roots. Native entries also account for callbacks the consumer may
+    // introduce. Raw dereferences and native callees keep their explicit
+    // unsafe obligations in both forms.
     //
     // The older ambient-storage import proof (functionsWithoutAmbientStorage)
     // stays stronger than a local loan check: taking a persistent address, an
     // unchecked raw dereference, or a call outside the closed graph prevents
     // it from certifying a function as free of ambient storage.
-    const bool closedExport = exports && !allowNamedStorage;
+    const bool closedExport = exports && exportKind == StorageExport::Closed;
     if (closedExport)
       node.unknown =
           std::ranges::any_of(node.body->places, [&](const auto &place) {
@@ -670,8 +676,13 @@ MirVerificationResult analyzePersistentStorageEffects(
                 add(MirBodyKind::Lambda, *task->lambdaTarget);
             }
         }
-        const auto targets =
-            mirInvocationTargets(program, *node.body, instruction);
+        const auto targets = invocations.targets(*node.body, instruction);
+        // The producer's address-taken targets do not bound a consumer's
+        // callback. Keep known edges and assume any ambient access here.
+        const bool consumerCallback =
+            nativePackage &&
+            instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke;
+        node.consumerCallback |= consumerCallback;
         Invocation invocation{
             .block = block.id,
             .instruction = instruction.id,
@@ -679,7 +690,8 @@ MirVerificationResult analyzePersistentStorageEffects(
                 instruction.kind == MirInstructionKind::EnsureThreadLocal
                     ? instruction.threadLocalStorage
                     : 0,
-            .unknown = unknownSourceInvocation(program, *node.body, instruction,
+            .unknown = consumerCallback ||
+                       unknownSourceInvocation(program, *node.body, instruction,
                                                targets) ||
                        suspensionReports.contains(instruction.id)};
         const bool certified = certifiedDirectCall(program, instruction);
@@ -746,6 +758,10 @@ MirVerificationResult analyzePersistentStorageEffects(
         nodes[caller].unknown = true;
         changed = true;
       }
+      if (nodes[target].consumerCallback && !nodes[caller].consumerCallback) {
+        nodes[caller].consumerCallback = true;
+        changed = true;
+      }
       // Recursive self-edges must not mutate a vector while iterating it.
       if (caller != target)
         for (const auto &access : nodes[target].summary)
@@ -763,7 +779,7 @@ MirVerificationResult analyzePersistentStorageEffects(
              return nodes[target].unknown || !nodes[target].summary.empty();
            });
   };
-  if (exports) {
+  const auto emitSummaries = [&] {
     if (!program.threadLocalStorage().empty()) {
       // The loan checker skips a ready TLS initializer at each invocation,
       // whereas an exported summary unions all paths. Seed only guards
@@ -788,7 +804,8 @@ MirVerificationResult analyzePersistentStorageEffects(
     if (checkInventory)
       requireClassInventory(nodes, adapterEdges, indices, program,
                             carrierAnalysis, wanted);
-    if (checkInventory && !wanted && program.assumedPointerTargets().empty())
+    if (exportKind == StorageExport::Application && !wanted &&
+        program.assumedPointerTargets().empty())
       exports->storageFreePointerClosure =
           storageFreePointerClosure(program, nodes, indices);
     exports->functions.resize(program.functionInstances().size());
@@ -812,12 +829,19 @@ MirVerificationResult analyzePersistentStorageEffects(
             .accesses = std::move(node.summary),
             .unknown = node.unknown,
             .requiresClassInventory = node.requiresClassInventory,
-            .conditionalEffects = node.conditionalEffects};
+            .conditionalEffects = node.conditionalEffects,
+            .requiresSourceForCallbackStorage =
+                node.requiresSourceForCallbackStorage};
     }
+  };
+  if (exports && !nativePackage) {
+    emitSummaries();
     return {};
   }
 
-  for (const auto &node : nodes) {
+  for (auto &node : nodes) {
+    if (nativePackage && (persistent.empty() || !node.consumerCallback))
+      continue;
     const bool protectedPersistentInput = std::any_of(
         node.body->blocks.begin(), node.body->blocks.end(),
         [&](const auto &block) {
@@ -871,9 +895,40 @@ MirVerificationResult analyzePersistentStorageEffects(
       continue;
     using QueryKey = std::pair<MirInstructionId, std::vector<SymbolId>>;
     std::map<QueryKey, std::vector<MirPersistentStorageAccess>> cache;
+    std::optional<std::pair<MirBlockId, QueryKey>> lastQuery;
+    const auto walkInvocation = [&](const Invocation &root,
+                                    const QueryKey &queryKey,
+                                    const auto &visitTarget) {
+      bool unknown = false;
+      std::vector<bool> visited(nodes.size(), false);
+      std::vector<std::size_t> pending;
+      const auto visitInvocation = [&](const Invocation &invocation) {
+        if (invocation.initializerGuard != 0 &&
+            std::binary_search(queryKey.second.begin(), queryKey.second.end(),
+                               invocation.initializerGuard))
+          return;
+        unknown |= invocation.unknown;
+        for (const auto target : invocation.targets)
+          if (!visited[target] &&
+              (nodes[target].unknown || !nodes[target].summary.empty())) {
+            visited[target] = true;
+            pending.push_back(target);
+          }
+      };
+      visitInvocation(root);
+      while (!pending.empty()) {
+        const auto target = pending.back();
+        pending.pop_back();
+        visitTarget(nodes[target]);
+        for (const auto &invocation : nodes[target].invocations)
+          visitInvocation(invocation);
+      }
+      return unknown;
+    };
     const MirPersistentStorageEffectQuery query =
         [&](MirBlockId block, MirInstructionId instruction,
             std::span<const SymbolId> readySymbols) {
+          lastQuery.reset();
           // With no live persistent/unknown origin there is no ambient loan to
           // conflict with. Ordinary local/parameter/capture loans still use
           // the existing checker; callers validate their concrete arguments.
@@ -889,38 +944,19 @@ MirVerificationResult analyzePersistentStorageEffects(
           std::sort(ready.begin(), ready.end());
           ready.erase(std::unique(ready.begin(), ready.end()), ready.end());
           QueryKey queryKey{instruction, std::move(ready)};
+          if (findings)
+            lastQuery.emplace(block, queryKey);
           if (const auto found = cache.find(queryKey); found != cache.end())
             return found->second;
           std::vector<MirPersistentStorageAccess> accesses;
-          std::vector<bool> visited(nodes.size(), false);
-          std::vector<std::size_t> pending;
-          bool unknown = false;
-          const auto visitInvocation = [&](const Invocation &invocation) {
-            if (invocation.initializerGuard != 0 &&
-                std::binary_search(queryKey.second.begin(),
-                                   queryKey.second.end(),
-                                   invocation.initializerGuard))
-              return;
-            unknown |= invocation.unknown;
-            for (const auto target : invocation.targets)
-              if (!visited[target] &&
-                  (nodes[target].unknown || !nodes[target].summary.empty())) {
-                visited[target] = true;
-                pending.push_back(target);
-              }
-          };
           const auto root = roots.find(instruction);
           if (root == roots.end() || root->second->block != block)
             return accesses;
-          visitInvocation(*root->second);
-          while (!pending.empty()) {
-            const auto target = pending.back();
-            pending.pop_back();
-            for (const auto &access : nodes[target].direct)
-              mergeAccess(accesses, access);
-            for (const auto &invocation : nodes[target].invocations)
-              visitInvocation(invocation);
-          }
+          const bool unknown =
+              walkInvocation(*root->second, queryKey, [&](const Node &target) {
+                for (const auto &access : target.direct)
+                  mergeAccess(accesses, access);
+              });
           if (unknown)
             for (const auto symbol : persistent)
               mergeAccess(accesses,
@@ -932,8 +968,13 @@ MirVerificationResult analyzePersistentStorageEffects(
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
           &program, &carrierAnalysis);
-      if (!proof.valid())
-        return proof;
+      if (!proof.valid()) {
+        if (!nativePackage)
+          return proof;
+        // The producer checked its own callback targets; a consumer can
+        // introduce a target that conflicts with this body's loan.
+        node.requiresSourceForCallbackStorage = true;
+      }
       continue;
     }
     // Names what a rejected invocation reaches: an unknown GTI target, or the
@@ -978,10 +1019,47 @@ MirVerificationResult analyzePersistentStorageEffects(
           visitInvocation(invocation);
       }
     };
+    const auto collectPackageSources = [&](MirBorrowAuditFinding &finding,
+                                           const MirVerificationError &error,
+                                           const Invocation &root) {
+      if (!lastQuery || lastQuery->first != error.block ||
+          lastQuery->second.first != error.instruction)
+        return;
+      const auto &queryKey = lastQuery->second;
+      const auto effects = cache.find(queryKey);
+      if (effects == cache.end() ||
+          std::ranges::none_of(effects->second, [&](const auto &effect) {
+            return effect.symbol == error.conflictingStorage &&
+                   (effect.access == AccessMode::Mutable) == error.borrow.write;
+          }))
+        return;
+      bool ambiguous = false;
+      const bool unknown =
+          walkInvocation(root, queryKey, [&](const Node &target) {
+            const auto address = target.address;
+            if (address.kind != MirBodyKind::Function ||
+                !program.checkedPackageDefinition(address.owner))
+              return;
+            const auto *fn = program.findFunctionInstance(address.owner);
+            if (!fn || fn->definitionKind != MirDefinitionKind::Declaration ||
+                target.body != &fn->body) {
+              ambiguous = true;
+              return;
+            }
+            if (target.unknown ||
+                std::ranges::any_of(target.direct, [&](const auto &effect) {
+                  return effect.symbol == error.conflictingStorage;
+                }))
+              finding.packageSourceCandidates.push_back(address);
+          });
+      finding.packageCandidateCoverageComplete =
+          !unknown && !ambiguous && !finding.packageSourceCandidates.empty();
+    };
     // The loan-flow engine stops at its first rejection. Retire each rejected
     // invocation and re-run until the body is accepted or the rejection is not
-    // an invocation's.
-    for (std::size_t attempt = 0; attempt <= hidden.size() + 1; ++attempt) {
+    // an invocation's. Every continuing iteration erases one hidden site.
+    for (;;) {
+      lastQuery.reset();
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
           &program, &carrierAnalysis);
@@ -1002,11 +1080,29 @@ MirVerificationResult analyzePersistentStorageEffects(
       if (rejected == hidden.end())
         break;
       if (const auto root = roots.find(rejected->instruction);
-          root != roots.end())
+          root != roots.end()) {
         explain(findings->back(), *node.body, *root->second);
+        collectPackageSources(findings->back(), error, *root->second);
+      }
       roots.erase(rejected->instruction);
       hidden.erase(rejected);
     }
+  }
+  if (nativePackage) {
+    // Propagate through both invocation and adapter edges.
+    for (const auto &[target, caller] : adapterEdges)
+      nodes[target].callers.push_back(caller);
+    std::vector<std::size_t> pending;
+    for (std::size_t index = 0; index < nodes.size(); ++index)
+      if (nodes[index].requiresSourceForCallbackStorage)
+        pending.push_back(index);
+    for (std::size_t next = 0; next < pending.size(); ++next)
+      for (const auto caller : nodes[pending[next]].callers)
+        if (!nodes[caller].requiresSourceForCallbackStorage) {
+          nodes[caller].requiresSourceForCallbackStorage = true;
+          pending.push_back(caller);
+        }
+    emitSummaries();
   }
   return {};
 }
@@ -1022,7 +1118,17 @@ MirStorageSummaries
 packageStorageSummaries(const MirProgram &program,
                         const std::vector<MirBodyAddress> *wanted) {
   MirStorageSummaries result;
-  if (!analyzePersistentStorageEffects(program, nullptr, &result, true, wanted)
+  if (!analyzePersistentStorageEffects(program, nullptr, &result,
+                                       StorageExport::Application, wanted)
+           .valid())
+    result = {};
+  return result;
+}
+
+MirStorageSummaries nativePackageStorageSummaries(const MirProgram &program) {
+  MirStorageSummaries result;
+  if (!analyzePersistentStorageEffects(program, nullptr, &result,
+                                       StorageExport::NativePackage)
            .valid())
     result = {};
   return result;
@@ -1031,8 +1137,7 @@ packageStorageSummaries(const MirProgram &program,
 std::vector<MirStorageSummary>
 functionStorageSummaries(const MirProgram &program) {
   MirStorageSummaries result;
-  if (!analyzePersistentStorageEffects(program, nullptr, &result, false)
-           .valid())
+  if (!analyzePersistentStorageEffects(program, nullptr, &result).valid())
     return {};
   return std::move(result.functions);
 }

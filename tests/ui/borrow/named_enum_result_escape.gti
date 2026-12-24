@@ -1,0 +1,11 @@
+// A conditional origin in a nested enum cannot outlive a local owner.
+import std.utility;
+enum Inner { some(int& value) };
+enum Outer { wrapped(Inner value) };
+Inner one(int& value) { return Inner::some(value); }
+Outer bad() {
+  int owner = 3;
+  auto inner = one(owner);
+  return Outer::wrapped(std::move(inner)); //~ ERROR GTI-S2045
+}
+int main() { return 0; }

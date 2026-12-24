@@ -1,0 +1,23 @@
+// The shared fresh-result adapter cannot establish an exclusive payload return contract.
+import std.utility;
+class Pair<lifetime a, lifetime b> {
+  mut int&<a> first;
+  mut int&<b> second;
+public:
+  Pair(mut int&<a> x, mut int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(mut int&<a> x, mut int&<b> y) { return Pair<a, b>(x, y); }
+Choice<a, b> named<lifetime a, lifetime b>(mut int&<a> x, mut int&<b> y) {
+  return Choice<a, b>::some(make(x, y)); //~ ERROR GTI-S2067
+  //~^ ERROR GTI-S2045
+}
+int main() {
+  mut int first = 40; mut int second = 2;
+  auto value = named(first, second);
+  switch (value) {
+    case Choice::none: return 1;
+    case Choice::some(auto& pair): return pair.sum() - 42;
+  }
+}

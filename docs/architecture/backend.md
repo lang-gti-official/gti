@@ -230,6 +230,13 @@ ABI or permit converting between distinct opaque handle types.
 
 ### Raw Address Representation
 
+LLVM reference formation from a raw class field uses the verified typed raw
+projection chain and the borrow instruction's exact source loan. Shared and
+mutable bindings preserve their checked access; the native reference points at
+the selected field, including nested fields and fixed-array elements. Forming
+the reference does not copy its enclosing object or remove the source-level
+lexical `unsafe` requirement.
+
 An `AddressOf` result with no uses in the verified body's use table needs no
 SSA storage. The C++ backend still evaluates its address expression and emits
 every checked projection and failure successor in MIR order, but discards the
@@ -2439,6 +2446,10 @@ a checked selected source, or whole-binding Move, and exactly one Initialize
 into a fresh whole local. The producer, publication, ownership event and source,
 value and destination drop identities must agree. Explicit staged Move Construct,
 source-defined special members, borrowed fields and active-copy lifetimes reject.
+A conditional can also produce a complete class object in a hidden temporary.
+The merge's Move names that slot. A single Initialize into a fresh local of
+the same type relocates it when MIR reparents the exact value cleanup to the
+binding. The generated relocation restores dispatch state in the destination.
 An owning call result can also move from its whole value place when the call
 published that exact drop obligation and the generated move transfers it to the
 next owner. Propagating a checked factory result with `?` uses this path.

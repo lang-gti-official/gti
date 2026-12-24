@@ -501,7 +501,8 @@ public:
               freshTransfer(body, stage) &&
               publishedElement(address, body, placement, stage);
           const bool initialization =
-              freshInitialization(address, body, placement, stage);
+              freshInitialization(address, body, placement, stage) ||
+              native_llvm::publishesHierarchyTemporary(body, stage);
           const bool declaration = declarationOnlyField(address, body, stage);
           const bool materialization = materializedTemporary(body, stage);
           // An assignment replacing a whole hierarchy object and its paired
@@ -2919,6 +2920,13 @@ private:
       if (declarationOnlyField(address, body, stage) &&
           metadata(stage.info.type))
         return Shape::NativeStaticDispatchStorage;
+      if (native_llvm::publishesHierarchyTemporary(body, stage) &&
+          contains(stage.operands.front().type)) {
+        const auto &type = stage.operands.front().type;
+        return metadata(type) && generatedRelocation(type)
+                   ? std::optional(Shape::NativeFreshHierarchyTransfer)
+                   : std::nullopt;
+      }
       if (freshTransfer(body, stage)) {
         if (!metadata(stage.info.type))
           return {};
@@ -4256,6 +4264,7 @@ public:
                            const MirInstruction &stage) const {
     if ((stage.kind != MirInstructionKind::Load &&
          stage.kind != MirInstructionKind::Assign &&
+         stage.kind != MirInstructionKind::Borrow &&
          stage.kind != MirInstructionKind::CallInput) ||
         stage.receiver || stage.functionTarget || stage.constructorTarget ||
         stage.bodyTarget || stage.lambdaTarget || stage.nativeCalleeType)
@@ -4272,6 +4281,23 @@ public:
       }
       return false;
     };
+    if (stage.kind == MirInstructionKind::Borrow) {
+      const auto *loan = stage.loan ? mir.findLoan(*stage.loan) : nullptr;
+      if (stage.tombstone || !stage.rawMemoryAccess || !loan ||
+          stage.info.category != ValueCategory::Place ||
+          stage.operands.size() != 1)
+        return false;
+      const auto &input = stage.operands.front();
+      const auto *place = mir.findPlace(input.place);
+      return place && field(place->id) && loan->source == place->id &&
+             input.kind == (loan->access == AccessMode::Mutable
+                                ? MirOperandKind::BorrowWrite
+                                : MirOperandKind::BorrowRead) &&
+             !input.value && !input.loan && !input.literal &&
+             input.type == place->type && stage.info.type == place->type &&
+             (loan->access != AccessMode::Mutable ||
+              place->access == AccessMode::Mutable);
+    }
     // A by-value argument copied from a field read through the pointer is the
     // same read a Load of that field performs, published into the argument's
     // prepared slot. Only a copyable field type reaches this stage; a

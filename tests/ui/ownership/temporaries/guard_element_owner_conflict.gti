@@ -1,0 +1,15 @@
+// A later argument cannot reuse the guard's exclusively borrowed owner.
+class Writer {
+  mut int& owner;
+public:
+  Writer(mut int& owner) : owner(owner) {}
+  mut int&<this> operator*() mut { return this.owner; }
+  ~Writer() {}
+};
+Writer write(mut int& owner) { return Writer(owner); }
+int combine(mut int& first, int later) { first += later; return first; }
+
+int main() {
+  mut int owner = 3;
+  return combine(*write(owner), owner); //~ ERROR GTI-S2017
+}

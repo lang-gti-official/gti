@@ -1,0 +1,2 @@
+// Completed child processes count toward the transcript's aggregate CPU.
+$ python3 burn.py

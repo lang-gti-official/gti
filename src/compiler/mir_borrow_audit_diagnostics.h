@@ -23,7 +23,8 @@ mirRawAuditDiagnostics(const MirProgram &program, const HirProgram &hir,
 [[nodiscard]] std::vector<Diagnostic>
 mirPersistentStorageDiagnostics(const MirProgram &program,
                                 const HirProgram &hir,
-                                const std::string &fallbackSource);
+                                const std::string &fallbackSource,
+                                std::vector<MirBodyAddress> &packageSources);
 
 // Task consumption (draft RFC 0015): a task that a normal path may destroy
 // while it is still owned (GTI-S2137), or that a `?` exit leaves owned

@@ -1,0 +1,3 @@
+import gears;
+
+int main() { return gears::forward(gears::default_step(), 9); }

@@ -1533,12 +1533,19 @@ struct ConstructorInfo {
   // Complete, declaration-relative field/tag dependencies established by
   // checked initializer execution. Empty is a proof, not missing metadata.
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
+  // As FunctionInfo::declaredStores; input 0 is the object under
+  // construction.
+  std::vector<DeclaredStore> declaredStores;
   bool constexprConstructor = false;
   bool requiresUnsafe = false;
   // Declared `implicit`: a declaration may construct from its one argument.
   bool implicitConstruction = false;
   bool compilerPrivate = false;
   bool parameterPack = false;
+
+  // Zero-based formal parameters whose referents the object may retain.
+  [[nodiscard]] std::vector<std::size_t>
+  declaredReferentParameters(std::size_t parameterCount) const;
 };
 
 struct DestructorInfo {

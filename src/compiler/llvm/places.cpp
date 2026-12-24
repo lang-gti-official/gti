@@ -209,7 +209,10 @@ void Places::store(llvm::Value *value, llvm::Value *address,
         ir.CreateMemMove(address, alignment, value, alignment, layout.size);
       return;
     }
-    ir.CreateMemCpy(address, alignment, value, alignment, layout.size);
+    if (distinct)
+      ir.CreateMemCpy(address, alignment, value, alignment, layout.size);
+    else
+      ir.CreateMemMove(address, alignment, value, alignment, layout.size);
     return;
   }
   if (type == SemanticType::Bool)

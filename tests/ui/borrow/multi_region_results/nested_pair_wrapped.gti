@@ -1,0 +1,44 @@
+// A two-region result wrapped in another constructor keeps each part's owner,
+// as Rust accepts `Wrap { p: Pair { first: x, second: y } }`.
+//@ run-pass
+//@ exit-code: 0
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+// MIR follows the parts through `Wrap`'s by-value parameter, using the
+// constructor's own shown flow.
+class Wrap<lifetime a, lifetime b> {
+public:
+  Pair<a, b> p;
+  Wrap(Pair<a, b> q) : p(q) {}
+};
+Wrap<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Wrap<a, b>(Pair<a, b>(x, y));
+}
+// Either parameter of region `a` may supply part `a`.
+Wrap<a, b> wrap_other<lifetime a, lifetime b>(int&<a> x, int&<a> z,
+                                              int&<b> y) {
+  return Wrap<a, b>(Pair<a, b>(z, y));
+}
+T gid<T>(T v) { return v; }
+Wrap<a, b> rewrap<lifetime a, lifetime b>(Pair<a, b> q) {
+  return Wrap<_, _>(Pair<_, _>(q.first, q.second));
+}
+Wrap<a, b> rewrap_relayed<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  return gid(Wrap<_, _>(Pair<_, _>(q.first, q.second)));
+}
+int main() {
+  int x = 1;
+  int y = 20;
+  int z = 300;
+  Wrap<_, _> w = wrap(x, y);
+  Wrap<_, _> v = wrap_other(x, z, y);
+  Wrap<_, _> r = rewrap(Pair<_, _>(x, y));
+  Wrap<_, _> s = rewrap_relayed(Pair<_, _>(x, y), z);
+  int total = w.p.first + w.p.second + v.p.first + v.p.second + r.p.first +
+              r.p.second + s.p.first + s.p.second;
+  return total == 21 + 320 + 21 + 21 ? 0 : 1;
+}

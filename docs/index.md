@@ -26,6 +26,8 @@ contracts.
   cover MIR optimization and native LLVM lowering.
 - [Standard library and runtime](architecture/standard-library-and-runtime.md)
   covers the boundary between source policy, compiler facts, and native services.
+- [Four reuse systems](architecture/build-and-driver.md#four-reuse-systems) explains
+  library artifacts, metadata, incremental compilation and build freshness.
 - [Build and driver](architecture/build-and-driver.md), [LSP](architecture/lsp.md),
   [formatting](architecture/formatting.md), [diagnostics](architecture/diagnostics.md),
   and [reference documentation](architecture/reference-documentation.md) cover tooling.

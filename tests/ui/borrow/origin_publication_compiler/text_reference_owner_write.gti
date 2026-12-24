@@ -1,0 +1,11 @@
+// A borrowed text binding cannot be overwritten while the result remains live.
+import std.memory;
+
+bool inspect(mut std::string_view source) {
+  unsafe {
+    auto alias = std::assume_string_view(nullptr, std::size_t(0), source);
+    source = "changed";  //~ ERROR GTI-S2017
+    return alias.empty();
+  }
+}
+int main() { return inspect("abc") ? 0 : 1; }

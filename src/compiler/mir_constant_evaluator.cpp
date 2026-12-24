@@ -4067,13 +4067,17 @@ private:
       }
       const auto exact = [&] {
         const TraceFailureScope traced(*this, traceFailure, tracePosition,
-                                       TraceMessage::ArgumentExact);
+                                       TraceMessage::BoundedLimit);
         return exactValue(arguments[index], *expected);
       }();
       if (!exact) {
+        // Checking an exact argument charges its value structure. Exhausting
+        // that work is a resource failure, not evidence of a type mismatch.
         return fail(
             frame, exact.failure,
-            "Constant argument does not have the exact parameter type.");
+            exact.failure == ConstantEvaluationFailure::ResourceLimit
+                ? std::string()
+                : "Constant argument does not have the exact parameter type.");
       }
     }
     // Parameter types are concrete/expanded; bindings retain declaration

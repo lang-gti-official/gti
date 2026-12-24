@@ -98,7 +98,7 @@ llvm::Constant *constant(Session &session, llvm::Constant *value,
 } // namespace
 
 void emitEmbedding(Session &session, Failures &failures,
-                   llvm::Function &initialize) {
+                   llvm::Function *initialize) {
   const auto &program = session.program();
   if (!infallibleEmbeddingContract(program))
     throw BackendUnsupportedError(
@@ -121,9 +121,12 @@ void emitEmbedding(Session &session, Failures &failures,
                             {i32, ptr, ptr, ptr, ptr}),
                     arguments);
   continueOnSuccess(session, ir, status);
-  if (!initialize.arg_empty() || !initialize.getReturnType()->isVoidTy())
-    throw std::logic_error("infallible module initializer has hidden channels");
-  ir.CreateCall(&initialize);
+  if (initialize) {
+    if (!initialize->arg_empty() || !initialize->getReturnType()->isVoidTy())
+      throw std::logic_error(
+          "infallible module initializer has hidden channels");
+    ir.CreateCall(initialize);
+  }
   ir.CreateCall(
       service(session, ir, "gti_rt_embed_create_end_v1", voidType, {ptr}),
       {create->getArg(3)});
