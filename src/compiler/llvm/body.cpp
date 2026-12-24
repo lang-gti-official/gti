@@ -3709,7 +3709,7 @@ private:
       // Relocate the complete object and let the verified Reparent event
       // hand the sole cleanup obligation to the local.
       if (publishesHierarchyTemporary(input, instruction) &&
-          needsHierarchyTransfer(session.program().mir(), place.type)) {
+          needsHierarchyTransfer(session.mir(), place.type)) {
         ir.CreateCall(
             lifetimes.generatedRelocation(place.type),
             {memory.address(place.id), operand(instruction.operands.front())});
