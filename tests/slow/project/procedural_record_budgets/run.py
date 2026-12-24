@@ -1,6 +1,6 @@
 """Step-budget boundaries for native procedural lifetime parity. For every
 case, the budget one below its charge and exactly its charge must give the same first failure and charge under both engines (the full
-budget answers are recorded in tests/project/procedural_lifetime_parity)."""
+budget answers are recorded in tests/slow/project/procedural_lifetime_parity)."""
 CASES = {
     'rec_field_ptr_after_take': (["export class On { public: mut int x = 0; constexpr On() {} }; export class Tw { public: mut int x = 0; mut int y = 0; constexpr Tw() {} }; ", "mut Tw s{}; s.y = 42; unsafe { mut int* p = &s.y; auto n = std::take_at(&s); return *p; }"], (46, 3, 2, 1, 16)),
     'rec_first_field_then_take': (["export class On { public: mut int x = 0; constexpr On() {} }; export class Tw { public: mut int x = 0; mut int y = 0; constexpr Tw() {} }; ", "mut On s{}; s.x = 42; unsafe { mut int* p = &s.x; auto m = *p; auto n = std::take_at(&s); return n.x; }"], (79, 0, 0, 0, 0)),

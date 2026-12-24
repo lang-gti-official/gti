@@ -20,7 +20,7 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof) {
   options.stopAfter = FrontendPhase::Semantics;
   options.onMacroUnit = [&](auto verified) { unit = std::move(verified); };
   const auto result = Frontend(options).analyze(
-      root / "tests/project/procedural_terminator_location/main.gti",
+      root / "tests/slow/project/procedural_terminator_location/main.gti",
       std::nullopt, {stdlib / "prelude.gti"}, {}, {stdlib});
   // The fixture's macro ends by refusing its input, after it is verified.
   require(unit != nullptr);
@@ -185,7 +185,7 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
     cache.packageRecords = packages;
     proofs = 0;
     const auto result = Frontend(options).analyze(
-        root / "tests/project/procedural_terminator_location/main.gti",
+        root / "tests/slow/project/procedural_terminator_location/main.gti",
         std::nullopt, {stdlib / "prelude.gti"}, {}, {stdlib});
     return Build{
         proofs, cache.bodyStructureChecks(), cache.restoredFunctionHits(),
