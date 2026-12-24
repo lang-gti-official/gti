@@ -1769,6 +1769,36 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                     "caller provides.");
         }
       }
+    } else if (error.borrow.cleanupWrite) {
+      const std::size_t before = check.diagnostics.size();
+      add(*error.source,
+          "Cannot store a borrow that outlives the function: a destructor may "
+          "still change what it refers to when the function returns.");
+      if (check.diagnostics.size() > before)
+        check.diagnostics.back().hints.emplace_back(
+            "Store an owned value, or make the borrow from its owner "
+            "directly.");
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const MirLoan *loan =
+          lowered ? lowered->findLoan(error.borrow.loan) : nullptr;
+      const MirPlace *object =
+          loan ? lowered->findPlace(loan->source) : nullptr;
+      if (check.diagnostics.size() > before && object && source &&
+          object->root == MirPlaceRootKind::Binding)
+        for (const HirBinding &binding : source->bindings)
+          if (binding.id == object->binding)
+            if (const Token *name = binding.variable ? &binding.variable->name()
+                                    : binding.parameter
+                                        ? &binding.parameter->name
+                                        : nullptr;
+                name != nullptr && !name->lexeme.empty())
+              check.diagnostics.back().related.push_back(
+                  {tokenSpan(*name),
+                   "'" + name->lexeme +
+                       "' is destroyed when the function returns. Its "
+                       "destructor can write through the 'mut' reference it "
+                       "holds."});
     } else if (error.temporaryDestroyed) {
       add(*error.source,
           "Borrowed value is derived from temporary storage that is destroyed "
