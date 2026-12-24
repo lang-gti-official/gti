@@ -31,6 +31,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
+  fresh->declarationsOnly = declarationsOnly;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
   return fresh;
 }
@@ -115,6 +116,10 @@ void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
   impl->proceduralBodyJobs = bodyJobs;
   impl->proceduralVerificationCache = std::move(cache);
+}
+
+void SemanticVisitor::setDeclarationsOnly(bool enabled) {
+  impl->declarationsOnly = enabled;
 }
 
 void SemanticVisitor::setConstexprBodyDeferral(bool defer) {

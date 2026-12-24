@@ -1,13 +1,41 @@
-// Package docs render HTML and JSON, including searchable links and metadata.
+// Package docs render an HTML site and JSON, beside the package by default.
 $ gti doc --format json --output -
 stdout: "packageName": "package-docs"
 stdout: "packageVersion": "1.2.3"
-stdout: Widget
+stdout: "presentation": {"text": "struct Widget"
 $ gti doc --include-private --no-deps --format json --output -
 stdout: "packageName": "package-docs"
-$ gti doc --output reference.html
-stdout: reference.html
+$ gti doc
+stdout: build/doc/index.html
+stderr: src/api.gti:20: warning: Unresolved documentation link 'missing::name'.
 $ python3 inspect.py
+$ gti doc --no-deps
+stdout: build/doc/index.html
+stderr: hint: links into dependencies cannot be checked with --no-deps
+// A second run replaces the site it recognizes.
+$ gti doc src --package package-docs
+stdout: build/doc/index.html
+$ python3 inspect.py
+$ gti doc --output src
+? 74
+stderr: 'src' holds files that gti doc did not write
+$ gti doc --output reference.html
+? 64
+stderr: --output names a directory for the html format
+$ gti doc --output -
+? 64
+stderr: a site cannot be written to stdout
 $ gti doc --format yaml
 ? 64
 stderr: --format must be html or json
+$ gti doc --package absent
+? 65
+stderr: absent
+$ gti doc --help
+stdout: Usage: gti doc [path] [options]
+stdout: --include-private
+$ python3 -c "open('src/api.gti', 'a').write('export int broken( { return 1; }\n')"
+$ gti doc
+? 65
+stderr: src/api.gti:28:
+stderr: GTI-P0001
