@@ -172,6 +172,17 @@ def check_wrong_code_header(result: Result) -> None:
                  module.expected_status(without), None)
 
 
+def check_rust_borrow_comparison(result: Result) -> None:
+    """Runs the comparison's own checks, which need stand-in compilers."""
+    import unittest
+    module = load("rust_borrow_selftest")
+    outcome = unittest.TextTestRunner(verbosity=0).run(
+        unittest.defaultTestLoader.loadTestsFromModule(module))
+    result.check("rust_borrow_comparison: ran its checks", outcome.testsRun > 0, True)
+    result.check("rust_borrow_comparison: every check passed",
+                 outcome.wasSuccessful(), True)
+
+
 def main() -> int:
     result = Result()
     print("corpus_differential:")
@@ -182,6 +193,8 @@ def main() -> int:
     check_explain_rejection(result)
     print("wrong-code/check.py:")
     check_wrong_code_header(result)
+    print("rust_borrow_comparison:")
+    check_rust_borrow_comparison(result)
 
     print()
     if result.failures:
