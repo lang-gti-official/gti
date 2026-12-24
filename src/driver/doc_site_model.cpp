@@ -305,52 +305,100 @@ void DocSiteModel::collectPackages(const DocumentationIndex &index) {
         index.packageName.empty() ? "GTI API" : index.packageName;
 }
 
-std::size_t DocSiteModel::addModule(std::size_t package, std::string_view name,
-                                    std::string_view unit) {
-  // A unit without a module header is listed under its own path.
-  const std::string spelling(name.empty() ? unitPath(unit) : name);
-  const auto [found, inserted] = moduleByName.try_emplace(
-      {package, name.empty() ? "/" + spelling : spelling}, modules.size());
+std::size_t DocSiteModel::addModule(std::size_t package, std::string_view key,
+                                    std::string_view name) {
+  const auto [found, inserted] =
+      moduleByKey.try_emplace(std::string(key), modules.size());
   if (inserted) {
     DocModule module;
-    module.name = spelling;
-    module.named = !name.empty();
+    module.key = key;
+    module.name = name;
     module.package = package;
     modules.push_back(std::move(module));
   }
-  DocModule &module = modules[found->second];
-  if (!unit.empty() && std::find(module.units.begin(), module.units.end(),
-                                 unit) == module.units.end())
-    module.units.emplace_back(unit);
   return found->second;
 }
 
 void DocSiteModel::collectModules(const DocumentationIndex &index) {
   for (const DocumentationModule &facts : index.modules) {
     const std::size_t package = addPackage(facts.packageIdentity);
-    const std::size_t module =
-        addModule(package, facts.name,
-                  facts.units.empty() ? std::string_view()
-                                      : std::string_view(facts.units.front()));
-    if (modules[module].facts != nullptr)
+    const std::string key = !facts.key.empty() ? facts.key
+                            : !facts.units.empty()
+                                ? facts.units.front()
+                                : facts.packageIdentity + '\n' + facts.name;
+    const std::size_t id = addModule(package, key, facts.name);
+    if (modules[id].facts != nullptr)
       continue;
-    modules[module].facts = &facts;
-    modules[module].units = facts.units;
-    modules[module].importName = facts.importName;
+    modules[id].facts = &facts;
+    modules[id].executable = facts.executable;
+    modules[id].units = facts.units;
+    modules[id].importName = facts.importName;
   }
+  // A unit or name that is also part of the library means the library's.
+  for (const bool executable : {false, true})
+    for (std::size_t id = 0; id < modules.size(); ++id)
+      if (modules[id].executable == executable) {
+        for (const std::string &unit : modules[id].facts->units)
+          moduleByUnit.try_emplace(unit, id);
+        if (!executable)
+          moduleByName.try_emplace({modules[id].package, modules[id].name}, id);
+      }
 }
 
-std::size_t DocSiteModel::addNamespace(std::size_t package,
+std::size_t DocSiteModel::moduleOf(std::size_t package,
+                                   const Declaration &declaration) {
+  const std::string_view key =
+      declaration.package ? std::string_view(declaration.package->moduleKey)
+                          : std::string_view();
+  const std::string_view name =
+      declaration.package ? std::string_view(declaration.package->module)
+                          : std::string_view();
+  const std::string &unit = declaration.source.unit;
+  std::size_t id = noDocEntry;
+  if (const auto listed = moduleByUnit.find(unit);
+      key.empty() && listed != moduleByUnit.end() &&
+      modules[listed->second].package == package) {
+    id = listed->second;
+  } else if (key.empty() && !name.empty()) {
+    id = moduleNamed(package, name);
+  }
+  if (id == noDocEntry) {
+    // A unit without a module header is listed under its own path.
+    id = addModule(package, key.empty() ? std::string_view(unit) : key,
+                   name.empty() ? unitPath(unit) : name);
+    if (!name.empty())
+      moduleByName.try_emplace({package, std::string(name)}, id);
+  }
+  std::vector<std::string> &units = modules[id].units;
+  if (std::find(units.begin(), units.end(), unit) == units.end())
+    units.push_back(unit);
+  return id;
+}
+
+std::size_t DocSiteModel::moduleKeyed(std::string_view key) const {
+  const auto found = moduleByKey.find(key);
+  return found == moduleByKey.end() ? noDocEntry : found->second;
+}
+
+std::size_t DocSiteModel::programOf(std::size_t module) const {
+  return module != noDocEntry && modules[module].executable ? module
+                                                            : noDocEntry;
+}
+
+std::size_t DocSiteModel::addNamespace(std::size_t package, std::size_t program,
                                        std::string_view name) {
   const auto [found, inserted] = namespaceByName.try_emplace(
-      {package, std::string(name)}, namespaces.size());
+      {package, program, std::string(name)}, namespaces.size());
   const std::size_t result = found->second;
   if (inserted) {
     DocNamespace &added = namespaces.emplace_back();
     added.qualifiedName = name;
     added.package = package;
+    added.program = program;
     if (!name.empty()) {
-      const std::size_t parent = addNamespace(package, parentName(name));
+      const std::size_t parent =
+          addNamespace(package, program, parentName(name));
+      namespaces[result].parent = parent;
       namespaces[parent].children.push_back(result);
     }
   }
@@ -390,13 +438,16 @@ void DocSiteModel::collectItems(const DocumentationIndex &index) {
                : found->second;
   };
 
-  std::map<std::tuple<std::size_t, Kind, std::string_view>, std::size_t>
+  std::map<std::tuple<std::size_t, std::size_t, Kind, std::string_view>,
+           std::size_t>
       overloads;
   std::vector<std::pair<std::size_t, const Declaration *>> owners;
   for (const Declaration *declaration : ordered) {
     const std::size_t package = packageOf(*declaration);
     if (declaration->kind == Kind::Namespace) {
-      namespaces[addNamespace(package, declaration->qualifiedName)]
+      namespaces[addNamespace(package,
+                              programOf(moduleOf(package, *declaration)),
+                              declaration->qualifiedName)]
           .declarations.push_back(declaration);
       continue;
     }
@@ -406,10 +457,12 @@ void DocSiteModel::collectItems(const DocumentationIndex &index) {
       membersByOwner[owner->key].push_back(declaration);
       continue;
     }
+    const std::size_t module = moduleOf(package, *declaration);
     if (isOverloadable(declaration->kind)) {
-      const auto [found, inserted] = overloads.try_emplace(
-          {package, declaration->kind, declaration->qualifiedName},
-          items.size());
+      const auto [found, inserted] =
+          overloads.try_emplace({package, programOf(module), declaration->kind,
+                                 declaration->qualifiedName},
+                                items.size());
       if (!inserted) {
         items[found->second].declarations.push_back(declaration);
         itemByKey.emplace(declaration->key, found->second);
@@ -421,11 +474,7 @@ void DocSiteModel::collectItems(const DocumentationIndex &index) {
     item.kind = declaration->kind;
     item.qualifiedName = declaration->qualifiedName;
     item.package = package;
-    item.module = addModule(package,
-                            declaration->package
-                                ? std::string_view(declaration->package->module)
-                                : std::string_view(),
-                            declaration->source.unit);
+    item.module = module;
     item.declarations.push_back(declaration);
     modules[item.module].items.push_back(id);
     itemByKey.emplace(declaration->key, id);
@@ -443,7 +492,7 @@ void DocSiteModel::collectItems(const DocumentationIndex &index) {
          outer->owner != noDocEntry && depth < items.size(); ++depth)
       outer = &items[outer->owner];
     const std::string_view space = enclosingName(*outer->declarations.front());
-    item.nameSpace = addNamespace(item.package, space);
+    item.nameSpace = addNamespace(item.package, programOf(item.module), space);
     item.localName = item.qualifiedName;
     if (!space.empty() && item.qualifiedName.starts_with(space) &&
         std::string_view(item.qualifiedName)
@@ -481,7 +530,18 @@ void DocSiteModel::collectItems(const DocumentationIndex &index) {
   }
 
   for (std::size_t package = 0; package < packages.size(); ++package)
-    packages[package].globalNamespace = addNamespace(package, "");
+    packages[package].globalNamespace = addNamespace(package, noDocEntry, "");
+  for (std::size_t module = 0; module < modules.size(); ++module) {
+    if (modules[module].executable)
+      addNamespace(modules[module].package, module, "");
+    std::map<std::string_view, std::set<std::string_view>> spellings;
+    for (const std::size_t id : modules[module].items)
+      spellings[items[id].localName].insert(items[id].qualifiedName);
+    for (const std::size_t id : modules[module].items)
+      items[id].listedName = spellings[items[id].localName].size() > 1
+                                 ? items[id].qualifiedName
+                                 : items[id].localName;
+  }
 }
 
 void DocSiteModel::collectRelations(const DocumentationIndex &index) {
@@ -548,10 +608,9 @@ void DocSiteModel::allocatePaths(const DocumentationIndex &index) {
         });
     if (namespaces[id].items.empty() && !documented)
       continue;
-    const std::size_t package = namespaces[id].package;
-    for (std::string_view name = namespaces[id].qualifiedName; !name.empty();
-         name = parentName(name))
-      shown[namespaceByName.at({package, std::string(name)})] = true;
+    for (std::size_t space = id; !namespaces[space].qualifiedName.empty();
+         space = namespaces[space].parent)
+      shown[space] = true;
   }
 
   const SitePaths::Id home = paths.fixed(SitePaths::root, "index.html");
@@ -583,27 +642,36 @@ void DocSiteModel::allocatePaths(const DocumentationIndex &index) {
   for (std::size_t id = 0; id < order.size(); ++id)
     order[id] = id;
   std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-    return std::tie(namespaces[a].package, namespaces[a].qualifiedName) <
-           std::tie(namespaces[b].package, namespaces[b].qualifiedName);
+    return std::tie(namespaces[a].package, namespaces[a].program,
+                    namespaces[a].qualifiedName) <
+           std::tie(namespaces[b].package, namespaces[b].program,
+                    namespaces[b].qualifiedName);
   });
   for (const std::size_t id : order) {
     DocNamespace &space = namespaces[id];
     if (space.qualifiedName.empty()) {
       directories[id] = packageDirectories[space.package];
       space.page = packages[space.package].page;
+      if (space.program != noDocEntry) {
+        DocModule &program = modules[space.program];
+        directories[id] =
+            paths.directory(directories[id], "executable\n" + program.key,
+                            "executable." + program.name);
+        program.page = space.page = paths.fixed(directories[id], "index.html");
+      }
       continue;
     }
     if (!shown[id])
       continue;
-    const std::string_view parent = parentName(space.qualifiedName);
+    const std::string_view parent = namespaces[space.parent].qualifiedName;
     const std::string name =
         parent.empty() ? space.qualifiedName
                        : space.qualifiedName.substr(parent.size() + 2);
-    directories[id] = paths.directory(
-        directories[namespaceByName.at({space.package, std::string(parent)})],
-        name, name);
+    directories[id] = paths.directory(directories[space.parent], name, name);
     space.page = paths.fixed(directories[id], "index.html");
-    packages[space.package].namespaces.push_back(id);
+    (space.program == noDocEntry ? packages[space.package].namespaces
+                                 : modules[space.program].namespaces)
+        .push_back(id);
     for (const Declaration *declaration : space.declarations)
       targets.emplace(declaration->key, DocTarget{space.page, {}});
   }
@@ -636,18 +704,20 @@ void DocSiteModel::allocatePaths(const DocumentationIndex &index) {
   }
   for (std::size_t id = 0; id < modules.size(); ++id) {
     DocModule &module = modules[id];
-    module.page =
-        paths.file(packageDirectories[module.package],
-                   (module.named ? "module\n" : "unit\n") + module.name,
-                   "module.", module.name);
+    if (module.executable) {
+      packages[module.package].executables.push_back(id);
+      continue;
+    }
+    module.page = paths.file(packageDirectories[module.package],
+                             "module\n" + module.key, "module.", module.name);
     packages[module.package].modules.push_back(id);
   }
   for (DocPackage &package : packages)
-    std::sort(package.modules.begin(), package.modules.end(),
-              [&](std::size_t a, std::size_t b) {
-                return std::tie(modules[a].name, a) <
-                       std::tie(modules[b].name, b);
-              });
+    for (std::vector<std::size_t> *list :
+         {&package.modules, &package.executables})
+      std::sort(list->begin(), list->end(), [&](std::size_t a, std::size_t b) {
+        return std::tie(modules[a].name, a) < std::tie(modules[b].name, b);
+      });
 
   for (const DocumentationSourceFile &file : index.sources) {
     const auto package = packageByIdentity.find(file.packageIdentity);
@@ -722,6 +792,7 @@ void DocSiteModel::registerNames() {
              .linkKind = kind,
              .package = item.package,
              .module = item.module,
+             .program = programOf(item.module),
              .constructor = declaration.kind == Kind::Constructor ||
                             declaration.kind == Kind::Destructor,
              .member = member});
@@ -736,7 +807,8 @@ void DocSiteModel::registerNames() {
   }
   const auto addPlace = [&](std::string_view name, SitePaths::Id page,
                             std::string_view kind, DocLinkKind link,
-                            std::size_t package, std::size_t module) {
+                            std::size_t package, std::size_t module,
+                            std::size_t program) {
     addName({.qualified = std::string(name),
              .target = {page, {}},
              .group = std::to_string(page),
@@ -744,21 +816,31 @@ void DocSiteModel::registerNames() {
              .linkKind = link,
              .package = package,
              .module = module,
+             .program = program,
              .constructor = false,
              .member = false});
   };
   for (std::size_t id = 0; id < packages.size(); ++id) {
-    for (const std::size_t space : packages[id].namespaces)
-      addPlace(namespaces[space].qualifiedName, namespaces[space].page,
-               "namespace", DocLinkKind::Namespace, id, noDocEntry);
+    const auto addSpaces = [&](const std::vector<std::size_t> &spaces) {
+      for (const std::size_t space : spaces)
+        addPlace(namespaces[space].qualifiedName, namespaces[space].page,
+                 "namespace", DocLinkKind::Namespace, id, noDocEntry,
+                 namespaces[space].program);
+    };
+    addSpaces(packages[id].namespaces);
+    for (const std::size_t module : packages[id].executables) {
+      addSpaces(modules[module].namespaces);
+      addPlace(modules[module].name, modules[module].page, "executable",
+               DocLinkKind::Module, id, module, module);
+    }
     for (const std::size_t module : packages[id].modules) {
       addPlace(modules[module].name, modules[module].page, "module",
-               DocLinkKind::Module, id, module);
+               DocLinkKind::Module, id, module, noDocEntry);
       if (modules[module].facts != nullptr &&
           !modules[module].facts->importName.empty() &&
           modules[module].facts->importName != modules[module].name)
         addPlace(modules[module].facts->importName, modules[module].page,
-                 "module", DocLinkKind::Module, id, module);
+                 "module", DocLinkKind::Module, id, module, noDocEntry);
     }
   }
 }
@@ -905,46 +987,62 @@ DocResolution DocSiteModel::resolve(const DocLinkRequest &request,
                 .substr(0, name.qualified.size() - path.size())
                 .ends_with("::"));
   };
+  // An executable sees its own declarations, then the library's. The library
+  // does not see an executable's, which a README may still name.
+  std::vector<std::size_t> programs;
+  if (programOf(scope.module) != noDocEntry)
+    programs.push_back(scope.module);
+  programs.push_back(noDocEntry);
+  const auto own = [&](const Name &name, std::size_t program) {
+    return name.package == scope.package && name.program == program;
+  };
   const auto search = [&](bool constructors) {
-    if (!absolute) {
+    if (!absolute)
       for (std::string_view outer = scope.name; !outer.empty();
            outer = parentName(outer)) {
         const std::string qualified = std::string(outer) + "::" + path;
+        for (const std::size_t program : programs)
+          if (step(constructors, [&](const Name &name) {
+                return own(name, program) && name.qualified == qualified;
+              }))
+            return true;
+      }
+    for (const std::size_t program : programs)
+      if (step(constructors, [&](const Name &name) {
+            return own(name, program) && name.qualified == path;
+          }))
+        return true;
+    if (!absolute) {
+      if (scope.module != noDocEntry &&
+          step(constructors, [&](const Name &name) {
+            return name.package == scope.package &&
+                   name.module == scope.module && endsWithPath(name);
+          }))
+        return true;
+      for (const std::size_t program : programs)
         if (step(constructors, [&](const Name &name) {
-              return name.package == scope.package &&
-                     name.qualified == qualified;
+              return own(name, program) && endsWithPath(name);
             }))
           return true;
-      }
     }
-    if (step(constructors, [&](const Name &name) {
-          return name.package == scope.package && name.qualified == path;
-        }))
-      return true;
-    if (!absolute &&
-        (step(constructors,
-              [&](const Name &name) {
-                return scope.module != noDocEntry &&
-                       name.package == scope.package &&
-                       name.module == scope.module && endsWithPath(name);
-              }) ||
-         step(constructors, [&](const Name &name) {
-           return name.package == scope.package && endsWithPath(name);
-         })))
-      return true;
     for (const bool near : {true, false}) {
+      const auto depends = [&](const Name &name) {
+        return name.package != scope.package && name.program == noDocEntry &&
+               isDirect(name.package) == near;
+      };
       if (step(constructors, [&](const Name &name) {
-            return name.package != scope.package &&
-                   isDirect(name.package) == near && name.qualified == path;
+            return depends(name) && name.qualified == path;
           }))
         return true;
       if (!absolute && step(constructors, [&](const Name &name) {
-            return name.package != scope.package &&
-                   isDirect(name.package) == near && endsWithPath(name);
+            return depends(name) && endsWithPath(name);
           }))
         return true;
     }
-    return false;
+    return step(constructors, [&](const Name &name) {
+      return name.package == scope.package &&
+             (name.qualified == path || (!absolute && endsWithPath(name)));
+    });
   };
   if (search(false) || search(true) || request.kind != DocLinkKind::Any)
     return result;

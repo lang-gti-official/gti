@@ -34,6 +34,7 @@ code,pre{font-family:var(--mono);font-size:.875em}
 pre{background:var(--code);border-radius:6px;padding:.8rem 1rem;overflow-x:auto;line-height:1.5;margin:.75rem 0}
 .skip{position:absolute;left:-99rem;top:0;z-index:9;background:var(--bg);padding:.5rem 1rem}
 .skip:focus{left:0}
+.contents{display:none}
 
 /* Layout */
 .bar{position:sticky;top:0;z-index:3;display:flex;gap:.6rem;align-items:center;height:3.5rem;
@@ -153,6 +154,7 @@ kbd{font:.85em var(--mono);background:var(--code);border:1px solid var(--line);b
   .js .bar .menu{display:block}
   .js .side{transform:translateX(-100%);visibility:hidden;width:min(20rem,86vw);transition:transform .15s,visibility .15s}
   .js .side.open{transform:none;visibility:visible;transition:transform .15s;box-shadow:0 0 0 100vmax #0007}
+  html:not(.js) .contents{display:block;padding:.6rem 1rem;background:var(--panel);border-bottom:1px solid var(--line)}
   html:not(.js) .side{position:static;width:auto;border:0;border-top:1px solid var(--line)}
   .side li a{padding:.4rem 1rem}
   dl.items{display:block}
@@ -232,12 +234,12 @@ const load = () => loading ||= new Promise((ok, fail) => {
 });
 function prepare(raw) {
   // items: [name, kind, parent, page, anchor, summary]; an empty page repeats
-  // the previous one. parents: [name, package], the selected package being 0.
+  // the previous one. parents: [name, package, executable], the selected package being 0.
   let last = "";
   index = raw.items.map(([name, kind, parent, page, anchor, text], order) => {
     last = page || last;
     return {name, kind: raw.kinds[kind], parent: raw.parents[parent][0], pkg: raw.parents[parent][1], href: last + (anchor ? "#" + anchor : ""),
-            text, order, from: raw.packages[raw.parents[parent][1]], low: name.toLowerCase(), squash: name.toLowerCase().replace(/_/g, ""), member: !!anchor};
+            text, order, from: [raw.parents[parent][1] ? raw.packages[raw.parents[parent][1]] : "", raw.parents[parent][2] && "executable " + raw.parents[parent][2]].filter(Boolean).join(" "), exe: raw.parents[parent][2], low: name.toLowerCase(), squash: name.toLowerCase().replace(/_/g, ""), member: !!anchor};
   });
 }
 const alias = {fn: "function", ns: "namespace", const: "constant", mod: "module", type: "type alias", variant: "enumerator", ctor: "constructor"};
@@ -268,7 +270,7 @@ function find(query) {
       score += s;
     }
     if (score < 0) continue;
-    out.push([score * 100 + (it.member ? 150 : 0) + (it.pkg ? 300 : 0) + Math.min(it.name.length, 60), it]);
+    out.push([score * 100 + (it.member ? 150 : 0) + (it.pkg ? 300 : 0) + (it.exe ? 200 : 0) + Math.min(it.name.length, 60), it]);
   }
   out.sort((a, b) => a[0] - b[0] || a[1].order - b[1].order);
   return out.map((r) => r[1]);
@@ -279,7 +281,7 @@ function more(list) {
   for (const it of found.slice(shown, shown + 100)) {
     const li = document.createElement("li"), a = document.createElement("a"), p = element("span", "p", it.parent ? it.parent + "::" : "");
     a.href = base + it.href; p.append(element("b", "", it.name));
-    a.append(element("span", "k", it.kind), p, element("span", "d", [it.pkg ? it.from : "", it.text].filter(Boolean).join(" · "))); li.append(a); list.append(li);
+    a.append(element("span", "k", it.kind), p, element("span", "d", [it.from, it.text].filter(Boolean).join(" · "))); li.append(a); list.append(li);
   }
   shown += 100;
 }
