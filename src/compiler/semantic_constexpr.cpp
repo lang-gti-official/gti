@@ -2760,9 +2760,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   if (result.failure == ConstantEvaluationFailure::RuntimeOnlyCall) {
     const auto *callee = mirProgram.findFunctionInstance(result.runtimeCallee);
-    const FunctionInfo *target =
-        callee != nullptr ? stagingModel.findFunction(callee->declaration)
-                          : nullptr;
+    const FunctionInfo *target = [&]() -> const FunctionInfo * {
+      const StagedModelReading reading(lendingModel, lentEntry);
+      return callee != nullptr ? stagingModel.findFunction(callee->declaration)
+                               : nullptr;
+    }();
     // A constexpr callee whose body is still pending is a need, not a
     // runtime-only call.
     if (target != nullptr && target->constexprFunction)
