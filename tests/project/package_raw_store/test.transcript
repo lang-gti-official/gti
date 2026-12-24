@@ -1,0 +1,11 @@
+// The compiled copy of a package's function is judged as its source is: one that stores the caller's text through a raw pointer is rejected.
+$ gti run --verbose
+? 9
+stderr: imported 1 checked package instances
+$ sh -c "sed 's/kit::size/kit::keep/' src/main.gti > edit && mv edit src/main.gti"
+$ gti check
+? 65
+stderr: GTI-S2017
+$ gti build
+? 65
+stderr: GTI-S2017

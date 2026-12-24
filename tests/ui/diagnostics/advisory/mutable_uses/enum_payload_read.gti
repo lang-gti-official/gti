@@ -1,0 +1,8 @@
+// A read-only payload does not use the mut of its binding.
+enum Slot { none, two(mut int& left, int& right) };
+int main() {
+  mut int left = 1;
+  mut int right = 2; //~ WARN GTI-S2096
+  Slot slot = Slot::two(left, right);
+  return 0;
+}

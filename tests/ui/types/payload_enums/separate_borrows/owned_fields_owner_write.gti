@@ -1,0 +1,39 @@
+// Changing owned fields does not release the reference owner.
+import std.utility;
+import std.string;
+struct Cell {
+  mut int count;
+  Cell(int count) : count(count) {}
+};
+class Hold {
+public:
+  int& value;
+  mut int count;
+  mut Cell cell;
+  mut std::string name;
+  Hold(int& value) : value(value), count(0), cell(Cell(1)), name("a") {}
+};
+enum Maybe { none, some(Hold value) };
+void add(mut int& count) { count = count + 1; }
+Maybe keep(int& value) {
+  mut auto held = Hold(value);
+  held.count = 3;
+  held.count += 1;
+  held.cell = Cell(4);
+  held.cell.count += 1;
+  add(held.count);
+  held.name = std::string("bc");
+  held.name.append("d");
+  return Maybe::some(std::move(held));
+}
+int main() {
+  mut int owner = 2;
+  auto result = keep(owner);
+  owner = 5; //~ ERROR GTI-S2017
+  switch (result) {
+    case Maybe::none: return 1;
+    case Maybe::some(auto& held):
+      return held.name.size() == 3 ? held.value + held.count + held.cell.count - 12
+                                   : 2;
+  }
+}

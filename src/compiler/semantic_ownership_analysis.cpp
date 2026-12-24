@@ -10520,10 +10520,8 @@ auto SemanticVisitor::Impl::validateMutableCallArgumentLoans(
         parameter.referenceAccess != AccessMode::Mutable) {
       continue;
     }
-    const auto origins = loanPlaces(arguments[index], true);
+    recordMutableArgument(arguments[index]);
     invalidateBorrowDependencySet(semanticPlace(arguments[index]));
-    for (const auto &origin : origins)
-      recordMutableBindingUse(origin.root);
   }
 }
 

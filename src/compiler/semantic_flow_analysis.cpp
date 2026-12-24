@@ -4759,6 +4759,27 @@ auto SemanticVisitor::Impl::recordMutableBindingUse(const ExprPtr &expression)
   recordMutableBindingUse(loan.root);
 }
 
+auto SemanticVisitor::Impl::recordMutableAccess(
+    const SemanticPlace &place, std::span<const SemanticLoanPlace> origins)
+    -> void {
+  for (const auto &origin : origins)
+    recordMutableBindingUse(origin.root);
+  // Access through a stored `mut` reference reaches another owner, but it
+  // still needs `mut` on the object holding that reference. A pointer or an
+  // overloaded dereference on the way decides its own receiver's access.
+  if (place.root != nullptr &&
+      std::none_of(place.projections.begin(), place.projections.end(),
+                   [](const PlaceProjection &projection) {
+                     return projection.kind == PlaceProjectionKind::Dereference;
+                   }))
+    recordMutableBindingUse(toolingSymbolFor(*place.root));
+}
+
+auto SemanticVisitor::Impl::recordMutableArgument(const ExprPtr &argument)
+    -> void {
+  recordMutableAccess(semanticPlace(argument), loanPlaces(argument, true));
+}
+
 auto SemanticVisitor::Impl::finalizeAdvisoryDiagnostics() -> void {
   if (hadError() || instanceAnalysisActive) {
     return;
@@ -8389,6 +8410,9 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                  typeSpelling(enumerator.payloadTypes[index]) + "'.",
              "GTI-S2067");
     }
+    if (field.kind == SemanticType::Reference &&
+        field.referenceAccess == AccessMode::Mutable)
+      recordMutableArgument(call.arguments()[index]);
   }
   for (std::size_t index = common; index < call.arguments().size(); ++index) {
     analyze(call.arguments()[index]);

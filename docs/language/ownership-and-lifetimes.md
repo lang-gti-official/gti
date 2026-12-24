@@ -3530,9 +3530,17 @@ A named local class with unconditional checked-reference fields retains its
 initializer's complete field-to-owner map when every stored reference path and
 access mode is known. Moving that local into an enum payload preserves the
 same external owners as constructing the payload directly from the call.
-Whole-value assignment replaces the map; field writes, mutable calls and
-uncertain control flow invalidate it. A partial map or local owner cannot
-prove a caller-owned return.
+Whole-value assignment replaces the map; mutable calls on the object and
+uncertain control flow invalidate it. Writing one field, or giving a call
+`mut` access to it, keeps the map only when the field cannot hold a borrow. A
+store of literal text into a text field also keeps it. A partial map or local
+owner cannot prove a caller-owned return.
+
+An enum payload cannot hold an object whose borrows were stored separately.
+Assigning a text view that has an owner into a class that also stores a
+reference creates such an object, and moving or copying it into a payload is
+`GTI-S2045`, even while both owners are alive. The object itself stays usable
+outside the enum.
 
 A source class can retain that conditional dependency set in a field. The
 current structural slice requires every retained dependency and alternative

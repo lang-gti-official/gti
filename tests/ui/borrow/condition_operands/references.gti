@@ -1,0 +1,55 @@
+// References and borrowing records end in the first operand as views do.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int grow(mut std::vector<int>& values) {
+  values.reserve(4096u64);
+  return 1;
+}
+
+int identity(int value) { return value; }
+
+int shared(mut std::vector<int>& values) {
+  int& first = values[0u64];
+  if (first != 5 || grow(values) != 1) {
+    return 1;
+  }
+  return values[0u64] - 5;
+}
+
+int exclusive(mut std::vector<int>& values) {
+  mut int& first = values[0u64];
+  first = 5;
+  if (first != 5 || grow(values) != 1) {
+    return 1;
+  }
+  return values[0u64] - 5;
+}
+
+int record(mut std::vector<int>& values) {
+  View<_> view{values[0u64]};
+  View<_>& alias = view;
+  if (alias.get() != 5 || grow(values) != 1) {
+    return 1;
+  }
+  return values[0u64] - 5;
+}
+
+int argument(mut std::vector<int>& values) {
+  int& first = values[0u64];
+  return identity(first == 5 && grow(values) == 1 ? 0 : 1);
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(5);
+  return shared(values) + exclusive(values) + record(values) + argument(values);
+}
