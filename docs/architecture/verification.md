@@ -391,13 +391,17 @@ Rust text writes every relation a store needs. A few routes leave one out on pur
 rejects those functions for any caller, which is reported as `no relation` and never as
 unsafe. A run fails if a program breaks one of these rules.
 
+A long run prints its progress and every unsafe acceptance or second fault when it finds them,
+and `--json FILE` writes each result to `FILEl` at once.
+
 The number of unsafe programs a checker accepts is always printed with the number that it
 judged. `JUDGED NONE` marks a shape about which its zero says nothing.
 
 An interface is a trait and a call through it a call on `dyn Trait`, so those shapes are
 exact. A base class has no counterpart in Rust. Instead, GTI is compared with itself: the
 same program with the members of the base in the derived class, and with direct calls in
-place of virtual ones, must get the same verdict. A run fails if it does not, also if only
+place of virtual ones, must get the same verdict, and it may not be accepted if rustc rejects
+the pair. A run fails if it does not, also if only
 one of the two is an internal error, unless `CRASHES_IN_ONE_FORM` lists an issue for it.
 
 Every shape needs a program that both compilers accept and one that both reject, and so

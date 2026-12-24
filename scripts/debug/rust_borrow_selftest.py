@@ -128,8 +128,8 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(comparison.classify_gti(65, text + other).kind, "other")
 
     def test_inheritance_may_not_change_a_verdict(self) -> None:
-        def differences(kind: str, flat: str, key: str = "k") -> int:
-            result = comparison.Result(key, "", comparison.Verdict(kind), comparison.Verdict("reject"))
+        def differences(kind: str, flat: str, key: str = "k", rust: str = "accept") -> int:
+            result = comparison.Result(key, "", comparison.Verdict(kind), comparison.Verdict(rust))
             result.flat = comparison.Verdict(flat)
             return len(comparison.flat_differences([result]))
         self.assertEqual(differences("accept", "reject"), 1)
@@ -139,6 +139,12 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(differences("reject", "ice"), 1)
         self.assertEqual(differences("ice", "ice"), 0)
         self.assertEqual(differences("unsupported", "accept"), 0)
+        # Nothing else would report these, since the program with inheritance has no verdict.
+        self.assertEqual(differences("unsupported", "accept", rust="reject"), 1)
+        for listed in {key for _, key in comparison.CRASHES_IN_ONE_FORM}:
+            self.assertEqual(differences("ice", "accept", listed, "reject"), 1)
+        # Both forms accept it, so the program with inheritance is reported already.
+        self.assertEqual(differences("accept", "accept", rust="reject"), 0)
         for _, listed in comparison.CRASHES_IN_ONE_FORM:
             model.parse_key(listed)
             self.assertEqual(differences("ice", "accept", listed), 0)
@@ -154,6 +160,20 @@ class VerdictTest(unittest.TestCase):
                 self.assertNotIn("override", program)
                 self.assertEqual(program.partition("int main()")[2],
                                  model.render(case).gti.partition("int main()")[2])
+
+    def test_a_long_run_says_at_once_what_is_wrong(self) -> None:
+        def result(kind: str, fault: str = "") -> comparison.Result:
+            return comparison.Result("k", kind, comparison.Verdict("accept"),
+                                     comparison.Verdict("reject"), second_fault=fault)
+        with tempfile.TemporaryDirectory() as directory:
+            file, output = Path(directory) / "all.json", io.StringIO()
+            with contextlib.redirect_stdout(output):
+                progress = comparison.Progress(3, str(file))
+                for each in (result(comparison.AGREE), result(comparison.UNSOUND),
+                             result(comparison.AGREE, "two")):
+                    progress(each)
+            self.assertEqual(output.getvalue().count("found: "), 2)
+            self.assertEqual(len(Path(f"{file}l").read_text().splitlines()), 3)
 
     def test_no_acceptance_is_reported_without_what_was_judged(self) -> None:
         def text(*verdicts: str) -> str:

@@ -73,6 +73,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -496,6 +497,8 @@ def flat_differences(results: list[Result]) -> list[str]:
     """Programs that inheritance or a virtual call makes a checker judge differently.
 
     An internal error of only one form is a difference too, unless an issue is listed for it.
+    The form without inheritance is judged against rustc as well: where the other form gets
+    no verdict, nothing else would show that it is accepted wrongly.
     """
     failures = []
     for result in results:
@@ -503,6 +506,10 @@ def flat_differences(results: list[Result]) -> list[str]:
                                        (NEW, result.new, result.new_flat)):
             if not (verdict and flat):
                 continue
+            if flat.kind.startswith(ACCEPT) and result.rust.kind == REJECT \
+                    and not verdict.kind.startswith(ACCEPT):
+                failures.append(f"inheritance: {checker} accepts the program without it, which "
+                                f"rustc rejects: {result.key}")
             kinds = {verdict.kind, flat.kind}
             issue = CRASHES_IN_ONE_FORM.get((checker, result.key))
             crash = ICE in kinds and len(kinds) == 2
@@ -551,6 +558,37 @@ def acceptances(results: list[Result], checker: str) -> str:
     accepted = sum(kind.startswith(ACCEPT) for kind in judged)
     return f"{accepted} of {len(judged)} judged" + (
         f", {len(verdicts) - len(judged)} not judged" if len(judged) < len(verdicts) else "")
+
+
+def found_now(result: Result) -> str:
+    """What must not wait for the end of a long run, or ""."""
+    found = [f"{checker} accepts it and rustc does not" for checker, kind in
+             ((CURRENT, result.outcome), (NEW, result.new_outcome)) if kind in (UNSOUND, RELATION)]
+    if result.second_fault:
+        found.append(f"two faults: {result.second_fault}")
+    return "; ".join(found)
+
+
+class Progress:
+    """Writes each result when it is there: to `<json>l`, and what is wrong to the output."""
+
+    def __init__(self, count: int, json_file: str | None):
+        self.count, self.done, self.lock = count, 0, threading.Lock()
+        self.file = Path(json_file + "l") if json_file else None
+        if self.file:
+            self.file.write_text("", encoding="utf-8")
+
+    def __call__(self, result: Result) -> Result:
+        with self.lock:
+            self.done += 1
+            if self.file:
+                with self.file.open("a", encoding="utf-8") as lines:
+                    print(json.dumps(asdict(result)), file=lines)
+            if found := found_now(result):
+                print(f"found: {result.key}: {found}", flush=True)
+            if self.done % 100 == 0:
+                print(f"{self.done} of {self.count} pairs done", flush=True)
+        return result
 
 
 def table(results: list[Result], checker: str) -> None:
@@ -637,7 +675,8 @@ def run(args: argparse.Namespace) -> int:
                       MemoryCheck(compiler, clang, work, invoke) if clang else None)
         checked = set(selected) if args.memory == "all" else sample(selected)
         with ThreadPoolExecutor(args.jobs) as pool:
-            results = list(pool.map(lambda c: compare(c, tools, c in checked), selected))
+            progress = Progress(len(selected), args.json)
+            results = list(pool.map(lambda c: progress(compare(c, tools, c in checked)), selected))
 
     entries = load_reviewed(REVIEWED) if REVIEWED.exists() else []
     differences = [r for r in results if r.outcome in (UNSOUND, RELATION, STRICT, CRASH)]
@@ -650,6 +689,11 @@ def run(args: argparse.Namespace) -> int:
         print(f"  {name:<14}" + "".join(
             f"{sum(r.judged(checker)[1] == name for r in results):>18}" for checker in checkers))
     for checker in checkers:
+        judged = [r for r in results if r.rust.kind in (ACCEPT, REJECT)
+                  and r.judged(checker)[0].kind in (ACCEPT, REJECT)]
+        agreed = sum(r.judged(checker)[1] in (AGREE, NO_RELATION) for r in judged)
+        print(f"  the verdict of rustc from {checker}: {agreed} of {len(judged)} judged, "
+              f"{len(results) - len(judged)} not judged")
         print(f"  programs rustc rejects that {checker} accepts: {acceptances(results, checker)}")
     for checker in checkers:
         pairs = [(r.gti, r.flat) if checker == CURRENT else (r.new, r.new_flat)
@@ -657,6 +701,9 @@ def run(args: argparse.Namespace) -> int:
         both = sum({a.kind, b.kind} <= {ACCEPT, REJECT} for a, b in pairs)
         same = sum(a.kind == b.kind for a, b in pairs if {a.kind, b.kind} <= {ACCEPT, REJECT})
         if pairs:
+            without = [replace(r, gti=r.flat, new=r.new_flat) for r in results if r.flat]
+            print(f"  programs rustc rejects that {checker} accepts without inheritance: "
+                  f"{acceptances(without, checker)}")
             print(f"  the same verdict without inheritance from {checker}: {same} of {both}"
                   f" judged, {len(pairs) - both} not judged")
     proven = sum(r.misbehaves for r in results)
