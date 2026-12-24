@@ -4,6 +4,7 @@
 #include "gti/hir.h"
 #include "gti/region_scheme_printer.h"
 #include "gti/semantic_analyzer.h"
+#include "region_choice.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -47,24 +49,33 @@ bool analyze(const std::string &source, const Inspect &inspect,
 int check(const std::string &source,
           std::initializer_list<std::pair<const char *, const char *>> lines) {
   std::string printed;
+  int failures = 0;
   if (!analyze(source, [&](SemanticVisitor &semantics,
                            const FrontendResult &program) {
         for (const SchemeOwner &owner :
-             semantics.regionSchemeOwners(program.sourceGraph.entryUnit()))
-          printed += "\n" + printRegionScheme(semantics.regionScheme(owner),
-                                              semantics.model());
+             semantics.regionSchemeOwners(program.sourceGraph.entryUnit())) {
+          const RegionScheme &scheme = semantics.regionScheme(owner);
+          const std::string text = printRegionScheme(scheme, semantics.model());
+          printed += "\n" + text;
+          for (const std::string &problem : gti_test::judgeRegionChoice(
+                   scheme, semantics, semantics.model())) {
+            ++failures;
+            std::cerr << text << "wrong region: " << problem << '\n';
+          }
+        }
       }))
     return 1;
-  int failures = 0;
   for (const auto &[heading, line] : lines) {
-    const auto start = printed.find("\n" + std::string(heading) + "\n");
-    const auto end = printed.find("\n\n", start + 1);
-    const std::string block =
-        start == std::string::npos ? "" : printed.substr(start, end - start);
-    if ((block + "\n").find("\n  " + std::string(line) + "\n") ==
+    // Overloads and generated members share a heading.
+    std::string blocks;
+    const std::string title = "\n" + std::string(heading) + "\n";
+    for (auto start = printed.find(title); start != std::string::npos;
+         start = printed.find(title, start + 1))
+      blocks += printed.substr(start, printed.find("\n\n", start + 1) - start);
+    if ((blocks + "\n").find("\n  " + std::string(line) + "\n") ==
         std::string::npos) {
       ++failures;
-      std::cerr << heading << " lacks: " << line << block << '\n';
+      std::cerr << heading << " lacks: " << line << blocks << '\n';
     }
   }
   if (printed.find("incomplete") != std::string::npos) {
@@ -552,6 +563,8 @@ int main() { return 0; }
 
 // Two accesses to one field have to agree about its borrow: `set` stores what a
 // later `get` reads. The field's own slot can hold either argument's borrow.
+// The front end rejects every program that makes such a type (GTI-S2017), so
+// this case, which applies the scheme by hand, is the only cover of the rule.
 GTI_UNIT_TEST(region_scheme_specialization_with_two_suppliers) {
   int failures = 0;
   failures += !analyze(
@@ -817,4 +830,402 @@ int main() { return 0; }
   if (forward != backward)
     std::cerr << forward << "\n---\n" << backward;
   return forward != backward;
+}
+
+// The cases below use types whose lifetimes differ in kind and order, so that
+// exchanging two of them, or making up a new one, changes a line.
+GTI_UNIT_TEST(region_choice_functions) {
+  return check(
+      R"(
+struct Named<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Named(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+struct Pair<T, U> { T first; U second; };
+using Turned<lifetime p, lifetime q> = Named<q, p>;
+int&<b> second<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return y; }
+Named<b, a> turned<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Named(y, x);
+}
+void alias<lifetime a, lifetime b>(Turned<a, b> v, int&<b> y) {}
+void nested<lifetime a, lifetime b>(Pair<int&<b>, Named<a, b>>&<a> v) {}
+void apart(Pair<int&, std::string_view> v, Named<_, _> w) {}
+int&<static> fixed<lifetime a>(int&<a> x, int&<static> y) { return y; }
+U other<T, U>(Pair<T, U> v, T first) { return v.second; }
+async int&<b> later<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return y; }
+int main() { return 0; }
+)",
+      {{"function second",
+        "call: (int32_t&<'a>, int32_t&<'b>) -> int32_t&<'b>"},
+       {"function turned",
+        "call: (int32_t&<'a>, int32_t&<'b>) -> Named<'b, 'a>"},
+       {"function alias", "call: (Named<'b, 'a>, int32_t&<'b>) -> void"},
+       {"function nested",
+        "call: (Pair<int32_t&<'b>, Named<'a, 'b>>&<'a>) -> void"},
+       {"function apart",
+        "call: (Pair<int32_t&<'1>, string_view<'2>>, Named<'3, '4>) -> void"},
+       {"function fixed",
+        "call: (int32_t&<'a>, int32_t&<'static>) -> int32_t&<'static>"},
+       {"function other", "call: (Pair<T, U>, T) -> U"},
+       {"function later", "call: (int32_t&<'a>, int32_t&<'b>) -> "
+                          "std::task<int32_t&<'b>, '3>"},
+       {"function later", "outlives: 'a: '3, 'b: '3"}});
+}
+
+GTI_UNIT_TEST(region_choice_members) {
+  return check(
+      R"(
+class Named<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+public:
+  Named(int&<a> x, int&<b> y) : x(x), y(y) {}
+  int&<b> second() { return this.y; }
+  int&<a> first(int& other) { return this.x; }
+  int& near(int& other) { return this.x; }
+  Named<b, a> turned(Named<b, a> other) { return other; }
+  int&<c> given<lifetime c>(int&<a> p, int&<c> q) { return q; }
+  bool operator==(Named<a, b>& other) { return true; }
+  static int&<b> of(int&<a> p, int&<b> q) { return q; }
+};
+class Mixed<T> {
+  mut T value;
+  std::string_view text;
+public:
+  Mixed(std::string_view text, T value) : value(value), text(text) {}
+  T& inner() { return this.value; }
+  std::string_view words(T other) { return this.text; }
+  T take() && { return std::move(this.value); }
+};
+int main() { return 0; }
+)",
+      {{"class Named", "self: Named<'a, 'b>"},
+       {"class Named", "field x: int32_t&<'a>"},
+       {"class Named", "field y: int32_t&<'b>"},
+       {"constructor Named", "receiver: Named<'a, 'b>"},
+       {"constructor Named", "call: (int32_t&<'a>, int32_t&<'b>)"},
+       {"function Named::second", "receiver: Named<'a, 'b>&<'this>"},
+       {"function Named::second", "call: () -> int32_t&<'b>"},
+       {"function Named::first", "call: (int32_t&<'4>) -> int32_t&<'a>"},
+       {"function Named::near", "call: (int32_t&<'4>) -> int32_t&<'this>"},
+       {"function Named::turned", "call: (Named<'b, 'a>) -> Named<'b, 'a>"},
+       {"function Named::given",
+        "call: (int32_t&<'a>, int32_t&<'c>) -> int32_t&<'c>"},
+       {"function Named::of",
+        "call: (int32_t&<'a>, int32_t&<'b>) -> int32_t&<'b>"},
+       {"constructor Mixed", "receiver: Mixed<T, '1>"},
+       {"function Mixed::inner", "call: () -> T&<'this>"},
+       {"function Mixed::words", "call: (T) -> string_view<'this>"},
+       {"function Mixed::take", "call: () -> T"}});
+}
+
+// A constructor's object is an input: an unwritten parameter lifetime is its
+// own, and only a generated constructor takes the object's.
+GTI_UNIT_TEST(region_choice_constructors) {
+  return check(
+      R"(
+struct Two { int& number; std::string_view text; };
+struct Written {
+  int& number;
+  std::string_view text;
+  Written(std::string_view text, int& number) : number(number), text(text) {}
+};
+class Copied<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+public:
+  Copied(int&<b> y, int&<a> x) : x(x), y(y) {}
+  Copied(Copied& other) = default;
+  Copied(Copied&& other) = default;
+};
+struct Only<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Only(int&<a> x, int&<b> y) requires outlives<b, a> : x(x), y(y) {}
+};
+int main() { return 0; }
+)",
+      {{"constructor Only", "outlives: 'b: 'a"},
+       {"constructor Written", "receiver: Written<'1, '2>"},
+       {"constructor Written", "call: (string_view<'3>, int32_t&<'4>)"},
+       {"constructor Copied", "receiver: Copied<'a, 'b>"},
+       {"constructor Copied", "call: (int32_t&<'b>, int32_t&<'a>)"},
+       // No body relates a copy to its source, so the scheme does.
+       {"constructor Copied", "call: (Copied<'a, 'b>&<'3>)"},
+       // A designated constructor has a generated body, which relates its
+       // parameters to the object as a written one does.
+       {"constructor Two", "call: (int32_t&<'3>, string_view<'4>)"},
+       {"constructor Two", "receiver: Two<'1, '2>"}});
+}
+
+GTI_UNIT_TEST(region_choice_types) {
+  return check(
+      R"(
+struct Named<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Named(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+struct Pair<T, U> {
+  T first;
+  U second;
+  Pair(T first, U second) : first(first), second(second) {}
+};
+struct Turned<lifetime a, lifetime b> : public Named<b, a> {
+  Turned(int&<a> x, int&<b> y) : Named<b, a>(y, x) {}
+};
+struct Own<lifetime c> : public Pair<int&<c>, std::string_view> {
+  Pair<std::string_view, int&<c>> more;
+  Named<c, static> fixed;
+  Own(int&<c> n, std::string_view t, Pair<std::string_view, int&<c>> more,
+      Named<c, static> fixed)
+      : Pair<int&<c>, std::string_view>(n, t), more(more), fixed(fixed) {}
+};
+enum class Choice<lifetime a, lifetime b> {
+  none,
+  both(int&<b> y, int&<a> x),
+  whole(Named<b, a> value)
+};
+enum class Loose<T> { left(int& n, T value), right(std::string_view text) };
+struct Part<T, U> { T a; U b; };
+struct Part<T&, U> { U b; T& a; Part(U b, T& a) : b(b), a(a) {} };
+struct Fixed {
+  Part<int&, std::string_view> part;
+  Fixed(Part<int&, std::string_view> part) : part(part) {}
+};
+int main() { return 0; }
+)",
+      {{"class Turned", "self: Turned<'a, 'b>"},
+       {"class Turned", "base 0: Named<'b, 'a>"},
+       {"class Own", "self: Own<'c, '2, '3>"},
+       {"class Own", "base 0: Pair<int32_t&<'c>, string_view<'2>>"},
+       {"class Own", "field more: Pair<string_view<'3>, int32_t&<'c>>"},
+       {"class Own", "field fixed: Named<'c, 'static>"},
+       {"enum Choice", "self: Choice<'a, 'b>"},
+       {"enum Choice", "payload both.0: int32_t&<'b>"},
+       {"enum Choice", "payload both.1: int32_t&<'a>"},
+       {"enum Choice", "payload whole.0: Named<'b, 'a>"},
+       {"enum Loose", "self: Loose<T, '1, '2>"},
+       {"enum Loose", "payload left.0: int32_t&<'1>"},
+       {"enum Loose", "payload right.0: string_view<'2>"},
+       {"class Fixed", "field part: Part<int32_t&<'1>, string_view<'2>, '3>"}});
+}
+
+GTI_UNIT_TEST(region_choice_callables) {
+  return check(
+      R"(
+import std.functional;
+void pick(std::function_ref<for<lifetime a, lifetime b>
+              int&<b>(int&<a>, int&<b>)> f, int& other) {}
+void outer<lifetime a, lifetime b>(
+    std::function_ref<int&<b>(int&<a>)> f, int&<a> x) {}
+int main() {
+  int number = 1;
+  std::string_view held = "x";
+  auto f = [held, &number](int& n, std::string_view s) -> int& { return n; };
+  return 0;
+}
+)",
+      {{"function pick",
+        "call: (std::function_ref<for<'a, 'b> int32_t&<'b>(int32_t&<'a>, "
+        "int32_t&<'b>), '3>, int32_t&<'4>) -> void"},
+       {"function outer", "call: (std::function_ref<int32_t&<'b>(int32_t&<'a>)"
+                          ", '3>, int32_t&<'a>) -> void"},
+       {"lambda at line 10", "capture held: string_view<'1>"},
+       {"lambda at line 10", "capture number: int32_t&<'2>"}});
+}
+
+GTI_UNIT_TEST(region_choice_variables) {
+  return check(
+      R"(
+struct Pair<T, U> { T first; U second; };
+constexpr std::string_view word = "x";
+struct Table { static constexpr std::string_view title = "t"; };
+int main() { return 0; }
+)",
+      {{"variable word", "type: string_view<'static>"}});
+}
+
+// Applying a scheme moves each lifetime to the place it names and nowhere else.
+GTI_UNIT_TEST(region_choice_application) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+struct Named<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Named(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+struct Mixed<lifetime a, T, U> {
+  U last;
+  int&<a> own;
+  T first;
+  Mixed(U last, int&<a> own, T first) : last(last), own(own), first(first) {}
+};
+void use(Mixed<_, Named<_, _>, std::string_view> value) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const RegionScheme &mixed = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Class, "Mixed", semantics.model()));
+        const RegionScheme &use = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Function, "use", semantics.model()));
+        SchemeRegion next = 100;
+        const RegionSource fresh = [&] { return next++; };
+        const RegionTypes value =
+            semantics.freshRegionType(use.parameters.front().erased, fresh);
+        std::vector<SchemeRegion> places;
+        const std::function<void(const RegionType &)> visit =
+            [&](const RegionType &type) {
+              places.insert(places.end(), type.regions.begin(),
+                            type.regions.end());
+              for (const RegionType &argument : type.arguments)
+                visit(argument);
+            };
+        visit(value.types.front());
+        RegionSubstitution substitution;
+        RegionBindingRemainder remainder;
+        const std::vector<SchemeRegion> given = places;
+        if (std::set<SchemeRegion>(given.begin(), given.end()).size() != 4 ||
+            given.size() != 4 || next != 104 ||
+            !bindRegionType(*mixed.receiver, value.types.front(), substitution,
+                            remainder)) {
+          ++failures;
+          std::cerr << "a fresh type does not have four lifetimes\n";
+          return;
+        }
+        std::vector<RegionType> open{*mixed.receiver};
+        for (const SchemeMember &member : mixed.members)
+          open.push_back(member.type);
+        const RegionTypes applied =
+            semantics.substituteRegionTypes(open, substitution, {}, fresh);
+        places.clear();
+        for (const RegionType &type : applied.types)
+          visit(type);
+        // self, then `last`, `own` and `first`.
+        const std::vector<SchemeRegion> expected{given[0], given[1], given[2],
+                                                 given[3], given[3], given[0],
+                                                 given[1], given[2]};
+        if (places != expected || next != 104) {
+          ++failures;
+          std::cerr << "applying a scheme gave";
+          for (const SchemeRegion place : places)
+            std::cerr << ' ' << place;
+          std::cerr << '\n';
+        }
+        for (std::size_t index = 0; index < open.size(); ++index)
+          for (const std::string &problem : gti_test::judgeSubstitution(
+                   open[index], substitution, applied.types[index])) {
+            ++failures;
+            std::cerr << problem << '\n';
+          }
+      });
+  return failures;
+}
+
+// A field whose type is computed from `T` has one lifetime of its class for
+// everything the computed type turns out to borrow. Every mention of the field
+// has to say that one: what `set` stores through one mention, `get` reads
+// through another.
+GTI_UNIT_TEST(region_choice_computed_types) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.meta;
+struct Texts { std::string_view left; std::string_view right; };
+struct Carrier { Texts texts; };
+struct Keep<T> {
+  mut std::meta::field_type<T, 0> item;
+  Keep(std::meta::field_type<T, 0> item) : item(item) {}
+};
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const RegionScheme &keep = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Class, "Keep", semantics.model()));
+        const RegionScheme &carrier = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Class, "Carrier", semantics.model()));
+        if (keep.incomplete || carrier.incomplete ||
+            keep.receiver->regions.size() != 1) {
+          ++failures;
+          std::cerr << "a computed field has no lifetime of its class\n";
+          return;
+        }
+        SchemeRegion next = 100;
+        const RegionSource fresh = [&] { return next++; };
+        RegionSubstitution substitution;
+        substitution.types.emplace(
+            keep.typeParameters.front().id,
+            semantics.freshRegionType(carrier.receiver->erased, fresh)
+                .types.front());
+        substitution.regions.emplace(keep.receiver->regions.front(), 50);
+        const SchemeRegion before = next;
+        const RegionType &item = keep.members.front().type;
+        // Two mentions in one use, and one more in another.
+        const RegionTypes both = semantics.substituteRegionTypes(
+            {item, item}, substitution, {}, fresh);
+        const RegionTypes again =
+            semantics.substituteRegionTypes({item}, substitution, {}, fresh);
+        if (both.incomplete || again.incomplete || next != before ||
+            both.types[0].regions != std::vector<SchemeRegion>{50, 50} ||
+            !(both.types[0] == both.types[1]) ||
+            !(both.types[0] == again.types[0])) {
+          ++failures;
+          std::cerr << "two mentions of a computed field differ: "
+                    << both.incomplete.value_or("") << '\n'
+                    << printRegionScheme(keep, semantics.model());
+        }
+      });
+  return failures;
+}
+
+// A checker that only inspects MIR gets the schemes of generic lambdas too,
+// also when an ordinary build has analyzed the same library before it.
+GTI_UNIT_TEST(region_scheme_lambdas_for_mir) {
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const std::string source = R"(
+int keep<T>(T input) {
+  int near = 1;
+  auto borrows = [&near](x) -> int { return near; };
+  return borrows(input);
+}
+int main() { return keep(2); }
+)";
+  std::size_t described = 0;
+  int failures = 0;
+  FrontendOptions options;
+  const auto analyze = [&] {
+    static_cast<void>(Frontend(options).analyze(
+        std::filesystem::current_path() / "region_scheme.gti", source,
+        {root / "prelude.gti"}, {}, {root}));
+  };
+  analyze();
+  options.inspectMir = [&](RegionSchemeProvider &schemes,
+                           const HirProgram &program, const MirProgram &) {
+    for (const HirLambda &lambda : program.lambdaInstances()) {
+      const RegionScheme &scheme = schemes.lambdaScheme(lambda.type);
+      if (scheme.incomplete) {
+        ++failures;
+        std::cerr << *scheme.incomplete << '\n';
+      } else if (scheme.members.size() == 1 &&
+                 scheme.members.front().type.regions.size() == 1) {
+        ++described;
+      }
+    }
+  };
+  analyze();
+  if (described != 1) {
+    ++failures;
+    std::cerr << described << " lambdas\n";
+  }
+  return failures;
 }

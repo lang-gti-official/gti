@@ -1,0 +1,39 @@
+#pragma once
+
+// Which region each place of a lifetime scheme has (RFC 0021), judged without
+// the code that builds schemes: from the written types, from the borrow
+// contracts that today's checker derives, and from a second, naive
+// substitution. Slots that merely line up do not pass.
+
+#include "gti/region_scheme.h"
+#include "gti/semantic_model.h"
+
+#include <string>
+#include <vector>
+
+namespace gti_test {
+
+// What is wrong with the regions of one declaration's scheme.
+[[nodiscard]] std::vector<std::string>
+judgeRegionChoice(const lang::RegionScheme &scheme,
+                  lang::RegionSchemeProvider &schemes,
+                  const lang::SemanticModel &model);
+
+// What is wrong with `result`, `type` after `substitution`.
+[[nodiscard]] std::vector<std::string>
+judgeSubstitution(const lang::RegionType &type,
+                  const lang::RegionSubstitution &substitution,
+                  const lang::RegionType &result);
+
+// How many places the two judges compared, so that a judge that compares
+// nothing is noticed.
+struct RegionChoiceCounts {
+  std::size_t written = 0;
+  std::size_t unwritten = 0;
+  std::size_t results = 0;
+  std::size_t members = 0;
+  std::size_t substituted = 0;
+};
+[[nodiscard]] RegionChoiceCounts &regionChoiceCounts();
+
+} // namespace gti_test
