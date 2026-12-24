@@ -8,8 +8,10 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -36,8 +38,11 @@ void remove(MirProgram &program, MirInstructionKind kind) {
           const_cast<MirInstruction &>(instruction).tombstone = true;
 }
 
+// `library` takes the place of `std.array`, for code that only the standard
+// library can contain.
 int check(std::string_view what, const std::string &source,
-          const std::vector<Expected> &expected, const Edit &edit = {}) {
+          const std::vector<Expected> &expected, const Edit &edit = {},
+          const std::string &library = {}) {
   RegionCheckReport report;
   FrontendOptions options;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
@@ -56,9 +61,14 @@ int check(std::string_view what, const std::string &source,
                         .parent_path()
                         .parent_path() /
                     "stdlib";
-  const FrontendResult result =
-      Frontend(options).analyze(std::filesystem::current_path() / "regions.gti",
-                                source, {root / "prelude.gti"}, {}, {root});
+  std::unordered_map<std::string, std::string> overlay;
+  if (!library.empty())
+    overlay.emplace(
+        std::filesystem::weakly_canonical(root / "std" / "array.gti").string(),
+        library);
+  const FrontendResult result = Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", source,
+      {root / "prelude.gti"}, overlay, {root});
   int failures = 0;
   const auto fail = [&](std::string_view function, std::string_view why) {
     std::cerr << what << ": " << function << ": " << why << '\n';
@@ -73,6 +83,13 @@ int check(std::string_view what, const std::string &source,
   // Whatever was expected, the verifier has to agree with the solver.
   if (const std::string wrong = regionInternalErrors(report); !wrong.empty())
     fail("the check", wrong);
+  // A user sees the two places and nothing else.
+  for (const RegionBodyReport &body : report.bodies)
+    if (body.verdict == rejected)
+      for (const RegionCheckError &error : body.errors)
+        if (!error.source || error.source->line == 0 || !error.borrow ||
+            error.borrow->line == 0)
+          fail(body.name, "an error without both places: " + error.message);
   for (const Expected &one : expected) {
     bool found = false;
     for (const RegionBodyReport &body : report.bodies) {
@@ -1338,6 +1355,30 @@ int main() { return 0; }
                 {"cannot", accepted}}) != 0;
 }
 
+// Nothing leaves a function with a failure. MIR that hands one a borrowed
+// value is not understood.
+GTI_UNIT_TEST(region_check_failures_with_values) {
+  return check(
+      "failures with values", classes + R"(
+int half(View<_> view, int by) { return view.get() / by; }
+int main() { int x = 1; return half(View<_>(x), 1); }
+)",
+      {{"half", unsupported}}, [](const HirProgram &hir, MirProgram &mir) {
+        MirBody &body = bodyOf(hir, mir, "half");
+        for (MirBlock &block : body.blocks)
+          if (block.terminator.kind == MirTerminatorKind::PropagateFailure) {
+            MirOperand value;
+            value.kind = MirOperandKind::Copy;
+            for (const MirPlace &place : body.places)
+              if (place.type.kind == SemanticType::Class) {
+                value.place = place.id;
+                value.type = place.type;
+              }
+            block.terminator.value = value;
+          }
+      });
+}
+
 // The relations a body asks of its callers are its own: neither the order of
 // the functions nor which caller comes first changes them.
 GTI_UNIT_TEST(region_check_declaration_order) {
@@ -2365,6 +2406,56 @@ int main() {
   return failures;
 }
 
+// What a temporary's end destroys and an operator that is not spelled as a
+// call have no place of their own. Both are on the line of their statement.
+GTI_UNIT_TEST(region_check_error_places) {
+  const std::string source = R"(
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Text {
+public:
+  int number = 1;
+  Text() = default;
+  View<_> view() { return View<_>(this.number); }
+};
+class Guard<lifetime a> {
+  Text&<a> text;
+public:
+  Guard(Text&<a> text) : text(text) {}
+  ~Guard() {}
+  Text& operator->() { return this.text; }
+};
+Guard<_> lock(Text& text) { return Guard<_>(text); }
+int main() {
+  Text text{};
+  View<_> held = lock(text)->view();
+  return held.get();
+}
+)";
+  std::vector<std::pair<std::size_t, std::size_t>> lines;
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const RegionBodyReport &body : checkRegions(hir, mir, schemes).bodies)
+      for (const RegionCheckError &error : body.errors)
+        lines.emplace_back(error.source ? error.source->line : 0,
+                           error.borrow ? error.borrow->line : 0);
+  };
+  (void)Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", source);
+  for (const auto &[line, borrow] : lines)
+    if (line != 24 || borrow != 24)
+      std::cerr << "an error at line " << line << " about " << borrow << '\n';
+  return lines.empty() || std::ranges::any_of(lines, [](const auto &one) {
+           return one != std::pair<std::size_t, std::size_t>(24, 24);
+         });
+}
+
 // Measuring tools read this line, so its form is fixed.
 GTI_UNIT_TEST(region_check_summary) {
   RegionCheckReport report{.hasMir = true, .microseconds = 12.75};
@@ -2461,13 +2552,435 @@ int main() { int x = 1; Plain<_> plain{}; return plain.look(x); }
   return failures;
 }
 
-// A mistake of the check itself is reported as one.
-GTI_UNIT_TEST(region_check_internal_errors) {
+namespace {
+// Asks about the types of a program. Its functions are found by name.
+using Named = std::function<const MirFunctionInstance &(std::string_view)>;
+int askTypes(
+    const std::string &source,
+    const std::function<int(regions::TypeTable &, const Named &)> &ask) {
+  int failures = 1;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    regions::TypeTable types(mir, schemes);
+    failures = ask(types, [&](std::string_view name) -> const auto & {
+      for (const HirFunctionInstance &function : hir.functionInstances())
+        if (function.source && function.source->name().lexeme == name)
+          return *mir.findFunctionInstance(function.id);
+      throw std::runtime_error("no such function");
+    });
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const FrontendResult result =
+      Frontend(options).analyze(std::filesystem::current_path() / "regions.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  if (failures != 0)
+    for (const Diagnostic &diagnostic : result.diagnostics)
+      std::cerr << "  " << diagnostic.message << '\n';
+  return failures;
+}
+
+const std::string recursive =
+    "import std.memory;\nimport std.utility;\n" + classes + R"(
+class Peek<lifetime a> {
+public:
+  mut int&<a> value;
+  Peek(mut int&<a> value) : value(value) {}
+  ~Peek() { int last = this.value; }
+};
+struct Node<T> {
+  mut T value;
+  mut std::unique_ptr<Node<T>> next = std::unique_ptr<Node<T>>();
+  Node(mut T value) : value(std::move(value)) {}
+};
+struct Tree<T> {
+  mut T value;
+  mut std::unique_ptr<Tree<T>> left = std::unique_ptr<Tree<T>>();
+  mut std::unique_ptr<Tree<T>> right = std::unique_ptr<Tree<T>>();
+  Tree(mut T value) : value(std::move(value)) {}
+};
+struct Even<T> {
+  mut T value;
+  mut std::unique_ptr<Odd<T>> next = std::unique_ptr<Odd<T>>();
+  Even(mut T value) : value(std::move(value)) {}
+};
+struct Odd<T> {
+  mut std::unique_ptr<Even<T>> next = std::unique_ptr<Even<T>>();
+  Odd() = default;
+};
+struct LoudEven<T> {
+  mut T value;
+  mut std::unique_ptr<LoudOdd<T>> next = std::unique_ptr<LoudOdd<T>>();
+  LoudEven(mut T value) : value(std::move(value)) {}
+};
+struct LoudOdd<T> {
+  mut std::unique_ptr<LoudEven<T>> next = std::unique_ptr<LoudEven<T>>();
+  mut int seen = 0;
+  LoudOdd() = default;
+  ~LoudOdd() { this.seen = 1; }
+};
+)";
+} // namespace
+
+// LC-8: a type that owns further values of itself observes what a destructor
+// on the way reads, and nothing because of the recursion alone.
+GTI_UNIT_TEST(region_check_recursive_types) {
+  const auto uses = [](const std::string &name, const std::string &type,
+                       const std::string &value) {
+    return "int " + name + "() {\n  mut int x = 1;\n  mut " + type + " kept{" +
+           value + "};\n  x = 2;\n  return 0;\n}\n";
+  };
+  return check("recursive types",
+               recursive + uses("list", "Node<View<_>>", "View<_>(x)") +
+                   uses("tree", "Tree<View<_>>", "View<_>(x)") +
+                   uses("mutual", "Even<View<_>>", "View<_>(x)") +
+                   uses("loudList", "Node<Peek<_>>", "Peek<_>(x)") +
+                   uses("loudTree", "Tree<Peek<_>>", "Peek<_>(x)") +
+                   uses("loudMutual", "Even<Peek<_>>", "Peek<_>(x)") +
+                   uses("loudOther", "LoudEven<View<_>>", "View<_>(x)") +
+                   "int main() { return list() + tree() + mutual() + "
+                   "loudList() + loudTree() + loudMutual() + loudOther(); }\n",
+               {{"list", accepted},
+                {"tree", accepted},
+                {"mutual", accepted},
+                {"loudList", rejected, "conflicts with a borrow"},
+                {"loudTree", rejected, "conflicts with a borrow"},
+                {"loudMutual", rejected, "conflicts with a borrow"},
+                {"loudOther", rejected, "conflicts with a borrow"}});
+}
+
+// The same for what a destructor may write, and the limits of both answers.
+GTI_UNIT_TEST(region_check_destruction_of_types) {
+  std::string nested = "class Deep0<lifetime a> { public: View<a> item; "
+                       "Deep0(View<a> item) : item(item) {} };\n";
+  for (int i = 1; i < 26; ++i) {
+    const std::string name = "Deep" + std::to_string(i);
+    const std::string inner = "Deep" + std::to_string(i - 1) + "<a>";
+    nested += "class " + name + "<lifetime a> { public: " + inner + " item; " +
+              name + "(" + inner + " item) : item(item) {} };\n";
+  }
+  return askTypes(
+      recursive + "interface Look<lifetime a> { int look(int&<a> at); };\n" +
+          nested +
+          "int list(Node<View<_>>& x) { return 0; }\n"
+          "int loud(Node<Peek<_>>& x) { return 0; }\n"
+          "int other(LoudEven<View<_>>& x) { return 0; }\n"
+          "int seen(Look<_>& x) { return 0; }\n"
+          "int nested(Deep25<_>& x) { return 0; }\n"
+          "int main() { return 0; }\n",
+      [](regions::TypeTable &types, const Named &named) {
+        int failures = 0;
+        const auto expect = [&](std::string_view name, bool writes,
+                                std::vector<bool> seen, bool owned = false,
+                                std::string_view reason = {}) {
+          std::string told;
+          types.setReport([&](std::string why) { told += why; });
+          SemanticType type = named(name).parameterTypes.front().arguments[0];
+          if (owned) {
+            SemanticType owner(SemanticType::UniqueOwner);
+            owner.arguments.push_back(type);
+            type = owner;
+          }
+          const bool right =
+              types.observed(type) == seen && types.destroys(type) == writes &&
+              (reason.empty() ? told.empty()
+                              : told.find(reason) != std::string::npos);
+          types.setReport({});
+          if (!right) {
+            std::cerr << name << ": another destruction "
+                      << types.destroys(type) << types.observed(type).size()
+                      << told << '\n';
+            ++failures;
+          }
+        };
+        expect("list", false, {false});
+        expect("loud", true, {true});
+        expect("other", true, {true});
+        expect("seen", false, {false});
+        // Any class may stand behind the interface.
+        expect("seen", true, {true}, true);
+        expect("nested", false, {true}, false, "nest too deeply");
+        return failures;
+      });
+}
+
+// LC-4: a type that is taken by something that is taken is given.
+GTI_UNIT_TEST(region_check_variance_of_callables) {
+  return askTypes(
+      R"(
+import std.functional;
+struct TakesText<lifetime a> {
+  std::function_ref<void(std::string_view<a>)> f;
+  TakesText(std::function_ref<void(std::string_view<a>)> f) : f(f) {}
+};
+struct Takes<T> {
+  std::function_ref<void(T)> f;
+  Takes(std::function_ref<void(T)> f) : f(f) {}
+};
+int once(TakesText<_>& x) { return 0; }
+int twice(Takes<TakesText<_>>& x) { return 0; }
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        using enum RegionVariance;
+        int failures = 0;
+        // Each callable has a lifetime of its own as well.
+        for (const auto &[name, variance] :
+             {std::pair("once", std::vector{Contravariant, Covariant}),
+              std::pair("twice",
+                        std::vector{Covariant, Covariant, Contravariant})})
+          if (types.layout(named(name).parameterTypes.front().arguments[0])
+                  .variance != variance) {
+            std::cerr << name << ": another variance\n";
+            ++failures;
+          }
+        return failures;
+      });
+}
+
+// A signature that could not be described stays so for every later body.
+GTI_UNIT_TEST(region_check_failed_signature_stays) {
+  return askTypes(
+      classes + "int look(View<_>& x) { return 0; }\n"
+                "int main() { return 0; }\n",
+      [](regions::TypeTable &types, const Named &named) {
+        const MirFunctionInstance &function = named("look");
+        const std::vector<SemanticType> other{SemanticType::referenceTo(
+            SemanticType(SemanticType::Int32), AccessMode::ReadOnly)};
+        int told = 0;
+        types.setReport([&](const std::string &) { ++told; });
+        int failures = 0;
+        for (int round = 0; round < 2; ++round) {
+          const int before = told;
+          (void)types.signature(
+              {SchemeOwner::Kind::Function, function.declaration},
+              MirBodyKind::Function, function.id, nullptr, {}, other,
+              &function.returnType);
+          failures += told == before;
+        }
+        if (failures != 0)
+          std::cerr << "a failed signature was accepted\n";
+        return failures;
+      });
+}
+
+namespace {
+// Hands the first object that a value holds on through a block parameter, and
+// gives the later uses the parameter's name.
+void passThroughParameter(MirBody &body) {
+  for (std::size_t b = 0; b < body.blocks.size(); ++b)
+    for (std::size_t i = 0; i < body.blocks[b].instructions.size(); ++i) {
+      const MirInstruction made = body.blocks[b].instructions[i];
+      const auto later = body.blocks[b].instructions.begin() + i + 1;
+      if (made.tombstone || !made.result ||
+          made.info.type.kind != SemanticType::Class ||
+          std::none_of(later, body.blocks[b].instructions.end(),
+                       [&](const MirInstruction &one) {
+                         return !one.operands.empty() &&
+                                one.operands.front().kind ==
+                                    MirOperandKind::Value &&
+                                one.operands.front().value == *made.result;
+                       }))
+        continue;
+      MirValue passed = *body.findValue(*made.result);
+      passed.id = body.values.size() + 1;
+      // The rest keeps the block's name, which the ends of scopes go by.
+      MirBlock first;
+      first.id = body.blocks.size() + 1;
+      first.reachable = true;
+      MirBlock &rest = body.blocks[b];
+      for (MirBlock &block : body.blocks)
+        for (MirBlockId *target :
+             {&block.terminator.target, &block.terminator.elseTarget})
+          if (*target == rest.id)
+            *target = first.id;
+      if (body.entry == rest.id)
+        body.entry = first.id;
+      first.parameters = std::exchange(rest.parameters, {});
+      passed.definitionBlock = rest.id;
+      passed.definition = 0;
+      rest.parameters.push_back({.value = passed.id, .type = passed.info.type});
+      first.instructions.assign(rest.instructions.begin(),
+                                rest.instructions.begin() + i + 1);
+      rest.instructions.erase(rest.instructions.begin(),
+                              rest.instructions.begin() + i + 1);
+      for (MirInstruction &later : rest.instructions)
+        for (MirOperand &operand : later.operands)
+          if (operand.kind == MirOperandKind::Value &&
+              operand.value == *made.result)
+            operand.value = passed.id;
+      first.terminator.kind = MirTerminatorKind::Goto;
+      first.terminator.target = rest.id;
+      MirOperand handed;
+      handed.kind = MirOperandKind::Value;
+      handed.value = *made.result;
+      handed.type = passed.info.type;
+      first.terminator.targetArguments.push_back(handed);
+      body.values.push_back(std::move(passed));
+      body.blocks.push_back(std::move(first));
+      return;
+    }
+  throw std::runtime_error("no object");
+}
+} // namespace
+
+// A block's parameter takes the borrows of what the jump hands on.
+GTI_UNIT_TEST(region_check_block_parameters) {
+  const std::string source = classes + R"(
+int late() {
+  mut int x = 1;
+  View<_> made{x};
+  View<_> view = made;
+  x = 2;
+  return view.get();
+}
+int early() {
+  mut int x = 1;
+  View<_> made{x};
+  View<_> view = made;
+  int seen = view.get();
+  x = 2;
+  return seen;
+}
+int main() { return late() + early(); }
+)";
+  const std::vector<Expected> expected{
+      {"late", rejected, "conflicts with a borrow"}, {"early", accepted}};
+  return check("as lowered", source, expected) +
+         check("through a parameter", source, expected,
+               [](const HirProgram &hir, MirProgram &mir) {
+                 passThroughParameter(bodyOf(hir, mir, "late"));
+                 passThroughParameter(bodyOf(hir, mir, "early"));
+               });
+}
+
+// LC-9: an override that takes more for granted than its base, or returns
+// another lifetime. Today's compiler refuses both, so the schemes are changed.
+GTI_UNIT_TEST(region_check_override_clauses) {
+  class Changed : public RegionSchemeProvider {
+  public:
+    Changed(RegionSchemeProvider &from, const HirProgram &hir) : from(from) {
+      for (const HirClassInstance &owner : hir.classInstances())
+        for (const HirFunctionInstance &function : hir.functionInstances())
+          if (owner.source && owner.source->name().lexeme == "Other" &&
+              function.owner == owner.id) {
+            RegionScheme scheme = from.regionScheme(
+                {SchemeOwner::Kind::Function, function.declaration});
+            if (scheme.result && !scheme.result->regions.empty())
+              scheme.result->regions[0] = scheme.parameters[1].regions[0];
+            else
+              scheme.declared.push_back(
+                  {scheme.parameters[1].regions[0],
+                   scheme.parameters[0].arguments[0].regions[0]});
+            changed.emplace(function.declaration, std::move(scheme));
+          }
+    }
+    const RegionScheme &regionScheme(const SchemeOwner &owner) override {
+      const auto found = changed.find(owner.id);
+      return owner.kind == SchemeOwner::Kind::Function && found != changed.end()
+                 ? found->second
+                 : from.regionScheme(owner);
+    }
+    RegionTypes
+    substituteRegionTypes(const std::vector<RegionType> &types,
+                          const RegionSubstitution &substitution,
+                          const std::unordered_set<SchemeRegion> &repeated,
+                          const RegionSource &fresh) override {
+      return from.substituteRegionTypes(types, substitution, repeated, fresh);
+    }
+    RegionTypes freshRegionType(const SemanticType &type,
+                                const RegionSource &fresh) override {
+      return from.freshRegionType(type, fresh);
+    }
+    const RegionScheme &lambdaScheme(const SemanticType &type) override {
+      return from.lambdaScheme(type);
+    }
+
+    std::vector<SchemeOwner>
+    intrinsicDeclarations(IntrinsicKind kind) override {
+      return from.intrinsicDeclarations(kind);
+    }
+
+    std::map<std::size_t, RegionScheme> changed;
+
+  private:
+    RegionSchemeProvider &from;
+  };
   RegionCheckReport report;
-  report.bodies.push_back({.name = "fine"});
-  const bool quiet = regionInternalErrors(report).empty();
-  report.bodies.push_back({.name = "wrong", .verification = "a flow is lost"});
-  const bool told = regionInternalErrors(report) ==
-                    "region-check internal error: wrong: a flow is lost\n";
-  return quiet && told ? 0 : 1;
+  std::size_t changes = 0;
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    Changed changed(schemes, hir);
+    changes = changed.changed.size();
+    report = checkRegions(hir, mir, changed);
+  };
+  std::string source = classes + R"(
+interface Pick {
+  int&<a> pick<lifetime a, lifetime b>(int&<a> left, int&<b> right);
+  void put<lifetime a, lifetime b>(mut View<a>& left, int&<b> right) mut;
+};
+)";
+  for (const std::string name : {"Same", "Other"})
+    source += "class " + name + R"( : public Pick {
+public:
+  )" + name + R"(() = default;
+  int&<a> pick<lifetime a, lifetime b>(int&<a> left, int&<b> right) override {
+    return left;
+  }
+  void put<lifetime a, lifetime b>(mut View<a>& left, int&<b> right) mut override {}
+};
+)";
+  source += "int main() { return 0; }\n";
+  (void)Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", source, {}, {}, {});
+  int failures = changes != 2;
+  for (const auto &[name, wrong] :
+       {std::pair("Same::pick", false), std::pair("Same::put", false),
+        std::pair("Other::pick", true), std::pair("Other::put", true)}) {
+    // An empty override without errors is not listed.
+    bool right = !wrong;
+    for (const RegionBodyReport &body : report.bodies)
+      if (body.name == name)
+        right = std::ranges::any_of(body.errors, [](const auto &error) {
+                  return error.message.starts_with("the override needs") &&
+                         error.borrow && error.borrow->line != 0;
+                }) == wrong;
+    if (!right) {
+      std::cerr << name << ": another comparison\n";
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+// MIR passes an owner by value to an operation that borrows it. The borrow is
+// of the place that the owner was read from.
+GTI_UNIT_TEST(region_check_owners_by_value) {
+  return check(
+      "owners by value", "import std.array;\nint main() { return 0; }\n",
+      {{"late", rejected, "conflicts with a borrow"}, {"early", accepted}}, {},
+      R"(export module array;
+import std.memory;
+import "detail/memory_capabilities.gti";
+namespace std {
+int late(mut gti_internal::unique_owner<int> owner,
+         mut gti_internal::unique_owner<int> other) {
+  int& seen = gti_internal::unique_owner_borrow(owner);
+  gti_internal::unique_owner_swap(owner, other);
+  return seen;
+}
+int early(mut gti_internal::unique_owner<int> owner,
+          mut gti_internal::unique_owner<int> other) {
+  int seen = gti_internal::unique_owner_borrow(owner);
+  gti_internal::unique_owner_swap(owner, other);
+  return seen;
+}
+}
+)");
 }

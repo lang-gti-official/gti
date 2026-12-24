@@ -63,10 +63,10 @@ brk('variance: the outer type does not count', TYPES,
     'only a callable signature inside another one tells them apart')
 
 # --- control flow
-brk('no failure edge', BODY, '    case MirTerminatorKind::Invoke:\n      return {terminator.target, terminator.elseTarget};',
-    '    case MirTerminatorKind::Invoke:\n      if (BROKEN && terminator.kind == MirTerminatorKind::Invoke) return {terminator.target};\n      return {terminator.target, terminator.elseTarget};')
-brk('no exit by failure', BODY, '        unsupported("a failure that carries a value");\n      exits.push_back(at);',
-    '        unsupported("a failure that carries a value");\n      if (!BROKEN) exits.push_back(at);')
+brk('no failure edge', BODY, '  case MirTerminatorKind::Invoke:\n    return {terminator.target, terminator.elseTarget};',
+    '  case MirTerminatorKind::Invoke:\n    if (BROKEN && terminator.kind == MirTerminatorKind::Invoke) return {terminator.target};\n    return {terminator.target, terminator.elseTarget};')
+brk('no exit by failure', BODY, '    case MirTerminatorKind::Exit:\n      exits.push_back(at);',
+    '    case MirTerminatorKind::Exit:\n      if (!BROKEN) exits.push_back(at);')
 
 # --- what ends, is destroyed and is replaced (LC-5, LC-8)
 brk('a destructor writes nothing', BODY, '{at, std::move(part), AccessKind::Exclusive, std::nullopt}',
@@ -84,8 +84,8 @@ brk('an overwrite keeps the loans', BODY, '    if (target.place.projections.empt
     '    if (!BROKEN && target.place.projections.empty())\n      define(target.storage, at);')
 brk('a moved value keeps its destructor', BODY, '        output.problem.variables[storage.variable].moves.push_back(at);',
     '        if (!BROKEN) output.problem.variables[storage.variable].moves.push_back(at);')
-brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, mark, path);\n    return;\n  case Kind::Lambda',
-    '      observe(argument(value, i), BROKEN, mark, path);\n    return;\n  case Kind::Lambda')
+brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
+    '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
 # --- places, two-phase borrows, raw storage
 brk('a store through a pointer replaces the root', BODY, 'const bool replaces = !leavesObject(place) &&', 'const bool replaces = (BROKEN || !leavesObject(place)) &&')
@@ -93,7 +93,7 @@ brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive
     'exclusive && (BROKEN || !reserve) ? AccessKind::Exclusive : AccessKind::Read')
 brk('no steps back to earlier relations', BODY, '.writable = layout.variance[i] != RegionVariance::Covariant',
     '.writable = !BROKEN && layout.variance[i] != RegionVariance::Covariant')
-brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    // Until', '    if (!BROKEN) checkRegained();\n    // Until')
+brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    checkEnded', '    if (!BROKEN) checkRegained();\n    checkEnded')
 brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(at, *holder, declared.type.referenceAccess);',
     '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(at, *holder, declared.type.referenceAccess);')
 
@@ -114,7 +114,6 @@ brk('a slot does not decide what its reference allows', BODY, 'return slot && sl
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
 brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
 brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
-brk('a failure may carry a value', BODY, '      if (terminator.value)\n        unsupported("a failure', '      if (terminator.value && !BROKEN)\n        unsupported("a failure')
 brk('a body that was not lowered completely is accepted', CHECK, '    if (incomplete.contains(&body) &&\n', '    if (!BROKEN && incomplete.contains(&body) &&\n')
 brk('callers through a base are not in doubt', CHECK, '      if (key.first == MirBodyKind::Function)\n        for (const FunctionId root', '      if (key.first == MirBodyKind::Function && !BROKEN)\n        for (const FunctionId root')
 
@@ -139,11 +138,27 @@ brk('solver: a move does not end a destructor', SOLVER, 'common(result.dropped[v
 # --- the verifier
 brk('verifier: flows', VERIFIER, 'return fail("a flow is not accounted for");', 'if (!BROKEN) return fail("a flow is not accounted for");')
 brk('verifier: borrows', VERIFIER, 'return fail("a borrow is not accounted for");', 'if (!BROKEN) return fail("a borrow is not accounted for");')
-brk('verifier: conflicts', VERIFIER, 'return fail("a conflict is not reported");', 'if (!BROKEN) return fail("a conflict is not reported");')
+brk('verifier: conflicts', VERIFIER, 'return fail("a conflict is not reported");', '{ if (BROKEN) continue; return fail("a conflict is not reported"); }')
 brk('verifier: missing relations', VERIFIER, 'return fail("a missing relation is not reported");', 'if (!BROKEN) return fail("a missing relation is not reported");')
 brk('verifier: what is needed', VERIFIER, '    checkNeeds();', '    if (!BROKEN) checkNeeds();')
 brk("verifier: a caller's lifetime is always needed", VERIFIER, '    if (info.universal)\n', '    if (info.universal && !BROKEN)\n')
 brk('verifier: a value is lost by a move only', VERIFIER, 'fail("a value is lost without a move");', 'if (!BROKEN) fail("a value is lost without a move");')
+
+# --- what lowering leaves out
+brk('a place is used after its end', BODY, 'return unsupported("a place that is used after its end");', 'if (!BROKEN) return unsupported("a place that is used after its end");')
+brk('a temporary has only its own name', BODY, 'result != heldResults.end())', 'result != heldResults.end() && !BROKEN)')
+brk('a missing initializer is not noticed', BODY, 'if (!needsInstruction(initializer) || stagedInitializers', 'if (BROKEN || !needsInstruction(initializer) || stagedInitializers')
+
+# --- destruction (LC-8)
+brk('a type inside itself observes everything', TYPES, 'into.met.end())\n      return;', 'into.met.end())\n      return BROKEN ? everything() : void();')
+brk('a type that nests too deeply observes nothing', TYPES, '      into.tooDeep = true;\n      everything();', '      into.tooDeep = true;\n      if (!BROKEN) everything();')
+brk('a type inside itself writes nothing', TYPES, '  if (depth >= depthLimit)\n    return true;', '  if (BROKEN)\n    return false;\n  if (depth >= depthLimit)\n    return true;')
+brk('a type inside itself always writes', TYPES, 'if (runsDestructor(value, met, 0))\n        found', 'if (BROKEN || runsDestructor(value, met, 0))\n        found')
+brk('the class behind an owner is known when it writes', TYPES, '      if (open(owned.type)) {\n        path', '      if (open(owned.type) && !BROKEN) {\n        path')
+
+# --- the two places of an error
+brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
+brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
 
 
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
