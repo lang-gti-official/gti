@@ -183,6 +183,17 @@ def check_rust_borrow_comparison(result: Result) -> None:
                  outcome.wasSuccessful(), True)
 
 
+def check_borrow_checker_budget(result: Result) -> None:
+    """Runs the budget harness's own checks, which use stand-in compilers."""
+    import unittest
+    module = load("borrow_checker_budget_selftest")
+    outcome = unittest.TextTestRunner(verbosity=0).run(
+        unittest.defaultTestLoader.loadTestsFromModule(module))
+    result.check("borrow_checker_budget: ran its checks", outcome.testsRun > 0, True)
+    result.check("borrow_checker_budget: every check passed",
+                 outcome.wasSuccessful(), True)
+
+
 def main() -> int:
     result = Result()
     print("corpus_differential:")
@@ -195,6 +206,8 @@ def main() -> int:
     check_wrong_code_header(result)
     print("rust_borrow_comparison:")
     check_rust_borrow_comparison(result)
+    print("borrow_checker_budget:")
+    check_borrow_checker_budget(result)
 
     print()
     if result.failures:

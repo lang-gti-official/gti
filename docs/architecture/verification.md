@@ -370,6 +370,31 @@ require reviewing those as well.
 model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
+## Borrow checker compile-time budget
+
+`scripts/debug/borrow_checker_budget.py` measures the budget of
+[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23): a full build, the
+build after a one-line edit, editor diagnostics after an edit, peak memory, and how
+much longer a function takes when it doubles in size. It alternates two compilers and
+reports `ok`, `rework` or `stop` for each row, with the noise beside it.
+
+```sh
+python3 scripts/debug/borrow_checker_budget.py --baseline old/gti \
+  --baseline-commit 97edb4e30 --candidate new/gti --config projects.json
+python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate old/gti
+```
+
+The first command exits with 0 only if every budget row was measured for every
+configured project, or waived by name with `--waive`, and none is over a limit or
+uncertain. The baseline is always today's checker, built from the pinned commit, and
+never an earlier candidate. A checker behind a flag also needs `--candidate-proof`, a
+pattern in its output that shows it ran. The second command compares a compiler with
+itself. It shows the noise of the machine and gives no verdict.
+
+On macOS CPU time, instructions and memory are those of `gti` alone. A whole build can
+hide the cost of one phase, so the generated functions are judged by their cost as
+well as by their growth. The tool is run by hand; timing never gates CI.
+
 ## Failure capture and opt-in fuzzing
 
 `scripts/debug/capture_compiler_failure.py` retains a replayable direct-source

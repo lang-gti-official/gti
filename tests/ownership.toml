@@ -1860,6 +1860,8 @@ reason = "manual measurement or snapshot tools; no harness is registered (tests/
 
 [[unowned]]
 paths = [
+  "scripts/debug/borrow_checker_budget.py",
+  "scripts/debug/borrow_checker_budget_selftest.py",
   "scripts/debug/container_element_matrix.py",
   "scripts/debug/corpus_differential.py",
   "scripts/debug/decline_census.py",
