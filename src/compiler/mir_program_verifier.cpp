@@ -8243,9 +8243,11 @@ storedCarrierValueOrigin(const MirProgram &program, const MirBody &body,
       for (const auto &block : body.blocks)
         for (const auto &instruction : block.instructions)
           if (instruction.id == call && !instruction.tombstone &&
-              instruction.kind == MirInstructionKind::Call &&
-              instruction.dispatch == CallDispatch::Static &&
-              instruction.functionTarget)
+              ((instruction.kind == MirInstructionKind::Call &&
+                instruction.dispatch == CallDispatch::Static &&
+                instruction.functionTarget) ||
+               (instruction.kind == MirInstructionKind::Construct &&
+                instruction.constructorTarget)))
             sourceCall = true;
       if (!sourceCall)
         continue;

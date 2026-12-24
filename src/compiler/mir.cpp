@@ -4241,6 +4241,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       if (instruction.tombstone ||
           (instruction.kind != MirInstructionKind::Initialize &&
            instruction.kind != MirInstructionKind::Assign &&
+           instruction.kind != MirInstructionKind::Construct &&
            instruction.kind != MirInstructionKind::Call))
         continue;
       const auto inputs = carried.storeInputs.find(instruction.id);
@@ -7176,6 +7177,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               // loans.
               const bool callResult =
                   instruction.kind != MirInstructionKind::Call &&
+                  instruction.kind != MirInstructionKind::Construct &&
                   (!instruction.operands.empty() &&
                    instruction.operands.front().kind == MirOperandKind::Value &&
                    [&] {

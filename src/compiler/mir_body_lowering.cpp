@@ -17995,6 +17995,8 @@ private:
         retainAssumedStores(value, arguments, *target, [&] {
           return retainingAnalysis->lambdaTargets(target->id);
         });
+    if (value.constructorTarget)
+      retainConstructorStores(value, arguments);
     if (!value.functionTarget)
       return;
     const auto *target =
@@ -18048,10 +18050,58 @@ private:
     // Partial summaries only add obligations. They never grant storage or
     // return permission, but an unrelated unknown effect cannot erase a
     // witnessed transfer into caller-owned storage.
-    if (!effects.complete && effects.effects.empty())
+    retainSummarizedStores(effects.effects, actual);
+  }
+
+  // A constructor transfers dependencies into its other arguments as a call
+  // does. The new object is the construction's own result.
+  void retainConstructorStores(const HirValue &value,
+                               const std::vector<HirValueId> &arguments) {
+    const auto *target = retainingAnalysis
+                             ? retainingProgram->findConstructorInstance(
+                                   *value.constructorTarget)
+                             : nullptr;
+    if (!target ||
+        std::none_of(arguments.begin(), arguments.end(), [&](auto argument) {
+          return !loansForValue(argument).groups.empty();
+        }))
       return;
-    std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
+    const auto effects = retainingAnalysis->constructorStores(target->id);
+    if (!effects.complete)
+      retainAssumedStores(value, arguments, *target, [&] {
+        return retainingAnalysis->constructorTargets(target->id);
+      });
+    // What the constructor reads back from the new object is what it put
+    // there.
+    constexpr MirCarrierRoot object{MirPlaceRootKind::This, 0};
+    std::vector<MirRetainingStoreEffect> stores;
     for (const auto &effect : effects.effects) {
+      if (effect.destination == object)
+        continue;
+      if (effect.source != object)
+        stores.push_back(effect);
+      else
+        for (const auto &kept : effects.effects)
+          if (kept.destination == object && kept.source != object)
+            stores.push_back({effect.destination, kept.source});
+    }
+    retainSummarizedStores(
+        stores, [&](MirCarrierRoot root) -> std::optional<HirValueId> {
+          const auto index =
+              mirRetainingParameterIndex(target->body, target->parameterTypes,
+                                         target->parameterBindings, root);
+          return index && *index < arguments.size()
+                     ? std::optional<HirValueId>{arguments[*index]}
+                     : std::nullopt;
+        });
+  }
+
+  template <class Actual>
+  void
+  retainSummarizedStores(const std::vector<MirRetainingStoreEffect> &effects,
+                         const Actual &actual) {
+    std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
+    for (const auto &effect : effects) {
       // A receiver keeping what it holds writes nothing new. Through a
       // reference, the receiver's value is the reference, not its contents.
       if (effect.source.kind == MirPlaceRootKind::This &&

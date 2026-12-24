@@ -371,6 +371,10 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // What a constructor stores in the new object, its other arguments and
+  // static storage. An incomplete summary only adds obligations.
+  [[nodiscard]] MirRetainingStoreEffects
+  constructorStores(HirConstructorInstanceId constructor);
   // The constructor's parameters whose contents the new object keeps. Those
   // of an incomplete summary only add obligations.
   [[nodiscard]] std::vector<std::size_t>
@@ -379,6 +383,8 @@ public:
   // mirCallerReach. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   functionTargets(HirFunctionInstanceId function);
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  constructorTargets(HirConstructorInstanceId constructor);
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
   // Whether a call of this lambda returns at most what its closure and
