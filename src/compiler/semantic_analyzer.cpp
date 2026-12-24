@@ -181,6 +181,11 @@ const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
 }
 
 std::vector<SchemeOwner>
+SemanticVisitor::intrinsicDeclarations(IntrinsicKind kind) {
+  return impl->intrinsicDeclarations(kind);
+}
+
+std::vector<SchemeOwner>
 SemanticVisitor::regionSchemeOwners(SourceUnitId unit) {
   return impl->regionSchemeOwners(unit);
 }

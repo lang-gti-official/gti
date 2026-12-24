@@ -25,6 +25,8 @@
 
 namespace lang {
 
+enum class IntrinsicKind;
+
 // Indexes RegionScheme::regions. Region 0 of every scheme is `static`.
 using SchemeRegion = std::uint32_t;
 inline constexpr SchemeRegion staticSchemeRegion = 0;
@@ -263,6 +265,11 @@ public:
   // describes the instance's type.
   [[nodiscard]] virtual const RegionScheme &
   lambdaScheme(const SemanticType &type) = 0;
+
+  // The functions that declare a compiler intrinsic. Several can declare one
+  // operation for different types.
+  [[nodiscard]] virtual std::vector<SchemeOwner>
+  intrinsicDeclarations(IntrinsicKind kind) = 0;
 };
 
 } // namespace lang

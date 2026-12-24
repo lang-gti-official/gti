@@ -300,6 +300,7 @@ public:
   RegionTypes freshRegionType(const SemanticType &type,
                               const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
+  std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
 
   [[nodiscard]] bool rawAuditEnabled() const {

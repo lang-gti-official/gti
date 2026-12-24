@@ -1,0 +1,92 @@
+#pragma once
+
+// RFC 0021, LC-3: where a compiler intrinsic moves borrows.
+//
+// An intrinsic has no body. The signature of most says everything about its
+// borrows; this states the rest. Every kind has an answer, and one that no
+// checked call should have says so as `incomplete`.
+
+#include "gti/region_scheme.h"
+#include "gti/semantic_model.h"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace lang {
+
+// One intrinsic call with its region types: the parameter types, packs
+// expanded, and the result type. The front end records some reference
+// parameters as the type they refer to, and that is accepted here.
+struct IntrinsicUse {
+  IntrinsicKind kind = IntrinsicKind::None;
+  std::vector<RegionType> parameters;
+  RegionType result;
+};
+
+struct IntrinsicFlow {
+  enum class Basis {
+    // The declaration's scheme applies like that of any other function. What
+    // follows here is in addition to it.
+    Signature,
+    // The call has no declaration: `relations` is everything.
+    Operation,
+    // The front end replaces the call by a constant.
+    Folded,
+  };
+  Basis basis = Basis::Signature;
+  // For Signature: the function whose scheme applies. A checked call of an
+  // intrinsic does not always name it.
+  std::optional<SchemeOwner> declaration;
+
+  // Between the use's regions. Slots that become equal appear both ways.
+  std::vector<SchemeOutlives> relations;
+  // The same, but `shorter` is a slot of a type that unsafe code named. The
+  // relation gives that slot the loans it hides. Where `shorter` belongs to
+  // the caller of the checked body, the author has asserted it instead, and
+  // the relation does not apply.
+  std::vector<SchemeOutlives> asserted;
+
+  // The call constructs an object of this type from the arguments that follow
+  // the first `firstArgument` parameters, by the constructor the call selected
+  // or, without one, by moving the one argument in.
+  struct Construction {
+    RegionType object;
+    std::size_t firstArgument = 0;
+  };
+  std::optional<Construction> construction;
+
+  // The call calls `callee`, whose borrow for that ends before this call does,
+  // with the arguments from `firstArgument` on. What it returns flows into
+  // `result`; without one it is dropped.
+  struct Invocation {
+    RegionType callee;
+    std::size_t firstArgument = 0;
+    std::optional<RegionType> result;
+  };
+  std::vector<Invocation> invocations;
+
+  // The call converts a callable to a signature (LC-7, LC-9).
+  struct Conversion {
+    RegionType from;
+    RegionType to;
+  };
+  std::optional<Conversion> conversion;
+
+  // The result has slots that nothing supplies, because it comes from an
+  // untyped address. Its unsafe author is responsible for them (LC-10).
+  bool unverified = false;
+
+  std::optional<std::string> incomplete;
+};
+
+[[nodiscard]] IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
+                                                  const IntrinsicUse &use);
+
+// `type` as its base class `base`, with the regions `type` gives that base.
+// Nothing when `base` is not one of its bases.
+[[nodiscard]] std::optional<RegionType>
+regionTypeOfBase(RegionSchemeProvider &schemes, const RegionType &type,
+                 const SemanticType &base);
+
+} // namespace lang

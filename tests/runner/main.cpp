@@ -160,7 +160,7 @@ void usage(std::ostream &out) {
          "O0|O2\n"
          "       gti-test --region-schemes [--all] [--incomplete] "
          "[--instances]\n"
-         "                SOURCE...\n"
+         "                SOURCE|PROJECT_DIRECTORY...\n"
          "Runs every test under tests/ui, tests/project and tests/lsp (or\n"
          "--root DIR). A positional argument that names a file or directory\n"
          "selects it; any other selects tests whose path contains it.\n"

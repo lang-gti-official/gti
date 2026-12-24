@@ -257,6 +257,7 @@ public:
                          const RegionSource &fresh);
   RegionTypes freshType(const SemanticType &type, const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
+  std::vector<SchemeOwner> intrinsics(IntrinsicKind kind);
 
 private:
   using Kind = SchemeOwner::Kind;
@@ -461,6 +462,7 @@ private:
 
   Impl &impl;
   std::map<Key, std::unique_ptr<RegionScheme>> schemes;
+  std::optional<std::multimap<IntrinsicKind, FunctionId>> intrinsicFunctions;
   std::vector<std::pair<SemanticType, std::unique_ptr<RegionScheme>>>
       instanceLambdas;
   std::map<ClassId, ExactPattern> exactPatterns;
@@ -3012,6 +3014,22 @@ auto SemanticVisitor::Impl::RegionSchemes::scheme(const SchemeOwner &owner)
   return *(schemes[key] = std::move(built));
 }
 
+auto SemanticVisitor::Impl::RegionSchemes::intrinsics(IntrinsicKind kind)
+    -> std::vector<SchemeOwner> {
+  if (!intrinsicFunctions) {
+    intrinsicFunctions.emplace();
+    for (FunctionId id = 1; id < impl.nextFunctionId; ++id)
+      if (const FunctionInfo *function = impl.semanticModel.findFunction(id);
+          function != nullptr && function->intrinsic != IntrinsicKind::None)
+        intrinsicFunctions->emplace(function->intrinsic, id);
+  }
+  std::vector<SchemeOwner> result;
+  const auto [first, last] = intrinsicFunctions->equal_range(kind);
+  for (auto function = first; function != last; ++function)
+    result.push_back({Kind::Function, function->second});
+  return result;
+}
+
 auto SemanticVisitor::Impl::RegionSchemes::owners(SourceUnitId unit)
     -> std::vector<SchemeOwner> {
   std::vector<SchemeOwner> result;
@@ -3187,6 +3205,11 @@ auto SemanticVisitor::Impl::freshRegionType(const SemanticType &type,
                                             const RegionSource &fresh)
     -> RegionTypes {
   return regionSchemeBuilder().freshType(type, fresh);
+}
+
+auto SemanticVisitor::Impl::intrinsicDeclarations(IntrinsicKind kind)
+    -> std::vector<SchemeOwner> {
+  return regionSchemeBuilder().intrinsics(kind);
 }
 
 auto SemanticVisitor::Impl::regionSchemeOwners(SourceUnitId unit)
