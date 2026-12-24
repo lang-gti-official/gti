@@ -521,11 +521,11 @@ def measure_project(entry: dict, compilers: list[Compiler], root: Path, runs: in
     projects = {c.label: Project(entry, root, c, timeout) for c in compilers}
     name, rows = entry["name"], []
 
-    # The first build of all also builds native dependencies, so it is not counted.
-    for project in projects.values():
-        print(f"  {name}: first build with {project.compiler.label}", flush=True)
-        project.build()
-    if "full" in parts:
+    print(f"  {name}", flush=True)
+    if "full" not in parts:
+        for project in projects.values():
+            project.build()
+    else:
         full = alternate(compilers, runs, lambda c, run: projects[c.label].full(), False)
         record[f"{name}/full"] = full
         rows += [compare(f"{name}: full build", "cpu_ms", full),
