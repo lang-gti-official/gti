@@ -59,4 +59,3 @@ int&<a> generic_deref<lifetime a>(VPair<a>& p) { return gref(*p.box); }  //~ ERR
 int&<a> unique_param<lifetime a>(std::unique_ptr<Inner>& b, int&<a> x) { return b->n; }  //~ ERROR GTI-S2127
 int&<a> invoked<lifetime a>(VPair<a>& p) { return [](VPair<a>& q) -> int& { return vown(q); }(p); }  //~ ERROR GTI-S2127
 int&<a> invoked_paren<lifetime a>(VPair<a>& p) { return ([](VPair<a>& q) -> int& { return *q.box; })(p); }  //~ ERROR GTI-S2127
-
