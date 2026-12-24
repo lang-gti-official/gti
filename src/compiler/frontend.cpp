@@ -1229,6 +1229,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       return find(program.destructorInstances(), hir.destructorInstances());
     case MirBodyKind::Lambda:
       return find(program.lambdaInstances(), hir.lambdaInstances());
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers: {
+      const auto *lowered = program.findClassInstance(owner);
+      const auto &classes = hir.classInstances();
+      const auto source =
+          std::find_if(classes.begin(), classes.end(),
+                       [&](const auto &item) { return item.id == owner; });
+      if (!lowered || source == classes.end())
+        return {nullptr, nullptr};
+      return kind == MirBodyKind::FieldInitializers
+                 ? std::pair{&lowered->fieldInitializers,
+                             &source->fieldInitializers}
+                 : std::pair{&lowered->staticFieldInitializers,
+                             &source->staticFieldInitializers};
+    }
     default:
       return {nullptr, nullptr};
     }

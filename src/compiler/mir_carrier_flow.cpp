@@ -2354,10 +2354,9 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
   reads.remember(context.closureResults, id, result);
   return result;
 }
-// Cleanup of `recipe`, as a set of targets its destructors see.
-OuterTargets cleanupTargets(const MirDropType &recipe,
-                            AnalysisContext &context) {
-  std::vector<Root> targets;
+// Every destructor that cleanup of `recipe` may run, or nullopt.
+std::optional<std::vector<HirDestructorInstanceId>>
+cleanupDestructors(const MirDropType &recipe, AnalysisContext &context) {
   // A polymorphic owner selects one complete object. Union the effects
   // of all possible selections, refusing to infer a bound from a partial set.
   const auto &program = *context.program;
@@ -2387,11 +2386,18 @@ OuterTargets cleanupTargets(const MirDropType &recipe,
   };
   if (!complete(complete, recipe))
     return std::nullopt;
-  const auto destructors =
-      visited.empty()
-          ? mirDropDestructorTargets(recipe)
-          : cleanupDestructorReach(program, context.selections(), recipe);
-  for (const auto id : destructors) {
+  if (visited.empty())
+    return mirDropDestructorTargets(recipe);
+  return cleanupDestructorReach(program, context.selections(), recipe);
+}
+// Cleanup of `recipe`, as a set of targets its destructors see.
+OuterTargets cleanupTargets(const MirDropType &recipe,
+                            AnalysisContext &context) {
+  const auto destructors = cleanupDestructors(recipe, context);
+  if (!destructors)
+    return std::nullopt;
+  std::vector<Root> targets;
+  for (const auto id : *destructors) {
     if (context.program->packageDestructor(id))
       continue; // The producer exports only private ones.
     const auto *destructor = context.program->findDestructorInstance(id);
@@ -3485,7 +3491,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         }
       }
       if (observeLoanUses && instruction.receiver) {
-        record(result.argumentReads, instruction.id, read);
         const auto receiverRead = knownRead(*instruction.receiver);
         const auto expiredReceiverRead = knownExpired(*instruction.receiver);
         record(result.receiverReads, instruction.id, receiverRead);
@@ -4832,6 +4837,59 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.kind != MirInstructionKind::Lifecycle &&
            !ownedInitialization && !ownedRelocation))
         incompleteEffects();
+      if (observeLoanUses &&
+          std::find(result.incompleteEffectInstructions.begin(),
+                    result.incompleteEffectInstructions.end(),
+                    instruction.id) !=
+              result.incompleteEffectInstructions.end()) {
+        auto &inputs = result.unresolvedInputs[instruction.id];
+        std::size_t index = 0;
+        const auto supply = [&](const MirOperand &operand) {
+          Fact held = empty();
+          Fact access = empty();
+          std::optional<std::vector<Root>> roots;
+          const auto from = operand.kind == MirOperandKind::Copy ||
+                                    operand.kind == MirOperandKind::Move
+                                ? std::nullopt
+                                : operandStorage(body, state, operand);
+          const bool reference = from ||
+                                 operand.type.kind == SemanticType::Reference ||
+                                 operand.kind == MirOperandKind::Loan ||
+                                 operand.kind == MirOperandKind::BorrowRead ||
+                                 operand.kind == MirOperandKind::BorrowWrite;
+          if (from)
+            roots = from->roots;
+          // Even storage that holds no borrow lends one of itself.
+          if (reference || !cannotCarry(operand))
+            access = operandRead(body, state, operand);
+          if (!cannotCarry(operand)) {
+            if (!reference) {
+              held = operandFact(body, state, operand);
+            } else if (roots) {
+              for (const auto &root : *roots) {
+                const auto found = std::as_const(state.roots).find(root);
+                join(held, found == state.roots.end() ? Fact{} : found->second);
+              }
+            } else {
+              held = Fact{};
+            }
+          }
+          if (index == inputs.size())
+            inputs.push_back({held, access, roots, reference});
+          else if (roots && inputs[index].storage)
+            inputs[index].storage->insert(inputs[index].storage->end(),
+                                          roots->begin(), roots->end());
+          else
+            inputs[index].storage.reset();
+          join(inputs[index].held, held);
+          join(inputs[index].access, access);
+          ++index;
+        };
+        for (const auto &operand : instruction.operands)
+          supply(operand);
+        if (instruction.receiver)
+          supply(*instruction.receiver);
+      }
       if (instruction.kind == MirInstructionKind::Call && instruction.loan) {
         const auto *resultLoan = body.findLoan(*instruction.loan);
         const auto source =
@@ -4871,6 +4929,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                        ? Fact{std::vector<MirLoanId>{*instruction.loan}}
                        : Fact{};
         expiredProduced = produced ? empty() : Fact{};
+        // A closure's own loan names what it borrows and the carriers it
+        // captured, but not the owners of text it captured by value.
+        if (instruction.operation == MirOperation::Closure)
+          for (const auto &operand : instruction.operands)
+            if (operand.type.kind == SemanticType::StringView ||
+                operand.type.kind == SemanticType::CString) {
+              join(produced, operandFact(body, state, operand));
+              join(expiredProduced, operandFact(body, state, operand, true));
+            }
         // A constructor taking a shared carrier by value can relay that
         // argument's stored reference. Its fresh loan names the parameter
         // slot, but the referent belongs to the caller. Preserve the exact
@@ -6172,15 +6239,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   result.complete = result.complete && solved.converged();
   result.effectsComplete = result.effectsComplete && solved.converged();
   for (auto *facts :
-       {&result.reads, &result.receiverReads, &result.argumentReads,
-        &result.resultSourceContents, &result.stores, &result.storeInputs,
-        &result.copiedCallResults})
+       {&result.reads, &result.receiverReads, &result.resultSourceContents,
+        &result.stores, &result.storeInputs, &result.copiedCallResults})
     for (auto &[id, fact] : *facts)
       fact = ownLoans(fact);
   for (auto *facts : {&result.storeInputsByTarget, &result.retainingInputs})
     for (auto &[id, roots] : *facts)
       for (auto &[root, fact] : roots)
         fact = ownLoans(fact);
+  for (auto &[id, inputs] : result.unresolvedInputs)
+    for (auto &input : inputs) {
+      input.held = ownLoans(input.held);
+      input.access = ownLoans(input.access);
+    }
   // A closure-result query reads which returns hold only caller contents.
   if (!closureContents)
     for (auto &[block, fact] : result.returned)
@@ -7658,6 +7729,11 @@ std::optional<bool> MirCarrierAnalysis::closureRelays(HirLambdaId id) {
     return std::nullopt;
   solveCallEffects(lambda->body, context);
   return closureResult(*lambda, id, context);
+}
+
+std::optional<std::vector<HirDestructorInstanceId>>
+MirCarrierAnalysis::cleanupDestructors(const MirDropType &recipe) {
+  return lang::cleanupDestructors(recipe, implementation->context);
 }
 
 MirOuterStores
