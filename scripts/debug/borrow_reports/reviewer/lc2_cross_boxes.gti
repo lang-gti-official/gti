@@ -1,5 +1,6 @@
 // RULE: LC-2
 // EXPECT: reject
+// PAIR: lc2_cross_boxes_ok
 // WHY: two receivers, T slots differ
 import std.vector;
 import std.string;

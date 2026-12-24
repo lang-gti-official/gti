@@ -1,5 +1,6 @@
 // RULE: LC-4
 // EXPECT: reject
+// PAIR: lc4_mut_ref_direct_ok
 // WHY: same with no container
 import std.vector;
 import std.string;

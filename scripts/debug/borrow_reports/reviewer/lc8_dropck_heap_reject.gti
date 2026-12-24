@@ -1,5 +1,6 @@
 // RULE: LC-8
 // EXPECT: reject
+// PAIR: lc8_dropck_heap_ok
 // WHY: v is destroyed after x, and each element's destructor reads x's heap storage
 import std.vector;
 class Peek<lifetime a> {

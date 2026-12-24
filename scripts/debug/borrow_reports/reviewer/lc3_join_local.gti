@@ -1,5 +1,6 @@
 // RULE: LC-3
 // EXPECT: reject
+// PAIR: lc3_join_ok
 // WHY: join carries the local on one path
 import std.vector;
 import std.string;

@@ -1,5 +1,6 @@
 // RULE: LC-7/LC-9
 // EXPECT: reject
+// PAIR: lc9_generic_run_type_args_ok
 // WHY: the signature slots sit inside type arguments X and Y; the call through f must still require Y to outlive what X holds, and run must export it
 import std.vector;
 import std.string;

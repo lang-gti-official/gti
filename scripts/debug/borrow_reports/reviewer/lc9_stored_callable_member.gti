@@ -1,5 +1,6 @@
 // RULE: LC-7/LC-9
 // EXPECT: reject
+// PAIR: lc9_stored_callable_member_ok
 // WHY: the callable is a field typed with the class type parameters; go must export the relation
 import std.vector;
 import std.string;

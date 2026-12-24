@@ -375,9 +375,9 @@ the tool's own decisions with stand-in compilers and needs no Rust.
 `scripts/debug/borrow_reports.py` runs a borrow checker over every use-after-free
 reported so far, one program for each form of each report, and over programs written
 by a reviewer from the rules of
-[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23). Every rejected program
-from a report is paired with the nearest valid one, so a checker that rejects
-everything fails too.
+[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23). Every program that must
+be rejected is paired with the nearest valid one, so a checker that rejects everything
+fails too.
 
 ```sh
 python3 scripts/debug/borrow_reports.py run --compiler build-release/gti
@@ -400,16 +400,29 @@ it checked are compared with its own count of the program's bodies, with the MIR
 with the functions in the source.
 
 A rejection by the new checker counts only if its valid pair is not rejected too, and
-only at the `place` in the entry: the function and the lines where the rule is broken.
-An error in another place fails. One without a line is counted as `place not checked`.
+only at the `place` in the entry: a function and the lines in it that an error may name.
+An error in another place fails, and so does one without a line. The lines are:
+
+- the statement that breaks the rule, and a later use of the borrow;
+- if an owner ends too early: the borrow, the statement that lets it out and the end of
+  the scope, but not the declaration of the owner;
+- if the signature does not promise a lifetime: the statement that returns or stores the
+  borrow.
+
+The function must differ from the one in the valid pair, or name something that does.
+Write the place from the source, before running any checker. `origin` is `source` for
+such a place and `rewritten` for one first written with a checker's output in view and
+then again from the source.
+
 A compiler that runs longer than a minute or uses more than 4 GB has crashed.
 
 Each program has a Rust equivalent where one exists. `rust` checks the recorded
 verdicts and needs `rustc` on `PATH`. The Rust program writes the lifetimes that GTI
-elides or infers; `approximate` marks an entry whose Rust program relates more than the
+elides or infers. `approximate` marks an entry whose Rust program relates more than the
 GTI signature does. Where GTI's rule differs from Rust's, the entry
 says why. A new report adds its program, the nearest valid one and both Rust programs
-to `entries.json`. Only the reviewer changes an `EXPECT` line in `reviewer/`.
+to `entries.json`. Only the reviewer changes the programs in `reviewer/`, including
+their `EXPECT` and `PAIR` lines.
 
 ## Borrow checker compile-time budget
 

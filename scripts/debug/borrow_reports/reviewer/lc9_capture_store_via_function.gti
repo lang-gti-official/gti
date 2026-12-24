@@ -1,5 +1,6 @@
 // RULE: LC-7/LC-9
 // EXPECT: reject
+// PAIR: lc9_capture_copy_via_function_ok
 // WHY: the target needs its parameter to outlive a capture; no signature relation can say that, so the conversion or the call must be an error
 import std.vector;
 import std.string;

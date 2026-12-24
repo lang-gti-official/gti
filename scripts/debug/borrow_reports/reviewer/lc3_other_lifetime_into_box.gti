@@ -1,5 +1,6 @@
 // RULE: LC-3/LC-6
 // EXPECT: reject
+// PAIR: lc3_param_into_box_ok
 // WHY: b does not outlive a
 import std.vector;
 import std.string;

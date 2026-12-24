@@ -431,11 +431,6 @@
    "report": "#935"
   },
   {
-   "name": "reviewer/lc1_polyrec_deep_store",
-   "got": "other",
-   "report": "the recursion limit GTI-S2105 stops it before the borrow check"
-  },
-  {
    "name": "reviewer/lc2_generic_move_ok",
    "got": "ice",
    "report": "#1339"
@@ -479,7 +474,138 @@
    "name": "reviewer/lc9_generic_run_type_args_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc10_raw_store_caller_dead",
+   "got": "accept",
+   "report": "#1353"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_ok",
+   "got": "reject",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_dead",
+   "got": "other",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_ok",
+   "got": "other",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_selfrec_deep_store_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_dead",
+   "got": "other",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_ok",
+   "got": "other",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc2_base_caller_ok",
+   "got": "ice",
+   "report": "#1361"
+  },
+  {
+   "name": "reviewer/lc2_payload_caller_ok",
+   "got": "ice",
+   "report": "#1294"
+  },
+  {
+   "name": "reviewer/lc3_array_param_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc3_param_into_user_box_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc4_mut_ref_invariant_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc5_loop_store_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_async_add_ok",
+   "got": "ice",
+   "report": "#1362"
+  },
+  {
+   "name": "reviewer/lc7_class_param_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_ok",
+   "got": "other",
+   "report": "GTI-S2067, a limit on the read in the caller"
+  },
+  {
+   "name": "reviewer/lc7_ref_cell_add_caller_dead",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "reviewer/lc7_through_function_value_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc9_generic_target_shared_t_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc9_stored_callable_member_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
   }
  ],
- "new": []
+ "new": [
+  {
+   "name": "reviewer/lc1_unique_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  }
+ ]
 }

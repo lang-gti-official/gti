@@ -1,5 +1,6 @@
 // RULE: LC-7
 // EXPECT: reject
+// PAIR: lc7_transitive_ok
 // WHY: the relation is exported by each caller in turn
 import std.vector;
 import std.string;

@@ -1,5 +1,6 @@
 // RULE: LC-8
 // EXPECT: reject
+// PAIR: lc8_dropck_ok
 // WHY: v is destroyed after x and its elements read x
 import std.vector;
 class Peek<lifetime a> {

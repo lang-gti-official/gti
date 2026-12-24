@@ -1,5 +1,6 @@
 // RULE: LC-3
 // EXPECT: reject
+// PAIR: lc3_param_into_user_box_ok
 // WHY: local stored in caller storage through a user container
 import std.vector;
 import std.string;

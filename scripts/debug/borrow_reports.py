@@ -35,7 +35,7 @@ An internal error of the compiler wins over any report.
 
 The new checker must also reject a program where its rule is broken: `place` names the
 function and the lines that a correct error may give. `wrong place` fails. An error
-without a line is counted as `place not checked`. A program that is rejected together
+without a line is `rejected without a place`, which is not right either. A program that is rejected together
 with its valid pair is `rejected with its pair`: such a checker has not shown that it
 sees the difference. For today's checker this is only counted; `gti-test` checks its
 places.
@@ -79,7 +79,14 @@ UNSUPPORTED = "unsupported"
 NOT_REACHED = "not reached"
 NOT_JUDGED = "not judged"
 WRONG_PLACE = "wrong place"
+NO_PLACE = "rejected without a place"
 WITH_PAIR = "rejected with its pair"
+
+
+# Where an expected place came from. `source`: written from the program before anything a
+# checker said about it was seen. `rewritten`: the first version started from the new
+# checker's lines or was written beside them, and this one was written from the program.
+ORIGINS = ("source", "rewritten")
 
 
 @dataclass
@@ -91,10 +98,12 @@ class Entry:
     # An issue ("#46"), a pull request ("PR #885") or the document that asks for it.
     report: str = ""
     pair: str | None = None
-    # Where a rejection may point: {"in": function, "lines": [...]}. That is the access
-    # that breaks the rule. For an owner that ends with its scope it is any of the
-    # owner's declaration, the borrow, the statement that lets the borrow out, the end of
-    # the scope and the later use.
+    # Where a rejection may point: {"in": function, "lines": [...], "origin": ...}. The
+    # lines are those of the statement that breaks the rule and of a later use of the
+    # borrow in the same function. For an owner that ends with its scope the borrow, the
+    # statement that lets it out and the end of the scope break the rule; the owner's
+    # declaration does not. A `return` that leaves the scope is its end too. For a lifetime
+    # the function does not promise it is the statement that returns or stores the borrow.
     place: dict | None = None
     # rustc's verdict and codes, or the reason why there is no Rust program.
     rust: dict = field(default_factory=dict)
@@ -131,11 +140,12 @@ def reviewed(directory: Path) -> list[Entry]:
     missing = {"rust": {"none": "added after the Rust programs were written"}}
     entries = []
     for path in sorted(directory.glob("*.gti")):
-        head = dict(re.findall(r"^// (RULE|EXPECT|WHY): *(.*)$", path.read_text(), re.M))
+        head = dict(re.findall(r"^// (RULE|EXPECT|PAIR|WHY): *(.*)$", path.read_text(), re.M))
         if head.get("EXPECT") not in (ACCEPT, REJECT):
             raise ValueError(f"{path}: no EXPECT line")
         entries.append(Entry(f"reviewer/{path.stem}", head["EXPECT"], head.get("WHY", ""),
                              path, f"RFC 0021 {head.get('RULE', '')}".strip(),
+                             f"reviewer/{head['PAIR']}" if "PAIR" in head else None,
                              **beside.get(path.stem, missing)))
     if not entries:
         raise ValueError(f"{directory}: no program")
@@ -148,6 +158,58 @@ def load(reviewer: Path = DATA / "reviewer") -> list[Entry]:
     return entries
 
 
+def declarations(source: str) -> dict[str, tuple[str, str]]:
+    """Header and body of everything a program declares, `Class::method` included."""
+    source = re.sub(r"//.*", "", source)
+    found: dict[str, tuple[str, str]] = {}
+
+    def scan(text: str, owner: str) -> None:
+        depth, start, opened = 0, 0, 0
+        for at, sign in enumerate(text):
+            if sign == "{":
+                opened = at if not depth else opened
+                depth += 1
+            depth -= sign == "}"
+            if depth or sign not in ";}":
+                continue
+            # `mut Slot slot{};` and a class end with the semicolon, a function does not.
+            header = text[start:opened if opened > start else at].strip()
+            body = text[opened + 1:text.rindex("}", start, at + 1)] if opened > start else ""
+            if sign == "}" and not re.search(r"\)[^()]*(?::.*)?$", header, re.S):
+                continue
+            start = at + 1
+            kind = re.match(r"(?:class|struct|interface|enum class)\s+(\w+)", header)
+            function = re.search(r"(~?\w+)\s*(?:<[^()<>]*>)?\s*\(", header)
+            name = kind[1] if kind else function[1] if function else (
+                re.findall(r"\w+", header.split("=")[0]) or [""])[-1]
+            if owner:
+                name = f"{owner}::{'constructor' if name == owner else name}"
+            header, body = " ".join(header.split()), " ".join(body.split())
+            before = found.get(name, ("", ""))
+            found[name] = (before[0] + header, before[1] + body)
+            if kind and not header.startswith("enum"):
+                scan(re.sub(r"\b(public|private|protected):", "", body), kind[1])
+
+    scan(re.sub(r"^import .*", "", source, flags=re.M), "")
+    return found
+
+
+def same_place(entry: Entry, pair: Entry) -> bool:
+    """Whether the function of the place, and all it names, is the same in the valid pair.
+
+    What a function may do with its arguments is inferred from its body (LC-7), so a
+    difference in the body of a function that it names counts. One further away does not:
+    a checker that judges a call by the callee's contract cannot see it there.
+    """
+    ours, theirs = (declarations(e.program.read_text(encoding="utf-8")) for e in (entry, pair))
+    name = entry.place["in"]
+    if name not in ours:
+        raise ValueError(f"{entry.name}: the program has no function {name}")
+    words = set(re.findall(r"\w+", " ".join(ours[name]))) | {name.split("::")[0]}
+    visible = {other for other in ours if words & {other.split("::")[0], other.split("::")[-1]}}
+    return all(ours[other] == theirs.get(other) for other in visible | {name})
+
+
 def check(entries: list[Entry]) -> None:
     """Refuses a data set that could pass without testing anything."""
     named = {entry.name: entry for entry in entries}
@@ -156,13 +218,18 @@ def check(entries: list[Entry]) -> None:
     for entry in entries:
         if entry.expect not in (ACCEPT, REJECT):
             raise ValueError(f"{entry.name}: expect must be accept or reject")
-        if entry.expect == REJECT and not entry.name.startswith("reviewer/"):
+        if entry.expect == REJECT:
             if entry.pair not in named or named[entry.pair].expect != ACCEPT:
                 raise ValueError(f"{entry.name}: a rejected program needs a valid pair")
         if (entry.expect == ACCEPT and entry.place) or (
                 entry.expect == REJECT and not entry.place
                 and not entry.name.startswith("reviewer/")):
             raise ValueError(f"{entry.name}: a rejected program, and only that, has a place")
+        if entry.place and entry.place.get("origin") not in ORIGINS:
+            raise ValueError(f"{entry.name}: the place does not say where it came from")
+        if entry.place and entry.pair and same_place(entry, named[entry.pair]):
+            raise ValueError(f"{entry.name}: {entry.place['in']} is the same in {entry.pair}, so "
+                             "no checker could reject only one of them there")
         verdict = entry.rust.get("verdict")
         if ("verdict" in entry.rust) == ("none" in entry.rust):
             raise ValueError(f"{entry.name}: give rustc's verdict or say why there is none")
@@ -225,39 +292,41 @@ class Options:
 
 
 def shadow_verdict(entry: Entry, status: int, output: str, source: str,
-                   mir: str | None) -> tuple[Verdict, bool]:
-    """The new checker's own verdict, and whether the place of a rejection is right.
+                   mir: str | None) -> Verdict:
+    """The new checker's own verdict. A rejection counts only at the right place.
 
     It never depends on what today's checker says.
     """
     outcome = classify_gti(status, output)
     if outcome.kind == ICE:
-        return outcome, False
+        return outcome
     try:
         report = region_check.read(output)
         region_check.check_coverage(report, source, mir)
     except region_check.NotJudged as problem:
-        return Verdict(NOT_JUDGED, message=str(problem)), False
+        return Verdict(NOT_JUDGED, message=str(problem))
     if not report.reached:
-        return Verdict(NOT_REACHED), False
+        return Verdict(NOT_REACHED)
     if report.counts["rejected"]:
         return placed(entry, report.rejections)
-    return Verdict(UNSUPPORTED if report.counts["unsupported"] else ACCEPT), False
+    return Verdict(UNSUPPORTED if report.counts["unsupported"] else ACCEPT)
 
 
-def placed(entry: Entry, rejections: list[region_check.Rejection]) -> tuple[Verdict, bool]:
+def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
     """A program is rejected rightly only if that is where its rule is broken."""
+    if entry.expect == ACCEPT:
+        return Verdict(REJECT)
     if not entry.place:
-        return Verdict(REJECT), False
+        return Verdict(NO_PLACE, message="the entry has no place")
     here = [r.line for r in rejections if r.function == entry.place["in"]
             and (r.line is None or Path(r.file).name == f"{entry.name.replace('/', '-')}.gti")]
     if set(here) & set(entry.place["lines"]):
-        return Verdict(REJECT), True
+        return Verdict(REJECT)
     if None in here:
-        return Verdict(REJECT), False
+        return Verdict(NO_PLACE)
     found = ", ".join(f"{r.function}:{r.line or '?'}" for r in rejections)
     return Verdict(WRONG_PLACE, message=f"expected {entry.place['in']} at "
-                   f"{entry.place['lines']}, got {found}"), False
+                   f"{entry.place['lines']}, got {found}")
 
 
 def profile(source: str) -> list[str]:
@@ -269,8 +338,6 @@ def profile(source: str) -> list[str]:
 class Measured:
     got: str
     verdict: Verdict
-    # Whether a rejection was at the expected place.
-    placed: bool = False
     # Whether an internal error also happens without the new checker.
     todays: bool = False
 
@@ -285,9 +352,9 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     if options.proof and not options.proof.search(output):
         raise ValueError(f"{entry.name}: the output lacks /{options.proof.pattern}/, so nothing "
                          "shows that the selected checker ran")
-    verdict, at_place, exit_status = classify_gti(status, output), False, None
+    verdict, exit_status = classify_gti(status, output), None
     if options.new:
-        verdict, at_place = shadow_verdict(
+        verdict = shadow_verdict(
             entry, status, output, source,
             mir.read_text(encoding="utf-8") if mir.exists() else None)
     mir.unlink(missing_ok=True)
@@ -304,7 +371,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     todays = options.new and verdict.kind == ICE and classify_gti(*invoke(
         [part for part in command if part != region_check.ENVIRONMENT]
         + ["--emit-mir", "-o", os.devnull], work)).kind == ICE
-    return Measured(result(entry, verdict, exit_status), verdict, at_place, todays)
+    return Measured(result(entry, verdict, exit_status), verdict, todays)
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
@@ -347,9 +414,6 @@ def run(args: argparse.Namespace) -> int:
         print(f"  must {expect}: {counts.pop(expect, 0)} right"
               + "".join(f", {count} {got}" for got, count in sorted(counts.items())))
     if new:
-        unplaced = sum(results[e.name] == e.expect == REJECT and not measured[e.name].placed
-                       for e in entries)
-        print(f"  {unplaced} of the right rejections: rejected, place not checked")
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")
     print(f"  {len(both)} of the rejections prove little: the valid pair is rejected too")

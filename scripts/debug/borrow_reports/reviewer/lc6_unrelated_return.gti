@@ -1,5 +1,6 @@
 // RULE: LC-6
 // EXPECT: reject
+// PAIR: lc6_related_return_ok
 // WHY: needs b: a
 int&<a> f<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return y; }
 int main() { return 0; }

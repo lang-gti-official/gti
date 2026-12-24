@@ -1,5 +1,6 @@
 // RULE: LC-2/LC-4
 // EXPECT: reject
+// PAIR: lc2_generic_move_ok
 // WHY: one T: the caller must unify both boxes; inner dies while a is used
 import std.vector;
 import std.string;

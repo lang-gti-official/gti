@@ -1,5 +1,6 @@
 // RULE: LC-7
 // EXPECT: reject
+// PAIR: lc7_recursive_ok
 // WHY: least fixed point through recursion
 import std.vector;
 import std.string;

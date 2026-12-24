@@ -1,5 +1,6 @@
 // RULE: LC-2
 // EXPECT: reject
+// PAIR: lc2_payload_caller_ok
 // WHY: T link through a payload and a call result
 import std.vector;
 import std.string;

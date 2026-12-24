@@ -1,5 +1,6 @@
 // RULE: LC-7
 // EXPECT: reject
+// PAIR: lc7_enum_add_ok
 // WHY: gti#1315
 import std.vector;
 enum class V { none, r(int& f) };

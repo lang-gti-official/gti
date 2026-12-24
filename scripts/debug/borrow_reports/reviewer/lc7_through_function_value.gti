@@ -1,5 +1,6 @@
 // RULE: LC-7/LC-9
 // EXPECT: reject
+// PAIR: lc7_through_function_value_ok
 // WHY: a callable value has no body to rely on: converting add, or the call, must be an error
 import std.vector;
 import std.string;

@@ -1,5 +1,6 @@
 // RULE: LC-5
 // EXPECT: reject
+// PAIR: lc5_store_other_path_ok
 // WHY: loan reached caller storage, then the owner is written
 import std.vector;
 import std.string;

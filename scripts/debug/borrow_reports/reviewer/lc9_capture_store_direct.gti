@@ -1,5 +1,6 @@
 // RULE: LC-7/LC-9
 // EXPECT: reject
+// PAIR: lc9_capture_store_ok
 // WHY: same without erasure: the caller must keep the owner alive
 import std.vector;
 import std.string;

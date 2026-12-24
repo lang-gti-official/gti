@@ -1,5 +1,6 @@
 // RULE: LC-2/LC-9
 // EXPECT: reject
+// PAIR: lc9_generic_target_shared_t_ok
 // WHY: put<Ref> has one T, reached through put_ref, which must export the relation; called through a signature with two Ref positions the caller must still unify them
 import std.functional;
 class Ref {

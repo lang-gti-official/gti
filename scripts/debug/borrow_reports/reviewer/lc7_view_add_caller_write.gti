@@ -1,5 +1,6 @@
 // RULE: LC-7
 // EXPECT: reject
+// PAIR: lc7_view_add_ok
 // WHY: owner changed while list is used
 import std.vector;
 import std.string;

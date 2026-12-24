@@ -1,5 +1,6 @@
 // RULE: LC-7
 // EXPECT: reject
+// PAIR: lc7_class_add_ok
 // WHY: caller must keep the owner alive
 import std.vector;
 class Ref {

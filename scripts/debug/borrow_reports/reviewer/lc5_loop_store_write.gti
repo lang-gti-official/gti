@@ -1,5 +1,6 @@
 // RULE: LC-5
 // EXPECT: reject
+// PAIR: lc5_loop_store_ok
 // WHY: the store reaches the write around the back edge
 import std.vector;
 import std.string;

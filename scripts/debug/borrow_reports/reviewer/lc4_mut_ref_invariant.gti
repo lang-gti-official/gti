@@ -1,5 +1,6 @@
 // RULE: LC-4
 // EXPECT: reject
+// PAIR: lc4_mut_ref_invariant_ok
 // WHY: slots inside a mut reference may not change
 import std.vector;
 import std.string;

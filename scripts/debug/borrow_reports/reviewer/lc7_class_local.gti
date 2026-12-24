@@ -1,5 +1,6 @@
 // RULE: LC-7
 // EXPECT: reject
+// PAIR: lc7_class_param_ok
 // WHY: a local is not an input
 import std.vector;
 class Ref {

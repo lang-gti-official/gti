@@ -59,21 +59,24 @@ class DataTest(unittest.TestCase):
     def test_a_reviewer_may_add_programs(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "lc99_new.gti").write_text(
-                "// RULE: LC-99\n// EXPECT: reject\n// WHY: new.\nint main() { return 0; }\n")
+                "// RULE: LC-99\n// EXPECT: reject\n// PAIR: lc99_new_ok\n// WHY: new.\n"
+                "int main() { return 0; }\n")
             entry, = tool.reviewed(Path(folder))
         self.assertEqual((entry.expect, entry.report), ("reject", "RFC 0021 LC-99"))
+        self.assertEqual(entry.pair, "reviewer/lc99_new_ok")
 
 
 class CheckTest(unittest.TestCase):
     def entry(self, name="a", expect="reject", **kwargs):
         kwargs.setdefault("rust", {"none": "no equivalent"})
         if expect == "reject":
-            kwargs.setdefault("place", {"in": "main", "lines": [2]})
+            kwargs.setdefault("place", {"in": "main", "lines": [2], "origin": "source"})
         return tool.Entry(name, expect, "why", Path(f"{name}.gti"), **kwargs)
 
     def test_a_rejected_program_needs_a_valid_pair(self):
         good = self.entry("b", "accept")
-        tool.check([self.entry(pair="b"), good])
+        with mock.patch.object(tool, "same_place", lambda *_: False):
+            tool.check([self.entry(pair="b"), good])
         for pair in (None, "missing", "a"):
             with self.assertRaisesRegex(ValueError, "valid pair"):
                 tool.check([self.entry(pair=pair), good])
@@ -84,6 +87,44 @@ class CheckTest(unittest.TestCase):
             tool.check([self.entry(pair="b", place=None), good])
         with self.assertRaisesRegex(ValueError, "place"):
             tool.check([self.entry("b", "accept", place={"in": "main", "lines": [2]})])
+
+    def test_a_place_says_where_it_came_from(self):
+        good = self.entry("b", "accept")
+        for origin in ({}, {"origin": "the checker"}):
+            with self.assertRaisesRegex(ValueError, "came from"):
+                tool.check([self.entry(pair="b", place={"in": "main", "lines": [2], **origin}),
+                            good])
+
+    def test_a_place_is_not_in_a_function_that_the_valid_pair_shares(self):
+        program = ("struct View { int& v; View(int& v) : v(v) { %s } };\n"
+                   "int far() { return %d; }\nint near(int x) { return far() + %d; }\n"
+                   "int one() { View v{1}; return 0; }\nint two(int x) { return near(x); }\n")
+        with tempfile.TemporaryDirectory() as folder:
+            def same(function, *ours):
+                paths = [Path(folder, "a.gti"), Path(folder, "b.gti")]
+                for path, values in zip(paths, (ours, ("", 1, 1))):
+                    path.write_text(program % values)
+                bad, good = self.entry(pair="b"), self.entry("b", "accept")
+                bad.program, good.program = paths
+                bad.place = {"in": function, "lines": [2], "origin": "source"}
+                return tool.same_place(bad, good)
+
+            self.assertTrue(same("two", "", 1, 1))
+            self.assertFalse(same("far", "", 2, 1))
+            # A difference in what the function names counts, one further away does not.
+            self.assertFalse(same("near", "", 2, 1))
+            self.assertTrue(same("two", "", 2, 1))
+            self.assertFalse(same("one", "v = 2;", 1, 1))
+            self.assertFalse(same("View::constructor", "v = 2;", 1, 1))
+            with self.assertRaisesRegex(ValueError, "no function"):
+                same("three", "", 1, 1)
+
+    def test_every_recorded_place_can_tell_the_programs_apart(self):
+        entries = tool.load()  # refuses one that cannot
+        entry = next(e for e in entries if e.name == "pr930_function_pointer_writes_global")
+        entry.place["in"] = "read"
+        with self.assertRaisesRegex(ValueError, "read is the same"):
+            tool.check(entries)
 
     def test_a_verdict_unlike_rustc_needs_a_reason(self):
         with self.assertRaisesRegex(ValueError, "differs"):
@@ -213,12 +254,8 @@ class NewCheckerTest(unittest.TestCase):
 
     ENTRY = tool.Entry("a", "reject", "why", Path("a.gti"), place={"in": "main", "lines": [5]})
 
-    def verdict(self, output, status=0, mir=MIR, entry=ENTRY):
-        found, at_place = tool.shadow_verdict(entry, status, output, SOURCE, mir)
-        return found.kind, at_place
-
-    def got(self, output, **options):
-        return self.verdict(output, **options)[0]
+    def got(self, output, status=0, mir=MIR, entry=ENTRY):
+        return tool.shadow_verdict(entry, status, output, SOURCE, mir).kind
 
     def rejected(self, **changes):
         return report((("helper", "accepted"), ("main", "rejected")), **changes)
@@ -226,7 +263,7 @@ class NewCheckerTest(unittest.TestCase):
     def test_a_complete_report_is_the_verdict(self):
         today = "error[GTI-S2017]: today's checker\n"
         self.assertEqual(self.got(report() + today, status=1, mir=None), "accept")
-        self.assertEqual(self.verdict(self.rejected()), ("reject", True))
+        self.assertEqual(self.got(self.rejected()), "reject")
         self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted")))),
                          tool.UNSUPPORTED)
         self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
@@ -265,15 +302,15 @@ class NewCheckerTest(unittest.TestCase):
             self.assertEqual(self.got(output, status=status), "ice")
 
     def test_a_rejection_must_be_where_the_rule_is_broken(self):
-        self.assertEqual(self.verdict(self.rejected(errors=(4,))), (tool.WRONG_PLACE, False))
-        self.assertEqual(self.verdict(self.rejected(errors=(4, 5))), ("reject", True))
-        self.assertEqual(self.verdict(self.rejected(errors=(None,))), ("reject", False))
+        self.assertEqual(self.got(self.rejected(errors=(4,))), tool.WRONG_PLACE)
+        self.assertEqual(self.got(self.rejected(errors=(4, 5))), "reject")
+        self.assertEqual(self.got(self.rejected(errors=(None,))), tool.NO_PLACE)
         self.assertEqual(self.got(self.rejected(file="/lib/std/vector.gti")), tool.WRONG_PLACE)
         self.assertEqual(self.got(self.rejected(errors=())), tool.NOT_JUDGED)
         helper = report((("helper", "rejected"), ("main", "accepted")))
         self.assertEqual(self.got(helper), tool.WRONG_PLACE)
         unknown = tool.Entry("reviewer/a", "reject", "why", Path("a.gti"))
-        self.assertEqual(self.verdict(helper, entry=unknown), ("reject", False))
+        self.assertEqual(self.got(helper, entry=unknown), tool.NO_PLACE)
 
 
 # Today's checker rejects everything; the first argument says what the new one prints.
@@ -282,7 +319,8 @@ import os, pathlib, sys
 sys.path.insert(0, {scripts!r})
 from debug import region_check
 from debug.borrow_reports_selftest import report
-source = pathlib.Path(next(a for a in sys.argv if a.endswith(".gti"))).read_text()
+program = pathlib.Path(next(a for a in sys.argv if a.endswith(".gti")))
+source = program.read_text()
 mode = sys.argv[1]
 assert os.environ["GTI_REGION_CHECK"] == "all"
 names = sorted({{"main", *region_check.FUNCTION.findall(source)}})
@@ -291,8 +329,8 @@ if mode == "silent":
 elif mode == "partial":
     print(report([("other", "accepted")]))
 elif mode != "nothing":
-    line = 0 if mode == "reject" else 1
-    print(report([(name, "rejected") for name in names], errors=(line,)))
+    line = {{"reject": 0, "elsewhere": 1, "right": 12}}[mode]
+    print(report([(name, "rejected") for name in names], errors=(line,), file=program.name))
 print("error[GTI-S2017]: today's checker rejects it")
 sys.exit(1)
 """
@@ -332,10 +370,16 @@ class NewCheckerRunTest(unittest.TestCase):
 
     def test_a_rejection_with_its_pair_proves_nothing(self):
         # Selecting the rejected program measures its valid pair as well.
-        status, output = self.run_tool("reject", "--only", "i46_view_field_returned")
+        status, output = self.run_tool("right", "--only", "i46_view_field_returned")
         self.assertEqual(status, 1)
         self.assertIn("got: rejected with its pair", output)
         self.assertIn("must reject: 0 right", output)
+
+    def test_a_rejection_without_a_place_is_not_right(self):
+        program = "i46_view_field_returned"
+        status, output = self.run_tool("reject", "--only", program)
+        self.assertEqual(status, 1)
+        self.assertIn("must reject: 0 right, 1 rejected without a place", output)
 
     def test_a_rejection_at_another_place_fails(self):
         status, output = self.run_tool("elsewhere", "--only", "i46_view_field_returned")

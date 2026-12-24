@@ -1,5 +1,6 @@
 // RULE: LC-2
 // EXPECT: reject
+// PAIR: lc2_base_caller_ok
 // WHY: T link through a base class
 import std.vector;
 import std.string;
