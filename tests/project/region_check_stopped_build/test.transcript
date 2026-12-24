@@ -4,4 +4,5 @@ env GTI_REGION_CHECK=1
 $ gti build client
 ? 65
 stderr: region-check NOT JUDGED: the build stopped before target middle
+stderr: region-check NOT JUDGED: the build stopped before target other
 stderr: region-check NOT JUDGED: the build stopped before target client
