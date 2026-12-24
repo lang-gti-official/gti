@@ -133,11 +133,12 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
-  printRegionCheck(options, [&](const FrontendOptions &checked) {
-    return Frontend(checked).analyzeLoaded(request.entry(), inputs.sourceGraph,
-                                           inputs.sources, inputs.diagnostics,
-                                           inputs.sourceValid);
-  });
+  const auto judged =
+      printRegionCheck(options, [&](const FrontendOptions &checked) {
+        return Frontend(checked).analyzeLoaded(
+            request.entry(), inputs.sourceGraph, inputs.sources,
+            inputs.diagnostics, inputs.sourceValid);
+      });
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -214,6 +215,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     if (!clean() || result.cancelled)
       queries.sourceOutline.clear();
   }
+  if (judged && artifact && result.canGenerateCode())
+    std::cerr << formatLinkedBodies(result, *judged);
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
   return finish(std::move(result));

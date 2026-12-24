@@ -653,12 +653,12 @@ bool regionCheckRequested() {
   return std::getenv("GTI_REGION_CHECK") != nullptr;
 }
 
-void printRegionCheck(
+std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
   const char *requested = std::getenv("GTI_REGION_CHECK");
   if (!requested)
-    return;
+    return std::nullopt;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.rawPointerAudit = RawPointerAuditMode::Off;
   options.retainBodyQueryContext = false;
@@ -676,10 +676,15 @@ void printRegionCheck(
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
+    report->settled = settledRegionBodies(hir, mir);
   };
   const FrontendResult result = analyze(options);
-  std::cerr << formatRegionCheck(result, report ? &*report : nullptr,
-                                 std::string_view(requested) == "all");
+  const RegionCheckReport *checked = report ? &*report : nullptr;
+  const std::string text =
+      formatRegionCheck(result, checked, std::string_view(requested) == "all");
+  std::cerr << text;
+  return accountedRegionBodies(
+      result, text.starts_with("region-check NOT JUDGED") ? nullptr : checked);
 }
 
 } // namespace lang

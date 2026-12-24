@@ -1,11 +1,13 @@
 // The RFC 0021 check judges an application that calls a package on every way
 // to build it: the package from source or as an archive, with and without the
 // cache and debug info, and after an edit. It accepts a caller that keeps the
-// owner alive and itself rejects one that does not.
+// owner alive and itself rejects one that does not. A linked body that the
+// check has not accounted for would print NOT JUDGED, too.
 env GTI_REGION_CHECK=all
 $ cd app
 $ gti build client --no-cache
 stderr: region-check body main
+stderr: region-check linked: bodies=
 !stderr: ]: rejected
 !stderr: ]: unsupported
 !stderr: NOT JUDGED

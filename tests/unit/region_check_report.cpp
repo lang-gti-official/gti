@@ -3,6 +3,7 @@
 #include "gti/region_check.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -75,6 +76,66 @@ GTI_UNIT_TEST(region_check_uncalled_borrows) {
       std::cerr << source << text;
       ++failures;
     }
+  }
+  return failures;
+}
+
+// Each body that is linked must be accounted for, and not only some of them:
+// a judged package says nothing about the application that calls it.
+GTI_UNIT_TEST(region_check_linked_bodies) {
+  const std::string source =
+      "class Held { int value; public: Held(int v) : value(v) {}\n"
+      "  int get() { return this.value; } };\n"
+      "T same<T>(T value) { return value; }\n"
+      "void nothing() {}\n"
+      "int part() { return same<int>(1) + same<Held>(Held(2)).get(); }\n"
+      "int main() { nothing(); return part() - 3; }\n";
+  std::optional<RegionCheckReport> report;
+  FrontendOptions options;
+  options.lowerReachableOnly = true;
+  const FrontendResult built = Frontend(options).analyze("main.gti", source);
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+    report->settled = settledRegionBodies(hir, mir);
+  };
+  const FrontendResult checked = Frontend(options).analyze("main.gti", source);
+  int failures = 0;
+  const auto expect = [&](std::string_view missing, std::string_view what) {
+    const std::string text =
+        formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
+    const bool complete = text.contains(" unaccounted=0\n");
+    if (complete != missing.empty() ||
+        !text.contains("region-check linked: bodies=") ||
+        (!missing.empty() &&
+         (!text.contains(" unaccounted=1\n") ||
+          !text.contains("NOT JUDGED: " + std::string(missing))))) {
+      std::cerr << what << ": " << text;
+      ++failures;
+    }
+  };
+  if (!built.canGenerateCode() || !report) {
+    std::cerr << "the program was not analysed\n";
+    return 1;
+  }
+  expect("", "a program with an empty body");
+  // Two instances of one function: judging one does not account for the other.
+  for (const std::string_view name : {"main", "part", "same"}) {
+    const auto saved = report->bodies;
+    const auto one = std::ranges::find(saved, name, &RegionBodyReport::name);
+    if (one == saved.end()) {
+      std::cerr << name << " was not judged\n";
+      ++failures;
+      continue;
+    }
+    report->bodies.erase(report->bodies.begin() + (one - saved.begin()));
+    expect(name, "a program without a verdict");
+    report->bodies = saved;
+  }
+  if (!formatLinkedBodies(built, {}).contains("NOT JUDGED: main")) {
+    std::cerr << "a program that was not judged at all looks clean\n";
+    ++failures;
   }
   return failures;
 }
