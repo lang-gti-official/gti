@@ -1227,6 +1227,15 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
                  open[index], substitution, types.types[index]))
           report(name, problem);
   };
+  // An exact definition such as `Box<int&>` can come without its arguments, and
+  // what a signature requires of its own regions is left in the remainder.
+  const std::function<bool(const lang::RegionType &, const lang::RegionType &)>
+      sameRegions = [&](const auto &left, const auto &right) {
+        return left.regions == right.regions &&
+               (left.arguments.empty() || right.arguments.empty() ||
+                std::ranges::equal(left.arguments, right.arguments,
+                                   sameRegions));
+      };
   const auto bindOwner = [&](const std::string &name,
                              std::optional<lang::HirClassInstanceId> owner,
                              lang::RegionSubstitution &substitution) {
@@ -1255,7 +1264,8 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
       if (remainder.differing.empty()) {
         const lang::RegionTypes again = semantics.substituteRegionTypes(
             {*open.receiver}, substitution, {}, fresh);
-        if (again.incomplete || !(again.types.front() == self.types.front()))
+        if (again.incomplete ||
+            !sameRegions(again.types.front(), self.types.front()))
           report(name, "binding and applying the owner changed its lifetimes");
       }
       return true;
