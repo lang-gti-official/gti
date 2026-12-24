@@ -1,0 +1,28 @@
+// A literal has no owner, so replacing the text with one keeps the payload valid.
+//@ run-pass
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe keep(int& value) {
+  mut auto held = Hold(value, "static");
+  held.text = "other";
+  for (mut int i = 0; i < 2; ++i) {
+    held.text = "literal";
+  }
+  return Maybe::some(std::move(held));
+}
+int main() {
+  int owner = 2;
+  auto result = keep(owner);
+  switch (result) {
+    case Maybe::none: return 1;
+    case Maybe::some(auto& held):
+      return held.text == "literal" ? held.value - 2 : 3;
+  }
+}

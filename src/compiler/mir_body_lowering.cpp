@@ -1845,12 +1845,28 @@ private:
   // ends inside it, so carrying it beside a branch-local shared group (a
   // view relayed from the same formal on one path, the formal itself on the
   // other) adds no borrow; the flow verifier still checks every group.
+  // A group that reborrows a formal's own loan is the same case: that loan
+  // also lasts for the whole body.
   [[nodiscard]] bool joinableSharedDependency(MirLoanId id) const {
     const MirLoan *loan = output.findLoan(id);
     if (loan == nullptr)
       return false;
-    if (!loan->entry)
-      return mirPlainStoredDependency(loan);
+    if (!loan->entry) {
+      const auto formalLoan = [&](MirLoanId parent) {
+        const MirLoan *formal = output.findLoan(parent);
+        return parent == 0 ||
+               (formal != nullptr && formal->entry && !formal->escapes &&
+                formal->kind == MirLoanKind::Parameter);
+      };
+      return loan->kind == MirLoanKind::Stored && !loan->escapes &&
+             !loan->storedDependency && !loan->lifecycleBound &&
+             !loan->twoPhase && formalLoan(loan->parent) &&
+             std::all_of(loan->additionalDependencies.begin(),
+                         loan->additionalDependencies.end(),
+                         [&](const auto &dependency) {
+                           return formalLoan(dependency.parent);
+                         });
+    }
     return loan->kind == MirLoanKind::Stored &&
            loan->access == AccessMode::ReadOnly && !loan->escapes &&
            !loan->parent && !loan->storedDependency && !loan->lifecycleBound &&
@@ -1870,6 +1886,15 @@ private:
                                             const BindingLoanState &right,
                                             BindingLoanState &joined) {
     joined = left;
+    // A local that holds different groups on two paths needs each to stand on
+    // its own, as a replacement store does: a group made through a formal
+    // borrows the formal's referent directly.
+    for (const auto &[binding, loans] : right)
+      if (const auto previous = left.find(binding);
+          previous != left.end() && previous->second != loans)
+        for (const BindingLoanSet *held : {&previous->second, &loans})
+          for (const auto id : held->groups)
+            rootSharedGroup(id);
     const auto joinable = [this](auto id) {
       return joinableSharedDependency(id);
     };
@@ -2144,10 +2169,11 @@ private:
           bindingLoans.erase(binding);
           continue;
         }
-        if (!std::all_of(held->second->begin(), held->second->end(),
-                         [this](auto id) {
-                           return mirPlainStoredDependency(output.findLoan(id));
-                         }))
+        if (!std::all_of(
+                held->second->begin(), held->second->end(), [this](auto id) {
+                  const auto *loan = output.findLoan(id);
+                  return loan && !loan->entry && joinableSharedDependency(id);
+                }))
           continue;
         if (held->second->empty()) {
           bindingLoans.erase(binding);
@@ -5619,15 +5645,14 @@ private:
         continue;
       }
       const MirLoan owner = *retained;
-      // A copied place reborrows its owners below its loan; a moved place
-      // transfers them; a temporary hands over its owners with their own
-      // parents.
+      // A copied place reborrows its owners below its loan. A temporary or
+      // moved object hands each owner over with that owner's own parent:
+      // independently supplied references do not share the first one's.
       const HirValue *input = findValue(argument.value);
-      const bool temporary = input != nullptr &&
-                             input->info.category == ValueCategory::Value &&
-                             input->kind != HirValueKind::Move;
-      // A moved object hands them over in the same way.
-      const MirLoanId parent = argument.moved ? owner.parent : argumentLoan;
+      const bool handedOver =
+          argument.moved ||
+          (input != nullptr && input->info.category == ValueCategory::Value &&
+           input->kind != HirValueKind::Move);
       const auto add = [&](MirPlaceId source,
                            const std::vector<SymbolId> &fields,
                            const std::vector<BorrowDependencyCondition> &nested,
@@ -5643,7 +5668,7 @@ private:
             {.source = owner.entry
                            ? projectBorrowFields(owner.source, fields, nested)
                            : source,
-             .parent = temporary ? ownParent : parent,
+             .parent = handedOver ? ownParent : argumentLoan,
              .designatedFields = std::move(path),
              .access = access,
              .conditions = std::move(conditions)});
@@ -5659,6 +5684,27 @@ private:
             nested.access, nested.parent);
     }
     return result;
+  }
+
+  // Reports the payload argument whose owners a payload cannot name. An object
+  // can hold several groups, as after a store into one of its text fields, or
+  // hold owners that lowering lost track of. The payload names one complete
+  // set, so the rest would be unprotected. A construction whose arguments are
+  // all resolved failed for an internal reason and stays an internal error.
+  void rejectUnresolvedPayloadInput(const HirValue &value) {
+    const auto inputs =
+        value.callPlan ? callArgumentValues(value) : value.operands;
+    for (const HirValueId id : inputs) {
+      const HirValue *input = findValue(id);
+      if (input == nullptr ||
+          !resolvedTraits(input->info.type).containsBorrowedState)
+        continue;
+      if (loansForValue(id).groups.size() != 1 &&
+          !knownDependencyFreeAlternative(id) && !completeSet(id)) {
+        rejectSource(id, MirBorrowRejectionKind::PayloadUnresolvedBorrows);
+        return;
+      }
+    }
   }
 
   // The callee's complete result summary, if the call has one.
@@ -17382,6 +17428,59 @@ private:
     rootedGroups.insert(loan.id);
   }
 
+  void rootSharedGroup(MirLoanId id) {
+    if (const MirLoan *loan = output.findLoan(id);
+        loan != nullptr && loan->kind == MirLoanKind::Stored && !loan->entry &&
+        !loan->escapes && !loan->lifecycleBound && !loan->twoPhase &&
+        loan->access == AccessMode::ReadOnly)
+      rootGroup(output.loans[id - 1]);
+  }
+
+  // Every group a returned copy of a local may hold. The lowering map follows
+  // no loop back edge, so ask the flow of the finished paths when more than
+  // one group was ever stored in the local. Nothing if there is no such local
+  // or what it holds is unknown.
+  [[nodiscard]] std::optional<BindingLoanSet>
+  returnedLocalGroups(HirValueId id, const std::optional<MirOperand> &result) {
+    const HirValue *value = findValue(id);
+    while (value != nullptr && !value->operands.empty() &&
+           (value->kind == HirValueKind::Grouping ||
+            value->kind == HirValueKind::Move))
+      value = findValue(value->operands.front());
+    if (value == nullptr || value->kind != HirValueKind::Variable || !result ||
+        result->kind != MirOperandKind::Value)
+      return std::nullopt;
+    const auto local = localSymbols.find(value->symbol);
+    if (local == localSymbols.end() ||
+        std::count_if(
+            output.loans.begin(), output.loans.end(), [&](const MirLoan &loan) {
+              return loan.kind == MirLoanKind::Stored &&
+                     std::find(loan.carriers.begin(), loan.carriers.end(),
+                               local->second) != loan.carriers.end();
+            }) < 2)
+      return std::nullopt;
+    const MirBlock *block = output.findBlock(current);
+    const auto load =
+        std::find_if(block->instructions.begin(), block->instructions.end(),
+                     [&](const MirInstruction &instruction) {
+                       return instruction.result == result->value;
+                     });
+    if (load == block->instructions.end())
+      return std::nullopt;
+    const auto flow = deriveMirPrefixCarrierFlow(
+        output, current, retainingProgram, retainingAnalysis);
+    const auto held = flow.reads.find(load->id);
+    if (held == flow.reads.end() || !held->second)
+      return std::nullopt;
+    for (const auto id : *held->second)
+      rootSharedGroup(id);
+    BindingLoanSet groups;
+    for (const auto id : *held->second)
+      if (!mirCoveredReference(output, *held->second, id))
+        groups.groups.insert(id);
+    return groups;
+  }
+
   // The local a store to `place` writes: the place's own binding, or the
   // local that a local reference was bound to whole. A reference names one
   // object for its whole life, so a store through it is a store to that
@@ -18674,6 +18773,8 @@ private:
       // program verification independently reconstructs them from the
       // ordered inputs.
       const auto complete = payloadConstructionDependencies(*value);
+      if (!complete)
+        rejectUnresolvedPayloadInput(*value);
       if (!complete || (!complete->empty() && !stagedPayload)) {
         valid = false;
         return;
@@ -20915,6 +21016,8 @@ private:
                           constructorPublishedLoans.end());
     if (const auto *returned = output.findLoan(pendingReturnLoan))
       point.excluded.push_back(returned->storedDependency);
+    if (pendingReturnGroup != 0)
+      point.excluded.push_back(pendingReturnGroup);
     for (const auto id : conditionalRetainedLoans)
       if (pendingObserver(scope, id, state.consumed))
         point.excluded.push_back(id);
@@ -23627,6 +23730,7 @@ private:
     const std::vector<TemporaryDrop> incomingTemporaryDrops = temporaryDrops;
     std::optional<MirOperand> result;
     std::optional<MirLoanId> returnLoan;
+    MirLoanId transferredReturnGroup = 0;
     std::optional<SharedExitCarrier> shared =
         sharedReturnCarrier(statement, incomingTemporaryDrops);
     if (statement.value) {
@@ -24483,7 +24587,21 @@ private:
         if (value != nullptr && value->info.traits.containsBorrowedState &&
             !completeEmpty) {
           MirLoanId retained = loanForValue(*statement.value);
-          if (retained == 0 &&
+          const auto returnedGroups =
+              output.returnType.kind == SemanticType::Class &&
+                      value->info.traits.copyable
+                  ? returnedLocalGroups(*statement.value, result)
+                  : std::nullopt;
+          // One Return loan publishes one group. A value that may hold any
+          // of several keeps them all on itself: the verifier proves that
+          // the caller owns what each of them borrows.
+          const bool severalGroups =
+              returnedGroups && returnedGroups->groups.size() > 1;
+          if (severalGroups) {
+            retained = 0;
+            shared.reset();
+          }
+          if (retained == 0 && !severalGroups &&
               (output.returnType.kind == SemanticType::Class ||
                output.returnType.kind == SemanticType::StringView ||
                output.returnType.kind == SemanticType::CString) &&
@@ -24513,7 +24631,9 @@ private:
               retained = dependency;
             }
           }
-          if (retained == 0 || retained > output.loans.size()) {
+          if (severalGroups) {
+            // Nothing to publish: the value itself carries every group.
+          } else if (retained == 0 || retained > output.loans.size()) {
             const auto contents = copiedContentsForValue(*statement.value);
             // A shared copy can carry several independent groups. Keep them
             // on its SSA value; the program verifier checks every returned
@@ -24640,6 +24760,7 @@ private:
                                        .hirValue = *statement.value,
                                        .loan = retained});
               removeLoanFromState(retained, scopes, bindingLoans);
+              transferredReturnGroup = retained;
             }
             // For an abstract shared copy, existing scope cleanup retires the
             // physical references before their stored dependency. Unlike a
@@ -24688,10 +24809,13 @@ private:
     endReturnExpressionLoans(incomingScopes);
     const MirLoanId enclosingPendingReturnLoan = pendingReturnLoan;
     pendingReturnLoan = returnLoan.value_or(0);
+    const MirLoanId enclosingPendingReturnGroup =
+        std::exchange(pendingReturnGroup, transferredReturnGroup);
     emitTemporaryDrops(incomingTemporaryDrops, statement.value.value_or(0),
                        statement.id);
     emitScopeExit(0);
     pendingReturnLoan = enclosingPendingReturnLoan;
+    pendingReturnGroup = enclosingPendingReturnGroup;
     publishReturnOwnership(statement.value.value_or(0), statement.id);
     pendingReturnDrop = enclosingPendingReturnDrop;
     terminate({.kind = MirTerminatorKind::Return,
@@ -24783,6 +24907,8 @@ private:
   std::optional<FullExpressionBoundaries> fullExpressionBoundaries;
   std::unordered_set<HirValueId> borrowedTemporaryTransfers;
   MirLoanId pendingReturnLoan = 0;
+  // The stored group that the pending Return loan took over and ended.
+  MirLoanId pendingReturnGroup = 0;
   MirDropObligationId pendingReturnDrop = 0;
   std::vector<MirLoanId> constructorPublishedLoans;
   // The reference or borrowed-carrier binding each initializer value
@@ -25081,6 +25207,9 @@ MirBody MirLowerer::lowerBody(
                       : rejection->second ==
                               MirBorrowRejectionKind::SharedConsumedGroup
                           ? "consuming switch moves a shared dependency group"
+                      : rejection->second ==
+                              MirBorrowRejectionKind::PayloadUnresolvedBorrows
+                          ? "enum payload holds borrows it cannot record"
                           : "returned borrow outlives local storage",
            .borrow = {.kind = rejection->second}});
     } else if (const auto &rejection = lowerer->rejection(); rejection)

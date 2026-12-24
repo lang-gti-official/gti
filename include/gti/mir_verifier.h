@@ -72,6 +72,9 @@ enum class MirBorrowRejectionKind {
   // A borrow is read through a container element that a constructor filled
   // with borrowed referents; MIR cannot tell which referent it names.
   ConstructorStoreElementBorrow,
+  // An enum payload is an object whose owners it cannot name completely, such
+  // as a reference and text assigned later; a payload records one group.
+  PayloadUnresolvedBorrows,
 };
 
 struct MirBorrowRejection {

@@ -93,6 +93,11 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
         (!effects.empty() && f.returnType.kind == SemanticType::Reference))
       continue;
     const auto *function = mir.findFunctionInstance(f.id);
+    // As for constructors below: a caller of a package's copy expects that it
+    // can fail, and would have to prove its borrows on a path that no call
+    // takes.
+    if (function && !function->mayRaiseDefinedFailure)
+      continue;
     auto retention =
         function ? packageRetention(*function, carriers.retainingStores(f.id))
                  : std::nullopt;

@@ -1,0 +1,85 @@
+// The borrow given on one path may come from a field, an element, the
+// receiver, or a borrow a parameter holds.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Two {
+  int p;
+  int q;
+  Two(int p, int q) : p(p), q(q) {}
+  View<_> pick(bool k) {
+    mut View<_> view = View<_>(this.p);
+    if (k) {
+      view = View<_>(this.q);
+    }
+    return view;
+  }
+};
+
+struct Wrap<lifetime a> {
+  int&<a> r;
+  Wrap(int&<a> r) : r(r) {}
+};
+
+View<a> field<lifetime a>(Two&<a> two, bool k) {
+  mut View<_> view = View<_>(two.p);
+  if (k) {
+    view = View<_>(two.q);
+  }
+  return view;
+}
+
+View<a> element<lifetime a>(std::vector<int>&<a> values, bool k) {
+  mut View<_> view = View<_>(values[0u64]);
+  if (k) {
+    view = View<_>(values[1u64]);
+  }
+  return view;
+}
+
+View<a> parameter<lifetime a>(int&<a> x, View<a> other, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = other;
+  }
+  return view;
+}
+
+View<a> stored<lifetime a>(int&<a> x, Wrap<a> wrap, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = View<_>(wrap.r);
+  }
+  return view;
+}
+
+int main() {
+  Two two{1, 2};
+  if (two.pick(true).get() != 2 || two.pick(false).get() != 1)
+    return 1;
+  if (field(two, true).get() != 2 || field(two, false).get() != 1)
+    return 2;
+  mut std::vector<int> values{};
+  values.push_back(1);
+  values.push_back(2);
+  if (element(values, true).get() != 2 || element(values, false).get() != 1)
+    return 3;
+  int a = 1;
+  int b = 2;
+  View<_> view{b};
+  if (parameter(a, view, true).get() != 2 ||
+      parameter(a, view, false).get() != 1)
+    return 4;
+  Wrap<_> wrap{b};
+  return stored(a, wrap, true).get() == 2 && stored(a, wrap, false).get() == 1
+             ? 0
+             : 5;
+}

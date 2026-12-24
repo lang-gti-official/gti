@@ -764,12 +764,10 @@ private:
     if (!function || index >= function->parameterBindings.size() ||
         function->parameterBindings.size() != function->parameterTypes.size())
       return true;
-    // A package-defined function whose body is not here keeps only what its
-    // recorded retention says another input holds afterwards; a body that is
-    // here is judged as a source body.
-    if (function->definitionKind != MirDefinitionKind::Source &&
-        (!program.checkedPackageDefinition(id) ||
-         function->body.blocks.empty())) {
+    // A package-defined function whose body is not here, only a placeholder,
+    // keeps only what its recorded retention says another input holds
+    // afterwards, or anything if that is incomplete.
+    if (function->definitionKind != MirDefinitionKind::Source) {
       if (!program.checkedPackageDefinition(id))
         return true;
       const auto &retained = retainedBy(*function);
@@ -786,12 +784,18 @@ private:
     const auto &body = function->body;
     const auto binding = function->parameterBindings[index];
     std::vector<MirLoanId> entries;
+    // What the formal brought in: its entry loans, and text or a reference
+    // that this body copied out of an object passed by value.
     for (const auto &loan : body.loans)
-      if (loan.entry)
-        if (const auto *source = body.findPlace(loan.source);
-            source && source->root == MirPlaceRootKind::Binding &&
-            source->binding == binding)
-          entries.push_back(loan.id);
+      if (const auto *source = body.findPlace(loan.source);
+          source && source->root == MirPlaceRootKind::Binding &&
+          source->binding == binding &&
+          (loan.entry ||
+           (loan.kind == MirLoanKind::Stored && !source->projections.empty() &&
+            (source->type.kind == SemanticType::StringView ||
+             source->type.kind == SemanticType::CString ||
+             source->type.kind == SemanticType::Reference))))
+        entries.push_back(loan.id);
     const auto holdsEntry = [&](const MirCarriedLoans &fact) {
       return !fact ||
              std::any_of(fact->begin(), fact->end(), [&](MirLoanId held) {
