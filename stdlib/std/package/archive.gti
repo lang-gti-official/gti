@@ -1,0 +1,186 @@
+export module package.archive;
+
+import std.string;
+import std.optional;
+import std.panic;
+
+namespace gti_internal {
+  namespace package_archive_runtime {
+    extern "C" {
+      uint32_t gti_rt_package_archive_create_v1(int64_t* result);
+      uint32_t gti_rt_package_archive_decode_v1(gti_internal::text_view bytes, int64_t* result);
+      void gti_rt_package_archive_destroy_v1(int64_t archive);
+      uint32_t gti_rt_package_archive_add_v1(int64_t archive, gti_internal::text_view path, gti_internal::text_view contents, uint32_t executable);
+      uint32_t gti_rt_package_archive_encode_v1(int64_t archive);
+      uint64_t gti_rt_package_archive_count_v1(int64_t archive);
+      uint64_t gti_rt_package_archive_field_size_v1(int64_t archive, uint64_t index, uint32_t selector);
+      uint64_t gti_rt_package_archive_field_read_v1(int64_t archive, uint64_t index, uint32_t selector, uint64_t offset, uint8_t* output, uint64_t capacity);
+      uint32_t gti_rt_package_archive_executable_v1(int64_t archive, uint64_t index);
+    }
+  }
+
+  [[no_transfer, no_share]] class package_archive_handle {
+    int64_t handle;
+  public:
+    package_archive_handle(int64_t value) : handle(value) {}
+    package_archive_handle(package_archive_handle&) = delete;
+    package_archive_handle(package_archive_handle&&) = default;
+    ~package_archive_handle() {
+      package_archive_runtime::gti_rt_package_archive_destroy_v1(this.handle);
+    }
+    int64_t get() {
+      return this.handle;
+    }
+
+    std::string field(uint64_t index, uint32_t selector) {
+      mut std::string result{};
+      uint64_t length = package_archive_runtime::gti_rt_package_archive_field_size_v1(this.handle, index, selector);
+      result.reserve(std::size_t(length));
+      mut uint8_t buffer[4096] = {};
+      mut uint64_t offset = 0;
+      while (offset < length) {
+        mut uint64_t count = 0;
+        unsafe {
+          count = package_archive_runtime::gti_rt_package_archive_field_read_v1(this.handle, index, selector, offset, &buffer[0], uint64_t(4096));
+        }
+        if (count == 0 || count > length - offset) {
+          std::panic("archive field read failed");
+        }
+        for (mut uint64_t i = 0; i < count; i++) {
+          result.push_back(char(buffer[std::size_t(i)]));
+        }
+        offset += count;
+      }
+      return std::move(result);
+    }
+  };
+}
+
+namespace std {
+  namespace package {
+    namespace archive {
+
+      /// Invalid input or allocation failure at the archive boundary.
+      export enum class errc {
+        invalid_archive,
+        invalid_entry,
+        allocation_failed,
+        out_of_range
+      };
+
+      /// One owned archive file. Contents may contain arbitrary bytes, including NUL.
+      export class file {
+        std::string name_value;
+        std::string contents_value;
+        bool executable_value;
+      public:
+        file(std::string name, std::string contents, bool executable) : name_value(std::move(name)), contents_value(std::move(contents)), executable_value(executable) {}
+        file(file&) = delete;
+        file(file&&) = default;
+        std::string_view path() {
+          return this.name_value.view();
+        }
+        std::string_view contents() {
+          return this.contents_value.view();
+        }
+        bool executable() {
+          return this.executable_value;
+        }
+      };
+
+      /// Builds an archive in memory. Encoding validates paths and duplicate names.
+      export [[no_transfer, no_share]] class writer {
+        gti_internal::package_archive_handle handle;
+        writer(int64_t value) : handle(gti_internal::package_archive_handle(value)) {}
+      public:
+        writer(writer&) = delete;
+        writer(writer&&) = default;
+
+        static expected<writer, errc> create() {
+          mut int64_t value = 0;
+          mut uint32_t status = 0;
+          unsafe {
+            status = gti_internal::package_archive_runtime::gti_rt_package_archive_create_v1(&value);
+          }
+          if (status != 0) {
+            return unexpected(errc::allocation_failed);
+          }
+          return writer(value);
+        }
+
+        expected<void, errc> add(std::string_view path, std::string_view contents, bool executable = false) mut {
+          uint32_t status = gti_internal::package_archive_runtime::gti_rt_package_archive_add_v1(this.handle.get(), path, contents, executable ? uint32_t(1) : uint32_t(0));
+          if (status == 2) {
+            return unexpected(errc::allocation_failed);
+          }
+          if (status != 0) {
+            return unexpected(errc::invalid_entry);
+          }
+          return expected<void, errc>();
+        }
+
+        expected<std::string, errc> encode() mut {
+          uint32_t status = gti_internal::package_archive_runtime::gti_rt_package_archive_encode_v1(this.handle.get());
+          if (status == 2) {
+            return unexpected(errc::allocation_failed);
+          }
+          if (status != 0) {
+            return unexpected(errc::invalid_entry);
+          }
+          return this.handle.field(uint64_t(0), uint32_t(2));
+        }
+      };
+
+      /// Parses and inspects an in-memory source-package archive.
+      export [[no_transfer, no_share]] class reader {
+        gti_internal::package_archive_handle handle;
+        reader(int64_t value) : handle(gti_internal::package_archive_handle(value)) {}
+      public:
+        reader(reader&) = delete;
+        reader(reader&&) = default;
+
+        static expected<reader, errc> open(std::string_view bytes) {
+          mut int64_t value = 0;
+          mut uint32_t status = 0;
+          unsafe {
+            status = gti_internal::package_archive_runtime::gti_rt_package_archive_decode_v1(bytes, &value);
+          }
+          if (status == 2) {
+            return unexpected(errc::allocation_failed);
+          }
+          if (status != 0) {
+            return unexpected(errc::invalid_archive);
+          }
+          return reader(value);
+        }
+
+        std::size_t count() {
+          return std::size_t(gti_internal::package_archive_runtime::gti_rt_package_archive_count_v1(this.handle.get()));
+        }
+
+        expected<file, errc> at(std::size_t index) {
+          if (index >= this.count()) {
+            return unexpected(errc::out_of_range);
+          }
+          std::string path = this.handle.field(uint64_t(index), uint32_t(0));
+          std::string contents = this.handle.field(uint64_t(index), uint32_t(1));
+          bool executable = gti_internal::package_archive_runtime::gti_rt_package_archive_executable_v1(this.handle.get(), uint64_t(index)) != 0;
+          return file(std::move(path), std::move(contents), executable);
+        }
+
+        /// Looks up an entry by its exact archive path.
+        std::optional<file> find(std::string_view path) {
+          for (mut std::size_t index = 0; index < this.count(); index++) {
+            std::string name = this.handle.field(uint64_t(index), uint32_t(0));
+            if (name.view() == path) {
+              mut auto item = this.at(index);
+              return std::move(item).value();
+            }
+          }
+          return std::nullopt;
+        }
+      };
+
+    }
+  }
+}

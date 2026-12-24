@@ -90,6 +90,9 @@ struct DocumentationDeclaration {
 
 struct DocumentationIndex {
   std::uint32_t version = documentationIndexSchemaVersion;
+  // Set for a project package; empty for the historical standard-library index.
+  std::string packageName;
+  std::string packageVersion;
   std::vector<DocumentationDeclaration> declarations;
 
   friend bool operator==(const DocumentationIndex &,
@@ -111,6 +114,13 @@ public:
   // available.
   [[nodiscard]] DocumentationIndexResult
   standardLibraryIndex(const FrontendResult &snapshot) const;
+
+  // Projects declarations owned by the selected package, and optionally its
+  // loaded dependencies. Export visibility is taken from the source graph.
+  [[nodiscard]] DocumentationIndexResult
+  packageIndex(const FrontendResult &snapshot,
+               std::string_view selectedIdentity, bool includePrivate,
+               bool includeDependencies) const;
 };
 
 // The serialized representation intentionally omits timestamps, checkout

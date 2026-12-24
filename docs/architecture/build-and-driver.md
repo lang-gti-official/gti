@@ -3356,18 +3356,66 @@ public registry name from a canonical manifest name such as `gti-libc`.
 `--dry-run` reports file count, size and checksum without reading credentials,
 uploading, executing native hooks, compiling or retaining a cache entry.
 
-The GTI-owned `.gtipkg` v1 container is deterministic and deliberately bounded,
-not tar/zip or a general archive extractor: ASCII magic `GTIPKG1\n`, little-endian
-32-bit file count, then records with 32-bit path-byte count, 64-bit content-byte
-count, one executable byte (`0`/`1`), UTF-8 path bytes restricted to portable ASCII
-in version 1, and exact content bytes. Records are sorted by path. The reader
-rejects trailing bytes and invalid/truncated records. Limits are 10,000 regular
-files, 4,096 path bytes, 64 MiB per file, 256 MiB per archive, 256 resolved
-packages, 1,024 metadata queries, 32 MiB of metadata and 8,192 solver attempts.
-No compression, timestamps, ownership,
-symlink/device entry or extraction command is interpreted. This narrow format
-avoids a platform archive-tool dependency; another codec requires a versioned
-GTI protocol change, not a Gitea-dependent parser.
+#### Local source packages and archive format
+
+Run `gti package` in a Git-tracked project to produce
+`build/<name>-<version>.gtipkg`. Choose another destination with
+`gti package --output PATH`. Use a fresh output path. The CLI uses the
+publication inventory and validates the relocated package. The following
+commands work offline without credentials, uploads or package execution.
+
+```sh
+gti package --output example.gtipkg
+gti package inspect example.gtipkg
+gti package verify example.gtipkg
+```
+
+Inspection lists files, format, size and checksum. Verification also checks
+the package manifest and its references after relocation. Neither command
+authenticates the publisher. Use the locked archive checksum for identity.
+GTI programs can import `std.package.archive` to read and write binary
+archives in memory. The module validates the container. Package semantics
+and registry publication policy belong to the driver.
+
+New packages use **GTIPKG2**. All integers are unsigned and little-endian.
+The header is eight ASCII bytes `GTIPKG2\n` (last byte LF), a u32 file
+count, a u64 index byte length and a u64 payload byte length. The index
+immediately follows the header, then the payload. No padding or trailing
+bytes are allowed. Each index record contains, in order,
+
+| Field | Encoding |
+| --- | --- |
+| Path length | u32 |
+| Offset from start of payload | u64 |
+| Stored length | u64 |
+| Original length | u64 |
+| Flags | u8, bit 0 executable, bit 1 LZ4, all other bits zero |
+| SHA-256 of original file bytes | 32 binary bytes |
+| Relative path | Exactly the declared length, portable ASCII, no terminator |
+
+Paths are strictly increasing in byte order. Payloads are contiguous in
+index order starting at offset zero. A raw file has equal lengths. A
+compressed file occupies one independent [raw LZ4 block](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) with no frame or
+dictionary and must be strictly smaller than its original. Writers choose
+compression per file. Readers check the full layout and expansion budget,
+then decode and verify each digest. The non-executable root `gti.toml`
+holds the authored manifest. Keeping the separately downloadable normalized
+`package.toml` outside the archive permits metadata-only dependency solving
+and avoids embedding a checksum of the archive inside itself.
+
+Readers also accept **GTIPKG1** with its original bytes and checksums.
+After `GTIPKG1\n` and a u32 count, each record contains a u32 path length,
+u64 file length, u8 executable flag (0 or 1), path and uncompressed content.
+Older clients require an upgrade before consuming v2. Do not repack
+published v1 releases or regenerate existing locks for this transition.
+
+Both formats accept 1–10,000 regular files, at most 4,096 bytes per path
+and 64 MiB per file. Encoded bytes and expanded v1-equivalent size
+(12 bytes plus 13 bytes per file, paths and uncompressed data) are each
+limited to 256 MiB. No links, devices, timestamps or owner records are
+encoded.
+Registry limits remain 256 resolved packages, 1,024 metadata queries,
+32 MiB of metadata and 8,192 solver attempts.
 
 Registry closures use lock-version 2; pure Git closures retain byte-compatible
 v1 serialization and both are readable. Registry entries carry logical registry,
@@ -3524,13 +3572,15 @@ still uses the project's own `build/gti` directory and cache.
 `gti build`, `gti run`, and `gti test` use a workspace-local,
 content-addressed whole-program cache by default. Declared native C and C++
 sources, declared native include directories, declared native library search
-directories, content-complete exact link files (regular non-thin archives and
-relocatable objects), and `-l` names that resolve to exactly one
+directories, content-complete exact link files (regular non-thin archives,
+relocatable objects, and universal files made only of those), and `-l` names that resolve to exactly one
 content-complete file inside a declared search directory participate in cache
 identity exactly and no longer force a bypass. On Apple hosts, named frameworks
 also participate when a bounded probe through the selected compiler, target,
 and SDK policy produces a linker map naming one exact framework text stub or
-binary; that selected file joins by canonical path and content. A dependency
+binary; that selected file joins by canonical path and content. The same probe
+answers a `-l` name that no declared directory holds, such as `icucore`, when
+the linker selects a text stub from the SDK. A dependency
 package's composed native group participates on the same terms as the selected
 package's own native inputs. The remaining conservative bypasses are opaque
 native argument vectors, frameworks for which an exact Apple linker trace is
@@ -3756,6 +3806,11 @@ daily sanitizer run (`sanitizers.yml`, job `runtime-identity`) runs all three
 against that system LLVM. Release builds bundle LLVM without a Clang binary or
 compiler-rt, so the full-validation integration shards do not register them.
 
+When only a native input changed, the build compiles the native sources and
+links them with the GTI objects of the earlier entry, whose GTI inputs were the
+same. A small `object-entry-v1` row names that entry. Programs with warnings
+are compiled again so that the warnings are shown.
+
 Three narrowings hold by an exact-identity argument, stated here because each
 one moved an input out of the bypass list.
 
@@ -3772,8 +3827,10 @@ one moved an input out of the bypass list.
   file's own content identity then joins the key. Resolution deliberately
   refuses more than it accepts. A directory holding two modeled candidates, or
   any `lib<name>.*` spelling outside the modeled set, is ambiguous rather than
-  guessed; a name with no candidate in any declared directory would resolve
-  through implicit system directories and bypasses; a `-l:file` exact-name
+  guessed; a name with no candidate in any declared directory resolves through
+  implicit system directories, so it bypasses unless Apple's linker map names a
+  text stub for it. That answer is kept while the compiler, the SDK and every
+  directory the linker reports searching are unchanged; a `-l:file` exact-name
   selection or a path-bearing spelling means different things to different
   linkers and is never resolved; a search directory that cannot be enumerated
   bypasses rather than being reported as empty. A resolved file still passes

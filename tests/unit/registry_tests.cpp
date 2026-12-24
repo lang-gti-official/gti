@@ -1,3 +1,4 @@
+#include "../../src/driver/package_archive_codec.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/dependencies.h"
 #include "gti/driver/manifest.h"
@@ -421,8 +422,60 @@ void testArchives() {
       {"gti.toml", "manifest-version = 1\n"}};
   auto archive = encodePackageArchive(entries);
   std::reverse(entries.begin(), entries.end());
+  expect(archive.starts_with("GTIPKG2\n"), "new package archives use v2");
   expect(archive == encodePackageArchive(entries),
          "deterministic source archive independent of inventory order");
+  lang::driver::Sha256 emptyHash;
+  expect(emptyHash.finishHex() ==
+             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         "SHA-256 empty known answer");
+  lang::driver::Sha256 abcHash;
+  abcHash.update("abc");
+  expect(abcHash.finishHex() ==
+             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+         "SHA-256 abc known answer");
+  std::vector<PackageArchiveEntry> compressible{
+      {"gti.toml", "manifest-version = 1\n"},
+      {"src/long.gti", std::string(8192, 'x')}};
+  auto compressed = encodePackageArchive(compressible);
+  expect(compressed.size() < 1024 &&
+             decodePackageArchive(compressed)[1].contents.size() == 8192,
+         "LZ4 archive compression and round trip");
+  auto corruptedDigest = compressed;
+  corruptedDigest[57] ^= 1;
+  rejects([&] { (void)decodePackageArchive(corruptedDigest); }, "GTI-B1718");
+  auto corruptedData = compressed;
+  corruptedData.back() ^= 1;
+  rejects([&] { (void)decodePackageArchive(corruptedData); }, "GTI-B1718");
+  auto badOffset = compressed;
+  badOffset[32] = 1;
+  rejects([&] { (void)decodePackageArchive(badOffset); }, "GTI-B1718");
+  auto badFlags = compressed;
+  badFlags[56] = 4;
+  rejects([&] { (void)decodePackageArchive(badFlags); }, "GTI-B1718");
+  auto badCompression = archive;
+  badCompression[56] = 2;
+  rejects([&] { (void)decodePackageArchive(badCompression); }, "GTI-B1718");
+  try {
+    (void)gtipkg::detail::lz4Decompress(std::string("\x00\x01\x00", 3), 4);
+    expect(false, "short malformed LZ4 block rejected");
+  } catch (const std::runtime_error &) {
+  }
+  auto legacy = std::string("GTIPKG1\n");
+  auto put = [&](std::uint64_t value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i)
+      legacy += static_cast<char>((value >> (8 * i)) & 255);
+  };
+  put(2, 4);
+  for (const auto &entry : entries) {
+    put(entry.path.size(), 4);
+    put(entry.contents.size(), 8);
+    put(entry.executable, 1);
+    legacy += entry.path;
+    legacy += entry.contents;
+  }
+  expect(decodePackageArchive(legacy).size() == 2,
+         "legacy v1 package archive remains readable");
   expect(decodePackageArchive(archive).size() == 2 &&
              decodePackageArchive(archive)[1].contents.size() == 3,
          "bounded binary archive round trip");
@@ -448,6 +501,12 @@ void testArchives() {
       [&] {
         (void)encodePackageArchive(
             {{"gti.toml", ""}, {"src", ""}, {"src/a", ""}});
+      },
+      "GTI-B1718");
+  rejects(
+      [&] {
+        (void)encodePackageArchive(
+            {{"gti.toml", ""}, {"a/b/c", ""}, {"a/b-other", ""}, {"a/B", ""}});
       },
       "GTI-B1718");
   rejects([&] { (void)decodePackageArchive(archive + "trailing"); },

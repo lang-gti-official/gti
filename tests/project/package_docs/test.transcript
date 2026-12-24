@@ -1,0 +1,13 @@
+// Package docs render HTML and JSON, including searchable links and metadata.
+$ gti doc --format json --output -
+stdout: "packageName": "package-docs"
+stdout: "packageVersion": "1.2.3"
+stdout: Widget
+$ gti doc --include-private --no-deps --format json --output -
+stdout: "packageName": "package-docs"
+$ gti doc --output reference.html
+stdout: reference.html
+$ python3 inspect.py
+$ gti doc --format yaml
+? 64
+stderr: --format must be html or json
