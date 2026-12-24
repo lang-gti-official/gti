@@ -32,6 +32,9 @@ std::filesystem::path versionCache(const RegistryPackageKey &key,
                                    std::string_view version) {
   // One full digest frames logical source/version, keeping portable cache
   // paths short without truncating cryptographic identity.
+  if (!validRegistryPackage(key.registry, key.package) ||
+      !parsePackageVersion(version))
+    storeFailure();
   return registryCacheRoot() /
          packageChecksum(key.identity() + "@" + std::string(version)).substr(7);
 }
@@ -117,8 +120,7 @@ std::filesystem::path registryCacheRoot() {
 std::filesystem::path registryPackageCache(const RegistryPackageKey &key,
                                            std::string_view version,
                                            std::string_view checksum) {
-  if (!validRegistryName(key.registry) || !validRegistryName(key.package) ||
-      !parsePackageVersion(version) || !validPackageChecksum(checksum)) {
+  if (!validPackageChecksum(checksum)) {
     storeFailure();
   }
   return versionCache(key, version) / std::string(checksum.substr(7));

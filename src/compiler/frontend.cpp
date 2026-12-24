@@ -754,6 +754,12 @@ void locateRetentionDiagnostics(
   };
   std::map<RetentionBody, std::vector<Request>> incoming;
   std::map<RetentionBody, std::vector<RetentionBody>> outgoing;
+  // A virtual call does not name the override it runs. What asked for one is
+  // what made the object, such as the callable built from a callback.
+  std::map<HirClassInstanceId, std::vector<std::size_t>> overrides;
+  for (const auto &function : hir.functionInstances())
+    if (function.owner && function.overrideMethod)
+      overrides[*function.owner].push_back(function.id);
   const auto recordBody = [&](RetentionBody caller, SourceUnitId unit,
                               const HirBody &body) {
     for (const HirValue &value : body.values) {
@@ -772,6 +778,13 @@ void locateRetentionDiagnostics(
         incoming[{kind, *target}].push_back(
             {{caller, value.id}, graph.isCompilerTrusted(unit), expression});
       };
+      if (value.constructorTarget)
+        if (const auto *constructor =
+                hir.findConstructorInstance(*value.constructorTarget))
+          if (const auto found = overrides.find(constructor->owner);
+              found != overrides.end())
+            for (const auto id : found->second)
+              record(MirBodyKind::Function, id);
       if (value.dispatch == CallDispatch::Static)
         record(MirBodyKind::Function, value.functionTarget);
       record(MirBodyKind::Constructor, value.constructorTarget);
@@ -1230,6 +1243,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       return find(program.destructorInstances(), hir.destructorInstances());
     case MirBodyKind::Lambda:
       return find(program.lambdaInstances(), hir.lambdaInstances());
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers: {
+      const auto *lowered = program.findClassInstance(owner);
+      const auto &classes = hir.classInstances();
+      const auto source =
+          std::find_if(classes.begin(), classes.end(),
+                       [&](const auto &item) { return item.id == owner; });
+      if (!lowered || source == classes.end())
+        return {nullptr, nullptr};
+      return kind == MirBodyKind::FieldInitializers
+                 ? std::pair{&lowered->fieldInitializers,
+                             &source->fieldInitializers}
+                 : std::pair{&lowered->staticFieldInitializers,
+                             &source->staticFieldInitializers};
+    }
     default:
       return {nullptr, nullptr};
     }
@@ -1510,7 +1538,14 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       if (span) {
         const bool locateAtRequest =
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
-            error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention;
+            error.borrow.kind ==
+                MirBorrowRejectionKind::UnrepresentedRetention ||
+            // A library's callable wrapper overrides its own interface: the
+            // callback given to it is what keeps the input.
+            error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention;
+        const bool callback =
+            error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+            trustedLibraryDiagnosticSpan(graph, *span);
         const std::size_t before = check.diagnostics.size();
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention
@@ -1522,6 +1557,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "argument here, but nothing keeps that argument's owner "
                   "unchanged. Pass a local variable kept in another local, or "
                   "a reference parameter with a matching lifetime."
+            : callback
+                ? "This callback may keep text or references it is passed, "
+                  "but its callable type cannot tell callers that it does."
             : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
@@ -1563,8 +1601,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(
-              "Store a copy instead, such as a std::string, or give the base "
-              "method and the override lifetimes that allow the store.");
+              callback
+                  ? "Store a copy instead, such as a std::string."
+                  : "Store a copy instead, such as a std::string, or give the "
+                    "base method and the override lifetimes that allow the "
+                    "store.");
         if (check.diagnostics.size() > before && locateAtRequest)
           retentionDiagnostics.push_back({error, before});
         continue;
@@ -1786,6 +1827,36 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                     "caller provides.");
         }
       }
+    } else if (error.borrow.cleanupWrite) {
+      const std::size_t before = check.diagnostics.size();
+      add(*error.source,
+          "Cannot store a borrow that outlives the function: a destructor may "
+          "still change what it refers to when the function returns.");
+      if (check.diagnostics.size() > before)
+        check.diagnostics.back().hints.emplace_back(
+            "Store an owned value, or make the borrow from its owner "
+            "directly.");
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const MirLoan *loan =
+          lowered ? lowered->findLoan(error.borrow.loan) : nullptr;
+      const MirPlace *object =
+          loan ? lowered->findPlace(loan->source) : nullptr;
+      if (check.diagnostics.size() > before && object && source &&
+          object->root == MirPlaceRootKind::Binding)
+        for (const HirBinding &binding : source->bindings)
+          if (binding.id == object->binding)
+            if (const Token *name = binding.variable ? &binding.variable->name()
+                                    : binding.parameter
+                                        ? &binding.parameter->name
+                                        : nullptr;
+                name != nullptr && !name->lexeme.empty())
+              check.diagnostics.back().related.push_back(
+                  {tokenSpan(*name),
+                   "'" + name->lexeme +
+                       "' is destroyed when the function returns. Its "
+                       "destructor can write through the 'mut' reference it "
+                       "holds."});
     } else if (error.temporaryDestroyed) {
       add(*error.source,
           "Borrowed value is derived from temporary storage that is destroyed "

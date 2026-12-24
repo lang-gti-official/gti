@@ -1,0 +1,20 @@
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+class Handle<lifetime a> {
+public:
+  mut Slot&<a> slot;
+  Handle(mut Slot&<a> slot) : slot(slot) {}
+};
+void keep(mut Handle handle, std::string_view text) { handle.slot.label = "none"; }
+int main() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    keep(Handle(slot), title.view());
+  }
+  return int(slot.label.size());
+}

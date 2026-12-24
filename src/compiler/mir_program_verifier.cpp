@@ -5751,6 +5751,17 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
         const auto callerHeldInput = [&](const MirInstruction &input) {
           if (input.operands.size() != 1)
             return false;
+          // A body that makes no borrow a value could hold has nothing of its
+          // own to put in one, as a list that moves its old head into a new
+          // node.
+          if (std::none_of(body.loans.begin(), body.loans.end(),
+                           [](const MirLoan &loan) {
+                             return !loan.entry &&
+                                    ((loan.kind != MirLoanKind::Local &&
+                                      loan.kind != MirLoanKind::CallArgument) ||
+                                     !loan.carriers.empty());
+                           }))
+            return true;
           const MirOperand *held = &input.operands.front();
           if (held->kind == MirOperandKind::Value) {
             const MirInstruction *producer = definitionFor(body, held->value);
@@ -8950,9 +8961,11 @@ storedCarrierValueOrigin(const MirProgram &program, const MirBody &body,
       for (const auto &block : body.blocks)
         for (const auto &instruction : block.instructions)
           if (instruction.id == call && !instruction.tombstone &&
-              instruction.kind == MirInstructionKind::Call &&
-              instruction.dispatch == CallDispatch::Static &&
-              instruction.functionTarget)
+              ((instruction.kind == MirInstructionKind::Call &&
+                instruction.dispatch == CallDispatch::Static &&
+                instruction.functionTarget) ||
+               (instruction.kind == MirInstructionKind::Construct &&
+                instruction.constructorTarget)))
             sourceCall = true;
       if (!sourceCall)
         continue;
@@ -29561,7 +29574,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     checked.resize(addresses.size());
     MirBodyWorkers::run(
         workers, addresses.size() + 1, &carrierAnalysis,
-        MirBodyWorkers::Input::Program,
+        MirBodyWorkers::Input::WholeProgram,
         [&](std::size_t i, MirCarrierAnalysis *worker) {
           if (i-- == 0) {
             contracts = verifyMirProgramContracts(program, *worker);

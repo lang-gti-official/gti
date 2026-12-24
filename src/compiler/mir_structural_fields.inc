@@ -5,14 +5,17 @@ MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection, tables)
   kind, idOf(Carrier, identity), packElement
 MIR_LABELED_RECORD(MirCarrierRoot, MIR_CARRIER_ROOT_MEMBERS)
 #undef MIR_CARRIER_ROOT_MEMBERS
+MIR_RECEIPT_FIELDS(MirCarrierFlow::UnresolvedInput, held, access, storage,
+                   reference)
 MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
                    unknownReadsAfterEnd, requiresClassInventory,
-                   receiverReads, argumentReads, unavailableReceiverReads, referencePaths,
+                   receiverReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
-                   stores, storeInputs, storeTargets, storeInputsByTarget, ownReachSites,
+                   stores, storeInputs, storeTargets, storeInputsByTarget, ownReachSites, overrideReachSites,
                    hiddenStores, unknownResults, retainingInputs, mappedVirtualStores, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,
-                   complete, effectsComplete, incompleteEffectInstructions)
+                   complete, effectsComplete, incompleteEffectInstructions,
+                   unresolvedInputs)
 MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)
 MIR_RECEIPT_FIELDS(BorrowAlternativePath, conditions)
 #define BORROW_DEPENDENCY_CONDITION_MEMBERS(idOf)                              \
