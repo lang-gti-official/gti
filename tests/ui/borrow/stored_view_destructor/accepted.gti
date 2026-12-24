@@ -1,0 +1,59 @@
+// Storing is allowed if no destructor can write the owner, if the borrow comes
+// from a shared reference, or if the storage ends with the function.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+
+class Plain<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Plain(mut std::vector<int>&<a> values) : values(values) {}
+};
+
+class Reader<lifetime a> {
+public:
+  View<a> view;
+  Reader(View<a> view) : view(view) {}
+  ~Reader() { int seen = this.view.get(); }
+};
+
+void no_destructor<lifetime a>(Plain<a> plain, mut std::vector<View<a>>& out) {
+  out.push_back(View<_>(plain.values[0u64]));
+}
+
+void shared<lifetime a>(Reader<a> reader, mut std::vector<View<a>>& out) {
+  out.push_back(reader.view);
+}
+
+int local_storage(Growing<_> growing) {
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(growing.values[0u64]));
+  return views[0u64].get();
+}
+
+int main() {
+  int other = 7;
+  mut std::vector<int> values{};
+  values.push_back(5);
+  if (local_storage(Growing<_>(values)) != 5)
+    return 1;
+  mut std::vector<View<_>> out{};
+  no_destructor(Plain<_>(values), out);
+  shared(Reader<_>(View<_>(other)), out);
+  return out[0u64].get() + out[1u64].get() == 12 ? 0 : 2;
+}
