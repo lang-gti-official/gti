@@ -347,6 +347,9 @@ private:
   // the loan where the source names the variable.
   std::unordered_map<MirLoanId, std::uint32_t> keptLoans;
   std::unordered_map<MirLoanId, std::vector<MirPlaceId>> loanPlaces;
+  // Loans used without a place of their own, and those a store names with one.
+  std::unordered_set<MirLoanId> unplacedLoans;
+  std::unordered_set<MirLoanId> restatedLoans;
   void keepLoan(const MirInstruction &store) {
     const MirOperand &operand = store.operands.front();
     const MirPlace *target = body.findPlace(*store.destination);
@@ -613,6 +616,12 @@ private:
     // Nothing in this body borrows a global without being reported.
     if (storages[place.storage].root == Root::Symbol)
       return;
+    if (!through && kind == AccessKind::Read)
+      if (const auto range = rangeReads.find(current);
+          range != rangeReads.end())
+        if (const auto loan = exclusiveLoans.find(range->second);
+            loan != exclusiveLoans.end())
+          through = loan->second;
     output.problem.accesses.push_back({at, place.place, kind, through});
     output.accesses.push_back({current, what});
   }
@@ -626,6 +635,9 @@ private:
                                     .place = place.place,
                                     .exclusive = exclusive});
     output.loans.push_back(current);
+    if (exclusive)
+      exclusiveLoans[current] =
+          static_cast<LoanIndex>(output.problem.loans.size() - 1);
     return static_cast<LoanIndex>(output.problem.loans.size() - 1);
   }
 
@@ -852,12 +864,16 @@ private:
     }
     case MirOperandKind::Loan: {
       const MirLoan *loan = body.findLoan(operand.loan);
-      const AccessMode mode = loan ? loan->access : AccessMode::ReadOnly;
+      AccessMode mode = loan ? loan->access : AccessMode::ReadOnly;
+      if (operand.type.kind == Kind::Reference)
+        mode = operand.type.referenceAccess;
+      if (mode != AccessMode::Mutable)
+        reserve = nullptr;
       if (operand.place != 0) {
         Resolved place = resolve(operand.place);
         while (place.typed.type.kind == Kind::Reference)
           stepThrough(place);
-        return borrow(at, place, mode);
+        return borrow(at, place, mode, reserve);
       }
       if (loan && loan->entry)
         if (const MirPlace *source = body.findPlace(loan->source);
@@ -869,7 +885,7 @@ private:
             return place.typed;
           }
           stepThrough(place);
-          return borrow(at, place, mode);
+          return borrow(at, place, mode, reserve);
         }
       const std::uint32_t storage = loanStorage(operand.loan);
       if (storages[storage].root == Root::Loan) {
@@ -886,7 +902,7 @@ private:
         return place.typed;
       }
       stepThrough(place);
-      return borrow(at, place, mode);
+      return borrow(at, place, mode, reserve);
     }
     }
     return {};
@@ -971,8 +987,10 @@ private:
     definitions.assign(body.values.size() + 1, nullptr);
     producers.assign(body.loans.size() + 1, nullptr);
     const auto named = [&](const MirOperand &operand) {
-      if (operand.kind == MirOperandKind::Loan && operand.place == 0)
+      if (operand.kind == MirOperandKind::Loan && operand.place == 0) {
         namedLoans.insert(operand.loan);
+        unplacedLoans.insert(operand.loan);
+      }
     };
     for (const MirBlock &block : body.blocks) {
       for (const MirInstruction &instruction : block.instructions) {
@@ -990,6 +1008,15 @@ private:
         }
         if (instruction.receiver)
           named(*instruction.receiver);
+        if (instruction.kind == MirInstructionKind::Initialize &&
+            instruction.operands.size() == 1 && instruction.destination &&
+            instruction.operands.front().kind == MirOperandKind::Loan &&
+            instruction.operands.front().place != 0)
+          if (const MirPlace *target = body.findPlace(*instruction.destination);
+              target && target->root == MirPlaceRootKind::Binding &&
+              target->projections.empty() &&
+              target->type.kind == Kind::Reference)
+            restatedLoans.insert(instruction.operands.front().loan);
         for (const MirOperand &operand : instruction.operands)
           named(operand);
       }
@@ -1008,6 +1035,8 @@ private:
       if (place.root == MirPlaceRootKind::Temporary)
         temporaryTypes.try_emplace(place.temporary, place.type);
     }
+    findDormantLoans();
+    findRangeReads();
     if (!body.sourceDebug.tables) {
       unsupported("a body without its variables' scopes");
       return;
@@ -1032,6 +1061,73 @@ private:
     for (auto &[after, bindings] : scopes) {
       std::sort(bindings.begin(), bindings.end());
       placeEnds(after.first, after.second, bindings, dropped);
+    }
+  }
+
+  // `grid[0][1] = value` evaluates `grid[0]` for a reference that is only used
+  // to make the assigned one. Both wait for the assignment: until then
+  // nothing goes through them, and reading what they borrow is harmless.
+  std::map<MirLoanId, MirLoanId> dormantLoans;
+  void findDormantLoans() {
+    for (const MirLoan &assigned : body.loans) {
+      if (!assigned.twoPhase)
+        continue;
+      const MirInstruction *made =
+          assigned.id < producers.size() ? producers[assigned.id] : nullptr;
+      while (made && made->kind == MirInstructionKind::Call && made->receiver) {
+        const MirOperand *receiver = &*made->receiver;
+        if (receiver->kind == MirOperandKind::Value) {
+          const MirInstruction *input = definitionOf(receiver->value);
+          if (!input || input->kind != MirInstructionKind::CallInput ||
+              input->operands.size() != 1)
+            break;
+          receiver = &input->operands.front();
+        }
+        const MirPlace *place = body.findPlace(receiver->place);
+        if (!place || place->root != MirPlaceRootKind::Loan ||
+            loanPlaces[place->loan].size() != 1 ||
+            unplacedLoans.contains(place->loan) ||
+            !body.findLoan(place->loan) ||
+            body.findLoan(place->loan)->access != AccessMode::Mutable)
+          break;
+        dormantLoans.emplace(place->loan, assigned.id);
+        made =
+            place->loan < producers.size() ? producers[place->loan] : nullptr;
+      }
+    }
+  }
+
+  // A range loop asks for its end right after its iterator, which may borrow
+  // the range mutably but has not been used yet. The question may look at
+  // the range if its answer keeps nothing of it.
+  std::unordered_map<MirInstructionId, MirInstructionId> rangeReads;
+  std::unordered_map<MirInstructionId, LoanIndex> exclusiveLoans;
+  void findRangeReads() {
+    if (body.rangeIterations.empty())
+      return;
+    std::unordered_map<MirPlaceId, const MirInstruction *> stored;
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (!instruction.tombstone && instruction.destination &&
+            instruction.kind == MirInstructionKind::Initialize &&
+            instruction.operands.size() == 1 &&
+            instruction.operands.front().kind == MirOperandKind::Value)
+          stored.emplace(*instruction.destination,
+                         definitionOf(instruction.operands.front().value));
+    for (const MirRangeIteration &range : body.rangeIterations) {
+      const auto begin = stored.find(range.iterator);
+      const auto end = stored.find(range.sentinel);
+      if (begin == stored.end() || end == stored.end() || !begin->second ||
+          !end->second || types.slots(range.sentinelType) != 0 ||
+          end->second->kind != MirInstructionKind::Call ||
+          !end->second->receiver)
+        continue;
+      MirInstructionId reads = end->second->id;
+      if (end->second->receiver->kind == MirOperandKind::Value)
+        if (const MirInstruction *input =
+                definitionOf(end->second->receiver->value))
+          reads = input->id;
+      rangeReads.emplace(reads, begin->second->id);
     }
   }
 
@@ -1460,7 +1556,8 @@ private:
     const MirLoan *made =
         instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
     std::optional<Reservation> reservation;
-    const bool twoPhase = made && made->twoPhase;
+    const bool twoPhase =
+        made && (made->twoPhase || dormantLoans.contains(made->id));
     std::vector<Typed> values =
         arguments(instruction, at, twoPhase ? &reservation : nullptr);
     if (instruction.intrinsic != IntrinsicKind::None) {
@@ -2090,14 +2187,17 @@ private:
     }
     if (carrierStorage(instruction) && !instruction.result)
       return;
+    // The store that follows names the borrowed place and makes the borrow.
+    if (restatedLoans.contains(*instruction.loan) && !instruction.result)
+      return;
     const MirLoan *loan = body.findLoan(*instruction.loan);
     const bool constructorField =
         body.kind == MirBodyKind::Constructor && loan && loan->storedField != 0;
     const bool named = namedLoans.contains(*instruction.loan) ||
                        instruction.result.has_value() || constructorField;
-    const Typed value = evaluate(instruction.operands.front(), at);
     if (!named)
       return;
+    const Typed value = evaluate(instruction.operands.front(), at);
     if (instruction.result)
       defineResult(instruction, at, value, "a borrow");
     if (namedLoans.contains(*instruction.loan) && !instruction.result) {
@@ -2191,9 +2291,17 @@ private:
       if (instruction.loan)
         if (const auto pending = loanReservations.find(*instruction.loan);
             pending != loanReservations.end()) {
-          const Storage &storage = storages[loanStorage(*instruction.loan)];
-          if (!storage.typed.regions.empty())
-            activate(at, pending->second, storage.typed.regions.front());
+          const auto wake = [&](MirLoanId loan, const Reservation &reserved) {
+            const Typed kept = storages[loanStorage(loan)].typed;
+            if (!kept.regions.empty())
+              activate(at, reserved, kept.regions.front());
+          };
+          wake(*instruction.loan, pending->second);
+          for (const auto &[inner, outer] : dormantLoans)
+            if (outer == *instruction.loan)
+              if (const auto also = loanReservations.find(inner);
+                  also != loanReservations.end())
+                wake(inner, also->second);
           break;
         }
       unsupported("an activation without its borrow");
