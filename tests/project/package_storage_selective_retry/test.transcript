@@ -12,8 +12,7 @@ stderr: demandFallbacks=0
 $ sh -c "sed 's/return observed + live;/return observed + live + 1;/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run --incremental --verbose
 ? 17
-// The edit already reads the one that cannot fail from its source.
-stderr: gti package source retry: selective bodies=3
+stderr: gti package source retry: selective bodies=4
 !stderr: gti package source retry: complete
 $ gti check --verbose
 $ rm -rf build/gti

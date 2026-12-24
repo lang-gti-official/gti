@@ -9,7 +9,7 @@ export namespace kit {
       return this.value;
     }
   };
-  // The package holds a copy of Cell<int>::get, but none of read<int>.
+  // The package compiles Cell<int>::get, but not read<int>.
   int twice(int value) {
     return Cell<int>(value).get() * 2;
   }
@@ -24,7 +24,7 @@ export namespace kit {
   };
   mut Pair slots{};
   void replace() {
-    slots.right = 2;
+    slots.right += 1;
   }
   void replace_right() {
     replace();

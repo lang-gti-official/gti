@@ -4,7 +4,7 @@ export namespace numbers {
     class Row {
     public:
         Row(int value) : value(value) {}
-        int get() { return value; }
+        int get() { return -value; }
     private:
         int value;
     };

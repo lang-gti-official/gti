@@ -1,4 +1,4 @@
-// A package's copy does not stand in for a function that cannot fail.
+// An edit build calls a function that cannot fail as the last whole build did, not through a copy from the package that compiled it too.
 env GTI_EDIT_COMPARE=1
 env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run
