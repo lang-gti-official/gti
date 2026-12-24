@@ -470,8 +470,8 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   // table. Every remaining interpreter or verification input is in the wire
   // schema; adding a MIR field breaks this structured binding.
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-         sourceDebugProfile, target, executionProfile, programKind,
-         failureMetadata, embeddingPlan, programInitialization,
+         incompleteBodies, sourceDebugProfile, target, executionProfile,
+         programKind, failureMetadata, embeddingPlan, programInitialization,
          textStaticSymbols, pendingImmutableData, hostedStartupPlan,
          hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
          integralEnums, classes, classesByType, noAmbientStorageImports,
@@ -480,8 +480,9 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          packageConstructors, packageDestructors, functions, nativeCallbacks,
          threadTasks, constructors, destructors, lambdas] = program;
   static_cast<void>(classesByType);
-  // Provisional HIR facts are never part of a staged program.
-  if (!pendingImmutableData.empty())
+  // Neither provisional HIR facts nor a body that lacks a part of its source
+  // is part of a staged program.
+  if (!pendingImmutableData.empty() || !incompleteBodies.empty())
     throw BadArchive{};
   // A staged payload must never confer checked package provenance or
   // stand for a partial application.

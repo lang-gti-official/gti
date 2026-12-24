@@ -2354,6 +2354,12 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // The bodies of an invalid program where lowering gave up on a part of the
+  // source and went on. They lack that part, so no analysis of one of them can
+  // show that it is safe.
+  [[nodiscard]] const std::vector<MirBodyAddress> &incompleteBodies() const {
+    return incompleteBodies_;
+  }
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
     return sourceDebugProfile_;
   }
@@ -2549,6 +2555,7 @@ private:
   bool nativeObjectLayout_ = false;
   std::uint64_t semanticSnapshot_ = 0;
   bool valid_ = true;
+  std::vector<MirBodyAddress> incompleteBodies_;
   SourceDebugProfile sourceDebugProfile_ = SourceDebugProfile::None;
   TargetInfo target_ = TargetInfo::host();
   ExecutionProfile executionProfile_ = ExecutionProfile::SingleThreaded;

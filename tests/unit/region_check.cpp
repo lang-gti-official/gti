@@ -26,7 +26,7 @@ constexpr RegionVerdict rejected = RegionVerdict::Rejected;
 constexpr RegionVerdict unsupported = RegionVerdict::Unsupported;
 
 // Changes the MIR before the check, for what today's compiler never makes.
-using Edit = std::function<void(MirProgram &)>;
+using Edit = std::function<void(const HirProgram &, MirProgram &)>;
 
 void remove(MirProgram &program, MirInstructionKind kind) {
   for (const MirFunctionInstance &function : program.functionInstances())
@@ -48,7 +48,7 @@ int check(std::string_view what, const std::string &source,
       return;
     }
     MirProgram changed = mir;
-    edit(changed);
+    edit(hir, changed);
     report = checkRegions(hir, changed, schemes);
   };
   const auto root = std::filesystem::path(__FILE__)
@@ -91,6 +91,14 @@ int check(std::string_view what, const std::string &source,
       fail(one.function, "was not checked");
   }
   return failures;
+}
+
+MirBody &bodyOf(const HirProgram &hir, MirProgram &mir, std::string_view name) {
+  for (const HirFunctionInstance &function : hir.functionInstances())
+    if (function.source && function.source->name().lexeme == name)
+      return const_cast<MirBody &>(
+          *findMirBody(mir, {MirBodyKind::Function, function.id}));
+  throw std::runtime_error("no such function");
 }
 
 const std::string classes = R"(
@@ -1661,6 +1669,272 @@ int main() { return 0; }
                 {"Fine::constructor", accepted}}) != 0;
 }
 
+// The callee's signature says whether it borrows its argument. MIR passes a
+// temporary receiver as a value.
+GTI_UNIT_TEST(region_check_temporary_objects) {
+  return check("temporary objects", classes + R"(
+class Base {
+public:
+  mut int n = 3;
+  Base() = default;
+  View<this> look() { return View<_>(this.n); }
+};
+class Plain : public Base {
+public:
+  Plain() = default;
+  View<this> own() { return View<_>(this.n); }
+  int& operator[](int at) { return this.n; }
+  int& operator*() { return this.n; }
+  View<this> operator()(int at) { return View<_>(this.n); }
+};
+class Peek<lifetime o> {
+  Plain&<o> owner;
+public:
+  Peek(Plain&<o> owner) : owner(owner) {}
+  ~Peek() {}
+  Plain&<this> operator->() { return this.owner; }
+  Plain&<this> operator*() { return this.owner; }
+  Plain&<this> operator[](int at) { return this.owner; }
+  Plain&<this> operator()(int at) { return this.owner; }
+};
+class Arrow {
+  mut Plain inner{};
+public:
+  Arrow() = default;
+  Plain&<this> operator*() { return this.inner; }
+};
+class Keep<lifetime a> {
+  Plain&<a> kept;
+public:
+  Keep(Plain&<a> kept) : kept(kept) {}
+  int get() { return this.kept.n; }
+};
+Plain make() { return Plain(); }
+Arrow makeArrow() { return Arrow(); }
+View<a> of<lifetime a>(Plain&<a> from) { return View<_>(from.n); }
+int index() { View<_> held = View<_>(make()[1]); return held.get(); }
+int star() { View<_> held = View<_>(*make()); return held.get(); }
+int called() { View<_> held = make()(1); return held.get(); }
+int owned() { View<_> held = (*makeArrow()).own(); return held.get(); }
+int arrow(Plain& p) { View<_> held = Peek<_>(p)->own(); return held.get(); }
+int arrowBase(Plain& p) {
+  View<_> held = Peek<_>(p)->look();
+  return held.get();
+}
+int starred(Plain& p) {
+  View<_> held = (*Peek<_>(p)).own();
+  return held.get();
+}
+int indexed(Plain& p) {
+  View<_> held = Peek<_>(p)[1].own();
+  return held.get();
+}
+int calledPeek(Plain& p) {
+  View<_> held = Peek<_>(p)(1).own();
+  return held.get();
+}
+int argument(Plain& p) { View<_> held = of(*Peek<_>(p)); return held.get(); }
+int construction(Plain& p) {
+  Keep<_> held{*Peek<_>(p)};
+  return held.get();
+}
+int named(Plain& p) {
+  Peek<_> peek{p};
+  View<_> held = peek->own();
+  return held.get();
+}
+int within(Plain& p) { return Peek<_>(p)->n + *make(); }
+int main() { return 0; }
+)",
+               {{"index", rejected, "conflicts with a borrow"},
+                {"star", rejected, "conflicts with a borrow"},
+                {"called", rejected, "conflicts with a borrow"},
+                {"owned", rejected, "conflicts with a borrow"},
+                {"arrow", rejected, "conflicts with a borrow"},
+                {"arrowBase", rejected, "conflicts with a borrow"},
+                {"starred", rejected, "conflicts with a borrow"},
+                {"indexed", rejected, "conflicts with a borrow"},
+                {"calledPeek", rejected, "conflicts with a borrow"},
+                {"argument", rejected, "conflicts with a borrow"},
+                {"construction", rejected, "conflicts with a borrow"},
+                {"named", accepted},
+                {"within", accepted}}) != 0;
+}
+
+// A reserved mutable borrow starts with its first use, whatever uses it.
+GTI_UNIT_TEST(region_check_mutable_payloads) {
+  return check("mutable payloads", R"(
+enum class Cursor { at(mut int& target), done };
+void write(mut Cursor& c) {
+  switch (c) {
+  case Cursor::at(mut auto& target): target = 3; break;
+  case Cursor::done: break;
+  }
+}
+int two() {
+  mut int v = 1;
+  mut Cursor a = Cursor::at(v);
+  mut Cursor b = Cursor::at(v);
+  write(a); write(b); write(a);
+  return 0;
+}
+int read() {
+  mut int v = 1;
+  mut Cursor a = Cursor::at(v);
+  int seen = v;
+  write(a);
+  return seen;
+}
+int after() {
+  mut int v = 1;
+  mut Cursor a = Cursor::at(v);
+  write(a);
+  return v;
+}
+int main() { return two() + read() + after(); }
+)",
+               {{"two", rejected, "conflicts with a borrow"},
+                {"read", rejected, "conflicts with a borrow"},
+                {"after", accepted}}) != 0;
+}
+
+// Lowering can give up on a part of a body and go on. The check must not
+// accept what is left. An endless loop leaves nothing out.
+GTI_UNIT_TEST(region_check_incomplete_bodies) {
+  return check("incomplete bodies", R"(
+class View {
+public:
+  int& borrowed;
+  mut int owned = 1;
+  View(int& source) : borrowed(source) {}
+  mut int& invalid() mut {
+    mut View local{this.borrowed};
+    mut int& parent = local.owned;
+    mut int& child = parent;
+    return child;
+  }
+};
+int endless(int n) {
+  mut int i = 0;
+  while (true) {
+    i = i + 1;
+    if (i > n) { return i; }
+  }
+}
+int main() { return endless(3); }
+)",
+               {{"View::invalid", unsupported}, {"endless", accepted}}) != 0;
+}
+
+// A call through a base may run an override that the check does not cover.
+GTI_UNIT_TEST(region_check_doubted_overrides) {
+  return check("doubted overrides", classes + R"(
+class Shape {
+public:
+  mut int n = 0;
+  Shape() = default;
+  virtual View<a> look<lifetime a>(int&<a> from) mut {
+    this.n = 1;
+    return View<_>(from);
+  }
+};
+class Odd : public Shape {
+public:
+  Odd() = default;
+  View<a> look<lifetime a>(int&<a> from) mut override {
+    auto add = [&from](int n) { return from + n; };
+    this.n = add(1);
+    return View<_>(from);
+  }
+};
+int run(mut Shape& shape, int& v) {
+  View<_> held = shape.look(v);
+  return held.get();
+}
+int plain(mut Shape& shape) { return shape.n; }
+int main() {
+  mut Odd odd{};
+  int v = 3;
+  return run(odd, v) + plain(odd);
+}
+)",
+               {{"Odd::look", unsupported},
+                {"Shape::look", accepted},
+                {"run", unsupported},
+                {"plain", accepted}}) != 0;
+}
+
+// Nothing borrowed enters an operation in silence: each operand is related,
+// or the operation states why it is not.
+GTI_UNIT_TEST(region_check_unrelated_operands) {
+  const std::string source = classes + R"(
+int seen(int& x) {
+  View<_> view{x};
+  int n = view.get();
+  return n;
+}
+int main() { int x = 1; return seen(x); }
+)";
+  int failures = check("the program itself", source, {{"seen", accepted}});
+  const auto borrowed = [](const MirBody &body) {
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (instruction.receiver)
+          return *instruction.receiver;
+    throw std::runtime_error("no receiver");
+  };
+  // An operation that the check takes for one without operands.
+  failures += check("an operand of a marker", source, {{"seen", unsupported}},
+                    [&](const HirProgram &hir, MirProgram &mir) {
+                      MirBody &body = bodyOf(hir, mir, "seen");
+                      const MirOperand operand = borrowed(body);
+                      for (MirBlock &block : body.blocks)
+                        for (MirInstruction &instruction : block.instructions)
+                          if (instruction.kind == MirInstructionKind::Lifecycle)
+                            instruction.operands = {operand};
+                    });
+  // MIR gives this end no value today; one that had a value would hand it to
+  // the caller.
+  failures += check("a value of a failure", source, {{"seen", unsupported}},
+                    [&](const HirProgram &hir, MirProgram &mir) {
+                      MirBody &body = bodyOf(hir, mir, "seen");
+                      const MirOperand operand = borrowed(body);
+                      for (MirBlock &block : body.blocks)
+                        if (block.terminator.kind == MirTerminatorKind::Return)
+                          block.terminator = {
+                              .kind = MirTerminatorKind::PropagateFailure,
+                              .value = operand};
+                    });
+  // A reference that only reads must not turn into one that writes.
+  failures += check(
+      "a stronger reference", R"(
+class Writer<lifetime a> {
+  mut int&<a> to;
+public:
+  Writer(mut int&<a> to) : to(to) {}
+  void put(int v) mut { this.to = v; }
+};
+int seen(mut int& x) {
+  mut Writer<_> writer{x};
+  writer.put(2);
+  return x;
+}
+int main() { mut int x = 1; return seen(x); }
+)",
+      {{"seen", unsupported}}, [&](const HirProgram &hir, MirProgram &mir) {
+        MirBody &body = bodyOf(hir, mir, "seen");
+        bool changed = false;
+        for (MirBlock &block : body.blocks)
+          for (MirInstruction &instruction : block.instructions)
+            if (!changed && instruction.kind == MirInstructionKind::CallInput) {
+              changed = true;
+              instruction.callInputKind = HirCallInputKind::ReadBorrow;
+              instruction.operands.front().kind = MirOperandKind::BorrowRead;
+            }
+      });
+  return failures != 0;
+}
+
 // Tools match these lines: every body of the program is accounted for, and a
 // rejection names its place and kind.
 GTI_UNIT_TEST(region_check_report_lines) {
@@ -1784,7 +2058,7 @@ int main() { return replaced(); }
   const std::vector<Expected> expected{{"replaced", rejected, "conflicts"}};
   return check("as lowered", source, expected) +
          check("without its cleanup", source, expected,
-               [](MirProgram &program) {
+               [](const HirProgram &, MirProgram &program) {
                  remove(program, MirInstructionKind::CleanupBeforeAssign);
                });
 }
@@ -1797,7 +2071,7 @@ int main() { return seen(); }
 )";
   return check("as lowered", source, {{"seen", accepted}}) +
          check("without its construction", source, {{"seen", unsupported}},
-               [](MirProgram &program) {
+               [](const HirProgram &, MirProgram &program) {
                  remove(program, MirInstructionKind::Construct);
                });
 }

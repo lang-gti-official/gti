@@ -44,7 +44,10 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes)
-      : hir(hir), program(program), types(program, schemes) {}
+      : hir(hir), program(program), types(program, schemes) {
+    for (const MirBodyAddress &address : program.incompleteBodies())
+      incomplete.insert(findMirBody(program, address));
+  }
 
   RegionCheckReport run() {
     const std::vector<Key> order = calleesFirst();
@@ -86,11 +89,18 @@ private:
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
+  // Bodies that lack a part of their source.
+  std::set<const MirBody *> incomplete;
 
   // What an unsupported body requires of its callers is not known, so a caller
   // without errors is not accepted. One with errors stays rejected: a further
   // requirement only adds errors.
   void doubtCallers() {
+    // A call through a base may run any override of the method.
+    std::map<FunctionId, std::vector<Key>> dispatchedFrom;
+    for (const MirFunctionInstance &function : program.functionInstances())
+      for (const FunctionId root : function.virtualRoots)
+        dispatchedFrom[root].emplace_back(MirBodyKind::Function, function.id);
     std::vector<Key> doubted;
     for (const auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Unsupported)
@@ -101,15 +111,22 @@ private:
       doubted.pop_back();
       if (!relating.contains(key))
         continue;
-      for (const Key &caller : callers[key]) {
-        RegionBodyReport &report = reports.at(caller);
-        if (report.verdict == RegionVerdict::Accepted) {
-          report.verdict = RegionVerdict::Unsupported;
-          ++report.unsupported["a call of a body that is not covered"];
+      std::set<Key> called{key};
+      if (key.first == MirBodyKind::Function)
+        for (const FunctionId root :
+             program.findFunctionInstance(key.second)->virtualRoots)
+          called.insert(dispatchedFrom[root].begin(),
+                        dispatchedFrom[root].end());
+      for (const Key &target : called)
+        for (const Key &caller : callers[target]) {
+          RegionBodyReport &report = reports.at(caller);
+          if (report.verdict == RegionVerdict::Accepted) {
+            report.verdict = RegionVerdict::Unsupported;
+            ++report.unsupported["a call of a body that is not covered"];
+          }
+          if (seen.insert(caller).second)
+            doubted.push_back(caller);
         }
-        if (seen.insert(caller).second)
-          doubted.push_back(caller);
-      }
     }
   }
 
@@ -163,7 +180,7 @@ private:
       ++result.programBodies;
       if (skipped)
         ++result.skipped[skipped];
-      else if (body.instructionCount() == 0 &&
+      else if (!incomplete.contains(&body) && body.instructionCount() == 0 &&
                std::none_of(body.blocks.begin(), body.blocks.end(),
                             [](const MirBlock &block) {
                               return block.terminator.value.has_value();
@@ -205,8 +222,9 @@ private:
 
   // A declaration and an empty function have nothing to check, and the
   // compiler's own call of `main` borrows nothing.
-  static bool hasBody(const MirBody &body) {
-    return std::any_of(body.blocks.begin(), body.blocks.end(),
+  bool hasBody(const MirBody &body) const {
+    return incomplete.contains(&body) ||
+           std::any_of(body.blocks.begin(), body.blocks.end(),
                        [](const MirBlock &block) {
                          return !block.instructions.empty() ||
                                 block.terminator.value.has_value();
@@ -479,6 +497,14 @@ private:
                          ? RegionVerdict::Unsupported
                      : report.errors.empty() ? RegionVerdict::Accepted
                                              : RegionVerdict::Rejected;
+    // An error in what is left of the body stands. Without one, nothing is
+    // known about the part that is missing.
+    if (incomplete.contains(&body) &&
+        report.verdict != RegionVerdict::Rejected) {
+      ++report.unsupported["a body that was not lowered completely"];
+      report.verdict = RegionVerdict::Unsupported;
+      report.inferred.clear();
+    }
   }
 
   // LC-7: records a relation the callers must provide, if the signature
