@@ -731,6 +731,9 @@ def run(args: argparse.Namespace) -> int:
     if not selected:
         print("no case matches", file=sys.stderr)
         return 2
+    first = args.first or []
+    selected.sort(key=lambda case: next((n for n, pattern in enumerate(first)
+                                         if fnmatchcase(case.key, pattern)), len(first)))
     keep = Path(args.keep).resolve() if args.keep else None
     if keep:
         keep.mkdir(parents=True, exist_ok=True)
@@ -874,6 +877,8 @@ def main() -> int:
                         help="which accepted programs run under AddressSanitizer")
     runner.add_argument("--clang", help="clang for the memory check")
     runner.add_argument("--only", action="append", help="glob over case keys; repeatable")
+    runner.add_argument("--first", action="append",
+                        help="glob over case keys to run before the others; repeatable, in order")
     runner.add_argument("--sample", action="store_true",
                         help="of the first set only the cases that cover each pair of choices")
     runner.add_argument("--kinds", action="store_true",
