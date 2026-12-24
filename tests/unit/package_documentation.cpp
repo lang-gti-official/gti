@@ -1,6 +1,7 @@
 // Package documentation indexes describe exactly the reachable public API, and
 // the site writer owns only the files its manifest names.
 #include "gti/driver/package_documentation.h"
+#include "gti/driver/native_toolchain.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -422,6 +423,47 @@ void failures() {
         "a source error lost its location");
 }
 
+// Documentation reads declarations. A body is analyzed only when one needs it,
+// and an ordinary analysis of the same source still checks every body.
+void declarationsOnly() {
+  const TemporaryDirectory package;
+  package.write("gti.toml", "manifest-version = 1\n[package]\n"
+                            "name = \"partial\"\nversion = \"1.0.0\"\n"
+                            "[modules]\nmain = \"src/api.gti\"\n");
+  constexpr std::string_view source =
+      "export module main;\n"
+      "constexpr int doubled(int value) { return value * 2; }\n"
+      "export constexpr int size = doubled(4);\n"
+      "static_assert(size == 8);\n"
+      "export int unfinished() { return missing_name; }\n"
+      "export struct Shape {\n  int side = size;\n"
+      "  int area() { return missing_name; }\n};\n";
+  package.write("src/api.gti", source);
+  const DocumentationIndex index = document(package.root, false, true);
+  (void)get(index, "unfinished");
+  (void)get(index, "Shape::area");
+  check(get(index, "size").package->value == "doubled(4)",
+        "a constant that calls a function was lost");
+  package.write("src/api.gti",
+                std::string(source) + "static_assert(doubled(1) == 3);\n");
+  check(!lang::driver::documentPackage({.start = package.root}).index,
+        "a demanded constexpr body was not evaluated");
+
+  const auto library =
+      lang::driver::discoverToolchainLayout(nullptr).standardLibrary;
+  lang::FrontendOptions options;
+  options.stopAfter = lang::FrontendPhase::Semantics;
+  const auto complete = lang::Frontend(options).analyze(
+      package.root / "src/api.gti", std::string(source), {library.prelude}, {},
+      {library.root});
+  check(std::count_if(complete.diagnostics.begin(), complete.diagnostics.end(),
+                      [](const auto &diagnostic) {
+                        return diagnostic.message.find("missing_name") !=
+                               std::string::npos;
+                      }) == 2,
+        "ordinary analysis skipped a body");
+}
+
 void siteWriter() {
   const TemporaryDirectory scratch;
   const fs::path site = scratch.root / "site";
@@ -489,6 +531,7 @@ GTI_UNIT_TEST(package_documentation) {
         "package fields changed the standard-library JSON");
   packageIndex();
   failures();
+  declarationsOnly();
   siteWriter();
   return failed == 0 ? 0 : 1;
 }

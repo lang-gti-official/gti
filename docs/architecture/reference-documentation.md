@@ -134,6 +134,12 @@ roots of a package, keeps equal keys once and merges reopened namespaces.
 The projection holds source text of the selected package for the site's source
 pages; the JSON does not contain it.
 
+Documentation needs declarations, not checked bodies. The driver therefore sets
+`FrontendOptions::declarationsOnly`: semantic analysis defers every function
+body and completes only those a declaration demands, such as a constexpr helper
+used by a constant. An error inside another body does not stop documentation.
+No other caller sets this option.
+
 ### Site output
 
 `writeDocumentationSite` stages all pages before it replaces any, then moves

@@ -252,6 +252,8 @@ documentPackage(const PackageDocumentationRequest &request) {
     FrontendOptions options;
     options.stopAfter = FrontendPhase::Semantics;
     options.toolingOccurrences = true;
+    options.declarationsOnly = true;
+    options.trustedBodies = TrustedBodyAnalysis::Reachable;
     options.limits = facts.compileLimits();
     options.configurationFlags = facts.configurationFlags();
     const std::optional<std::string_view> target =
