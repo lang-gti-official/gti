@@ -268,10 +268,12 @@ private:
     for (const MissingRelation &missing : solution.missing)
       relate(key, body, generated, missing, report);
 
-    report.verdict = !report.errors.empty() ? RegionVerdict::Rejected
-                     : report.unsupported.empty() && !report.verification
-                         ? RegionVerdict::Accepted
-                         : RegionVerdict::Unsupported;
+    // A body with an unsupported part is not judged: its errors can come from
+    // what stands in for that part.
+    report.verdict = !report.unsupported.empty() || report.verification
+                         ? RegionVerdict::Unsupported
+                     : report.errors.empty() ? RegionVerdict::Accepted
+                                             : RegionVerdict::Rejected;
   }
 
   void relate(const Key &key, const MirBody &body,
