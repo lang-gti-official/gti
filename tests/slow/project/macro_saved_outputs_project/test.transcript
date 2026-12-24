@@ -1,0 +1,5 @@
+// The cases of tests/slow/project/macro_saved_outputs about one project's
+// builds: a proof saved for that project only, what may read such a proof
+// and what a build with one writes, and two targets in one build.
+slow
+$ python3 check.py "$GTI" records project restored targets

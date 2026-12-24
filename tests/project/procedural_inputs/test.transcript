@@ -1,0 +1,2 @@
+// Query the source graph from a native library and return caller syntax.
+$ python3 compare.py "$GTI"

@@ -1,6 +1,7 @@
 #include "application_records.h"
 
 #include "compiled_module_archive.h"
+#include "gti/driver/project_records.h"
 #include "sha256.h"
 
 #include "gti/application_comparison.h"
@@ -922,9 +923,11 @@ void ApplicationRecords::save(
   std::error_code error;
   std::filesystem::create_directories(file_.parent_path(), error);
   const auto staged = stagedArtifactPath(file_);
-  if (writeArtifact(staged, out.bytes + digest(out.bytes)) ==
-      ArtifactWriteStatus::Success)
+  const auto record = out.bytes + digest(out.bytes);
+  if (writeArtifact(staged, record) == ArtifactWriteStatus::Success) {
+    ProjectRecords::wrote(record);
     std::filesystem::rename(staged, file_, error);
+  }
 }
 
 bool ApplicationRecords::read() {
@@ -932,6 +935,7 @@ bool ApplicationRecords::read() {
   if (!input)
     return false;
   const std::string contents{std::istreambuf_iterator<char>(input), {}};
+  ProjectRecords::read(contents);
   const auto size =
       contents.size() - std::min(contents.size(), digest({}).size());
   const auto body = std::string_view(contents).substr(0, size);

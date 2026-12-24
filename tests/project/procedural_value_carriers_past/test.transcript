@@ -1,0 +1,3 @@
+// As procedural_value_carriers: values that are gone or replaced, and parts of a constant.
+$ python3 run.py "$GTI" --only dead_variant.text_static dead_vector.text_static text_owner_replaced text_from_released
+$ python3 run.py "$GTI" --only constant_field.text_static constant_nested.int constant_grid.int constant_field_element_past.int constant_write_pointer.int constant_field.string address_pointer

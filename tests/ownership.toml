@@ -303,10 +303,9 @@ consumers = [
 [[area]]
 area = "procedural-execution"
 paths = [
-  "src/compiler/llvm/native_macro.cpp",
-  "src/compiler/mir_native_macro.h",
   "src/compiler/mir_constant_evaluator.cpp",
-  "src/driver/native_macro.h",
+  "src/driver/procedural_worker.cpp",
+  "src/driver/procedural_worker.h",
   "tests/procedural_html_tests.cpp",
 ]
 owners = [
@@ -329,6 +328,8 @@ paths = [
   "src/compiler/constant_evaluator.cpp",
   "src/compiler/mir_constant_evaluator.cpp",
   "src/compiler/staged_mir_program.h",
+  "src/compiler/verified_macro_unit*",
+  "src/compiler/procedural_lowering*",
   "src/compiler/staged_dependency_results.h",
   "include/gti/staged_dependency_cache.h",
   "src/compiler/staged_syntax_identity.h",

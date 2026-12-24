@@ -1615,8 +1615,38 @@ requests are rejected.
 This is crash containment, not process isolation. In-process recovery cannot
 undo heap corruption that occurred before a fault, so a sufficiently damaging
 crash may still leave the server unhealthy even though the worker survives.
+A crash inside a native macro request gives back what the request held of the
+engine's shared state, under that state's mutex. If the fault struck while the
+thread already held that mutex, the server deadlocks there. Little code runs
+under it, and none that compiles or runs a macro.
 Process isolation remains the stronger option if that guarantee is ever
 required.
+
+### Procedural macros in the editor
+
+`gti_lsp` selects its macro engine as `gti` does, native by default, and is the
+executable its workers are started from, so a worker invocation is answered
+before any server option. [Native procedural macro worker](backend.md#native-procedural-macro-worker)
+describes the engine and `GTI_MACRO_ENGINE`.
+
+A macro the native engine does not support, or could not run, is an ordinary
+diagnostic of that document version. The server goes on and the next analysis
+runs the macro again. The compiler's cancellation reaches the engine: a newer
+edit ends a wait for another request's library or worker, and ends a running
+request by killing its worker. Nothing a cancelled request made is published to
+the client or saved. Saved libraries, producer proofs and expansions are keyed
+on the executable, so the server and `gti` each keep their own.
+
+The server saves such records only while every open document holds the text of
+its file. With any unsaved document, whichever it is, it reads saved records
+and writes none: otherwise each pause while typing in a large macro would leave
+some 50 MB that nothing reads again. A save starts no analysis. What the unsaved
+text compiled stays in the server's memory, and its library is saved only if a
+later analysis runs it. So a macro edited in one session can be compiled once
+more in the next.
+
+Workers belong to the server. They end when it exits, and a killed server's
+end by themselves.
 
 ## Protocol Boundary
 

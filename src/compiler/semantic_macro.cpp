@@ -4,8 +4,11 @@
 #include "mir_staged_program_codec.h"
 #include "semantic_analyzer_impl.h"
 #include "staged_dependency_results.h"
-#include "staged_mir_program.h"
+#include "verified_macro_unit.h"
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <type_traits>
 #include <utility>
 
@@ -382,8 +385,6 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       return groupStart == 0 ? captured : arena.group(captured, groupStart);
     };
     auto arena = makeArena();
-    const auto beforeCapture = *proceduralSyntaxBudget;
-    const auto beforeCaptureSteps = proceduralWork->steps;
     const auto input = captureInput(arena);
     // std.macro roots (RFC 0018): the caller is the package of the unit that
     // contains the outermost written invocation, which is the unit under
@@ -509,18 +510,21 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portablePart(token.lexeme);
       }
     }
+    // Either engine's results are kept and reused alike. Whatever outlives
+    // the process is keyed on the engine that made it (proceduralEngine).
+    const bool allowReplay =
+        reuseConstantEvaluations && !std::getenv("GTI_MACRO_DISABLE_REPLAY");
     auto local = std::find_if(
         proceduralExpansions.begin(), proceduralExpansions.end(),
         [&](const auto &entry) {
-          return reuseConstantEvaluations && entry.key == key &&
+          return allowReplay && entry.key == key &&
                  entry.genericContext.types == genericContext.types &&
                  entry.genericContext.values == genericContext.values;
         });
     // Displacement of this invocation from the one a portable result was
     // produced for. An exact reuse stays where it is.
     bool relocated = false;
-    if (local == proceduralExpansions.end() && reuseConstantEvaluations &&
-        portable) {
+    if (local == proceduralExpansions.end() && allowReplay && portable) {
       if (const auto found = proceduralPortableExpansions.find(portableKey);
           found != proceduralPortableExpansions.end()) {
         local = proceduralExpansions.begin() +
@@ -538,10 +542,14 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool reusable =
-        reuseConstantEvaluations && !proceduralWork->stagingDepth &&
-        !definition.name().generated && !definition.name().expansion &&
-        (!effects || effects->invalidInstances.empty());
+    const bool reusable = allowReplay && !proceduralWork->stagingDepth &&
+                          !definition.name().generated &&
+                          !definition.name().expansion &&
+                          (!effects || effects->invalidInstances.empty());
+    // Only an outermost invocation (depth 1) with a budget of its own (no
+    // stagingDepth) looks in a table of an earlier build or of a package, or
+    // adds to one. An inner invocation shares its outer one's step budget; it
+    // can only repeat a result of this analysis (local above).
     const bool eligible = reusable && portable && macroExpansionDepth == 1;
     // Inside a compiled library the producer has checked this exact
     // invocation. Require both source files to be owned by the same table.
@@ -664,6 +672,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         cache->retain(programKey, cache->find(programKey));
     }
     if (reused) {
+      if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+        std::fprintf(stderr, "macro-replay\n");
       if (workMetrics)
         ++workMetrics->proceduralExpansionReuses;
       const auto replay = [&](std::size_t cost, std::size_t &used,
@@ -771,66 +781,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       context.requireMir = true;
       context.allowVoidCompletion = true;
       context.procedural = &request;
-      if (workMetrics)
+      if (workMetrics && !proceduralExecutor())
         ++workMetrics->proceduralExecutions;
+      // A program reference alone lacks current failure and source maps.
+      // Rebuild the root HIR and verify restored MIR before admitting a unit.
       const auto previous =
           programKey.empty() ? std::string_view{} : cache->find(programKey);
-      if (!previous.empty() && StagedMirProgram::canReplayWithoutStaging()) {
-        // A failed attempt can consume syntax handles and create hygiene
-        // contexts. Keep its arena separate from the ordinary staging path.
-        const auto expansionBefore = nextExpansion;
-        const auto contextsBefore = freshContexts.size();
-        auto speculative = makeArena();
-        *proceduralSyntaxBudget = beforeCapture;
-        proceduralWork->steps = beforeCaptureSteps;
-        const auto observationsBefore = fileInputs.observations.size();
-        MirProceduralRequest attempt{.arena = speculative,
-                                     .input = captureInput(speculative),
-                                     .types = request.types,
-                                     .cancelled = request.cancelled,
-                                     .inputs = &fileInputs};
-        MirConstantLimits limits{
-            .steps = compileLimits.constexprSteps -
-                     std::min(stepsBefore, compileLimits.constexprSteps),
-            .callDepth = compileLimits.constexprDepth};
-        // The new tokens can take a path which needs different layouts.
-        // Query the current frontend just like ordinary staged evaluation,
-        // committing the target requirement only after successful execution.
-        bool nativeLayout = false;
-        limits.objectLayout =
-            [this, &nativeLayout](
-                const SemanticType &type) -> std::optional<ObjectLayout> {
-          const auto layout = evaluateLayout(type);
-          if (!layout)
-            return std::nullopt;
-          nativeLayout |= layout.nativeRepresentation;
-          return ObjectLayout{.size = layout.sizeBytes,
-                              .alignment = layout.abiAlignmentBytes};
-        };
-        auto replay = StagedMirProgram::replayMacro(
-            *proceduralVerificationCache, semanticModel, function->id,
-            programKey, attempt, limits, context.proceduralNativeLayout,
-            proceduralReplays);
-        if (replay) {
-          context.proceduralNativeLayout |= nativeLayout;
-          if (context.proceduralNativeLayout)
-            semanticModel.requireNativeObjectLayout();
-          ++cache->programs;
-          proceduralWork->steps += replay->execution.steps;
-          context.proceduralResult = std::move(replay->expression);
-          cache->retain(programKey, cache->find(programKey));
-        } else {
-          fileInputs.observations.resize(observationsBefore);
-          while (freshContexts.size() > contextsBefore) {
-            macroLookup.erase(freshContexts.back());
-            freshContexts.pop_back();
-          }
-          nextExpansion = expansionBefore;
-          *proceduralSyntaxBudget = storageBefore;
-          proceduralWork->steps = stepsBefore;
-        }
-      }
-      if (!context.proceduralResult) {
+      {
         if (deferred && !complete())
           return true;
         auto result = executeStagedConstexpr(&definition, {}, {}, {},
@@ -843,8 +800,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
           } else if (result) {
-            auto text = proceduralFailureText(definition.name().lexeme,
-                                              result->failure, result->detail);
+            auto text =
+                proceduralFailureText(definition.name().lexeme, result->failure,
+                                      result->detail, context.nativeFailure);
             reject(std::move(text.message));
             if (!text.hint.empty())
               diagnostics.back().hints.push_back(std::move(text.hint));
@@ -858,6 +816,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             if (!result->location.lexeme.empty())
               diagnostics.back().related.push_back(
                   {tokenSpan(result->location), "Evaluation stopped here."});
+          }
+          // A refusal adds nothing to the error that caused it, and the
+          // interpreter reports only that error. It stays in the list, out
+          // of sight, until the analysis ends (settleOmittedRefusals).
+          if (context.refusalExplained) {
+            diagnostics.back().omittedRefusal = true;
+            diagnostics.back().severity = DiagnosticSeverity::Warning;
           }
           currentType = SemanticType::Unknown;
           return true;
@@ -906,7 +871,10 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           .retainedBytes = retainedBytes,
           .nativeObjectLayout = context.proceduralNativeLayout,
           .hasWarnings = diagnostics.size() != warningsBefore};
-      if (reuseConstantEvaluations && produced->hasWarnings &&
+      // Fewer diagnostics than before is a change too (hasWarnings), with no
+      // warnings to copy. Both readers below then keep nothing: a saved row
+      // needs !hasWarnings and a local entry needs the warnings themselves.
+      if (allowReplay && diagnostics.size() > warningsBefore &&
           fitsLocally(retainedBytes))
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
                                        diagnostics.end());
@@ -914,8 +882,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     const auto expression = sealed->expression;
     proceduralActive.back().expression = expression;
     const auto diagnosticStart = diagnostics.size();
+    // Trace-only: the frontend's check of the expansion.
+    const auto checkStart = std::chrono::steady_clock::now();
     const auto resultType = analyze(*expression);
-    if (hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart))) {
+    const bool expansionFailed =
+        hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart));
+    if (expansionFailed)
       for (std::size_t i = diagnosticStart; i < diagnostics.size(); ++i) {
         diagnostics[i].related.push_back(
             {tokenSpan(call.paren()), "In this procedural expansion."});
@@ -923,6 +895,14 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             {tokenSpan(definition.name()),
              "The procedural macro is declared here."});
       }
+    if (request.traceRequest)
+      std::fprintf(stderr, "macro-check request=%llu check_us=%llu\n",
+                   static_cast<unsigned long long>(request.traceRequest),
+                   static_cast<unsigned long long>(
+                       std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - checkStart)
+                           .count()));
+    if (expansionFailed) {
       synthesizedExpressions.push_back(expression);
       currentType = SemanticType::Unknown;
       return true;
@@ -933,7 +913,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         cache->retain(key, value);
       });
     }
-    if (produced && reuseConstantEvaluations) {
+    if (produced && allowReplay) {
       auto &facts = *produced;
       const bool observed = !fileInputs.observations.empty();
       // The wire row retains the finished syntax and the work it must

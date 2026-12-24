@@ -1,0 +1,2 @@
+// A program native macro code cannot run says so, unless an error in the macro's own source already explains it.
+$ python3 run.py "$GTI"

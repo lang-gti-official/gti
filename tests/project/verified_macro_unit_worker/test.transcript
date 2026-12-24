@@ -1,0 +1,4 @@
+// verified_macro_unit/worker.py with resident libraries off: every forced
+// worker execution equals independent interpretation, one fresh worker per
+// request, including a worker killed from outside.
+$ python3 worker.py "$GTI"

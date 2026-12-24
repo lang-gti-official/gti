@@ -15157,6 +15157,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   mir_detail::VerificationSession *reuse = nullptr) {
   countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
+  if (reuse)
+    reuse->beginBody();
   std::string functionKey;
   if (!observations && body.kind == MirBodyKind::Function && reuse &&
       reuse->functionReceiptsEnabled()) {
@@ -15167,6 +15169,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                observations, program, analysis, reuse,
                                functionKey);
   }
+  if (reuse)
+    reuse->recordStructureCheck();
   if (auto sourceDebug = verifyMirSourceDebugStructure(body, owner);
       !sourceDebug.valid())
     return sourceDebug;

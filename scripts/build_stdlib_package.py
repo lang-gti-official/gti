@@ -29,6 +29,8 @@ def build(compiler, source, output, profile, env=None):
     with tempfile.TemporaryDirectory(prefix="gti-std-package-") as directory:
         package = Path(directory) / "package"
         shutil.copytree(source / "cmake/precompiled-stdlib", package)
+        # A build of the toolchain leaves no saved macros in the account.
+        env = dict(os.environ if env is None else env, GTI_MACRO_DISABLE_CACHE="1")
         subprocess.run([str(compiler), "build", "--offline", "--profile", profile], cwd=package, env=env, check=True)
         archive, = (package / "build/gti" / profile).glob("*/std.gtilib")
         contents = archive.read_bytes()
