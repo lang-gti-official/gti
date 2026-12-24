@@ -1,0 +1,12 @@
+// RULE: LC-7
+// EXPECT: reject
+// WHY: caller must keep the owner alive
+import std.vector;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+void add(mut std::vector<Ref>& list, int& x) { list.push_back(Ref(x)); }
+int main() { mut std::vector<Ref> l{}; { int x = 7; add(l, x); } return l[0u64].get(); }

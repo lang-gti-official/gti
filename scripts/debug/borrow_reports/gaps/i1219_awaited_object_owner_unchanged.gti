@@ -1,0 +1,18 @@
+// #1219: The string is unchanged while the object is used.
+//@ execution-profile: concurrent
+import std.async;
+import std.string;
+class Guard<lifetime a> {
+  std::string_view<a> value;
+public:
+  Guard(std::string_view<a> value) : value(value) {}
+  bool good() { return this.value == "text"; }
+};
+async Guard<a> collect<lifetime a>(std::string_view<a> x) {
+  return Guard<a>(x);
+}
+async int main() {
+  std::string owner{"text"};
+  Guard<_> item = await collect(owner.view());
+  return item.good() ? 0 : 1;
+}

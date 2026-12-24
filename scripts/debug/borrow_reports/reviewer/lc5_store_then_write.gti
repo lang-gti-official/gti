@@ -1,0 +1,23 @@
+// RULE: LC-5
+// EXPECT: reject
+// WHY: loan reached caller storage, then the owner is written
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void f<lifetime a>(mut std::vector<int>&<a> src, mut std::vector<View<a>>& out) {
+  out.push_back(View<_>(src[0u64]));
+  src.push_back(2);
+}
+int main() { return 0; }

@@ -1,0 +1,25 @@
+// RULE: LC-3
+// EXPECT: reject
+// WHY: join carries the local on one path
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+View<a> pick<lifetime a>(int&<a> x, bool k) {
+  int local = 1;
+  mut View<_> v = View<_>(x);
+  if (k) { v = View<_>(local); }
+  return v;
+}
+int main() { int x = 0; return pick(x, true).get(); }

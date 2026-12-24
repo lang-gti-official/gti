@@ -1,0 +1,28 @@
+// #1309: A constructor call leaves an object borrowing its own field, and the object is
+// returned.
+class Reading<lifetime a> {
+  int&<a> value;
+public:
+  Reading(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Entry<lifetime a> {
+public:
+  mut Reading<a> reading;
+  mut int number;
+  Entry(Reading<a> reading, int number) : reading(reading), number(number) {}
+};
+struct SelfReference {
+  SelfReference(mut Entry& entry) { entry.reading = Reading(entry.number); }
+};
+Entry<a> make<lifetime a>(int&<a> x) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 2);
+  SelfReference reference{entry};
+  return entry;
+}
+int main() {
+  int a = 0;
+  mut auto entry = make(a);
+  entry.number = 50;
+  return entry.reading.get();
+}

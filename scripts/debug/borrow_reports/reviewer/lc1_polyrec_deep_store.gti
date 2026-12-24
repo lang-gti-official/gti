@@ -1,0 +1,22 @@
+// RULE: LC-1/LC-2
+// EXPECT: reject
+// WHY: Node<T> contains Node<Two<T>>; the type never repeats, and a local stored at any depth must still be seen
+import std.memory;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Node<T> {
+public:
+  T item;
+  mut std::unique_ptr<Node<Two<T>>> next;
+  Node(T item) : item(item), next(nullptr) {}
+};
+void grow(mut Node<Ref>& n) {
+  int local = 7;
+  n.next = std::make_unique<Node<Two<Ref>>>(Two<Ref>(Ref(local), Ref(local)));
+}
+int main() { int x = 0; mut Node<Ref> n = Node<Ref>(Ref(x)); grow(n); return n.item.get(); }

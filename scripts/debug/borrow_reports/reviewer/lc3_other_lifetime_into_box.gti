@@ -1,0 +1,20 @@
+// RULE: LC-3/LC-6
+// EXPECT: reject
+// WHY: b does not outlive a
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void keep<lifetime a, lifetime b>(mut Box<View<a>>& bx, int&<b> x) { bx.set(View<_>(x)); }
+int main() { return 0; }

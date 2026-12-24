@@ -1,0 +1,7 @@
+[
+ {"report": "#1240", "reason": "needs a compiled package", "tests": ["tests/project/package_callback_storage/test.transcript"]},
+ {"report": "#1251", "reason": "needs an incremental build after an edit", "tests": ["tests/project/package_storage_selective_retry/test.transcript"]},
+ {"report": "PR #1130", "reason": "its build with several jobs; the programs themselves are entries", "tests": ["tests/project/lambda_call_cycle_jobs/test.transcript"]},
+ {"report": "PR #1323", "reason": "its package form; the programs themselves are entries", "tests": ["tests/project/package_raw_store/test.transcript"]},
+ {"report": "#339, #340, #341", "reason": "the verifier accepted forged MIR; no source program was accepted", "tests": ["tests/mir_verifier_hardening_tests.cpp"]}
+]

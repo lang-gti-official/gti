@@ -1,0 +1,16 @@
+// #1352: A constructor stores an argument whose lifetime is not that of the object.
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Keeper<lifetime a> {
+public:
+  mut View<a> item;
+  Keeper(int&<a> x, int& other) : item(View<a>(x)) { this.item = View<a>(other); }
+};
+int main() {
+  int owner = 0;
+  int other = 1;
+  Keeper<_> keeper{owner, other};
+  return keeper.item.value;
+}

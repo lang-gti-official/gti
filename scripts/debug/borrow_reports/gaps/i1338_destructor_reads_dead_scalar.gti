@@ -1,0 +1,14 @@
+// #1338: Elements read a scalar in their destructor after it has ended.
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> value;
+public:
+  Peek(int&<a> value) : value(value) {}
+  ~Peek() { int seen = this.value; }
+};
+int main() {
+  mut std::vector<Peek<_>> list{};
+  int x = 1;
+  list.push_back(Peek<_>(x));
+  return 0;
+}

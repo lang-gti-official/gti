@@ -1863,6 +1863,9 @@ reason = "manual measurement or snapshot tools; no harness is registered (tests/
 paths = [
   "scripts/debug/borrow_checker_budget.py",
   "scripts/debug/borrow_checker_budget_selftest.py",
+  "scripts/debug/borrow_reports.py",
+  "scripts/debug/borrow_reports_selftest.py",
+  "scripts/debug/borrow_reports/",
   "scripts/debug/container_element_matrix.py",
   "scripts/debug/corpus_differential.py",
   "scripts/debug/decline_census.py",

@@ -1,0 +1,17 @@
+// #941: A span taken through a reference field is read after the list is replaced.
+//@ check-fail
+import std.span;
+import std.vector;
+class Holder {
+public:
+  std::vector<int>& r;
+  Holder(std::vector<int>& r) : r(r) {}
+};
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(0);
+  Holder h{x};
+  auto span = h.r.as_span();
+  x = std::vector<int>();  //~ ERROR GTI-S2017
+  return span[0u64];
+}

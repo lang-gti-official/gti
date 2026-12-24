@@ -1,0 +1,316 @@
+{
+ "lc1_polyrec_deep_store": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc2_base_caller": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc2_cross_boxes": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  }
+ },
+ "lc2_generic_move_caller": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc2_generic_move_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc2_payload_caller": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc3_enum_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc3_join_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0515"
+   ]
+  }
+ },
+ "lc3_join_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_local_into_box": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc3_other_lifetime_into_box": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  }
+ },
+ "lc3_param_into_box_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_ret_view_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc4_mut_ref_direct": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc4_mut_ref_invariant": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc4_shorten_readonly_ref_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc4_shorten_value_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc5_loop_store_write": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  }
+ },
+ "lc5_one_path_ok": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  },
+  "differs": "A deliberate relaxation of RFC 0021 (LC-5): a loan counts only on the paths that use it, so the write on the path without the returned borrow is safe. Rust rejects this, known there as problem case 3."
+ },
+ "lc5_store_other_path_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc5_store_then_write": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  }
+ },
+ "lc6_implied_bound_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc6_local_ref_return": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0515"
+   ]
+  }
+ },
+ "lc6_unrelated_return": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  }
+ },
+ "lc7_class_add_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_class_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_class_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_enum_add_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_recursive_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_swap_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_through_function_value": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_transitive_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc7_view_add_caller_write": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  }
+ },
+ "lc7_view_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc8_dropck_heap_reject": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc8_dropck_reject": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc8_no_destructor_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_capture_store_direct": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc9_capture_store_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_capture_store_via_function": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0521"
+   ]
+  }
+ },
+ "lc9_generic_run_type_args": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc9_generic_run_type_args_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_generic_target_shared_t": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ },
+ "lc9_stored_callable_member": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  }
+ }
+}

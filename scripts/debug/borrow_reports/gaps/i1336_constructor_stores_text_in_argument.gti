@@ -1,0 +1,13 @@
+// #1336: A constructor stores one argument in another; the text's owner then ends.
+import std.string;
+struct Slot { mut std::string_view label = "none"; Slot() = default; };
+struct Keeper { Keeper(mut Slot& slot, std::string_view text) { slot.label = text; } };
+int main() {
+  mut Slot slot{};
+  {
+    std::string title{"a text that is long enough for the heap"};
+    Keeper keeper{slot, title.view()};
+  }
+  std::string other{"another text that may now use the same memory"};
+  return slot.label == "a text that is long enough for the heap" ? 0 : 1;
+}

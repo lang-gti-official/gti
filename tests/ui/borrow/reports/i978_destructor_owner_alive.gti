@@ -1,0 +1,14 @@
+// #978: The text is declared before the object that reads it.
+//@ check-pass
+import std.string;
+struct Label {
+  mut std::string_view text = "literal";
+  Label() = default;
+  ~Label() { std::println(this.text); }
+};
+int main() {
+  std::string owner{"text"};
+  mut Label label{};
+  label.text = owner.view();
+  return 0;
+}

@@ -1,0 +1,16 @@
+// #908: The move alone is enough: the view still names the old object.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+struct Both {
+  mut std::string name;
+  mut std::vector<std::string_view> list{};
+  Both() : name("a text that is long enough for the heap") {}
+};
+int main() {
+  mut Both b{};
+  b.list.push_back(b.name.view());
+  Both c = std::move(b);  //~ ERROR GTI-S2017
+  return c.list[0u64] == "a text that is long enough for the heap" ? 0 : 1;
+}

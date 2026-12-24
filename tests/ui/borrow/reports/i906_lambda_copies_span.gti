@@ -1,0 +1,18 @@
+// #906: A lambda copies borrowed text into a list; the owner then changes.
+//@ check-fail
+import std.span;
+import std.string;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) { list.push_back(text); }
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  mut std::vector<std::string_view> source{};
+  mut std::string owner{"text"};
+  source.push_back(owner.view());
+  mut auto store = [mut &list, &source]() -> void { add(list, source.as_span()); };  //~ ERROR GTI-S2045
+  store();
+  owner.clear();  //~ ERROR GTI-S2017
+  return list[0u64].size() == 4u64 ? 0 : 1;
+}
