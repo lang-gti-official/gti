@@ -780,8 +780,33 @@ private:
                 : nullptr;
         const auto addLent = [&](std::size_t index, std::size_t input) {
           const auto *facts = supplied(index);
-          if (!facts || !facts->held)
+          if (!facts || !facts->held) {
+            // Unknown captures may be anywhere. This body's callers answer
+            // for a closure that they supplied.
+            const auto &operand = index < instruction.operands.size()
+                                      ? instruction.operands[index]
+                                      : *instruction.receiver;
+            const auto &type = operand.type.kind == SemanticType::Reference
+                                   ? operand.type.arguments.front()
+                                   : operand.type;
+            const auto *captured = type.kind == SemanticType::Lambda
+                                       ? program.findLambdaForType(type)
+                                       : nullptr;
+            const auto root = mirOperandRoot(body, operand);
+            if (captured &&
+                (!root || (!mirCallerStorage(body, *root) &&
+                           std::find(formals.begin(), formals.end(),
+                                     root->identity) == formals.end())) &&
+                std::find(captured->captureModes.begin(),
+                          captured->captureModes.end(),
+                          LambdaCaptureMode::BorrowMut) !=
+                    captured->captureModes.end())
+              destinations.push_back({.input = input,
+                                      .outlives = true,
+                                      .holdsText = true,
+                                      .held = true});
             return;
+          }
           for (const auto id : *facts->held) {
             const auto *loan = body.findLoan(id);
             // What a formal brought in, this body's callers answer for.
@@ -857,6 +882,11 @@ private:
                (!lends &&
                 !mirTypeMayCarryTextOrReference(program, operand.type))))
             return false;
+          const bool holdsClosure =
+              input == KeptInputs::closure ||
+              operand.type.kind == SemanticType::Lambda ||
+              (reference &&
+               operand.type.arguments.front().kind == SemanticType::Lambda);
           const auto root = mirOperandRoot(body, operand);
           const auto *facts = supplied(index);
           const bool outer = root && outlives(operand, facts);
@@ -882,7 +912,10 @@ private:
           return std::any_of(
               destinations.begin(), destinations.end(),
               [&](const Destination &destination) {
-                if (destination.input == input && !destination.held)
+                // Only a closure may hold text beside a reference to where it
+                // stores it.
+                if (destination.input == input &&
+                    !(destination.held && holdsClosure))
                   return false;
                 if (!text && (!destination.holdsText ||
                               (destination.root && destination.root == root)))

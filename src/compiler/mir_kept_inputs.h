@@ -5,7 +5,7 @@
 #include <functional>
 #include <map>
 #include <set>
-#include <tuple>
+#include <unordered_map>
 
 namespace lang::mir_detail {
 
@@ -98,6 +98,9 @@ private:
                     How how);
   // Whether a value of this type may lead to storage that can hold text.
   bool leads(const SemanticType &type);
+  struct TypeHash {
+    std::size_t operator()(const SemanticType &type) const;
+  };
   Links &links(const MirBody &body);
   const std::vector<const MirFunctionInstance *> &
   overrides(const MirFunctionInstance &method);
@@ -105,6 +108,7 @@ private:
   const MirProgram &program;
   MirCarrierAnalysis &analysis;
   Flows flows;
+  std::unordered_map<SemanticType, bool, TypeHash> leading;
   std::map<Query, Answer> answers;
   std::vector<Query> pending;
   std::vector<Query> solving;

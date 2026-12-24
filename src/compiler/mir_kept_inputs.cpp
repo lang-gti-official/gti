@@ -357,7 +357,25 @@ bool KeptInputs::leads(const SemanticType &root) {
   if (type.kind == SemanticType::RawPointer && type.arguments.size() == 1 &&
       type.arguments.front().kind == SemanticType::Void)
     return true;
-  return !textType(type) && mirTypeMayCarryTextOrReference(program, type);
+  if (textType(type) || isPassiveScalarValueType(type))
+    return false;
+  const auto [found, fresh] = leading.try_emplace(type);
+  if (fresh)
+    found->second = mirTypeMayCarryTextOrReference(program, type);
+  return found->second;
+}
+
+std::size_t KeptInputs::TypeHash::operator()(const SemanticType &type) const {
+  std::size_t hash = static_cast<std::size_t>(type.kind);
+  const auto mix = [&](std::size_t value) {
+    hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+  };
+  mix(type.classId);
+  mix(type.enumId);
+  mix(type.lambdaId);
+  for (const auto &argument : type.arguments)
+    mix((*this)(argument));
+  return hash;
 }
 
 KeptInputs::Links::Node KeptInputs::Links::find(Node node) {
