@@ -1237,9 +1237,14 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
       report(name, self.incomplete ? *self.incomplete : *open.incomplete);
       return false;
     }
-    if (lang::bindRegionType(*open.receiver, self.types.front(), substitution))
+    lang::RegionBindingRemainder remainder;
+    if (!lang::bindRegionType(*open.receiver, self.types.front(), substitution,
+                              remainder))
+      report(name, "the owner's type does not match its scheme");
+    else if (!remainder.differing.empty())
+      report(name, "the owner's type gives one place two lifetimes");
+    else
       return true;
-    report(name, "the owner's type does not match its scheme");
     return false;
   };
   const auto bindArguments =

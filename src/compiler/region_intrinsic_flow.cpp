@@ -24,7 +24,8 @@ Terms freeTerms(const RegionType &type) {
   };
   const std::function<void(const RegionType &)> visit =
       [&](const RegionType &part) {
-        bound.insert(part.binder.begin(), part.binder.end());
+        const auto &binds = part.binder.describe().regions;
+        bound.insert(binds.begin(), binds.end());
         if (part.erased.kind == SemanticType::TypeParameter ||
             (part.erased.kind == SemanticType::TypePack &&
              !part.erased.concretePack))
@@ -57,37 +58,14 @@ void relate(SchemeOutlives::Term longer, SchemeRegion shorter,
     relations.push_back(relation);
 }
 
-using SlotPair = std::function<void(SchemeRegion, SchemeRegion)>;
-
-// Visits the slots of two types of one shape side by side.
-void pairSlots(const RegionType &left, const RegionType &right,
-               const SlotPair &visit,
-               std::unordered_map<SchemeRegion, SchemeRegion> bound = {}) {
-  if (left.erased.kind != right.erased.kind ||
-      left.regions.size() != right.regions.size() ||
-      left.binder.size() != right.binder.size() ||
-      left.arguments.size() != right.arguments.size())
-    throw std::out_of_range("its types have different shapes");
-  // What a signature binds is not a borrow that either side holds.
-  for (std::size_t index = 0; index < left.binder.size(); ++index)
-    bound[left.binder[index]] = right.binder[index];
-  for (std::size_t index = 0; index < left.regions.size(); ++index) {
-    const auto found = bound.find(left.regions[index]);
-    if (found == bound.end())
-      visit(left.regions[index], right.regions[index]);
-    else if (found->second != right.regions[index])
-      throw std::out_of_range("its signatures bind different lifetimes");
-  }
-  for (std::size_t index = 0; index < left.arguments.size(); ++index)
-    pairSlots(left.arguments[index], right.arguments[index], visit, bound);
-}
-
 // What `from` holds, `to` holds too.
 void flowInto(const RegionType &from, const RegionType &to,
               std::vector<SchemeOutlives> &relations) {
-  pairSlots(from, to, [&](SchemeRegion longer, SchemeRegion shorter) {
+  std::vector<std::pair<SchemeRegion, SchemeRegion>> slots;
+  if (!pairRegions(from, to, slots))
+    throw std::out_of_range("its types have different shapes");
+  for (const auto &[longer, shorter] : slots)
     relate(longer, shorter, relations);
-  });
 }
 
 // Both hold the same borrows.
@@ -175,9 +153,12 @@ std::optional<SchemeOwner> declarationFor(RegionSchemeProvider &schemes,
     const RegionScheme &scheme = schemes.regionScheme(owner);
     if (scheme.incomplete)
       continue;
+    // Only the shapes matter here.
     RegionSubstitution substitution;
+    RegionBindingRemainder remainder;
     const auto fits = [&](const RegionType &open, const RegionType &actual) {
-      return bindRegionType(referentOf(open), referentOf(actual), substitution);
+      return bindRegionType(referentOf(open), referentOf(actual), substitution,
+                            remainder);
     };
     std::size_t next = 0;
     bool matches = fits(*scheme.result, use.result);
@@ -212,8 +193,10 @@ std::optional<RegionType> regionTypeOfBase(RegionSchemeProvider &schemes,
   const RegionScheme &open =
       schemes.regionScheme({SchemeOwner::Kind::Class, type.erased.classId});
   RegionSubstitution substitution;
+  RegionBindingRemainder remainder;
   if (open.incomplete || !open.receiver ||
-      !bindRegionType(*open.receiver, type, substitution))
+      !bindRegionType(*open.receiver, type, substitution, remainder) ||
+      !remainder.differing.empty())
     return std::nullopt;
   for (const SchemeMember &member : open.members) {
     if (member.kind != SchemeMember::Kind::Base)

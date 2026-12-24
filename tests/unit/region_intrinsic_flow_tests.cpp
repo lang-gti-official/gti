@@ -133,7 +133,7 @@ GTI_UNIT_TEST(region_intrinsic_owned_storage) {
         related(imports + "unsafe " + access +
                     "std::string_view&<a> sample<lifetime a>(" +
                     (writes ? "" : "const ") + "std::string_view* object, " +
-                    access + owner + "&<a> owner) { std::abort(); }\n",
+                    access + owner + "&<a> owner) { std::panic(\"\"); }\n",
                 writes ? IntrinsicKind::ObjectBorrowOwnedMut
                        : IntrinsicKind::ObjectBorrowOwned,
                 expected);
