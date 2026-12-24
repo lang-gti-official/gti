@@ -361,6 +361,10 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
            (applied.incomplete ? ": " + *applied.incomplete : std::string()));
       continue;
     }
+    if (!applied.bounds.empty()) {
+      fail("a field whose specialization has lifetimes of its own");
+      continue;
+    }
     Typed value{.type = applied.types.front().erased};
     flatten(applied.types.front(), value.regions);
     if (value.regions.size() != slots(value.type)) {
@@ -379,11 +383,10 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
   return result;
 }
 
-const SignatureShape *
-TypeTable::signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
-                     const SemanticType *object,
-                     const std::vector<SemanticType> &parameters,
-                     const SemanticType *result) {
+const SignatureShape *TypeTable::signature(
+    SchemeOwner owner, MirBodyKind kind, std::size_t instance,
+    const SemanticType *object, const std::vector<SemanticType> &typeArguments,
+    const std::vector<SemanticType> &parameters, const SemanticType *result) {
   const std::pair key{kind, instance};
   const auto known = signatures.find(key);
   if (known == signatures.end()) {
@@ -392,9 +395,9 @@ TypeTable::signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
       failures.insert(std::move(reason));
     });
     const RegionScheme *found = scheme(owner.kind, owner.id);
-    signatures.emplace(key,
-                       found ? makeSignature(*found, object, parameters, result)
-                             : std::nullopt);
+    signatures.emplace(key, found ? makeSignature(*found, object, typeArguments,
+                                                  parameters, result)
+                                  : std::nullopt);
     report = outer;
     if (!failures.empty())
       signatureFailures.emplace(key, std::move(failures));
@@ -409,6 +412,7 @@ TypeTable::signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
 
 std::optional<SignatureShape>
 TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
+                         const std::vector<SemanticType> &typeArguments,
                          const std::vector<SemanticType> &parameters,
                          const SemanticType *result) {
   Region next = 0;
@@ -451,9 +455,57 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       }
   }
 
-  // A type that names a member of a parameter, such as `result_of<F>`, cannot
-  // be matched. The parameter must then occur elsewhere, or applying the
-  // scheme reports it.
+  // The instance says what the type parameters stand for: the class's first,
+  // then the declaration's own.
+  if (object)
+    if (const RegionScheme *owner = declaration(*object)) {
+      const RegionTypes self = schemes.freshRegionType(*object, fresh);
+      RegionSubstitution matched;
+      if (self.incomplete || !owner->receiver ||
+          !bindRegionType(*owner->receiver, self.types.front(), matched)) {
+        fail("a class scheme that does not describe its application");
+        return std::nullopt;
+      }
+      substitution.types = std::move(matched.types);
+      substitution.values = std::move(matched.values);
+    }
+  std::unordered_set<GenericParameterId> packIds;
+  const std::function<void(const RegionType &)> findPacks =
+      [&](const RegionType &part) {
+        if (isParameter(part.erased))
+          packIds.insert(part.erased.genericParameterId);
+        for (const RegionType &argument : part.arguments)
+          findPacks(argument);
+      };
+  for (const RegionType &parameter : scheme.parameters)
+    if (parameter.packExpansion)
+      findPacks(parameter);
+  std::size_t taken = 0;
+  for (const SchemeTypeParameter &parameter : scheme.typeParameters) {
+    if (substitution.types.contains(parameter.id))
+      continue;
+    SemanticType actual;
+    if (packIds.contains(parameter.id)) {
+      actual = SemanticType::concreteTypePack(
+          parameter.id,
+          {typeArguments.begin() + static_cast<std::ptrdiff_t>(taken),
+           typeArguments.end()});
+      taken = typeArguments.size();
+    } else if (taken < typeArguments.size()) {
+      actual = typeArguments[taken++];
+    } else {
+      fail("an instance without all its type arguments");
+      return std::nullopt;
+    }
+    const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
+    if (numbered.incomplete) {
+      fail("a type without lifetimes: " + *numbered.incomplete);
+      return std::nullopt;
+    }
+    substitution.types.emplace(parameter.id, numbered.types.front());
+  }
+
+  // Matching the concrete types adds the compile-time values.
   const auto bind = [&](const RegionType &open, const SemanticType &actual) {
     const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
     if (numbered.incomplete) {
@@ -484,50 +536,13 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     fail("a scheme with a different number of parameters");
     return std::nullopt;
   }
-  const std::size_t repeated =
-      packs == 0 ? 0 : parameters.size() + 1 - scheme.parameters.size();
   std::size_t position = 0;
-  for (const RegionType &parameter : scheme.parameters) {
-    if (!parameter.packExpansion) {
-      if (!bind(parameter, parameters[position++]))
-        return std::nullopt;
-      continue;
-    }
-    // Bind each element alone, then join what the pack parameters took.
-    std::map<GenericParameterId, std::vector<RegionType>> lanes;
-    const std::function<void(const RegionType &)> find =
-        [&](const RegionType &part) {
-          if (isParameter(part.erased) &&
-              !substitution.types.contains(part.erased.genericParameterId))
-            lanes.try_emplace(part.erased.genericParameterId);
-          for (const RegionType &argument : part.arguments)
-            find(argument);
-        };
-    find(parameter);
-    RegionType element = parameter;
-    element.packExpansion = false;
-    for (std::size_t i = 0; i < repeated; ++i) {
-      if (!bind(element, parameters[position++]))
-        return std::nullopt;
-      for (auto &[id, types] : lanes)
-        if (const auto taken = substitution.types.find(id);
-            taken != substitution.types.end()) {
-          types.push_back(std::move(taken->second));
-          substitution.types.erase(taken);
-        }
-    }
-    for (auto &[id, types] : lanes) {
-      RegionType pack;
-      std::vector<SemanticType> erased;
-      for (const RegionType &type : types)
-        erased.push_back(type.erased);
-      pack.erased = SemanticType::concreteTypePack(id, std::move(erased));
-      pack.arguments = std::move(types);
-      substitution.types.insert_or_assign(id, std::move(pack));
-    }
-  }
+  for (const RegionType &parameter : scheme.parameters)
+    if (parameter.packExpansion)
+      position += parameters.size() + 1 - scheme.parameters.size();
+    else if (!bind(parameter, parameters[position++]))
+      return std::nullopt;
   if (scheme.result && result) {
-    // The result only binds what no input mentions.
     if (!bind(*scheme.result, *result))
       return std::nullopt;
   } else if (result && slots(*result) != 0) {
@@ -567,6 +582,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   };
 
   SignatureShape shape;
+  // What the slots of a specialization that the arguments selected require.
+  std::vector<std::pair<Region, Region>> bounds;
   const auto apply =
       [&](const RegionType &pattern) -> std::optional<std::vector<RegionType>> {
     RegionTypes applied = schemes.substituteRegionTypes({pattern}, substitution,
@@ -574,6 +591,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     if (applied.incomplete) {
       fail("a signature type without lifetimes: " + *applied.incomplete);
       return std::nullopt;
+    }
+    for (const SchemeOutlives &bound : applied.bounds) {
+      const auto *longer = std::get_if<SchemeRegion>(&bound.longer);
+      if (!longer || !laneOrder.empty()) {
+        fail("a specialization whose lifetimes come from a parameter pack");
+        return std::nullopt;
+      }
+      bounds.emplace_back(*longer, bound.shorter);
     }
     return std::move(applied.types);
   };
@@ -655,6 +680,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     finish(value);
   if (shape.result)
     finish(*shape.result);
+  for (const auto &[longer, shorter] : bounds)
+    shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);
   for (const SchemeOutlives &relation : scheme.declared) {
     const auto regionsOf = [&](SchemeRegion region) -> std::vector<Region> {
       if (const auto lanes = laneRegions.find(region);

@@ -1224,7 +1224,8 @@ private:
     const std::vector<SemanticType> *parameters = nullptr;
     const std::vector<HirBindingId> *bindings = nullptr;
     const SemanticType *result = nullptr;
-    static const std::vector<SemanticType> noParameters;
+    static const std::vector<SemanticType> noTypes;
+    const std::vector<SemanticType> *typeArguments = &noTypes;
     static const std::vector<HirBindingId> noBindings;
     const auto ownerType = [&](HirClassInstanceId id) -> const SemanticType * {
       const MirClassInstance *instance = program.findClassInstance(id);
@@ -1239,6 +1240,7 @@ private:
       scheme = {SchemeOwner::Kind::Function, function->declaration};
       if (function->owner)
         owner = ownerType(*function->owner);
+      typeArguments = &function->typeArguments;
       parameters = &function->parameterTypes;
       bindings = &function->parameterBindings;
       result = &function->returnType;
@@ -1257,6 +1259,7 @@ private:
         return;
       }
       scheme = {SchemeOwner::Kind::Constructor, declared->declaration};
+      typeArguments = &constructor->typeArguments;
       parameters = &constructor->parameterTypes;
       bindings = &constructor->parameterBindings;
       break;
@@ -1283,9 +1286,9 @@ private:
     case MirBodyKind::Lambda:
       return;
     }
-    const SignatureShape *shape =
-        types.signature(scheme, address.kind, address.owner, owner,
-                        parameters ? *parameters : noParameters, result);
+    const SignatureShape *shape = types.signature(
+        scheme, address.kind, address.owner, owner, *typeArguments,
+        parameters ? *parameters : noTypes, result);
     if (!shape)
       return;
     output.signature = shape;
@@ -1596,7 +1599,7 @@ private:
     const SignatureShape *signature = types.signature(
         {SchemeOwner::Kind::Function, callee->declaration},
         MirBodyKind::Function, callee->id, owner ? &owner->type : nullptr,
-        callee->parameterTypes, &callee->returnType);
+        callee->typeArguments, callee->parameterTypes, &callee->returnType);
     if (!signature)
       return;
     if (signature->callable) {
@@ -1686,7 +1689,7 @@ private:
     const SignatureShape *signature =
         types.signature({SchemeOwner::Kind::Constructor, declared->declaration},
                         MirBodyKind::Constructor, callee->id, &owner->type,
-                        callee->parameterTypes, nullptr);
+                        callee->typeArguments, callee->parameterTypes, nullptr);
     if (!signature)
       return std::nullopt;
     if (values.size() != signature->parameters.size()) {

@@ -91,6 +91,7 @@ public:
   [[nodiscard]] const SignatureShape *
   signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
             const SemanticType *object,
+            const std::vector<SemanticType> &typeArguments,
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
 
@@ -157,6 +158,7 @@ private:
   [[nodiscard]] Members makeMembers(const SemanticType &type);
   [[nodiscard]] std::optional<SignatureShape>
   makeSignature(const RegionScheme &scheme, const SemanticType *object,
+                const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
                 const SemanticType *result);
   // The regions of `type` in slot order.
