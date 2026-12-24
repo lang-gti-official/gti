@@ -122,10 +122,42 @@ class VerdictTest(unittest.TestCase):
 
 
     def test_a_type_that_may_hold_no_borrow_is_restricted(self) -> None:
-        text = "t.gti:1:1: error[GTI-S2018]: " + comparison.RESTRICTIONS[0] + " because\n"
-        self.assertEqual(comparison.classify_gti(65, text).kind, "restricted")
         other = "t.gti:1:1: error[GTI-S2003]: Cannot initialize\n"
+        for message in ("[GTI-S2018]: Unique allocation cannot retain checked borrowed state because",
+                        "[GTI-S2029]: Type 'View' does not satisfy concept 'std::relocatable<View>'."):
+            text = f"t.gti:1:1: error{message}\n"
+            self.assertEqual(comparison.classify_gti(65, text).kind, "restricted")
+        unknown = "t.gti:1:1: error[GTI-S2029]: Type 'View' does not satisfy concept 'std::other<View>'.\n"
+        self.assertEqual(comparison.classify_gti(65, unknown).kind, "other")
         self.assertEqual(comparison.classify_gti(65, text + other).kind, "other")
+
+    def test_the_coverage_names_borrows_and_ignores_other_values(self) -> None:
+        from debug import borrow_coverage as coverage
+        names = {"operand": ["Value", "Constant"], "root": ["Binding", "Symbol"], "projection": ["Field"],
+                 "loan": ["Local", "Stored"], "terminator": ["None", "Return"], "instruction": []}
+        held, plain = "traits(0,0,1,1,1,1,1,1,1,2)", "traits(0,0,1,1,1,1,0,1,1,2)"
+        text = ("body kind=3 owner=7 x\n"
+                f"  p1 a=0 root=0 b=0 projections=[projection(0;field=2)] type=t {held}\n"
+                f"  p2 a=0 root=1 b=0 projections=[] type=t {plain}\n"
+                f"  %1 info {held}\n  %2 info {plain}\n"
+                "  loan1 kind=1 parent=loan0 source=p1 access=1 escapes=1\n"
+                "    i1 assign result=- destination=1 loan=- operation=none "
+                "operands=[operand(0;value=1;place=0;loan=0;x)]\n"
+                "    i2 load result=2 destination=2 loan=- operation=none "
+                "operands=[operand(0;value=2;place=0;loan=0;x)]\n"
+                "    term 1 value=operand(0;value=1;place=0;loan=0;x)\n")
+        body, = coverage.bodies(text, names)
+        self.assertEqual(coverage.forms_of(body, names), {
+            "loan: Stored mut of Binding.Field escapes", "instruction: assign",
+            "operand: assign Value", "destination: assign Binding.Field",
+            "terminator: Return with Value"})
+
+    def test_the_coverage_counts_only_the_programs_own_bodies(self) -> None:
+        from debug import borrow_coverage as coverage
+        source = "class Own {\n  int part() { return 1; }\n};\nint main() { return std::size(1); }\n"
+        report = "".join(f"region-check body {name} [3 {i}]: accepted a=1\n" for i, name in enumerate(
+            ("main", "Own::part", "vector::push_back", "size")))
+        self.assertEqual(coverage.written_in(source, report), {(3, 0): "main", (3, 1): "Own::part"})
 
     def test_inheritance_may_not_change_a_verdict(self) -> None:
         def differences(kind: str, flat: str, key: str = "k", rust: str = "accept") -> int:

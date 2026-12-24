@@ -1036,11 +1036,510 @@ ELSEWHERE = Group(
                     "int/list/body_elsewhere.makes_unwritten/once/write/value")),
     ))
 
+# Library owners -------------------------------------------------------------------------
+
+def owner(name: str, before: tuple[str, str], store: tuple[str, str], read: tuple[str, str],
+          module: str, **options) -> Route:
+    return variant(name, NONE, T(*before), T(*store), Pair(*read), None, imports=(f"std.{module}",),
+                   **options)
+
+
+def made(name: str, store: tuple[str, str], read: tuple[str, str], module: str, **options) -> Route:
+    """The borrow and what keeps it are made in the same scope."""
+    return owner(name, ("", ""), store, read, module, repeatable=False, **options)
+
+
+def holds(name: str, module: str, gti: str, rust: str, method: str, add: str,
+          first=("read(out.front())", "read(out.front().unwrap())")) -> Route:
+    """A container that starts empty and gets the borrow through a method."""
+    return owner(name, (f"mut {gti} out{{}};", f"let mut out = {rust}::new();"),
+                 (f"out.{method}($M($O;_));", f"out.{add}($M($O;_));"), first, module)
+
+
+KEYED = "read(out.at(1))", "read(&out[&1])"
+ROW = ("mut std::vector<$H(_)> row{}; row.push_back($M($O;_)); ",
+       "let mut row = Vec::new(); row.push($M($O;_)); ")
+TWO = "{$M($V;_), $M($V;_)}", "[$M($V;_), $M($V;_)]"
+LIBRARY = Group(
+    "`std::optional` is `Option`, `std::pair` a tuple, `expected` `Result`, a fixed array "
+    "and `std::array` `[T; N]`, `std::unique_ptr` `Box`, `std::shared_ptr` `Rc`, "
+    "`std::ref_cell` `RefCell`, `std::deque` and `std::queue` `VecDeque`, `std::list` "
+    "`LinkedList`, `std::map` `BTreeMap`, `std::unordered_map` `HashMap`. Destroying one reads "
+    "no borrow that it holds, in both languages. `std::swap` is `mem::swap` and "
+    "`std::exchange` `mem::replace`.", (
+        Shape("wrapper", (
+            owner("optional_assign", ("mut std::optional<$H(_)> out{};", "let mut out = None;"),
+                  ("out = std::optional<$H(_)>($M($O;_));", "out = Some($M($O;_));"),
+                  ("read(out.value())", "read(out.as_ref().unwrap())"), "optional"),
+            owner("optional_emplace", ("mut std::optional<$H(_)> out{};", "let mut out = None;"),
+                  ("out.emplace($M($O;_));", "out.insert($M($O;_));"),
+                  ("read(out.value())", "read(out.as_ref().unwrap())"), "optional"),
+            made("optional_fallback", ("std::optional<$H(_)> none{};\n  $H(_) out = none.value_or($M($O;_));",
+                                       "let none = None;\n  let out = none.unwrap_or($M($O;_));"),
+                 ("read(out)", "read(&out)"), "optional", holders=COPYABLE),
+            made("pair", ("std::pair<int, $H(_)> out = std::pair<int, $H(_)>(3, $M($O;_));",
+                          "let out = (3, $M($O;_));"), ("read(out.second)", "read(&out.1)"), "utility"),
+            owner("pair_field", ("mut std::pair<int, $H(_)> out = std::pair<int, $H(_)>(3, $M($V;_));",
+                                 "let mut out = (3, $M($V;_));"),
+                  ("out.second = $M($O;_);", "out.1 = $M($O;_);"),
+                  ("read(out.second)", "read(&out.1)"), "utility", assigns=True, second="replaces"),
+            made("expected", ("expected<$H(_), int> out = $M($O;_);",
+                              "let out: Result<$H(_), i32> = Ok($M($O;_));"),
+                 ("read(out.value())", "read(out.as_ref().unwrap())"), "utility"),
+            made("unique", ("std::unique_ptr<$H(_)> out = std::make_unique<$H(_)>($M($O;_));",
+                            "let out = Box::new($M($O;_));"), ("read(*out)", "read(&*out)"), "memory"),
+            made("shared", ("std::shared_ptr<$H(_)> out = std::make_shared<$H(_)>($M($O;_));",
+                            "let out = std::rc::Rc::new($M($O;_));"),
+                 ("read(*out)", "read(&*out)"), "memory"),
+            owner("ref_cell", ("mut std::ref_cell<$H(_)> out{$M($V;_)};",
+                               "let out = std::cell::RefCell::new($M($V;_));"),
+                  ("[[discard]] out.replace($M($O;_));", "out.replace($M($O;_));"),
+                  ("read(*out.borrow())", "read(&*out.borrow())"), "ref_cell", second="replaces"))),
+        Shape("container", (
+            made("fixed_array", ("$H(_) out[1] = {$M($O;_)};", "let out = [$M($O;_)];"),
+                 ("read(out[0])", "read(&out[0])"), "utility"),
+            owner("fixed_array_element", (f"mut $H(_) out[2] = {TWO[0]};", f"let mut out = {TWO[1]};"),
+                  ("out[1] = $M($O;_);", "out[1] = $M($O;_);"), ("read(out[1])", "read(&out[1])"),
+                  "utility", assigns=True, second="replaces"),
+            owner("array_element", (f"mut std::array<$H(_), 2> out = std::array<$H(_), 2>({TWO[0]});",
+                                    f"let mut out = {TWO[1]};"),
+                  ("out[1] = $M($O;_);", "out[1] = $M($O;_);"), ("read(out[1])", "read(&out[1])"),
+                  "array", assigns=True, second="replaces"),
+            owner("vector_element", ("mut std::vector<$H(_)> out{}; out.push_back($M($V;_));",
+                                     "let mut out = vec![$M($V;_)];"),
+                  ("out[0u64] = $M($O;_);", "out[0] = $M($O;_);"), ("read(out[0u64])", "read(&out[0])"),
+                  "utility", assigns=True, second="replaces"),
+            owner("insert", ("mut std::vector<$H(_)> out{};", "let mut out = Vec::new();"),
+                  ("out.insert(0u64, $M($O;_));", "out.insert(0, $M($O;_));"),
+                  ("read(out[0u64])", "read(&out[0])"), "utility"),
+            holds("deque", "deque", "std::deque<$H(_)>", "std::collections::VecDeque", "push_back", "push_back"),
+            holds("list", "list", "std::list<$H(_)>", "std::collections::LinkedList", "push_back", "push_back"),
+            holds("queue", "queue", "std::queue<$H(_)>", "std::collections::VecDeque", "push", "push_back"),
+            owner("map", ("mut std::map<int, $H(_)> out{};",
+                          "let mut out = std::collections::BTreeMap::new();"),
+                  ("out.insert(1, $M($O;_));", "out.insert(1, $M($O;_));"), KEYED, "map"),
+            owner("unordered_map", ("mut std::unordered_map<int, $H(_)> out{};",
+                                    "let mut out = std::collections::HashMap::new();"),
+                  ("out.insert_or_assign(1, $M($O;_));", "out.insert(1, $M($O;_));"), KEYED, "unordered_map"),
+            owner("nested", ("mut std::vector<std::vector<$H(_)>> out{};", "let mut out = Vec::new();"),
+                  (ROW[0] + "out.push_back(std::move(row));", ROW[1] + "out.push(row);"),
+                  ("read(out[0u64][0u64])", "read(&out[0][0])"), "utility"),
+            made("copied_out", ("mut std::vector<$H(_)> row{}; row.push_back($M($O;_));\n  $H(_) out = row[0u64];",
+                                "let row = vec![$M($O;_)];\n  let out = row[0];"),
+                 ("read(out)", "read(&out)"), "utility", holders=COPYABLE),
+            replace(owner("from_loop", ("mut std::vector<$H(_)> out{};", "let mut out = Vec::new();"),
+                          ("for (auto& item : o) { out.push_back($M(item;_)); }",
+                           "for item in o.iter() { out.push($M(item;_)); }"),
+                          ("read(out[0u64])", "read(&out[0])"), "utility"), owners=("element",)))),
+        Shape("exchanged", (
+            owner("swap", ("mut $H(_) out = $M($V;_);", "let mut out = $M($V;_);"),
+                  ("{ mut $H(_) other = $M($O;_); std::swap(out, other); }",
+                   "{ let mut other = $M($O;_); std::mem::swap(&mut out, &mut other); }"),
+                  ("read(out)", "read(&out)"), "utility", second="replaces"),
+            owner("exchange", ("mut $H(_) out = $M($V;_);", "let mut out = $M($V;_);"),
+                  ("[[discard]] std::exchange(out, $M($O;_));",
+                   "let _ = std::mem::replace(&mut out, $M($O;_));"),
+                  ("read(out)", "read(&out)"), "utility", second="replaces"),
+            made("exchange_old", ("mut $H(_) c = $M($O;_);\n  $H(_) out = std::exchange(c, $M($V;_));",
+                                  "let mut c = $M($O;_);\n  let out = std::mem::replace(&mut c, $M($V;_));"),
+                 ("read(out)", "read(&out)"), "utility"),
+            owner("swap_vectors", ("mut std::vector<$H(_)> out{};", "let mut out = Vec::new();"),
+                  ("{ " + ROW[0] + "std::swap(out, row); }",
+                   "{ " + ROW[1] + "std::mem::swap(&mut out, &mut row); }"),
+                  ("read(out[0u64])", "read(&out[0])"), "utility"),
+            owner("swap_method", ("mut std::vector<$H(_)> out{};", "let mut out = Vec::new();"),
+                  ("{ " + ROW[0] + "out.swap(row); }", "{ " + ROW[1] + "std::mem::swap(&mut out, &mut row); }"),
+                  ("read(out[0u64])", "read(&out[0])"), "utility"))),
+    ))
+
+# Globals --------------------------------------------------------------------------------
+
+STATE = ("mut int total = 1;\nmut int other = 5;\n",
+         "struct State { total: i32, other: i32 }\n")
+KEPT = "$M(total;_)", "$M(&state.total;_)"
+
+
+def touched(name: str, gti: str, rust: str, call=("touch();", "touch(&mut state);"), *,
+            linked: str = "", begin=("", "let mut state = State { total: 1, other: 5 };"),
+            kept=KEPT, **options) -> tuple[Route, Route]:
+    """`call` runs while a borrow of a global is in use, and in the twin after its last use."""
+    store = f"$H(_) c = {kept[0]};", f"let c = {kept[1]};"
+    routes = []
+    for suffix, finish, read, live in (
+            ("", call, ("read(c)", "read(&c)"), True),
+            ("_later", (f"int number = read(c);\n  {call[0]}", f"let number = read(&c);\n  {call[1]}"),
+             ("number", "number"), False)):
+        route = variant(
+            name + suffix, T(STATE[0] + gti, STATE[1] + rust), T(*begin), T(*store), Pair(*read),
+            None, repeatable=False, never=live, inner=True, twin=f"global_state.{name}",
+            owners=("int",), finish=T(*finish), **options)
+        if linked:
+            route = replace(route, linked=replace(route, functions=T(STATE[0] + linked, "")))
+        routes.append(route)
+    return tuple(routes)
+
+
+def through(name: str, gti: str, rust: str, call=("touch();", "touch(&mut state);"), **options):
+    return touched(name, "void set() { total = 5; }\n" + gti,
+                   "fn set(state: &mut State) { state.total = 5; }\n" + rust, call, **options)
+
+
+def returned(name: str, gti: str, rust: str, before_gti: str, before_rust: str, write, read) -> tuple[Route, ...]:
+    """A function returns the borrow of the global."""
+    wrong, right = touched(name, gti, rust, write)
+    first = {True: Pair(*read), False: Pair("number", "number")}
+    return tuple(replace(
+        route, store=T(before_gti, before_rust), read=first[route.never], holders=ONE,
+        finish=T(*(write if route.never else (f"int number = {read[0]};\n  {write[0]}",
+                                              f"let number = {read[1]};\n  {write[1]}"))))
+        for route in (wrong, right))
+
+
+GLOBALS = Group(
+    "A mutable global is like a hidden `mut` parameter of each function that uses it, itself or "
+    "through a function that it calls. Safe Rust has no such global, so its program passes the "
+    "state as `&mut State` through the same functions.", (
+        Shape("global_state", (
+            *touched("written", "void touch() { total = 5; }", "fn touch(state: &mut State) { state.total = 5; }"),
+            *touched("directly", "", "", ("total = 5;", "state.total = 5;")),
+            *touched("part_of_global", "struct Whole { mut int left = 1; mut int right = 5; Whole() = default; };\n"
+                     "mut Whole whole{};\nvoid touch() { whole.right = 6; }",
+                     "struct Whole { left: i32, right: i32 }\n"
+                     "fn touch(whole: &mut Whole) { whole.right = 6; }",
+                     ("touch();", "touch(&mut whole);"),
+                     begin=("", "let mut whole = Whole { left: 1, right: 5 };"),
+                     kept=("$M(whole.left;_)", "$M(&whole.left;_)")),
+            *(replace(route, never=False) for route in touched(
+                "other_global", "void touch() { other = 6; }", "fn touch(other: &mut i32) { *other = 6; }",
+                ("touch();", "touch(&mut state.other);"))[:1]),
+            *touched("read_in_function", "void touch() { int now = total; }",
+                     "fn touch(state: &mut State) { let now = state.total; }"),
+            *through("callee", "void touch() { set(); }", "fn touch(state: &mut State) { set(state); }"),
+            *through("destructor", "class Guard {\npublic:\n  Guard() {}\n  ~Guard() { set(); }\n};\n"
+                     "void touch() { Guard guard{}; }",
+                     "struct Guard<'s> { state: &'s mut State }\n"
+                     "impl<'s> Drop for Guard<'s> { fn drop(&mut self) { set(self.state); } }\n"
+                     "fn touch(state: &mut State) { let guard = Guard { state }; }"),
+            *through("function_value", "void touch<F>(F action) { action(); }",
+                     "fn touch(state: &mut State, action: fn(&mut State)) { action(state); }",
+                     ("touch(set);", "touch(&mut state, set);")),
+            *through("function_object", "void touch(std::function<void()>& action) { action(); }",
+                     "fn touch(state: &mut State, action: &dyn Fn(&mut State)) { action(state); }",
+                     ("std::function<void()> action = std::function<void()>([]() { set(); });\n  touch(action);",
+                      "let action = |state: &mut State| set(state);\n  touch(&mut state, &action);"),
+                     imports=("std.functional",)),
+            *through("lambda", "", "", ("auto touch = []() { set(); };\n  touch();",
+                                        "let touch = |state: &mut State| set(state);\n  touch(&mut state);")),
+            *through("interface", "interface Action { void run(); };\n"
+                     "class Setter : public Action {\npublic:\n  Setter() {}\n  void run() override { set(); }\n};\n"
+                     "void touch(Action& action) { action.run(); }",
+                     "trait Action { fn run(&self, state: &mut State); }\nstruct Setter {}\n"
+                     "impl Action for Setter { fn run(&self, state: &mut State) { set(state); } }\n"
+                     "fn touch(action: &dyn Action, state: &mut State) { action.run(state); }",
+                     ("Setter setter{};\n  touch(setter);",
+                      "let setter = Setter {};\n  touch(&setter, &mut state);")),
+            *touched("without_body", "void touch();", "unsafe extern \"Rust\" { safe fn touch(state: &mut State); }",
+                     linked="void touch();\nvoid touch() { total = 5; }"),
+            *returned("returned", "int& part() { return total; }",
+                      "fn part(state: &mut State) -> &i32 { &state.total }",
+                      "int& c = part();", "let c = part(&mut state);",
+                      ("total = 5;", "state.total = 5;"), ("c", "*c")),
+            *returned("returned_then_call", "int& part() { return total; }\nvoid touch() { total = 5; }",
+                      "fn part(state: &mut State) -> &i32 { &state.total }\n"
+                      "fn touch(state: &mut State) { state.total = 5; }",
+                      "int& c = part();", "let c = part(&mut state);",
+                      ("touch();", "touch(&mut state);"), ("c", "*c")),
+            variant("stored_in_global",
+                    T(STATE[0] + "int one = 1;\nmut $H(static) kept = $M(one;_);",
+                      STATE[1] + "static ONE: i32 = 1;"),
+                    T("", "let mut state = State { total: 1, other: 5 };\n"
+                      "  let mut kept: $H(static) = $M(&ONE;_);"),
+                    T("kept = " + KEPT[0] + ";", "kept = " + KEPT[1] + ";"),
+                    Pair("read(kept)", "read(&kept)"), None, repeatable=False, never=True, inner=True,
+                    owners=("int",), holders=ONE)),
+              approximate="the state is a parameter, which a GTI signature does not show"),
+    ))
+
+# Temporaries ----------------------------------------------------------------------------
+
+def _temporary(destroyed: bool):
+    """`Temp` owns the leaf, `Arrow` a `Temp`, and `Peek` borrows a `Temp`."""
+    def functions(c: Context) -> Pair:
+        text = c.leaf is TEXT
+        kind, value, view = (
+            ("std::string", 'std::string("abcdefghijklmnopqrstuvwxyz0123456789")', "this.n.view()")
+            if text else ("int", "1", "this.n"))
+        if not text and c.leaf is not INT:
+            view = "raw_leaf(&this.n)"
+        end = {"Temp": "", "Arrow": "", "Peek": ""}
+        if destroyed:  # it leaves another number, so a later read shows it
+            end = {"Temp": "  ~Temp() { %s }\n" % ("" if text else "this.n = 9;"),
+                   "Arrow": "  ~Arrow() {}\n", "Peek": "  ~Peek() {}\n"}
+        leaf = c.leaf.elided.gti
+        gti = (f"class Temp {{\npublic:\n  mut {kind} n = {value};\n  Temp() {{}}\n{end['Temp']}"
+               f"  {leaf} look() {{ return {view}; }}\n  Temp& self() {{ return this; }}\n"
+               f"  {leaf} operator[](int index) {{ return {view}; }}\n"
+               # `*` must return a reference, so an owner of text has none.
+               + ("" if text else f"  {leaf} operator*() {{ return {view}; }}\n") + "};\n"
+               "Temp make_temp() { return Temp(); }\n"
+               f"class Arrow {{\n  mut Temp inner{{}};\npublic:\n  Arrow() {{}}\n{end['Arrow']}"
+               "  Temp& operator->() { return this.inner; }\n};\n"
+               "class Peek<lifetime h> {\n  Temp&<h> owner;\npublic:\n"
+               f"  Peek(Temp&<h> owner) : owner(owner) {{}}\n{end['Peek']}"
+               "  Temp&<this> operator->() { return this.owner; }\n"
+               "  Temp&<h> held() { return this.owner; }\n};\n"
+               f"{leaf} pick(Temp& x) {{ return x.look(); }}\n"
+               f"int number_of({leaf} x) {{ return {c.leaf.read.gti.format('x')}; }}")
+        owned, made, look = ("String", 'String::from("abcdefghijklmnopqrstuvwxyz0123456789")',
+                             "&str") if text else ("i32", "1", "&i32")
+        drops = "".join(f"impl Drop for {n}{g} {{ fn drop(&mut self) {{}} }}\n" for n, g in
+                        (("Temp", ""), ("Arrow", ""), ("Peek", "<'_>"))) if destroyed else ""
+        rust = (f"struct Temp {{ n: {owned} }}\nimpl Temp {{\n  fn new() -> Self {{ Temp {{ n: {made} }} }}\n"
+                f"  fn look(&self) -> {look} {{ &self.n }}\n  fn itself(&self) -> &Temp {{ self }}\n"
+                f"  fn at(&self, index: i32) -> {look} {{ &self.n }}\n"
+                f"  fn star(&self) -> {look} {{ &self.n }}\n}}\n"
+                "fn make_temp() -> Temp { Temp::new() }\nstruct Arrow { inner: Temp }\n"
+                "impl Arrow {\n  fn new() -> Self { Arrow { inner: Temp::new() } }\n"
+                "  fn arrow(&self) -> &Temp { &self.inner }\n}\n"
+                "struct Peek<'h> { owner: &'h Temp }\nimpl<'h> Peek<'h> {\n"
+                "  fn new(owner: &'h Temp) -> Self { Peek { owner } }\n"
+                "  fn arrow(&self) -> &Temp { self.owner }\n  fn held(&self) -> &'h Temp { self.owner }\n}\n"
+                f"fn pick(x: &Temp) -> {look} {{ x.look() }}\nfn same<T: ?Sized>(x: &T) -> &T {{ x }}\n"
+                f"fn number_of(x: {look}) -> i32 {{ {c.leaf.read.rust.format('x')} }}\n{drops}")
+        return Pair(gti, rust)
+    return functions
+
+
+OF_TEMPORARIES = {
+    "receiver": ("Temp().look()", "Temp::new().look()"),
+    "call_result": ("make_temp().look()", "make_temp().look()"),
+    "argument": ("pick(Temp())", "pick(&Temp::new())"),
+    "index": ("Temp()[0]", "Temp::new().at(0)"),
+    "dereference": ("*Temp()", "Temp::new().star()"),
+    "arrow": ("Arrow()->look()", "Arrow::new().arrow().look()"),
+    "chain": ("Temp().self().look()", "Temp::new().itself().look()"),
+    "field": ("Temp().n", "same(&Temp::new().n)"),
+    "holder": ("Peek<_>(base)->look()", "Peek::new(&base).arrow().look()"),
+}
+
+
+def of_temporary(name: str, expression: tuple[str, str], destroyed: bool) -> tuple[Route, ...]:
+    """Kept beyond the statement that made the temporary, or used only within it."""
+    options = dict(repeatable=False, inner=True, owners=("int", "string"), holders=("class", "enum"),
+                   twin=f"temporary.{name}{'_destroyed' if destroyed else ''}")
+    if name == "dereference":
+        options["owners"] = ("int",)
+    base = T("Temp base{};", "let base = Temp::new();")
+    kind = _temporary(destroyed)
+
+    def expand(form: tuple[str, str]):
+        def text(c: Context) -> Pair:
+            gti, rust = expression
+            if gti == "Temp().n":
+                gti = {TEXT: "Temp().n.view()", INT: gti}.get(c.leaf, "raw_leaf(&Temp().n)")
+            return T(form[0].replace("@", gti), form[1].replace("@", rust))(c)
+        return text
+
+    name += "_destroyed" if destroyed else ""
+    return (
+        variant(f"{name}_kept", kind, base, expand(("$H(_) c = $M(@;_);", "let c = $M(@;_);")),
+                Pair("read(c)", "read(&c)"), None, never=True, **options),
+        variant(f"{name}_used", kind, base, expand(("int number = number_of(@);", "let number = number_of(@);")),
+                Pair("number", "number"), None, **options))
+
+
+def of_library(name: str, owner_name: str, expression: tuple[str, str], extra=("", ""), before=("", ""),
+               **options) -> tuple[Route, ...]:
+    options |= dict(repeatable=False, inner=True, owners=(owner_name,), holders=("class", "enum"),
+                    twin=f"temporary.library_{name}")
+    functions = T(extra[0] + "int number_of($E x) { return $R(x); }",
+                  extra[1] + "fn number_of<'a>(x: $E) -> i32 { $R(x) }")
+
+    def store(c: Context) -> Pair:
+        made = c.make(Pair(*expression))
+        return Pair(f"{c.type().gti} c = {made.gti};", f"let c = {made.rust};")
+    return (
+        variant(f"library_{name}_kept", functions, T(*before), store,
+                Pair("read(c)", "read(&c)"), None, never=True, **options),
+        variant(f"library_{name}_used", functions, T(*before),
+                T(f"int number = number_of({expression[0]});", f"let number = number_of({expression[1]});"),
+                Pair("number", "number"), None, **options))
+
+
+TEMPORARIES = Group(
+    "A temporary is destroyed at the end of its statement. GTI never keeps one longer. Rust does "
+    "if a `let` borrows one directly, so the Rust programs reach it only through a call. An "
+    "overloaded operator is a method.", (
+        Shape("temporary", tuple(
+            route for destroyed in (False, True) for name, expression in OF_TEMPORARIES.items()
+            for route in of_temporary(name, expression, destroyed)) + (
+            # What the temporary borrows lives on, and the signature says that it is that.
+            variant("held_by_temporary", _temporary(True), T("Temp base{};", "let base = Temp::new();"),
+                    T("$H(_) c = $M(Peek<_>(base).held().look();_);",
+                      "let c = $M(Peek::new(&base).held().look();_);"),
+                    Pair("read(c)", "read(&c)"), None, repeatable=False, inner=True,
+                    owners=("int", "string"), holders=("class", "enum"), twin="temporary.holder_destroyed"),
+            *of_library("string", "string",
+                        ('std::string("abcdefghijklmnopqrstuvwxyz0123456789").view()',
+                         'String::from("abcdefghijklmnopqrstuvwxyz0123456789").as_str()')),
+            *of_library("vector", "element", ("numbers()[0u64]", "numbers().first().unwrap()"),
+                        ("std::vector<int> numbers() {\n  mut std::vector<int> made{};\n"
+                         "  made.push_back(1);\n  return made;\n}\n", "fn numbers() -> Vec<i32> { vec![1] }\n")),
+            *of_library("guard", "int", ("*cell.borrow()", "std::ops::Deref::deref(&cell.borrow())"),
+                        before=("std::ref_cell<int> cell{1};", "let cell = std::cell::RefCell::new(1);"),
+                        imports=("std.ref_cell",)))),
+    ))
+
+# `mut` borrows in other places, and borrows of borrows --------------------------------------
+
+CURSOR = ("enum @ Cursor<lifetime a> { at($X target), done };\n"
+          "int get(Cursor& c) {\n  switch (c) {\n    case Cursor::at(auto& target): return $D(target);\n"
+          "    case Cursor::done: return 9;\n  }\n}\n",
+          "enum Cursor<'a> { At($X), Done }\nfn get(c: &Cursor) -> i32 "
+          "{ match c { Cursor::At(target) => %s, Cursor::Done => 9 } }\n")
+
+
+def cursor(extra=("", ""), scoped: bool = False):
+    """A payload enum that holds a `mut` reference, and a function that reads through it."""
+    def functions(c: Context) -> Pair:
+        gti = CURSOR[0].replace("@ ", "class " if scoped else "")
+        # Rust matches a borrowed enum, so the payload is a reference to the reference.
+        rust = CURSOR[1] % c.owner.mut_read.rust.replace("*{}", "**{}").replace("{{", "{").replace(
+            "}}", "}").replace("{}", "target")
+        return T(gti + extra[0], rust + extra[1])(c)
+    return functions
+
+
+def placed(name: str, functions, store: tuple[str, str], read: tuple[str, str], **options) -> Route:
+    return exclusive(name, functions, store=store, read=read, repeatable=False, whole=None, **options)
+
+
+AT = "Cursor<_>::at($W)", "Cursor::At($W)"
+MUT_PLACES = Shape("mut_placed", (
+    placed("payload", cursor(), (f"mut Cursor<_> c = {AT[0]};", f"let mut c = {AT[1]};"),
+           ("get(c)", "get(&c)")),
+    placed("payload_scoped", cursor(scoped=True), (f"mut Cursor<_> c = {AT[0]};", f"let mut c = {AT[1]};"),
+           ("get(c)", "get(&c)")),
+    placed("payload_from_function", cursor(("Cursor<a> make<lifetime a>($X x) { return Cursor<a>::at(x); }",
+                                            "fn make<'a>(x: $X) -> Cursor<'a> { Cursor::At(x) }")),
+           ("mut Cursor<_> c = make($W);", "let mut c = make($W);"), ("get(c)", "get(&c)")),
+    placed("payload_in_field", cursor(("class Holds<lifetime a> {\npublic:\n  mut Cursor<a> cursor;\n"
+                                       "  Holds($X x) : cursor(Cursor<a>::at(x)) {}\n};",
+                                       "struct Holds<'a> { cursor: Cursor<'a> }")),
+           ("mut Holds<_> c{$W};", "let c = Holds { cursor: Cursor::At($W) };"),
+           ("get(c.cursor)", "get(&c.cursor)")),
+    placed("payload_moved_to_field", cursor(("class Holds<lifetime a> {\npublic:\n  mut Cursor<a> cursor;\n"
+                                             "  Holds(mut Cursor<a> x) : cursor(std::move(x)) {}\n};",
+                                             "struct Holds<'a> { cursor: Cursor<'a> }")),
+           (f"mut Holds<_> c{{{AT[0]}}};", f"let c = Holds {{ cursor: {AT[1]} }};"),
+           ("get(c.cursor)", "get(&c.cursor)")),
+    exclusive("payload_in_vector", cursor(), vector("Cursor<_>"),
+              (f"out.push_back({AT[0]});", f"out.push({AT[1]});"), ("get(out[0u64])", "get(&out[0])"), whole=None),
+    placed("aggregate", T("struct Agg<lifetime a> { $X to; int other; };",
+                          "struct Agg<'a> { to: $X, other: i32 }"),
+           ("mut Agg<_> c{.to = $W, .other = 3};", "let c = Agg { to: $W, other: 3 };"),
+           ("$D(c.to)", "$D(c.to)")),
+    placed("nested_object", T(SLOT[0] + "class Deep<lifetime a> {\npublic:\n  mut Slot<a> slot;\n"
+                              "  Deep($X x) : slot(Slot<a>(x)) {}\n};",
+                              SLOT[1] + "struct Deep<'a> { slot: Slot<'a> }"),
+           ("mut Deep<_> c{$W};", "let c = Deep { slot: Slot { to: $W } };"),
+           ("$D(c.slot.to)", "$D(c.slot.to)")),
+    placed("pair", T(*SLOT), ("std::pair<int, Slot<_>> c = std::pair<int, Slot<_>>(3, Slot<_>($W));",
+                              "let c = (3, Slot { to: $W });"), ("$D(c.second.to)", "$D(c.1.to)"),
+           imports=("std.utility",)),
+))
+
+
+def _chain(kind: str, steps: int, local: bool):
+    """A function that returns a borrow made in `steps` steps, of its argument or of a local."""
+    shared = kind == "shared"
+
+    def functions(c: Context) -> Pair:
+        param, step = (c.leaf.param, c.leaf.elided) if shared else (c.owner.mut_type("a"), c.owner.mut_type("e"))
+        first = c.borrow("local") if shared else Pair(*(re.sub(r"\bo\b", "local", t) for t in c.owner.mut_borrow))
+        declare = Pair(*(t.replace("{}", "local").replace("{{", "{").replace("}}", "}")
+                         .replace("local{local}", "local{}") for t in c.owner.declare))
+        begin = Pair(f"  {declare.gti}\n", f"  {declare.rust}\n") if local else Pair("", "")
+        source = first if local else Pair("x", "x")
+        gti = rust = ""
+        if kind == "calls":
+            names = [f"step{i}" for i in range(1, steps + 1)]
+            for i, name in enumerate(names):
+                inner = f"{names[i - 1]}(x)" if i else "x"
+                gti += f"{param.gti} {name}<lifetime a>({param.gti} x) {{ return {inner}; }}\n"
+                rust += f"fn {name}<'a>(x: {param.rust}) -> {param.rust} {{ {inner} }}\n"
+            last = Pair(*(f"{names[-1]}({t})" for t in source))
+        elif kind == "fields":
+            gti = f"class Hold<lifetime a> {{\npublic:\n  {param.gti} to;\n  Hold({param.gti} to) : to(to) {{}}\n}};\n"
+            rust = f"struct Hold<'a> {{ to: {param.rust} }}\n"
+            for i in range(1, steps + 1):
+                begin = Pair(begin.gti + f"  mut Hold<_> h{i}{{{source.gti}}};\n",
+                             begin.rust + f"  let h{i} = Hold {{ to: {source.rust} }};\n")
+                source = Pair(f"h{i}.to", f"h{i}.to")
+            last = source
+        else:
+            again = Pair("{}", "&*{}" if shared else "&mut *{}")
+            for i in range(1, steps + 1):
+                begin = Pair(begin.gti + f"  {step.gti} r{i} = {source.gti};\n",
+                             begin.rust + f"  let r{i} = {source.rust};\n")
+                source = Pair(f"r{i}", again.rust.format(f"r{i}"))
+            last = source
+        return Pair(gti + f"{param.gti} chain<lifetime a>({param.gti} x) {{\n{begin.gti}  return {last.gti};\n}}",
+                    rust + f"fn chain<'a>(x: {param.rust}) -> {param.rust} {{\n{begin.rust}  {last.rust}\n}}")
+    return functions
+
+
+def chains(kind: str, steps: int) -> tuple[Route, Route]:
+    name, options = f"{kind}_{steps}", dict(repeatable=False, holders=ONE, twin=f"reborrow_chain.{kind}_{steps}")
+    if kind == "shared":
+        store, read = T("$E r = chain($O);", "let r = chain($O);"), T("$R(r)", "$R(r)")
+    else:
+        store, read = T("$Z r = chain($W);", "let r = chain($W);"), T("$D(r)", "$D(r)")
+        options["exclusive"] = True
+    return (variant(name, _chain(kind, steps, False), NONE, store, read, None, **options),
+            variant(f"{name}_of_local", _chain(kind, steps, True), NONE, store, read, None,
+                    never=True, inner=True, **options))
+
+
+def part_chains(mut: bool, steps: int) -> tuple[Route, ...]:
+    """The same with a part of an object that holds a borrow: of `this`, or of a local one."""
+    word, kind, ref = ("mut ", "part_mut", "&mut ") if mut else ("", "part", "&")
+    name = f"{kind}_{steps}"
+    gti = "".join(f"    {word}int& r{i} = {f'r{i - 1}' if i > 1 else '@.n'};\n" for i in range(1, steps + 1))
+    rust = "".join(f"    let r{i} = {f'{ref}*r{i - 1}' if i > 1 else f'{ref}@.n'};\n" for i in range(1, steps + 1))
+
+    def functions(local: bool):
+        first = (f"    {word}Keep<_> own{{this.link}};\n", "    let mut own = Keep::new(self.link);\n"
+                 ) if local else ("", "")
+        root = ("own", "own") if local else ("this", "self")
+        return T(f"class Keep<lifetime a> {{\npublic:\n  mut int n = 1;\n  $P link;\n"
+                 f"  Keep($P link) : link(link) {{}}\n  {word}int& part() {word}{{\n{first[0]}"
+                 + gti.replace("@", root[0]) + f"    return r{steps};\n  }}\n}};",
+                 "struct Keep<'a> { n: i32, link: $P }\nimpl<'a> Keep<'a> {\n"
+                 "  fn new(link: $P) -> Self { Keep { n: 1, link } }\n"
+                 f"  fn part({ref}self) -> {ref}i32 {{\n{first[1]}" + rust.replace("@", root[1])
+                 + f"    r{steps}\n  }}\n}}")
+    return tuple(variant(
+        name + suffix, functions(local), T(f"{word}Keep<_> keep{{$V}};", "let mut keep = Keep::new($V);"),
+        T(f"{word}int& r = keep.part();", "let r = keep.part();"), Pair("r", "*r"), None,
+        repeatable=False, never=local, inner=True, owners=("int", "field", "element"), holders=ONE,
+        twin=f"reborrow_chain.{name}") for suffix, local in (("", False), ("_of_local", True)))
+
+
+CHAINS = Shape("reborrow_chain", tuple(
+    route for kind in ("shared", "mut", "fields", "calls") for steps in (1, 2, 3)
+    for route in chains(kind, steps)) + tuple(
+    route for mut in (False, True) for steps in (1, 2, 3) for route in part_chains(mut, steps)))
+MORE_MUT = Group("As `mut` borrows above. A payload enum is an `enum`, a designated initializer a "
+                 "struct expression.", (MUT_PLACES, CHAINS))
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
     "generics": GENERICS, "method results": RESULTS,
-    "hidden borrows": HIDDEN_BORROWS, "missing bodies": ELSEWHERE}
+    "hidden borrows": HIDDEN_BORROWS, "missing bodies": ELSEWHERE,
+    "library owners": LIBRARY, "globals": GLOBALS,
+    "temporaries": TEMPORARIES, "mut places": MORE_MUT}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

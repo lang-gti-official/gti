@@ -360,6 +360,9 @@ class Route:
     # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
     # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
     second: str = ""
+    # The route that has the other kind, accepted or rejected, when one function or statement
+    # cannot be both. Together they need both kinds.
+    twin: str = ""
     # The same without inheritance or a virtual call. GTI has to judge both alike, which
     # needs no Rust.
     flat: "Route | None" = None
@@ -708,8 +711,9 @@ ROUTES = {route.name: route for route in (
 EVENTS = ("none", "write", "write_after_use", "write_sibling", "move", "ends",
           "write_second", "ends_second")
 # `read` reads the owner, which only a `mut` borrow forbids. `write_held` writes what the
-# object `o` borrows. (That cannot end before `o`, which holds it.)
-SHAPE_EVENTS = (*EVENTS, "read", "write_held")
+# object `o` borrows. (That cannot end before `o`, which holds it.) `borrow_again` and
+# `mut_again` borrow a second time what a `mut` borrow has.
+SHAPE_EVENTS = (*EVENTS, "read", "write_held", "borrow_again", "mut_again")
 CONTROLS = ("once", "if", "loop")
 USES = ("value", "whole")
 
@@ -762,6 +766,8 @@ def admissible(case: Case) -> bool:
     # The destination must exist before an owner that ends early.
     if case.event in ("ends", "ends_second") and not route.repeatable and not (
             route.second == "keeps" and route.whole):
+        return False
+    if case.event in ("borrow_again", "mut_again") and not (route.exclusive and not route.part):
         return False
     if case.event == "write_held" and owner.held is None:
         return False
@@ -842,6 +848,13 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
             parts += [_fill(owner.sibling, "o"), finish, read]
         elif case.event == "move":
             parts += [_fill(owner.consume, "o"), finish, read]
+        elif case.event == "borrow_again":
+            again = c.borrow()
+            parts += [Pair(f"{c.leaf.elided.gti} again = {again.gti};", f"let again = {again.rust};"),
+                      finish, read]
+        elif case.event == "mut_again":
+            parts += [Pair(f"{owner.mut_type('e').gti} again = {owner.mut_borrow.gti};",
+                           f"let again = {owner.mut_borrow.rust};"), finish, read]
         elif case.event == "read":
             parts += [_fill(owner.peek, changed), finish, read]
     body = Pair("\n".join(_indent(p.gti) for p in parts if p.gti),

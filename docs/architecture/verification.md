@@ -357,7 +357,9 @@ and functions, and results that borrow the receiver, a parameter or what an obje
 It also hides borrows: in raw storage, behind an interface, behind an erased reference and
 behind an untyped address. Where the type does not show the borrow, only a borrow of static
 data is right, and Rust says so with `'static`. A last group calls functions whose bodies are
-not in the program, only their declarations. A copy with the bodies is what runs.
+not in the program, only their declarations. A copy with the bodies is what runs. Further
+groups cover library wrappers, containers and exchanges, globals, borrows from temporaries,
+`mut` borrows put into payloads, fields and elements, and borrows of borrows.
 Its cases cover each pair of choices once instead of every combination.
 Each group says how its GTI constructs are written in Rust. Where the Rust program has
 another structure, the shape is marked `approximate`, and agreement there is no evidence
@@ -414,6 +416,14 @@ Every shape needs a program that both compilers accept and one that both reject,
 does every choice within a group. Otherwise a checker could pass by never looking.
 `rust_borrow_one_sided.json` explains each exception.
 
+Two routes may share the two kinds, if one statement cannot be both right and wrong. They
+name each other as `twin`.
+
+`scripts/debug/borrow_coverage.py --compiler GTI` lists what the shapes do not contain. It
+reads the MIR of the generated programs and of a corpus, `tests/ui` and `examples`. It prints
+every form of an instruction, operand, loan or terminator with a borrow that occurs in the
+corpus and in no shape, and the MIR names that occur nowhere.
+
 A sample of the accepted programs, which includes every new shape, also runs under
 AddressSanitizer (`memory_check.py`). Any finding is an unsound program, whatever Rust
 says. The end of a block and a move do not show in the IR, so the check writes them into
@@ -431,7 +441,8 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
   most types with a borrow, so those shapes compare few verdicts;
 - C functions. They are in the past reports below, not in a shape, since Rust's `extern`
   functions follow the same rules as its other functions;
-- wrappers, nested containers, exchanges, globals and async functions, which have no shape yet;
+- async functions, which have no shape yet;
+- globals that are destroyed at exit, whose order Rust does not have;
 - variables that the memory check could not follow. The run counts the accepted programs
   that ran without every variable watched;
 - `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some

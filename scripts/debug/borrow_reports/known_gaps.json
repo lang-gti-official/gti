@@ -639,6 +639,11 @@
    "name": "reviewer/lc6_method_text_from_param_written_ok",
    "got": "reject",
    "report": "#1372"
+  },
+  {
+   "name": "review_temporary_arrow_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
   }
  ],
  "new": [
@@ -691,6 +696,36 @@
    "name": "reviewer/lc6_method_text_from_param_written_ok",
    "got": "not reached",
    "report": "#1372, today's false error stops it before the checker"
+  },
+  {
+   "name": "global_ends_before_reader",
+   "got": "unsupported",
+   "report": "RFC 0021 judges it; a mutable global is not judged yet"
+  },
+  {
+   "name": "review_temporary_arrow",
+   "got": "accept",
+   "report": "found in the review of RFC 0021"
+  },
+  {
+   "name": "review_guard_view",
+   "got": "accept",
+   "report": "found in the review of RFC 0021"
+  },
+  {
+   "name": "review_payload_read",
+   "got": "accept",
+   "report": "found in the review of RFC 0021"
+  },
+  {
+   "name": "review_payload_twice",
+   "got": "accept",
+   "report": "found in the review of RFC 0021"
+  },
+  {
+   "name": "review_chain_two",
+   "got": "accept",
+   "report": "found in the review of RFC 0021"
   }
  ]
 }

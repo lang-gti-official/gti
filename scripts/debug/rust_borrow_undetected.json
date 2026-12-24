@@ -81,11 +81,16 @@
       "base_field.own_method",
       "base_field.read_through_base",
       "between_boxes.*",
+      "container.*_element",
+      "exchanged.exchange",
+      "exchanged.swap",
       "out_parameter",
       "own_*.assign_*",
       "untyped_handle.copied",
       "untyped_handle.shown",
-      "user_container.set"
+      "user_container.set",
+      "wrapper.pair_field",
+      "wrapper.ref_cell"
     ],
     "events": [
       "write_second"
@@ -143,5 +148,55 @@
       "write_after_use"
     ],
     "reason": "Not detectable at run time: only destroying the object still needs the borrow, and this destructor reads nothing. Behind an interface that is not known."
+  },
+  {
+    "routes": [
+      "temporary.argument_kept",
+      "temporary.arrow_kept",
+      "temporary.call_result_kept",
+      "temporary.chain_kept",
+      "temporary.dereference_kept",
+      "temporary.field_kept",
+      "temporary.holder*_kept",
+      "temporary.index_kept",
+      "temporary.receiver_kept"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: the temporary has no destructor that changes it, and nothing has used its place again. The check follows only variables."
+  },
+  {
+    "routes": [
+      "mut_placed.*",
+      "reborrow_chain.*"
+    ],
+    "events": [
+      "read",
+      "borrow_again",
+      "mut_again"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "mut_placed.payload_in_vector"
+    ],
+    "events": [
+      "none"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "mut_reference.*",
+      "mut_in_object.*"
+    ],
+    "events": [
+      "borrow_again",
+      "mut_again"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
   }
 ]

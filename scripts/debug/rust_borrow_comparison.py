@@ -102,9 +102,15 @@ RUST_OVERRIDE = "method not compatible with trait"
 FUNCTION = "a function"
 RUST_RELATION = frozenset({"lifetime", "E0308", "E0106", "E0521", "E0621", "E0700"})
 
-# Types that may not hold a borrow: a unique allocation, and `std::function` over one.
-RESTRICTIONS = ("Unique allocation cannot retain checked borrowed state",
-                "Inline polymorphic storage requires one completed payload")
+# Types that may not hold a borrow: a unique allocation, `std::function` over one, and
+# library owners whose constraints an object with a reference does not meet.
+RESTRICTIONS = re.compile(
+    r"Unique allocation cannot retain checked borrowed state"
+    r"|Inline polymorphic storage requires one completed payload"
+    r"|Move assignment is unavailable for type "
+    r"|Raw construction cannot store checked borrowed state"
+    r"|std::move requires a movable value, but type 'unknown'"
+    r"|Type '.*' does not satisfy concept 'std::(relocatable|storage_element|movable)<")
 
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
@@ -181,7 +187,7 @@ def classify_gti(status: int, output: str) -> Verdict:
     if set(codes) <= GTI_BORROW:
         return Verdict(REJECT, codes, message)
     foreign = [text for code, text in errors if code not in GTI_BORROW]
-    if all(text.startswith(RESTRICTIONS) for text in foreign):
+    if all(map(RESTRICTIONS.match, foreign)):
         return Verdict(RESTRICTED, codes, foreign[0])
     return Verdict(OTHER, codes, foreign[0])
 
@@ -456,7 +462,7 @@ def one_sided(results: list[Result], checker: str) -> list[tuple[str, str]]:
         for where in (shape, *(f"{level}: {axis} {getattr(case, axis)}" for axis in AXES)):
             seen[where] |= {verdict.kind} if agreement == AGREE else set()
         if checker == "rustc":  # a caller that is right and one that is wrong
-            seen[f"route {case.route}"] |= {verdict.kind} | (
+            seen[f"route {route.twin or case.route}"] |= {verdict.kind} | (
                 {ACCEPT} if route.never or route.inner else set())
     return [(where, kind) for where, kinds in seen.items()
             for kind in (ACCEPT, REJECT) if kind not in kinds]
