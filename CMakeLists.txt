@@ -732,6 +732,7 @@ add_library(
   "src/compiler/support.cpp"
   "src/compiler/target.cpp"
   "src/compiler/token.cpp"
+  "src/compiler/token_classification.cpp"
 )
 target_include_directories("gti_compiler" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
 target_include_directories("gti_compiler" PRIVATE
@@ -1033,6 +1034,10 @@ add_library(
   "src/driver/registry_commands.cpp"
   "src/driver/package_documentation.cpp"
   "src/driver/documentation_html.cpp"
+  "src/driver/doc_site_assets.cpp"
+  "src/driver/doc_site_model.cpp"
+  "src/driver/doc_site_paths.cpp"
+  "src/driver/doc_markdown.cpp"
   "src/driver/test_runner.cpp"
   "src/driver/test_report.cpp"
   "src/driver/project.cpp"

@@ -3897,7 +3897,11 @@ class SemanticTypePrinter {
 public:
   using GenericParameterLookup =
       std::function<const GenericParameterInfo *(GenericParameterId)>;
-  explicit SemanticTypePrinter(const SemanticModel &semantics);
+  // Rewrites the qualified name of one printed class or enum type.
+  using NominalDecorator =
+      std::function<std::string(const SemanticType &, std::string)>;
+  explicit SemanticTypePrinter(const SemanticModel &semantics,
+                               const NominalDecorator *decorator = nullptr);
 
   [[nodiscard]] std::string print(const SemanticType &type) const;
   // Registration may supply declaration-owned parameters not yet published
@@ -3907,6 +3911,7 @@ public:
 
 private:
   const SemanticModel &semantics;
+  const NominalDecorator *decorator;
 };
 
 struct SemanticInstanceAnalysis {
