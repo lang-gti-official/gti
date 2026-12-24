@@ -5075,12 +5075,12 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
 // processing a concrete class requests every virtual member from HIR.
 auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
     -> bool {
-  if (trustedBodies == TrustedBodyAnalysis::Complete ||
+  if ((trustedBodies == TrustedBodyAnalysis::Complete && !declarationsOnly) ||
       requiredFunctionBodies.contains(&stmt) || instanceAnalysisActive ||
       onDemandBodyAnalysis || functionDepth != 0 || lambdaDepth != 0) {
     return false;
   }
-  return reachableDeferrable(stmt);
+  return declarationsOnly || reachableDeferrable(stmt);
 }
 
 // A checked package row marked nativeEntry carries every fact a caller reads

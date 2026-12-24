@@ -2935,6 +2935,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
+      (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
            ? result.sourceGraph.sourceOwners()->resolutionIdentity()
@@ -3185,6 +3186,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                             options.mirLoweringJobs);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    semantic.setDeclarationsOnly(options.declarationsOnly);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));

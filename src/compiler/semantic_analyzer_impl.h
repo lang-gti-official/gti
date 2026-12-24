@@ -320,6 +320,8 @@ public:
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
+  // FrontendOptions::declarationsOnly.
+  bool declarationsOnly = false;
   bool analysisCancelled = false;
   void throwIfCancelled() const {
     if (enforceErrorLimit && compileLimits.errorLimit != 0) {
