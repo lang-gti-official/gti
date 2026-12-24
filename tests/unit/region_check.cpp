@@ -1739,7 +1739,29 @@ int main() { return two() + read() + after(); }
 // Lowering can give up on a part of a body and go on. The check must not
 // accept what is left. An endless loop leaves nothing out.
 GTI_UNIT_TEST(region_check_incomplete_bodies) {
-  return check("incomplete bodies", R"(
+  // One error can stand for a part that several bodies lack.
+  const int instances = check(
+      "instances", R"(
+class View<T> {
+public:
+  T& borrowed;
+  mut int owned = 1;
+  View(T& source) : borrowed(source) {}
+  mut int& invalid() mut {
+    mut View<T> local{this.borrowed};
+    mut int& parent = local.owned;
+    mut int& child = parent;
+    return child;
+  }
+};
+int number() { int x = 1; mut View<int> v{x}; return v.invalid(); }
+int truth() { bool x = true; mut View<bool> v{x}; return v.invalid(); }
+int other() { return 1; }
+int main() { return number() + truth() + other(); }
+)",
+      {{"number", unsupported}, {"truth", unsupported}, {"other", accepted}});
+  return instances +
+             check("incomplete bodies", R"(
 class View {
 public:
   int& borrowed;
@@ -1761,7 +1783,8 @@ int endless(int n) {
 }
 int main() { return endless(3); }
 )",
-               {{"View::invalid", unsupported}, {"endless", accepted}}) != 0;
+                   {{"View::invalid", unsupported}, {"endless", accepted}}) !=
+         0;
 }
 
 // A call through a base may run an override that the check does not cover.
