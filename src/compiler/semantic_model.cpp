@@ -316,7 +316,7 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .compiledDeclarations = unit.compiledDeclarations,
          .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(

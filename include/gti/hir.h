@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -1022,6 +1023,8 @@ struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
   std::string retention;
+  // Empty if the record has no row for the entry.
+  std::optional<RegionRelations> relations = {};
   // The names that the package's object and its users give the storage.
   std::map<SymbolId, std::string> storageNames = {};
 };

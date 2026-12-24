@@ -12,6 +12,8 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +69,10 @@ struct RegionBodyReport {
 
 struct RegionCheckReport {
   std::vector<RegionBodyReport> bodies;
+  // Bodies that need no verdict, because they have no code.
+  std::vector<MirBodyAddress> settled;
+  // All others that are not in `bodies`.
+  std::vector<MirBodyAddress> unjudged;
   // The bodies the program has, counted from its tables and not by the check:
   // every one is in `bodies` or in `skipped`, which says why it was not
   // judged. A declaration without code here is no body.
@@ -107,12 +113,49 @@ struct RegionCheckReport {
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
                    const SourceManager *sources = nullptr);
 
+// The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
+// in place of all of it: without `report` the analysis never reached the
+// check, and after an internal error its verdicts say nothing.
+[[nodiscard]] std::string formatRegionCheck(const FrontendResult &result,
+                                            const RegionCheckReport *report,
+                                            bool everyBody);
+
+// Fills in the bodies without a verdict: `settled` and `unjudged`.
+void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        RegionCheckReport &report);
+
+// The bodies of one analysed program that `report` accounts for, named so that
+// another analysis of the same sources finds them again: judged, or without
+// code. Empty when the program was not judged.
+[[nodiscard]] std::set<std::string>
+accountedRegionBodies(const FrontendResult &result,
+                      const RegionCheckReport *report);
+
+// Compares them with the program that code generation gets, and prints
+//
+//   region-check linked: bodies=N by-declaration=N unaccounted=N
+//
+// with a line "region-check NOT JUDGED: NAME" for each unaccounted body.
+// `by-declaration` counts written bodies without a name of their own, as two
+// closures in one macro. They are accounted for when the check judged all that
+// share the declaration and there are no more of them here.
+[[nodiscard]] std::string
+formatLinkedBodies(const FrontendResult &built,
+                   const std::set<std::string> &accounted);
+
+// Whether GTI_REGION_CHECK is set. A build then analyses every target: the
+// cache does not say whether this check judged what it holds.
+[[nodiscard]] bool regionCheckRequested();
+
+// With the variable set, says that a build stopped before this target.
+void printUnreachedTarget(std::string_view target);
+
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the
 // report to standard error. `all` lists accepted bodies too. Nothing is shared
-// with the caller's analysis, so its result cannot change. Without the
-// variable this does nothing.
-void printRegionCheck(
+// with the caller's analysis, so its result cannot change. Returns the bodies
+// it accounts for. Without the variable this does nothing.
+std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze);
 

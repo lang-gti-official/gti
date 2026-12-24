@@ -247,6 +247,53 @@ int main() { return 0; }
        {"class Virtual", "types: T invariant"}});
 }
 
+// A parameter that fields use in opposite directions allows no change, in
+// whatever order the fields come and however deep the uses are.
+GTI_UNIT_TEST(region_scheme_joined_variance) {
+  return check(
+      R"(
+import std.functional;
+struct Takes<T> {
+  std::function_ref<void(T)> f;
+  Takes(std::function_ref<void(T)> f) : f(f) {}
+};
+struct ValueThenTakes<T> {
+  T v;
+  std::function_ref<void(T)> f;
+  ValueThenTakes(T v, std::function_ref<void(T)> f) : v(v), f(f) {}
+};
+struct TakesThenValue<T> {
+  std::function_ref<void(T)> f;
+  T v;
+  TakesThenValue(std::function_ref<void(T)> f, T v) : f(f), v(v) {}
+};
+struct TakesAndReturns<T> {
+  std::function_ref<T(T)> f;
+  TakesAndReturns(std::function_ref<T(T)> f) : f(f) {}
+};
+struct TakesTaker<T> {
+  std::function_ref<void(std::function_ref<void(T)>)> f;
+  TakesTaker(std::function_ref<void(std::function_ref<void(T)>)> f) : f(f) {}
+};
+struct Text<lifetime a> {
+  std::function_ref<std::string_view<a>(std::string_view<a>)> f;
+  Text(std::function_ref<std::string_view<a>(std::string_view<a>)> f) : f(f) {}
+};
+struct TakesText<lifetime a> {
+  std::function_ref<void(std::string_view<a>)> f;
+  TakesText(std::function_ref<void(std::string_view<a>)> f) : f(f) {}
+};
+int main() { return 0; }
+)",
+      {{"class Takes", "types: T contravariant not held"},
+       {"class ValueThenTakes", "types: T invariant"},
+       {"class TakesThenValue", "types: T invariant"},
+       {"class TakesAndReturns", "types: T invariant not held"},
+       {"class TakesTaker", "types: T covariant not held"},
+       {"class Text", "regions: 'a invariant, '2 elided covariant"},
+       {"class TakesText", "regions: 'a contravariant, '2 elided covariant"}});
+}
+
 // What a function stores through a pointer that can be written has to fit the
 // caller's object exactly; one that only reads can take a longer-lived object.
 // The two parameters of `keep` have slots of their own, so a store between them

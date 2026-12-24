@@ -256,6 +256,13 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
   std::erase_if(program.packageDestructors_, [&](const auto &row) {
     return row.first > program.destructors.size();
   });
+  std::erase_if(program.regionRelations_, [&](const auto &row) {
+    const auto &[kind, owner] = row.first;
+    return owner > (kind == MirBodyKind::Function ? program.functions.size()
+                    : kind == MirBodyKind::Constructor
+                        ? program.constructors.size()
+                        : program.destructors.size());
+  });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
   // Diagnostic lowering saw the larger HIR. The executable prefix must keep
@@ -533,6 +540,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
         result.program.omitsApplicationDefinitions_ = true;
       if (!entry.retention.empty())
         result.program.packageRetentions_.emplace(instance.id, entry.retention);
+      if (entry.relations)
+        result.program.recordRegionRelations(
+            {MirBodyKind::Function, instance.id}, *entry.relations);
       if (effects.empty())
         result.program.noAmbientStorageImports_.insert(instance.id);
     }
@@ -541,10 +551,16 @@ MirLowerer::lowerProgram(const HirProgram &source,
       const auto &units = source.analysisSeal().sourceGraph.units;
       const auto unit = std::ranges::find(units, instance.sourceUnit,
                                           &SemanticSourceUnitSeal::id);
-      if (unit != units.end() && unit->compiledScalarInterface &&
-          std::ranges::binary_search(unit->noAmbientStorageDeclarations,
-                                     instance.source->name().position))
-        result.program.noAmbientStorageImports_.insert(instance.id);
+      if (unit != units.end() && unit->compiledScalarInterface) {
+        const auto &facts = unit->compiledDeclarations;
+        const auto position = instance.source->name().position;
+        if (std::ranges::binary_search(facts.noAmbientStorage, position))
+          result.program.noAmbientStorageImports_.insert(instance.id);
+        if (const auto row = facts.relationPositions.find(position);
+            row != facts.relationPositions.end())
+          result.program.recordRegionRelations(
+              {MirBodyKind::Function, instance.id}, {true, row->second, {}});
+      }
     }
     std::vector<MirCallableParameter> callableParameters;
     callableParameters.reserve(instance.callableParameters.size());
@@ -662,9 +678,13 @@ MirLowerer::lowerProgram(const HirProgram &source,
   result.program.constructors.reserve(source.constructorInstances().size());
   for (const HirConstructorInstance &instance : source.constructorInstances()) {
     if (const auto entry = source.packageConstructors().find(instance.id);
-        instance.bodyOmitted && entry != source.packageConstructors().end())
+        instance.bodyOmitted && entry != source.packageConstructors().end()) {
       result.program.packageConstructors_.emplace(instance.id,
                                                   entry->second.retention);
+      if (entry->second.relations)
+        result.program.recordRegionRelations(
+            {MirBodyKind::Constructor, instance.id}, *entry->second.relations);
+    }
     std::vector<MirConstructorInitializer> initializers;
     initializers.reserve(instance.initializers.size());
     for (const HirConstructorInitializer &initializer : instance.initializers) {
@@ -708,9 +728,13 @@ MirLowerer::lowerProgram(const HirProgram &source,
   result.program.destructors.reserve(source.destructorInstances().size());
   for (const HirDestructorInstance &instance : source.destructorInstances()) {
     if (const auto entry = source.packageDestructors().find(instance.id);
-        instance.bodyOmitted && entry != source.packageDestructors().end())
+        instance.bodyOmitted && entry != source.packageDestructors().end()) {
       result.program.packageDestructors_.emplace(instance.id,
                                                  entry->second.retention);
+      if (entry->second.relations)
+        result.program.recordRegionRelations(
+            {MirBodyKind::Destructor, instance.id}, *entry->second.relations);
+    }
     // An omitted destructor body is empty, which already lowers to the
     // bodyless skeleton; only its definition kind changes.
     result.program.destructors.push_back({

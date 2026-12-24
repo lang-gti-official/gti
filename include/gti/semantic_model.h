@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compiled_interface_names.h"
 #include "gti/concurrency.h"
 #include "gti/optional_payload.h"
 #include "gti/process_memory_runtime.h"
@@ -2394,7 +2395,7 @@ struct SemanticSourceUnitSeal {
   bool prelude = false;
   bool compiledScalarInterface = false;
   // Sorted function-name byte offsets in the admitted, generated facade.
-  std::vector<std::size_t> noAmbientStorageDeclarations;
+  CompiledDeclarationFacts compiledDeclarations;
 
   std::string moduleName;
   friend bool operator==(const SemanticSourceUnitSeal &,

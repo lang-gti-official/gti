@@ -1,0 +1,67 @@
+#pragma once
+
+// What a body requires of its callers beyond its signature (RFC 0021, LC-7),
+// for callers that do not have the body: a compiled package's functions, and
+// those that an incremental build took from the previous one.
+//
+// Only the format so far. No body is recorded as determined, and the check
+// does not read a record: it analyses every body from source.
+//
+// Calls through `virtual` and `extern "C"` declarations never need this. They
+// use the declared signature alone, whatever body they reach. That is safe:
+// an override that stores what its signature does not say is an error at the
+// store, and the author of an `extern "C"` declaration vouches for it.
+
+#include <cstddef>
+#include <limits>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace lang {
+
+// Pairs of positions in the signature's list of slots: the first outlives the
+// second. The second is `staticRelationPosition` when it must be static.
+using RegionRelationPairs = std::vector<std::pair<std::size_t, std::size_t>>;
+inline constexpr std::size_t staticRelationPosition =
+    std::numeric_limits<std::size_t>::max();
+
+struct RegionRelations {
+  // Whether the check accepted the body. If not, the pairs say nothing.
+  bool determined = false;
+  // Digest of the numbering that the pairs use.
+  std::string positions;
+  RegionRelationPairs pairs;
+
+  friend bool operator==(const RegionRelations &,
+                         const RegionRelations &) = default;
+};
+
+// Native symbol -> what its callers must observe. A symbol without a row is
+// like one whose row is not determined.
+using PackageRelations = std::map<std::string, RegionRelations>;
+
+// The row of an accepted body. `positions` describes the numbering in full:
+// the checker's text for this instance's signature.
+[[nodiscard]] RegionRelations
+determinedRegionRelations(std::string_view positions,
+                          RegionRelationPairs pairs);
+
+// What a call must add for a callee whose signature has `count` positions,
+// numbered as `positions` says. Nothing if that is unknown: the row is absent
+// or not determined, numbers them another way, or names a position that the
+// signature does not have. The caller then needs the callee's body, and
+// without it cannot be checked.
+[[nodiscard]] std::optional<RegionRelationPairs>
+regionRelationsForCall(const RegionRelations *row, std::string_view positions,
+                       std::size_t count);
+
+// One canonical text for each row. Decoding any other text throws
+// `std::invalid_argument`.
+[[nodiscard]] std::string encodeRegionRelations(const RegionRelations &);
+[[nodiscard]] RegionRelations decodeRegionRelations(std::string_view);
+
+} // namespace lang

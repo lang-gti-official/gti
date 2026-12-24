@@ -2913,8 +2913,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   for (const auto &unit : result.sourceGraph.sourceUnits())
     if (unit.compiledScalarInterface) {
       frontendCacheContext += "\ncompiled-scalar:" + std::to_string(unit.id);
-      for (const auto offset : unit.noAmbientStorageDeclarations)
+      for (const auto offset : unit.compiledDeclarations.noAmbientStorage)
         frontendCacheContext += ":" + std::to_string(offset);
+      for (const auto &[offset, positions] :
+           unit.compiledDeclarations.relationPositions)
+        frontendCacheContext += ":" + std::to_string(offset) + "=" + positions;
     }
   const std::size_t preSemanticDiagnostics = result.diagnostics.size();
   // Trusted prefix preamble: the leading compiler-trusted units of the
@@ -3649,7 +3652,7 @@ HirLoweringResult Frontend::lowerHir(
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly && bindPackages)
+        !options.lowerEntryUnitOnly && bindPackages && !options.inspectMir)
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;

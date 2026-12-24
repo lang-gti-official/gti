@@ -23,7 +23,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-15";
+constexpr std::string_view schema = "gti-application-records-16";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -736,6 +736,7 @@ void ApplicationRecords::save(
       out.number(write);
     }
     out.text(row->retention);
+    out.text(encodeRegionRelations(row->relations));
   }
   const auto storage = storageIn(built, ids);
   out.number(storage.size());
@@ -1029,6 +1030,7 @@ bool ApplicationRecords::read() {
       row.storage.emplace(symbol, in.number() != 0);
     }
     row.retention = in.text();
+    row.relations = decodeRegionRelations(in.text());
     row.symbol = bodies_.at({unsigned(MirBodyKind::Function), identity}).symbol;
     functions_.emplace(identity, std::move(row));
   }
@@ -1584,6 +1586,7 @@ ApplicationRecords::entries() const {
       result->storage.emplace(row.contract, row.storage);
     if (!row.retention.empty())
       result->retentions.emplace(row.contract, row.retention);
+    result->relations.emplace(row.contract, row.relations);
   }
   return result;
 }

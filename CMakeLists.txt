@@ -600,6 +600,8 @@ add_library(
   "src/compiler/semantic_lifetime_names.cpp"
   "src/compiler/semantic_region_schemes.cpp"
   "src/compiler/region_intrinsic_flow.cpp"
+  "src/compiler/region_check_linked.cpp"
+  "src/compiler/region_relations.cpp"
   "src/compiler/region_scheme_printer.cpp"
   "src/compiler/semantic_tryable_propagation.cpp"
   "src/compiler/semantic_async.cpp"

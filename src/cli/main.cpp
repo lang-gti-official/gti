@@ -3272,6 +3272,32 @@ projectBuildCompilation(const lang::driver::ProjectBuildPlan &plan,
       .withCompileLimits(plan.compileLimits());
 }
 
+// Reports the targets a stopped build never analysed, unless it starts again
+// from source.
+class UnreachedTargets {
+public:
+  UnreachedTargets(const lang::driver::ProjectBuildPlan &plan,
+                   const std::filesystem::path *startsAgain)
+      : plan(plan), startsAgain(startsAgain) {}
+  UnreachedTargets(const UnreachedTargets &) = delete;
+  UnreachedTargets &operator=(const UnreachedTargets &) = delete;
+  ~UnreachedTargets() {
+    if (reached || (startsAgain && !startsAgain->empty()))
+      return;
+    const auto &dependencies = plan.compiledBuildDependencies();
+    for (std::size_t i = started; i < dependencies.size(); ++i)
+      lang::printUnreachedTarget(dependencies[i].targetName());
+    lang::printUnreachedTarget(plan.targetName());
+  }
+
+  std::size_t started = 0; // Of the plan's dependencies.
+  bool reached = false;    // The plan's own target.
+
+private:
+  const lang::driver::ProjectBuildPlan &plan;
+  const std::filesystem::path *startsAgain;
+};
+
 int buildProjectPlan(
     const lang::driver::ProjectBuildPlan &plan, const ProjectOptions &options,
     const lang::driver::ToolchainLayout &toolchain,
@@ -3358,7 +3384,9 @@ int buildProjectPlan(
   std::future<lang::driver::BuildScriptExecutionResult> buildScripts;
   if (runsScripts && !plan.compiledBuildDependencies().empty())
     buildScripts = startScripts();
+  UnreachedTargets unreached(plan, unsupportedLibrary);
   for (const auto &dependency : plan.compiledBuildDependencies()) {
+    ++unreached.started;
     lang::driver::ProjectLibrarySnapshot artifact;
     const bool optional = std::any_of(
         plan.compiledImports().begin(), plan.compiledImports().end(),
@@ -3472,6 +3500,7 @@ int buildProjectPlan(
   auto library = plan.compiledLibrary();
   if (library && capturedLibrary && unsupportedLibrary)
     library->automatic = true;
+  unreached.reached = true;
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(

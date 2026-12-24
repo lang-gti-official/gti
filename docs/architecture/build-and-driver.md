@@ -4147,6 +4147,14 @@ effects, including private persistent state or an unresolved call, remain
 conservative. Profile 4 supplies no storage proof. Both profiles work with
 native-only library functions, including those marked `[[noinline]]`.
 
+Profile `gti.callable-interface.6` also names, for each function that the
+RFC 0021 check accepted, the numbering of its signature's lifetimes. Such a
+function requires nothing of its callers beyond its signature: the producer
+refuses to export one that does, because this profile has no source body and
+its signature cannot say it. In an older interface, and for a function without
+this field, the requirements are unknown. A producer writes the profile only
+if it could determine at least one function.
+
 Resolved source optimization policy is selected from the verified MIR export,
 then carried in the compiler-owned binding. Export verification requires an exact
 match to the source policy. Import facades remain ordinary bodyless declarations:
@@ -4604,8 +4612,24 @@ them. A caller's borrow checking combines these facts for the functions it
 reaches through any number of calls, so a bound function must answer as its
 body would. A function that returns a reference or other borrow and reads values
 held by one of its inputs' storage has no native entry, because callers also
-inspect that body. An archive of an older
+inspect that body.
+
+Version 10 adds a row for every entry with what its body requires of callers
+beyond its signature (LC-7 of RFC 0021). The row holds pairs of positions in
+the signature's list of lifetimes, the first outliving the second or being
+`static`, and a digest of how those positions are numbered. A row can also say
+that the producer could not determine this. The rows are only a format so far:
+no producer runs the RFC 0021 check, so every row is undetermined, and that
+check reads none. It lowers every body from source, a package's included. A
+call to a body without source cannot be judged yet. A call through a
+`virtual` or `extern "C"` declaration uses the declared signature alone and
+needs no row. An archive of an older
 version binds no entries.
+
+A row also depends on the rows of the functions its body calls, in the same
+package or another. Checking callers again when such a row changes is not done
+yet. An application's records of its last build have a place for the row beside
+each function's other facts.
 
 A native entry can also name globals and thread-local variables of a package.
 MIR computes the transitive read and write set. It is the summary a consumer

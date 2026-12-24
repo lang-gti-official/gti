@@ -19,6 +19,7 @@
 #include <deque>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -812,12 +813,47 @@ std::string checkedMirText() {
   return checkedMir;
 }
 
-void printRegionCheck(
+std::string formatRegionCheck(const FrontendResult &result,
+                              const RegionCheckReport *report, bool everyBody) {
+  // After an internal error nobody knows whether the check read the program's
+  // real MIR. After an ordinary one, lowering marks what it left incomplete.
+  const Diagnostic *internal = nullptr, *first = nullptr;
+  for (const Diagnostic &diagnostic : result.diagnostics) {
+    if (diagnostic.severity != DiagnosticSeverity::Error)
+      continue;
+    if (!first)
+      first = &diagnostic;
+    if (!internal && diagnostic.phase == DiagnosticPhase::Backend)
+      internal = &diagnostic;
+  }
+  std::string reason;
+  if (internal)
+    reason = internal->message;
+  else if (!report || !result.hirValid) // Or only an abandoned attempt did.
+    reason = first ? first->message : "the analysis ended before the check";
+  else if (report->bodies.empty() && report->skipped.contains("omitted"))
+    reason = "every body that the program needs was left out";
+  if (!reason.empty())
+    return "region-check NOT JUDGED: " + reason + '\n';
+  return formatRegionReport(*report, everyBody, &result.sources);
+}
+
+bool regionCheckRequested() {
+  return std::getenv("GTI_REGION_CHECK") != nullptr;
+}
+
+void printUnreachedTarget(std::string_view target) {
+  if (regionCheckRequested())
+    std::cerr << "region-check NOT JUDGED: the build stopped before target "
+              << target << '\n';
+}
+
+std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
   const char *requested = std::getenv("GTI_REGION_CHECK");
   if (!requested)
-    return;
+    return std::nullopt;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.rawPointerAudit = RawPointerAuditMode::Off;
   options.retainBodyQueryContext = false;
@@ -831,20 +867,26 @@ void printRegionCheck(
   options.bodyStore = nullptr;
   options.preambleCache = nullptr;
   // One analysis can lower a program again; the last MIR counts.
-  RegionCheckReport report;
+  std::optional<RegionCheckReport> report;
   std::string text;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     text = MirPrinter().print(mir);
     report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, *report);
   };
   const FrontendResult result = analyze(options);
   {
     const std::lock_guard lock(checkedMirMutex);
     checkedMir = std::move(text);
   }
-  std::cerr << formatRegionReport(report, std::string_view(requested) == "all",
-                                  &result.sources);
+  const RegionCheckReport *checked = report ? &*report : nullptr;
+  const std::string message =
+      formatRegionCheck(result, checked, std::string_view(requested) == "all");
+  std::cerr << message;
+  return accountedRegionBodies(
+      result,
+      message.starts_with("region-check NOT JUDGED") ? nullptr : checked);
 }
 
 } // namespace lang
