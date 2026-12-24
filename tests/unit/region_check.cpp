@@ -1945,7 +1945,7 @@ int main() { return 0; }
 // loop is made again after each of its ends. Neither is a use after the end.
 GTI_UNIT_TEST(region_check_repeated_places) {
   return check("repeated places", R"(
-import std.algorithm;
+import std.iterator;
 import std.vector;
 class Counted {
 public:
