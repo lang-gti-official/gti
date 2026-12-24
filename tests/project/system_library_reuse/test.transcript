@@ -1,0 +1,10 @@
+// Apple's linker names the stub that it selects for a system library, so an unchanged program that links one is reused and an edited one is not. Elsewhere such a program is linked every time.
+$ gti run --verbose
+stdout: 2
+$ sh -c "$GTI build --verbose 2>&1 | grep -q 'gti: cache hit' || test $(uname) != Darwin"
+$ sh -c "sed -i.bak 's/floor/ceil/' native/round.c"
+$ gti run
+stdout: 3
+$ sh -c "$GTI build --verbose 2>&1 | grep -q 'gti: cache hit' || test $(uname) != Darwin"
+$ gti run
+stdout: 3

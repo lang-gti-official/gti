@@ -2058,6 +2058,20 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
   namedLibraryInput.libraries.emplace_back("m");
   const lang::driver::ExecutableBuildResult namedLibraryBuild =
       build(lang::OptimizationLevel::O0, std::move(namedLibraryInput));
+#if defined(__APPLE__)
+  expect(namedLibraryBuild.cache.status !=
+             lang::driver::BuildCacheStatus::Bypassed,
+         "a system library that Apple's linker answers with a text stub should "
+         "participate in cache identity");
+  lang::driver::NativeInputs missingLibraryInput;
+  missingLibraryInput.libraries.emplace_back("gti_no_such_library");
+  const lang::driver::ExecutableBuildResult missingLibraryBuild =
+      build(lang::OptimizationLevel::O0, std::move(missingLibraryInput));
+  expect(!missingLibraryBuild.succeeded() &&
+             missingLibraryBuild.cache.status ==
+                 lang::driver::BuildCacheStatus::Bypassed,
+         "a library that the linker cannot find must bypass");
+#else
   expect(namedLibraryBuild.cache.status ==
                  lang::driver::BuildCacheStatus::Bypassed &&
              namedLibraryBuild.cache.detail &&
@@ -2066,6 +2080,7 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
                  "directories") != std::string::npos,
          "a named library with no declared search directory holding it would "
          "resolve through the linker's implicit directories and must bypass");
+#endif
 
   // A `-l` name that resolves to exactly one content-complete archive inside
   // a declared search directory participates with that file's content.
@@ -2170,7 +2185,7 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
                  lang::driver::BuildCacheStatus::Bypassed &&
              missingFrameworkBuild.cache.detail &&
              missingFrameworkBuild.cache.detail->find(
-                 "framework resolution probe failed") != std::string::npos,
+                 "link name resolution probe failed") != std::string::npos,
          "a framework whose exact linker input cannot be resolved should "
          "bypass rather than trusting its name");
 

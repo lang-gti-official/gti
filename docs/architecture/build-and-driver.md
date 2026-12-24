@@ -3526,7 +3526,9 @@ content-complete file inside a declared search directory participate in cache
 identity exactly and no longer force a bypass. On Apple hosts, named frameworks
 also participate when a bounded probe through the selected compiler, target,
 and SDK policy produces a linker map naming one exact framework text stub or
-binary; that selected file joins by canonical path and content. A dependency
+binary; that selected file joins by canonical path and content. The same probe
+answers a `-l` name that no declared directory holds, such as `icucore`, when
+the linker selects a text stub from the SDK. A dependency
 package's composed native group participates on the same terms as the selected
 package's own native inputs. The remaining conservative bypasses are opaque
 native argument vectors, frameworks for which an exact Apple linker trace is
@@ -3768,8 +3770,10 @@ one moved an input out of the bypass list.
   file's own content identity then joins the key. Resolution deliberately
   refuses more than it accepts. A directory holding two modeled candidates, or
   any `lib<name>.*` spelling outside the modeled set, is ambiguous rather than
-  guessed; a name with no candidate in any declared directory would resolve
-  through implicit system directories and bypasses; a `-l:file` exact-name
+  guessed; a name with no candidate in any declared directory resolves through
+  implicit system directories, so it bypasses unless Apple's linker map names a
+  text stub for it. That answer is kept while the compiler, the SDK and every
+  directory the linker reports searching are unchanged; a `-l:file` exact-name
   selection or a path-bearing spelling means different things to different
   linkers and is never resolved; a search directory that cannot be enumerated
   bypasses rather than being reported as empty. A resolved file still passes

@@ -1,0 +1,8 @@
+import std.io;
+extern "C" { c_int rounded(c_int quarters); }
+int main() {
+  mut int value = 0;
+  unsafe { value = rounded(11); }
+  std::println(value);
+  return 0;
+}
