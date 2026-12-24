@@ -28963,6 +28963,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
   // Draft RFC 0015, before frame lowering: the running frame's waker has the
   // waker capability, and no normal path destroys a task that may still be
   // owned (task cancellation does not exist yet).
+  MirTaskOwners taskOwners(program);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
     const MirBody *body = findMirBody(program, address);
     if (body == nullptr)
@@ -28985,7 +28986,8 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
                  .block = block.id,
                  .instruction = instruction.id,
                  .message = "async waker does not have the waker capability"});
-    if (const auto live = firstMirLiveTaskDrop(program, *body, address))
+    if (const auto live =
+            firstMirLiveTaskDrop(program, *body, address, taskOwners))
       result.errors.push_back({.bodyKind = address.kind,
                                .owner = address.owner,
                                .block = live->block,

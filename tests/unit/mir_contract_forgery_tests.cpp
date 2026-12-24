@@ -3431,6 +3431,16 @@ void verifiedSuspendForm() {
     if (forged) {
       expect(lang::firstMirLiveTaskDrop(kept, *body, address).has_value(),
              "the task audit finds the still-owned task parameter");
+      // The answers kept for one body serve the next: a repeated audit with
+      // the same table finds the same task, whatever was asked before.
+      lang::MirTaskOwners owners(kept);
+      expect(!owners(lang::SemanticType::Int32) &&
+                 !owners(lang::SemanticType::Int32),
+             "a plain value owns no task");
+      for (int repeat = 0; repeat < 2; ++repeat)
+        expect(lang::firstMirLiveTaskDrop(kept, *body, address, owners)
+                   .has_value(),
+               "kept task ownership answers find the same task");
       break;
     }
   }
