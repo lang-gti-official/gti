@@ -440,7 +440,6 @@
   "runtime_performance_workloads": 95.0,
   "runtime_synchronization": 12.0,
   "runtime_thread_outcome_boundary": 2.7,
-  "rust_borrow_comparison": 3.0,
   "scoped_concurrency_installed": 20.5,
   "scoped_parallel_cleanup_tsan": 0.1,
   "scoped_parallel_threads": 17.5,

@@ -367,8 +367,8 @@ False rejections and internal errors are counted and grouped; `--check all` woul
 require reviewing those as well.
 
 `rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
-model covers only the shapes it builds. The CTest entry `rust_borrow_comparison`
-checks the tool's own decisions with stand-in compilers and needs no Rust.
+model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
+the tool's own decisions with stand-in compilers and needs no Rust.
 
 ## Failure capture and opt-in fuzzing
 

@@ -3,7 +3,7 @@
 
 The comparison itself needs rustc and is run by hand. These checks drive its
 decisions with recorded messages and stand-in compilers, so they need neither
-rustc nor a GTI build.
+rustc nor a GTI build. `selftest.py` runs them.
 """
 
 from __future__ import annotations
@@ -14,8 +14,7 @@ import sys
 import tempfile
 import unittest
 
-REPOSITORY = Path(sys.argv.pop(1)).resolve()
-sys.path.insert(0, str(REPOSITORY / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import rust_borrow_comparison as comparison
 from debug import rust_borrow_model as model
 
