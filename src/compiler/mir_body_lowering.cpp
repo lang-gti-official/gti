@@ -10508,6 +10508,9 @@ private:
     }();
     if (value.info.type.kind == SemanticType::StringView ||
         value.info.type.kind == SemanticType::CString ||
+        // A payload enum holding a reference is a carrier with a shell too.
+        (value.info.type.kind == SemanticType::Enum &&
+         value.info.traits.containsBorrowedState) ||
         ((value.info.type.kind == SemanticType::Class ||
           value.info.type.kind == SemanticType::Lambda) &&
          (value.info.traits.containsBorrowedState ||

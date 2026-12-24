@@ -17481,7 +17481,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           ((source->type.kind == SemanticType::Reference &&
             source->type.referenceAccess == loan.access &&
             loan.kind == MirLoanKind::Parameter) ||
-           (source->type.kind == SemanticType::Class &&
+           ((source->type.kind == SemanticType::Class ||
+             source->type.kind == SemanticType::Enum) &&
             source->traits.containsBorrowedState &&
             loan.kind == MirLoanKind::Stored &&
             !loan.designatedFields.empty()) ||

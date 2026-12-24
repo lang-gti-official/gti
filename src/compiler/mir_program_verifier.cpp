@@ -6260,7 +6260,8 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
              (instruction.info.type.kind == SemanticType::StringView ||
               instruction.info.type.kind == SemanticType::CString)) ||
             (!relayedRangeElement &&
-             instruction.info.type.kind == SemanticType::Class &&
+             (instruction.info.type.kind == SemanticType::Class ||
+              instruction.info.type.kind == SemanticType::Enum) &&
              instruction.info.traits.containsBorrowedState) ||
             (exactMirCapabilityClass(
                  program, instruction.info.type,
