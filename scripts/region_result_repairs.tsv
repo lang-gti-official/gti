@@ -1,0 +1,31 @@
+# Methods whose unwritten result returns a parameter's borrow. The new borrow check
+# of RFC 0021 rejects them; the change that switches to it repairs them like this.
+# file	line	repaired signature	kind
+stdlib/std/regex.gti	1945	match_results<text> match<lifetime text>(std::string_view<text> subject)	class
+stdlib/std/regex.gti	1950	match_results<text> search<lifetime text>(std::string_view<text> subject)	class
+stdlib/std/regex.gti	1957	match_results<text> search<lifetime text>(std::string_view<text> subject, std::size_t from)	class
+tests/ui/borrow/container_views/container_scaffold_surfaces_16.gti	7	std::string_view<a> view<lifetime a>(std::string&<a> text)	text
+tests/ui/stdlib/string/text_owner_relay.gti	13	std::string_view<a> shadow<lifetime a>(std::string&<a> text)	text
+tests/ui/ownership/text_provenance/operator_text_relays.gti	17	std::string_view<a> operator()<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/operator_text_relays.gti	18	std::string_view<a> operator[]<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_1.gti	7	std::string_view<a> operator()<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_1.gti	8	std::string_view<a> operator[]<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_2.gti	6	std::string_view<a> operator()<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_2.gti	7	std::string_view<a> operator[]<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_3.gti	6	std::string_view<a> operator()<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_3.gti	7	std::string_view<a> operator[]<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_4.gti	6	std::string_view<a> operator()<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_4.gti	7	std::string_view<a> operator[]<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_5.gti	6	std::string_view<a> operator()<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/operator_text_relays_5.gti	7	std::string_view<a> operator[]<lifetime a>(std::string_view<a> s)	text
+tests/ui/ownership/text_provenance/ownerless/temporary_receiver_text_publication_1.gti	19	Result<a> find<lifetime a>(std::string_view<a> subject)	class
+tests/ui/ownership/text_provenance/ownerless/temporary_receiver_text_publication_2.gti	19	Result<a> find<lifetime a>(std::string_view<a> subject)	class
+tests/ui/ownership/text_provenance/ownerless/temporary_receiver_text_publication_3.gti	19	Result<a> find<lifetime a>(std::string_view<a> subject)	class
+tests/ui/ownership/text_provenance/ownerless/temporary_receiver_text_publication_4.gti	18	Result<a> find<lifetime a>(std::string_view<a> subject)	class
+tests/ui/ownership/text_provenance/temporary_text_publication.gti	14	Result<a> match<lifetime a>(std::string_view<a> text)	class
+tests/ui/ownership/text_provenance/temporary_text_subject_mutation.gti	14	Result<a> match<lifetime a>(std::string_view<a> text)	class
+tests/ui/ownership/text_provenance/virtual_root_instances.gti	19	std::string_view<t> pick<lifetime t>(std::string_view<t> a) override	override
+tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_1.gti	13	std::string_view<t> pick<lifetime t>(std::string_view<t> a) override	override
+tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_2.gti	12	std::string_view<t> pick<lifetime t>(std::string_view<t> a) override	override
+tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_3.gti	12	std::string_view<t> pick<lifetime t>(std::string_view<t> a) override	override
+tests/ui/async/borrow/wrapper_temporary_escapes.gti	22	std::task<int32_t, a> one<lifetime a>(Name&<a> name)	task
