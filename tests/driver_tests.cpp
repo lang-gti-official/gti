@@ -2618,6 +2618,47 @@ void testNativeDependencyDiscoveryPrimitives() {
   expect(classify("shared.dylib", machODylib) ==
              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
          "a Mach-O dynamic library requires transitive dependency discovery");
+  // A universal file: a big-endian header, one row for each part, the parts.
+  const auto universal = [](const std::vector<std::string> &parts) {
+    std::string header, contents;
+    const auto number = [&](std::size_t value) {
+      for (int shift = 24; shift >= 0; shift -= 8)
+        header.push_back(static_cast<char>((value >> shift) & 0xffU));
+    };
+    number(0xcafebabeU);
+    number(parts.size());
+    for (const std::string &part : parts) {
+      number(7);
+      number(3);
+      number(8 + parts.size() * 20 + contents.size());
+      number(part.size());
+      number(0);
+      contents += part;
+    }
+    return header + contents;
+  };
+  const std::string archive = "!<arch>\ncontents that fill the header";
+  expect(classify("universal.a", universal({archive, archive})) ==
+                 lang::driver::NativeLinkInputClass::StaticArchive &&
+             classify("universal.o", universal({machOObject, machOObject})) ==
+                 lang::driver::NativeLinkInputClass::RelocatableObject,
+         "a universal file of complete parts should be content-complete");
+  for (const std::string &part :
+       {std::string("!<thin>\ncontents that fill the header"), machODylib,
+        universal({archive}), std::string("INPUT(other.o) and more text")})
+    expect(
+        classify("mixed.a", universal({archive, part})) ==
+                lang::driver::NativeLinkInputClass::
+                    RequiresDependencyDiscovery &&
+            classify("mixed.a", universal({part, archive})) ==
+                lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
+        "every part of a universal file must be content-complete");
+  expect(
+      classify("empty.a", universal({})) ==
+              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery &&
+          classify("short.a", universal({archive, archive}).substr(0, 70)) ==
+              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
+      "a damaged universal file must not classify as content-complete");
   expect(classify("script.a", "INPUT(other.o)\n") ==
              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
          "a text linker script must never classify as content-complete");

@@ -3520,8 +3520,8 @@ still uses the project's own `build/gti` directory and cache.
 `gti build`, `gti run`, and `gti test` use a workspace-local,
 content-addressed whole-program cache by default. Declared native C and C++
 sources, declared native include directories, declared native library search
-directories, content-complete exact link files (regular non-thin archives and
-relocatable objects), and `-l` names that resolve to exactly one
+directories, content-complete exact link files (regular non-thin archives,
+relocatable objects, and universal files made only of those), and `-l` names that resolve to exactly one
 content-complete file inside a declared search directory participate in cache
 identity exactly and no longer force a bypass. On Apple hosts, named frameworks
 also participate when a bounded probe through the selected compiler, target,

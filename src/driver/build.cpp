@@ -4013,16 +4013,9 @@ parseNativeDependencyFile(std::string_view contents,
   return dependencies;
 }
 
-NativeLinkInputClass
-classifyNativeLinkInput(const std::filesystem::path &path) {
-  std::error_code error;
-  if (!std::filesystem::is_regular_file(path, error) || error) {
-    return NativeLinkInputClass::Unreadable;
-  }
-  std::ifstream input(path, std::ios::binary);
-  if (!input) {
-    return NativeLinkInputClass::Unreadable;
-  }
+namespace {
+// Classifies the link input that starts at the stream's position.
+NativeLinkInputClass classifyLinkInputHeader(std::istream &input) {
   std::array<unsigned char, 20> header{};
   input.read(reinterpret_cast<char *>(header.data()),
              static_cast<std::streamsize>(header.size()));
@@ -4079,9 +4072,59 @@ classifyNativeLinkInput(const std::filesystem::path &path) {
       }
     }
   }
-  // Text linker scripts, universal/fat binaries, import libraries, and every
+  // Text linker scripts, nested universal files, import libraries, and every
   // unrecognized format may reference inputs beyond their own bytes.
   return NativeLinkInputClass::RequiresDependencyDiscovery;
+}
+} // namespace
+
+NativeLinkInputClass
+classifyNativeLinkInput(const std::filesystem::path &path) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error) || error) {
+    return NativeLinkInputClass::Unreadable;
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return NativeLinkInputClass::Unreadable;
+  }
+  const auto read32 = [&]() -> std::optional<std::uint32_t> {
+    std::uint32_t value = 0;
+    for (int index = 0; index < 4; ++index) {
+      const int byte = input.get();
+      if (byte == std::char_traits<char>::eof())
+        return std::nullopt;
+      value = (value << 8U) | static_cast<std::uint32_t>(byte);
+    }
+    return value;
+  };
+  // A universal file holds one input for each architecture. It is complete
+  // when every one of them is.
+  constexpr std::uint32_t universal = 0xcafebabeU;
+  constexpr std::uint32_t maximumArchitectures = 16;
+  if (read32() == universal) {
+    const auto count = read32();
+    if (!count || *count == 0 || *count > maximumArchitectures)
+      return NativeLinkInputClass::RequiresDependencyDiscovery;
+    auto result = NativeLinkInputClass::RequiresDependencyDiscovery;
+    for (std::uint32_t index = 0; index < *count; ++index) {
+      // Each row is the CPU type, subtype, offset, size and alignment.
+      constexpr std::uint32_t rowBytes = 20;
+      input.seekg(8 + index * rowBytes + 8);
+      const auto offset = read32();
+      if (!offset)
+        return NativeLinkInputClass::RequiresDependencyDiscovery;
+      input.seekg(*offset);
+      result = classifyLinkInputHeader(input);
+      if (!input || (result != NativeLinkInputClass::StaticArchive &&
+                     result != NativeLinkInputClass::RelocatableObject))
+        return NativeLinkInputClass::RequiresDependencyDiscovery;
+    }
+    return result;
+  }
+  input.clear();
+  input.seekg(0);
+  return classifyLinkInputHeader(input);
 }
 
 namespace {

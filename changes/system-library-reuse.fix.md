@@ -1,1 +1,1 @@
-On macOS, an unchanged program that links a system library such as `icucore` by name is reused instead of linked again on every build. When only native sources or libraries change, a build now compiles those and links them with the existing GTI code.
+On macOS, an unchanged program that links a system library such as `icucore` by name, or a universal static library, is reused instead of linked again on every build. When only native sources or libraries change, a build now compiles those and links them with the existing GTI code.
