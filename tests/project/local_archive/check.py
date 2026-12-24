@@ -33,6 +33,22 @@ with tempfile.TemporaryDirectory(prefix="gti-package-cli-") as directory:
     subprocess.run(["git", "-C", str(package), "add", "gti.toml", "src"], check=True)
     env = dict(os.environ, GTI_REGISTRY_CONFIG=str(root / "missing-registry.toml"),
                GTI_REGISTRY_TOKEN="unused-secret", NO_COLOR="1")
+    # Shelf preview and rejection use the same tracked bytes as publication.
+    # No credentials, network or real publisher are required for these cases.
+    env.pop("GTI_SHELF_PUBLISHER",None)
+    def preview(*args):
+        return subprocess.run([str(GTI),"publish",*args],cwd=package,env=env,
+                              input="n\n",capture_output=True,text=True,timeout=30)
+    for flags,visibility in [([], "private"),(["--public"],"public")]:
+        candidate=preview("--publisher","acme",*flags,"--dry-run")
+        assert candidate.returncode==0, candidate.stderr
+        assert "acme/local-package@1.2.3 ("+visibility+")" in candidate.stdout
+        assert "src/unit.gti" in candidate.stdout and "untracked.txt" not in candidate.stdout
+    cancelled=preview("--publisher","acme")
+    assert cancelled.returncode and "Nothing uploaded" in cancelled.stderr
+    for args in [("--publisher","../other"),("--name","acme/wrong"),
+                 ("--publisher","acme","--registry","official"),("--registry","shelf")]:
+        assert preview(*args,"--dry-run").returncode
     output = run(package, env, contains="Packaged local-package@1.2.3")
     archive = package / "build" / "local-package-1.2.3.gtipkg"
     assert archive.is_file() and archive.as_posix() in output

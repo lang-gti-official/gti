@@ -426,8 +426,7 @@ loadDependencyLock(const std::filesystem::path &workspaceRoot) {
           return result;
         }
       }
-      if (!validRegistryName(entry.registry) ||
-          !validRegistryName(entry.package) ||
+      if (!validRegistryPackage(entry.registry, entry.package) ||
           !parsePackageVersion(entry.version) ||
           !validPackageChecksum(entry.checksum) ||
           !validPackageChecksum(entry.metadataChecksum)) {
