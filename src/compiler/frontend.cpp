@@ -3645,6 +3645,8 @@ HirLoweringResult Frontend::lowerHir(
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
+    // The RFC 0021 check judges constructors that nothing calls (gti#1187).
+    scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||

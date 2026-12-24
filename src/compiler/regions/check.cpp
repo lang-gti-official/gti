@@ -275,7 +275,14 @@ private:
            .path = explain(generated, conflict.path)});
     }
     for (const MissingRelation &missing : solution.missing)
-      relate(key, body, generated, missing, report);
+      infer(key, generated, missing, report);
+    // What the callers provide can also prove what only `return` needs, such
+    // as a parameter kept in the receiver and returned with it.
+    const std::set<std::pair<Region, Region>> proven =
+        closure(generated, report);
+    for (const MissingRelation &missing : solution.missing)
+      if (!proven.contains({missing.longer, missing.shorter}))
+        relationError(body, generated, missing, report);
 
     // A body with an unsupported part is not judged: its errors can come from
     // what stands in for that part.
@@ -285,21 +292,62 @@ private:
                                              : RegionVerdict::Rejected;
   }
 
-  void relate(const Key &key, const MirBody &body,
-              const GeneratedBody &generated, const MissingRelation &missing,
-              RegionBodyReport &report) {
+  // LC-7: records a relation the callers must provide, if the signature
+  // leaves the shorter lifetime unwritten. A slot of a type argument is the
+  // callers' choice, so they can also be asked for `static`.
+  void infer(const Key &key, const GeneratedBody &generated,
+             const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
     const auto shorter = generated.positionOf.find(missing.shorter);
-    const bool named = longer != generated.positionOf.end() &&
-                       shorter != generated.positionOf.end();
-    if (named && publishes(key) &&
-        generated.signature->unwritten[shorter->second]) {
-      const std::pair relation{longer->second, shorter->second};
-      if (std::find(report.inferred.begin(), report.inferred.end(), relation) ==
-          report.inferred.end())
-        report.inferred.push_back(relation);
+    if (longer == generated.positionOf.end() || !publishes(key))
       return;
+    std::pair relation{longer->second, staticSlotPosition};
+    if (missing.shorter == staticRegion) {
+      if (longer->second < generated.signature->names.size())
+        return;
+    } else {
+      if (shorter == generated.positionOf.end() ||
+          !generated.signature->unwritten[shorter->second])
+        return;
+      relation.second = shorter->second;
     }
+    if (std::find(report.inferred.begin(), report.inferred.end(), relation) ==
+        report.inferred.end())
+      report.inferred.push_back(relation);
+  }
+
+  // The missing relations that follow from the declared and inferred ones.
+  static std::set<std::pair<Region, Region>>
+  closure(const GeneratedBody &generated, const RegionBodyReport &report) {
+    std::set<std::pair<Region, Region>> proven;
+    if (report.inferred.empty())
+      return proven;
+    std::map<std::size_t, Region> regionAt{{staticSlotPosition, staticRegion}};
+    for (const auto &[region, position] : generated.positionOf)
+      regionAt.emplace(position, region);
+    std::map<Region, std::vector<Region>> shorter;
+    for (const auto &[longer, shorterOne] : generated.problem.known)
+      shorter[longer].push_back(shorterOne);
+    for (const auto &[longer, shorterOne] : report.inferred)
+      shorter[regionAt.at(longer)].push_back(regionAt.at(shorterOne));
+    for (const auto &[start, unused] : shorter) {
+      std::vector<Region> work{start};
+      while (!work.empty()) {
+        const Region region = work.back();
+        work.pop_back();
+        if (const auto next = shorter.find(region); next != shorter.end())
+          for (const Region target : next->second)
+            if (proven.emplace(start, target).second)
+              work.push_back(target);
+      }
+    }
+    return proven;
+  }
+
+  void relationError(const MirBody &body, const GeneratedBody &generated,
+                     const MissingRelation &missing, RegionBodyReport &report) {
+    const auto longer = generated.positionOf.find(missing.longer);
+    const auto shorter = generated.positionOf.find(missing.shorter);
     const auto name = [&](Region region, auto position) -> std::string {
       if (region == staticRegion)
         return "static";
@@ -399,7 +447,10 @@ std::string formatRegionReport(const RegionCheckReport &report,
     if (body.verification)
       out << "  verifier: " << *body.verification << '\n';
     for (const auto &[longer, shorter] : body.inferred)
-      out << "  callers must provide #" << longer << ": #" << shorter << '\n';
+      out << "  callers must provide #" << longer << ": "
+          << (shorter == staticSlotPosition ? "static"
+                                            : "#" + std::to_string(shorter))
+          << '\n';
     for (const auto &[reason, count] : body.unsupported)
       out << "  unsupported: " << reason << " x" << count << '\n';
   }

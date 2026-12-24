@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -26,6 +27,9 @@ struct RegionCheckError {
   std::vector<std::string> path;
 };
 
+inline constexpr std::size_t staticSlotPosition =
+    std::numeric_limits<std::size_t>::max();
+
 struct RegionBodyReport {
   MirBodyAddress address;
   std::string name;
@@ -37,6 +41,7 @@ struct RegionBodyReport {
   std::optional<std::string> verification;
   // Relations callers must satisfy (LC-7), between positions in the
   // signature's list of slots.
+  // The second is `staticSlotPosition` when a type argument must be static.
   std::vector<std::pair<std::size_t, std::size_t>> inferred;
 
   std::size_t instructions = 0;

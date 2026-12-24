@@ -1403,6 +1403,9 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  // Lower every constructor of a non-generic class for inspection, including
+  // those a package cannot export.
+  bool uncalledConstructors = false;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.

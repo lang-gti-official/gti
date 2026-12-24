@@ -529,6 +529,180 @@ int main() { return pairs() + pairsAfter() + values(); }
                 {"values", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// What a mutable raw pointer refers to keeps its lifetimes, so a store through
+// the pointer reaches the object (gti#1353, gti#935).
+GTI_UNIT_TEST(region_check_raw_pointers) {
+  return check("raw pointers", R"(
+import std.string;
+mut std::string_view kept = "none";
+struct Target {
+  mut std::string_view* place = nullptr;
+  std::string_view text;
+  Target(mut std::string_view* place, std::string_view text)
+      : place(place), text(text) {}
+};
+void keep(mut std::string_view* target, std::string_view text) {
+  unsafe { *target = text; }
+}
+void keepAll(Target target) { unsafe { *target.place = target.text; } }
+void relay(mut std::string_view& slot, std::string_view text) {
+  keep(&slot, text);
+}
+bool byCall() {
+  mut std::string_view slot = "none";
+  { std::string owner{"text"}; keep(&slot, owner.view()); }
+  return slot == "text";
+}
+bool byObject() {
+  mut std::string_view slot = "none";
+  { std::string owner{"text"}; keepAll(Target(&slot, owner.view())); }
+  return slot == "text";
+}
+bool byRelay() {
+  mut std::string_view slot = "none";
+  { std::string owner{"text"}; relay(slot, owner.view()); }
+  return slot == "text";
+}
+bool here() {
+  mut std::string_view slot = "none";
+  {
+    std::string owner{"text"};
+    mut std::string_view* place = &slot;
+    unsafe { *place = owner.view(); }
+  }
+  return slot == "text";
+}
+void global() { std::string owner{"text"}; keep(&kept, owner.view()); }
+void globalStatic() { keep(&kept, "text"); }
+bool ownerLives() {
+  std::string owner{"text"};
+  mut std::string_view slot = "none";
+  keep(&slot, owner.view());
+  return slot == "text";
+}
+bool notReadAgain() {
+  mut std::string_view slot = "none";
+  { std::string owner{"text"}; keep(&slot, owner.view()); }
+  slot = "other";
+  return slot == "text";
+}
+int main() {
+  global();
+  globalStatic();
+  return byCall() && byObject() && byRelay() && here() && ownerLives() &&
+                 notReadAgain()
+             ? 0
+             : 1;
+}
+)",
+               {{"keep", accepted},
+                {"keepAll", accepted},
+                {"relay", accepted},
+                {"byCall", rejected, "conflicts with a borrow"},
+                {"byObject", rejected, "conflicts with a borrow"},
+                {"byRelay", rejected, "conflicts with a borrow"},
+                {"here", rejected, "conflicts with a borrow"},
+                {"global", rejected, "conflicts with a borrow"},
+                {"globalStatic", accepted},
+                {"ownerLives", accepted},
+                {"notReadAgain", accepted}}) != 0;
+}
+
+// What callers provide for a store also proves a `return` that needs no more.
+GTI_UNIT_TEST(region_check_kept_and_returned) {
+  return check("kept and returned", R"(
+import std.memory;
+import std.string;
+import std.utility;
+import std.vector;
+class Node {
+public:
+  mut std::vector<std::string_view> names{};
+  Node() = default;
+  Node keep(std::string_view name) && {
+    this.names.push_back(name);
+    return std::move(this);
+  }
+  std::string_view other(std::string_view name) { return name; }
+};
+enum class Text { none, some(std::string_view value) };
+interface Shape { bool check(); };
+class Label : public Shape {
+  Text text;
+public:
+  Label(Text text) : text(text) {}
+  bool check() override { return true; }
+};
+std::unique_ptr<Shape> hide<T>(std::unique_ptr<T> object) {
+  return std::upcast_unique<Shape, T>(std::move(object));
+}
+bool fixed() {
+  auto shape = hide<Label>(std::make_unique<Label>(Text::some("text")));
+  return shape->check();
+}
+bool borrowed() {
+  std::string owner{"text"};
+  auto shape = hide<Label>(std::make_unique<Label>(Text::some(owner.view())));
+  return shape->check();
+}
+std::size_t alive() {
+  std::string owner{"text"};
+  return Node().keep(owner.view()).names.size();
+}
+std::size_t dead() {
+  mut Node node{};
+  { std::string owner{"text"}; node = Node().keep(owner.view()); }
+  return node.names.size();
+}
+int main() {
+  return fixed() && borrowed() && alive() == dead() &&
+                 Node().other("text") == "text"
+             ? 0
+             : 1;
+}
+)",
+               {{"Node::keep", accepted},
+                {"Node::other", rejected, "must outlive"},
+                {"hide", accepted},
+                {"fixed", accepted},
+                {"borrowed", rejected, "conflicts with a borrow"},
+                {"alive", accepted},
+                {"dead", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// Constructors that nothing calls are checked too (gti#1187).
+GTI_UNIT_TEST(region_check_uncalled_constructors) {
+  return check("uncalled constructors", R"(
+class Plain {
+public:
+  mut int k = 0;
+  Plain() { mut int v = 1; int& q = v; v = 2; this.k = q; }
+};
+class Holder {
+  int& held;
+public:
+  mut int k = 0;
+  Holder(int& x) : held(x) { mut int v = 1; int& q = v; v = 2; this.k = q; }
+};
+class Shape {
+public:
+  mut int k = 0;
+  Shape() { mut int v = 1; int& q = v; v = 2; this.k = q; }
+  virtual int area() { return 0; }
+};
+class Fine {
+public:
+  mut int k = 0;
+  Fine() { mut int v = 1; int& q = v; this.k = q; v = 2; }
+};
+int main() { return 0; }
+)",
+               {{"Plain::constructor", rejected, "conflicts with a borrow"},
+                {"Holder::constructor", rejected, "conflicts with a borrow"},
+                {"Shape::constructor", rejected, "conflicts with a borrow"},
+                {"Fine::constructor", accepted}}) != 0;
+}
+
 // Measuring tools read this line, so its form is fixed.
 GTI_UNIT_TEST(region_check_summary) {
   RegionCheckReport report{.hasMir = true, .microseconds = 12.75};

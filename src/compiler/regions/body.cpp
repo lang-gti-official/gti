@@ -607,12 +607,24 @@ private:
     return places.emplace(id, std::move(at)).first->second;
   }
 
+  // Whether the place lies behind a reference or pointer. A write there does
+  // not replace what the root holds: it needs the reference or pointer, whose
+  // slots carry what is stored back to the object it came from.
+  static bool leavesObject(const Resolved &place) {
+    return std::any_of(
+        place.place.projections.begin(), place.place.projections.end(),
+        [](const Projection &step) {
+          return step.kind == Projection::Kind::SharedReference ||
+                 step.kind == Projection::Kind::MutableReference ||
+                 step.kind == Projection::Kind::Raw;
+        });
+  }
+
   void access(Point at, const Resolved &place, AccessKind kind,
               std::string_view what,
               std::optional<LoanIndex> through = std::nullopt) {
-    const bool replaces =
-        place.references.empty() &&
-        (kind == AccessKind::Write || kind == AccessKind::End);
+    const bool replaces = !leavesObject(place) && (kind == AccessKind::Write ||
+                                                   kind == AccessKind::End);
     if (!replaces)
       use(place.storage, at);
     // Nothing in this body borrows a global without being reported.
@@ -951,7 +963,7 @@ private:
       access(at, target, AccessKind::Write, "an assignment");
       if (types.destroys(target.typed.type))
         destroyPart(target, at);
-    } else if (!target.references.empty()) {
+    } else if (leavesObject(target)) {
       use(target.storage, at);
     }
     if (target.place.projections.empty())
@@ -1560,7 +1572,8 @@ private:
            "a relation the callee declares");
     if (const auto found = inferred.find(callee); found != inferred.end())
       for (const auto &[longer, shorter] : found->second)
-        flow(at, positions[longer], positions[shorter],
+        flow(at, positions[longer],
+             shorter == staticSlotPosition ? staticRegion : positions[shorter],
              "a store in the callee");
     return positions;
   }
