@@ -431,6 +431,11 @@
    "report": "#935"
   },
   {
+   "name": "reviewer/lc2_cross_boxes_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
    "name": "reviewer/lc2_generic_move_ok",
    "got": "ice",
    "report": "#1339"

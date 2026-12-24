@@ -625,6 +625,43 @@
    "verdict": "accept"
   }
  },
+ "lc9_override_demands_more": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0308"
+   ]
+  },
+  "place": {"in": "Keeper::put", "lines": [12], "origin": "source"}
+ },
+ "lc9_override_keeps_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_override_keeps_unwritten": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "Keeper::put", "lines": [12], "origin": "source"}
+ },
+ "lc9_override_result_from_param": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "Echo::pick", "lines": [9], "origin": "source"}
+ },
+ "lc9_override_result_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
  "lc9_stored_callable_member": {
   "rust": {
    "verdict": "reject",

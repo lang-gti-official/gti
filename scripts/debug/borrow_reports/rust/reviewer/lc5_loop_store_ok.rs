@@ -8,4 +8,9 @@ fn f<'a>(src: &'a mut Vec<i32>, out: &mut Vec<View<'a>>) {
         i += 1;
     }
 }
-fn main() {}
+fn main() {
+    let mut src = vec![5];
+    let mut out = Vec::new();
+    f(&mut src, &mut out);
+    std::process::exit(out[0].get() - 5);
+}

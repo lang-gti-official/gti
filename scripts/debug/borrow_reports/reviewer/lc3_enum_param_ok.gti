@@ -4,4 +4,4 @@
 import std.vector;
 enum class V<lifetime a> { none, r(int&<a> f) };
 void good<lifetime a>(mut std::vector<V<a>>& e, int&<a> x) { e.push_back(V<a>::r(x)); }
-int main() { return 0; }
+int main() { int x = 1; mut std::vector<V<_>> e{}; good(e, x); return e.size() == 1u64 ? 0 : 1; }
