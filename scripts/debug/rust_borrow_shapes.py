@@ -1971,6 +1971,64 @@ KEEP_MUT = ("class Edit<lifetime a> {\npublic:\n  mut int&<a> to;\n  Edit(mut in
             "struct Edit<'a> { to: &'a mut i32 }\nimpl<'a> Edit<'a> {\n"
             "  fn r(&mut self) -> &mut i32 { self.to }\n  fn look(&self) -> &i32 { self.to }\n}")
 
+def in_method(name: str, body: tuple[str, str], change: tuple[str, str], use: tuple[str, str],
+              shape: str = "in_object") -> tuple[Route, Route]:
+    """`body` borrows in a method of the object that owns the place. Then as in `order`."""
+    def one(late: bool) -> Route:
+        lines = [" ".join((body[rust], change[rust], f"return {use[rust]};") if late else
+                          (body[rust], ("int n = ", "let n = ")[rust] + use[rust] + ";", change[rust],
+                           "return n;")) for rust in (0, 1)]
+        return variant(f"{name}_read_{'last' if late else 'first'}", T(
+            "struct Cell {\n  mut int n = 1;\n  Cell() = default;\n};\n"
+            "int same<lifetime a>(int&<a> x, int y) { return x; }\n"
+            "int both(mut int& x, mut int& y) { x = 1; y = 1; return x; }\n"
+            "class Store {\n  mut int n = 1;\n  mut int m = 1;\n  mut Cell cell{};\n"
+            "  mut std::vector<Cell> cells{};\n  mut std::vector<int> list{};\npublic:\n"
+            "  Store() { this.cells.push_back(Cell()); this.list.push_back(1); }\n"
+            "  int& part() { return this.n; }\n  mut int& part_mut() mut { return this.n; }\n"
+            f"  int go() mut {{ {lines[0]} }}\n}};",
+            "struct Cell { n: i32 }\nfn same(x: &i32, y: i32) -> i32 { *x }\n"
+            "fn both(x: &mut i32, y: &mut i32) -> i32 { *x = 1; *y = 1; *x }\n"
+            "struct Store { n: i32, m: i32, cell: Cell, cells: Vec<Cell>, list: Vec<i32> }\n"
+            "impl Store {\n  fn new() -> Self { Store { n: 1, m: 1, cell: Cell { n: 1 }, "
+            "cells: vec![Cell { n: 1 }], list: vec![1] } }\n"
+            "  fn part(&self) -> &i32 { &self.n }\n  fn part_mut(&mut self) -> &mut i32 { &mut self.n }\n"
+            f"  fn go(&mut self) -> i32 {{ {lines[1]} }}\n}}"), NONE,
+            T("mut Store store{};\n  int n = store.go();", "let mut store = Store::new();\n  let n = store.go();"),
+            Pair("n", "n"), repeatable=False, inner=True, never=late, owners=("int",), holders=ONE,
+            twin=f"{shape}.{name}_read_first" if late else "")
+    return one(False), one(True)
+
+
+IN_OBJECT = Shape("in_object", (
+    *in_method("field", ("int& r = this.n;", "let r = &self.n;"), ("this.n = 2;", "self.n = 2;"), ("r", "*r")),
+    *in_method("field_mut", ("mut int& r = this.n;", "let r = &mut self.n;"), ("this.n = 2;", "self.n = 2;"),
+               ("r", "*r")),
+    *in_method("deep_field", ("int& r = this.cell.n;", "let r = &self.cell.n;"),
+               ("this.cell = Cell();", "self.cell = Cell { n: 1 };"), ("r", "*r")),
+    *in_method("whole_field", ("Cell& r = this.cell;", "let r = &self.cell;"),
+               ("this.cell.n = 2;", "self.cell.n = 2;"), ("r.n", "r.n")),
+    *in_method("element", ("int& r = this.cells[0u64].n;", "let r = &self.cells[0].n;"),
+               ("this.cells.clear();", "self.cells.clear();"), ("r", "*r")),
+    *in_method("own_method", ("int& r = this.part();", "let r = self.part();"), ("this.n = 2;", "self.n = 2;"),
+               ("r", "*r")),
+    *in_method("own_mut_method", ("mut int& r = this.part_mut();", "let r = self.part_mut();"),
+               ("this.m = 2;", "self.m = 2;"), ("r", "*r")),
+    *in_method("own_loop", ("mut int sum = 0; for (auto& x : this.list) { sum += x; }",
+                            "let mut sum = 0; for x in &self.list { sum += *x; }"),
+               ("this.list.clear();", "self.list.clear();"), ("sum", "sum"))[:1],
+    variant("arguments_apart", *(lambda pair: (pair.functions, pair.before))(in_method(
+        "x", ("int r = both(this.n, this.m);", "let r = both(&mut self.n, &mut self.m);"), ("", ""),
+        ("r", "r"))[0]), T("mut Store store{};\n  int n = store.go();",
+                           "let mut store = Store::new();\n  let n = store.go();"),
+        Pair("n", "n"), repeatable=False, inner=True, owners=("int",), holders=ONE),
+    variant("arguments_same", *(lambda pair: (pair.functions, pair.before))(in_method(
+        "x", ("int r = both(this.n, this.n);", "let r = both(&mut self.n, &mut self.n);"), ("", ""),
+        ("r", "r"))[0]), T("mut Store store{};\n  int n = store.go();",
+                           "let mut store = Store::new();\n  let n = store.go();"),
+        Pair("n", "n"), repeatable=False, inner=True, never=True, owners=("int",), holders=ONE,
+        twin="in_object.arguments_apart")))
+
 PLACES = Group(
     "A payload that a `switch` binds by reference is `ref` in a pattern. An array element with a "
     "constant index is a place in both languages.", (
@@ -2048,6 +2106,7 @@ PLACES = Group(
                     "let mut list = vec![1];\n  let mut out = vec![];\n  for x in &list { out.push(x); }"),
                    ("out[0u64].value", "*out[0]"), ("list.push_back(2);", "list.push(2);")),
         )),
+        IN_OBJECT,
         Shape("mut_loop", tuple(
             variant(f"while_{end}", NONE, NONE, T(
                 "mut std::vector<int> list{};\n  list.push_back(1);\n  for (mut auto& x : list) { "
