@@ -1,0 +1,5 @@
+// A native macro library imports nothing on any host. Every scalar
+// operation a macro can use runs in one, and conversions agree with the
+// interpreter on both sides of every boundary (llvm.trunc was a C library
+// call on baseline x86-64, so these macros did not compile there).
+$ python3 check.py "$GTI"

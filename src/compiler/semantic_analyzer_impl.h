@@ -26,6 +26,7 @@
 #include "semantic_spelling.h"
 #include "source_text.h"
 #include "staged_closure_journal.h"
+#include "staged_effects.h"
 
 #include <cassert>
 #include <chrono>
@@ -33,6 +34,7 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -41,8 +43,6 @@
 #include <unordered_set>
 
 namespace lang {
-
-struct MacroReplayCache;
 
 // Diagnostic text spelling lives in its own translation unit
 // (semantic_spelling.cpp); the analyzer consumes it unqualified.
@@ -314,6 +314,7 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
@@ -343,6 +344,10 @@ public:
                            const ProgramRequest &request);
 
   [[nodiscard]] bool hadError() const;
+  // Ends an analysis: whatever became of the errors that explained omitted
+  // refusals (Diagnostic::omittedRefusal), a list without an error reports
+  // them. An unexpanded macro can therefore never pass.
+  void settleOmittedRefusals();
 
   [[nodiscard]] const std::vector<SemanticDiagnostic> &errors() const;
 
@@ -451,6 +456,7 @@ public:
           visitor.nextConstructorId != savedConstructorId ||
           visitor.nextFunctionId != savedFunctionId ||
           visitor.nextLambdaId != savedLambdaId;
+      visitor.settleOmittedRefusals();
       SemanticInstanceAnalysis result{.model = std::move(visitor.semanticModel),
                                       .diagnostics =
                                           std::move(visitor.diagnostics)};
@@ -2351,7 +2357,36 @@ private:
       std::size_t depth = 0;
       std::vector<Diagnostic> warnings;
       bool nativeObjectLayout = false;
+      // Of the closure it executed, for a closure that replays it.
+      std::shared_ptr<const StagedEffects> effects;
     };
+    // The effects of the closures being prepared now, outermost first.
+    // Recorded only while macro proofs are saved.
+    struct Preparation {
+      StagedEffects *effects;
+      // Resident closures already merged; one use says all.
+      std::set<std::shared_ptr<const StagedEffects>> merged;
+    };
+    std::vector<Preparation> preparing;
+    void noteEffects(const std::shared_ptr<const StagedEffects> &nested,
+                     bool resident) {
+      if (!nested && !preparing.empty())
+        preparing.back().effects->complete = false;
+      if (nested && !preparing.empty() &&
+          (preparing.back().merged.insert(nested).second || !resident))
+        preparing.back().effects->merge(*nested, resident);
+    }
+    void noteResident(const std::string &identity, std::size_t depth,
+                      const std::vector<FunctionId> &pendingCallees = {},
+                      bool native = false) {
+      if (!preparing.empty())
+        preparing.back().effects->reside(
+            identity,
+            {depth, {pendingCallees.begin(), pendingCallees.end()}, native});
+    }
+    // What staging the producers of restored proofs would have left resident.
+    // An evaluation that finds itself here runs, but publishes nothing.
+    StagedEffects restored;
     static constexpr std::size_t capacity = 65536;
     std::unordered_map<std::size_t, std::vector<Result>> results;
     std::size_t size = 0;
@@ -2368,6 +2403,14 @@ private:
       unsigned uses = 1;
     };
     std::unordered_multimap<std::size_t, ClosureEntry> closures;
+    // Request-local locators only. No closure, MIR or syntax survives eviction.
+    struct EvictedProof {
+      Key key;
+      std::size_t depth;
+      std::string query;
+      std::string producer;
+    };
+    std::vector<EvictedProof> evictedProofs;
     std::size_t closureBytes = 0;
     double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
@@ -2408,6 +2451,11 @@ private:
     bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
+    // The native host refused a unit whose own source already has a reported
+    // error, which explains the refusal.
+    bool refusalExplained = false;
+    // Why the native engine has no result for the macro, if it has none.
+    NativeMacroFailure nativeFailure = NativeMacroFailure::None;
     // Why the latest staged evaluation could not prepare its closure, when
     // staging knows. Staging still returns no result, so a context with a
     // compatibility evaluator keeps falling back to it; a context without
@@ -2488,6 +2536,9 @@ private:
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
+  // Whether an error already reported lies in a declaration the unit uses: one
+  // of its functions, its classes and their fields, or its constants.
+  [[nodiscard]] bool errorReportedIn(const VerifiedMacroUnit &unit) const;
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
 
@@ -6943,7 +6994,6 @@ private:
   // only what a procedural body can observe (the definition, the limits and
   // the written argument tokens relative to their start), so equal arguments
   // written elsewhere replay one evaluation at their own locations.
-  std::shared_ptr<MacroReplayCache> proceduralReplays;
   std::vector<ProceduralCachedExpansion> proceduralExpansions;
   std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;
@@ -8825,6 +8875,37 @@ private:
            ++paused)
         paused->first->setFunctionDemandSink(paused->second);
       model.setFunctionDemandSink(previous);
+    }
+  };
+  // Also records the lookups made while it is open, for a saved proof. Each
+  // sink still receives its own lookups when it closes.
+  struct FunctionDemandCapture {
+    struct Capture {
+      const SemanticModel *model;
+      std::unordered_set<FunctionId> *previous;
+      std::unordered_set<FunctionId> found;
+    };
+    std::list<Capture> captures;
+    explicit FunctionDemandCapture(const SemanticModel &model) {
+      for (const auto *next = &model; next != nullptr; next = next->base) {
+        auto &capture = captures.emplace_back(Capture{next, nullptr, {}});
+        capture.previous = next->setFunctionDemandSink(&capture.found);
+      }
+    }
+    FunctionDemandCapture(const FunctionDemandCapture &) = delete;
+    FunctionDemandCapture &operator=(const FunctionDemandCapture &) = delete;
+    [[nodiscard]] std::vector<FunctionId> consulted() const {
+      std::set<FunctionId> all;
+      for (const auto &capture : captures)
+        all.insert(capture.found.begin(), capture.found.end());
+      return {all.begin(), all.end()};
+    }
+    ~FunctionDemandCapture() {
+      for (auto &[model, previous, found] : captures) {
+        model->setFunctionDemandSink(previous);
+        if (previous != nullptr)
+          previous->insert(found.begin(), found.end());
+      }
     }
   };
   std::unordered_set<const FunctionDecl *> &visitedFunctionDeclarations =

@@ -5111,6 +5111,29 @@ private:
                              place->foreignStorage;
                     }))
       instruction.unsafeOperation = UnsafeOperationKind::ForeignStorage;
+    // A read of a raw place executes its checked source access even when the
+    // value it loads is only a grouping of that access, as in `((*p))`.
+    if (instruction.kind == MirInstructionKind::Load &&
+        instruction.unsafeOperation == UnsafeOperationKind::None &&
+        instruction.operands.size() == 1 &&
+        instruction.operands.front().kind != MirOperandKind::Address &&
+        instruction.operands.front().place != 0 &&
+        rawPlace(instruction.operands.front().place)) {
+      const auto *source = output.findPlace(instruction.operands.front().place);
+      const auto raw = std::find_if(
+          source->projections.begin(), source->projections.end(),
+          [](const MirPlaceProjection &projection) {
+            return projection.kind == MirProjectionKind::RawDereference ||
+                   projection.kind == MirProjectionKind::RawIndex;
+          });
+      if (raw != source->projections.end())
+        instruction.unsafeOperation =
+            raw->kind == MirProjectionKind::RawIndex
+                ? UnsafeOperationKind::RawIndex
+            : std::next(raw) == source->projections.end()
+                ? UnsafeOperationKind::RawDereference
+                : UnsafeOperationKind::RawMember;
+    }
     // An outer field selection has no new unsafe syntax of its own, but a
     // store through its raw prefix still executes that checked source access.
     // Preserve its operation marker alongside the raw-memory effect rather

@@ -20,6 +20,25 @@ export namespace kit {
         return 42 / by;
     }
 
+    // Reads through the pointer, but stores nothing.
+    int same(Surface surface, int by) {
+        mut int result = 0;
+        unsafe {
+            if (surface.slot->label == surface.label) {
+                result = 1;
+            }
+        }
+        return result + 42 / by;
+    }
+
+    // Stores text that is not the caller's.
+    int reset(Surface surface, int by) {
+        unsafe {
+            *surface.slot = Slot();
+        }
+        return 42 / by;
+    }
+
     int size(Surface surface, int by) {
         return int(surface.label.size()) / by;
     }

@@ -1,0 +1,38 @@
+export module library;
+import std.syntax;
+import std.memory;
+
+export class Node { public: mut int v = 1; mut std::unique_ptr<Node> next = nullptr; };
+export class S { public: mut int n = 4; mut int* r = nullptr; constexpr S() {} };
+export class T { public: mut S s{}; mut int k = 5; constexpr T() {} };
+
+constexpr int work(int k) { mut int r = 0; for (mut int i = 0; i < k; i++) { r += i; } return r; }
+
+// A member moved out through a pointer into a type constant execution cannot
+// hold: the row is refused where it is reached, retiring nothing.
+constexpr int null_move() {
+  unsafe { Node* q = nullptr; std::unique_ptr<Node> e = std::move(q->next); return 1; }
+}
+// The same move on a branch that never runs.
+constexpr int null_move_never() {
+  int w = work(2);
+  unsafe { Node* q = nullptr; if (w > 100) { std::unique_ptr<Node> e = std::move(q->next); } return w; }
+}
+// A nested member moved through a pointer and then into an array the
+// evaluator refuses: the move retires the member before the array fails.
+constexpr int aggregate_move() {
+  mut T t{};
+  mut int z = 3;
+  t.s.r = &z;
+  unsafe { T* p = &t; int*[1] a = {std::move(p->s.r)}; return 1; }
+}
+
+export #macro(proc) std::syntax::expr m_null_move(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, null_move() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_null_move_never(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, null_move_never() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_aggregate_move(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, aggregate_move() == 1 ? 2u64 : 1u64));
+}

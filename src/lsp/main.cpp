@@ -1,4 +1,4 @@
-#include "../driver/native_macro.h"
+#include "../driver/procedural_worker.h"
 #include "gti/driver/compilation.h"
 #include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
@@ -2276,6 +2276,7 @@ public:
     if (stopAuditWorker()) {
       std::exit(code);
     }
+    lang::driver::worker::endWorkers();
     std::cout.flush();
     std::cerr.flush();
     std::_Exit(code);
@@ -2492,6 +2493,25 @@ private:
     frontendSnapshots.invalidate(canonicalPath);
   }
 
+  static bool holdsText(const std::filesystem::path &path,
+                        std::string_view text) {
+    std::ifstream file(path, std::ios::binary);
+    return file &&
+           std::string(std::istreambuf_iterator<char>(file), {}) == text;
+  }
+
+  // Macros built from text that is not on disk are not saved: each pause while
+  // someone types in a macro would leave tens of megabytes nothing reads
+  // again, and push out what `gti` and later sessions do use. Completion,
+  // preamble and audit work all run macros, so one switch covers them.
+  void noteSavedLocked(const std::string &uri, bool saved) {
+    if (saved)
+      unsavedDocuments.erase(uri);
+    else
+      unsavedDocuments.insert(uri);
+    lang::driver::worker::allowSaving(unsavedDocuments.empty());
+  }
+
   void didOpen(const JsonValue *params) {
     const JsonValue *document = member(params, "textDocument");
     const std::string clientUri = stringMember(document, "uri");
@@ -2502,9 +2522,13 @@ private:
     const auto openedPath = filePathFromUri(uri);
     const auto savedHeader =
         openedPath ? savedModuleHeaderDigest(*openedPath) : std::nullopt;
+    const bool saved =
+        openedPath && holdsText(*openedPath, stringMember(document, "text"));
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
+      if (openedPath)
+        noteSavedLocked(uri, saved);
       clientUris[uri] = clientUri;
       openClientUris[uri].insert(clientUri);
       const bool alreadyOpen = documents.contains(uri);
@@ -2641,6 +2665,7 @@ private:
         documents[uri] = source;
         if (const std::optional<std::filesystem::path> path =
                 filePathFromUri(uri)) {
+          noteSavedLocked(uri, false);
           const std::string canonical = canonicalPath(*path).string();
           invalidateFrontendSourceLocked(canonical, true);
         }
@@ -2682,6 +2707,7 @@ private:
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
+      noteSavedLocked(uri, true);
       if (const auto pending = pendingAudits.find(uri);
           pending != pendingAudits.end()) {
         pending->second.readyAt = SteadyClock::now();
@@ -2726,6 +2752,7 @@ private:
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
+      noteSavedLocked(uri, true);
       std::unordered_set<std::string> affected{uri};
       if (const auto found = diagnosticsByRoot.find(uri);
           found != diagnosticsByRoot.end()) {
@@ -6972,6 +6999,8 @@ private:
   std::unordered_map<std::string, ActiveCompletionRequest>
       activeCompletionRequests;
   std::unordered_set<std::string> canceledRequests;
+  // Open files whose text is not what is on disk; see noteSavedLocked.
+  std::unordered_set<std::string> unsavedDocuments;
   lang::lsp::AnalysisBudget analysisBudget;
   std::unordered_set<std::string> backgroundAnalyses;
   // Documents whose analysis is running on a pool worker.
@@ -7027,7 +7056,9 @@ private:
 } // namespace
 
 int main(int argc, char *argv[]) {
-  lang::configureNativeMacros();
+  // A macro worker is this executable started again, so this comes first.
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti_lsp");
   if (argc == 2 && std::string_view(argv[1]) == "--version") {
     std::cout << "gti_lsp " << GTI_VERSION << '\n';
