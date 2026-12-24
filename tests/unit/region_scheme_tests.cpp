@@ -707,6 +707,18 @@ int main() { return 0; }
           ++failures;
           std::cerr << "a call lost what its signature requires\n";
         }
+        // Each bound region gets the one made for it: a caller can treat the
+        // borrow of the callable itself differently from an argument's.
+        std::vector<SchemeOutlives> again;
+        const RegionType &signature = callable.arguments.front();
+        const RegionType mapped = instantiateSignature(
+            signature, [](SchemeRegion bound) { return 200 + bound; }, again);
+        for (std::size_t index = 0; index < signature.arguments.size(); ++index)
+          if (mapped.arguments[index].regions.front() !=
+              200 + signature.arguments[index].regions.front()) {
+            ++failures;
+            std::cerr << "a call exchanged two of its regions\n";
+          }
         // Binding `R(Args...)` takes a signature apart and says so.
         const RegionScheme &holder = semantics.regionScheme(*ownerNamed(
             owners, SchemeOwner::Kind::Function, "hold", semantics.model()));
@@ -1036,6 +1048,33 @@ int main() {
        {"lambda at line 10", "capture number: int32_t&<'2>"}});
 }
 
+GTI_UNIT_TEST(region_choice_captures) {
+  return check(
+      R"(
+import std.async;
+int main() {
+  int a = 1;
+  mut int b = 2;
+  std::string_view held = "x";
+  auto f = [mut &b, held, &a](int n) -> int { b = a; return n; };
+  auto g = async [&held](std::string_view o) -> int { return 1; };
+  return 0;
+}
+)",
+      {{"lambda at line 7",
+        "receiver: mut [mut int32_t&<'1>, string_view<'2>, int32_t&<'3>] "
+        "int32_t(int32_t)&<'this>"},
+       {"lambda at line 7", "capture b: mut int32_t&<'1>"},
+       {"lambda at line 7", "capture held: string_view<'2>"},
+       {"lambda at line 7", "capture a: int32_t&<'3>"},
+       // The task borrows the closure as well as what the call was given.
+       {"lambda at line 8",
+        "receiver: [string_view<'2>&<'1>] for<'6, '7, 'this.8 where 'this.8: "
+        "'6, '7: '6> std::task<int32_t, '6>(string_view<'7>)&<'this.4>"},
+       {"lambda at line 8", "outlives: 'this.4: '5, '3: '5, '1: 'this.4, '2: "
+                            "'this.4, '2: '1"}});
+}
+
 GTI_UNIT_TEST(region_choice_variables) {
   return check(
       R"(
@@ -1227,5 +1266,264 @@ int main() { return keep(2); }
     ++failures;
     std::cerr << described << " lambdas\n";
   }
+  return failures;
+}
+
+// Lifetimes written on types that declare none, on exact specializations and
+// on a recursive type.
+GTI_UNIT_TEST(region_choice_written_places) {
+  return check(
+      R"(
+struct Bare {
+  int& x;
+  std::string_view y;
+  Bare(int& x, std::string_view y) : x(x), y(y) {}
+};
+struct Exact<int&<p>, int&<q>> {
+  int&<q> u;
+  int&<p> t;
+  Exact(int&<q> u, int&<p> t) : u(u), t(t) {}
+};
+struct Node<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  const Node<b, a>* next = nullptr;
+  Node(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+void bare<lifetime a, lifetime b>(Bare<b, a> v, int&<a> w) {}
+void text<lifetime a, lifetime b>(std::string_view<b> v, int&<a> w) {}
+T<b> bounded<T, lifetime a, lifetime b>(int&<a> v, T<b> w) { return w; }
+void exact<lifetime a, lifetime b>(Exact<int&<b>, int&<a>> v, int&<a> w) {}
+int main() { return 0; }
+)",
+      {{"function bare", "call: (Bare<'b, 'a>, int32_t&<'a>) -> void"},
+       {"function text", "call: (string_view<'b>, int32_t&<'a>) -> void"},
+       {"function bounded", "outlives: T: 'b"},
+       {"class Exact", "self: Exact<int32_t&<'p>, int32_t&<'q>, 'p, 'q>"},
+       {"class Exact", "field u: int32_t&<'q>"},
+       {"class Exact", "field t: int32_t&<'p>"},
+       {"function exact", "call: (Exact<int32_t&<'b>, int32_t&<'a>, 'b, 'a>, "
+                          "int32_t&<'a>) -> void"},
+       {"class Node", "field next: Node<'b, 'a> const*"}});
+}
+
+// `std::string_view<b>` is an alias that declares no lifetime. The one written
+// on it has to reach the text in every position.
+GTI_UNIT_TEST(region_choice_text_views) {
+  return check(
+      R"(
+struct Pair<T, U> { T first; U second; };
+using Text<lifetime t> = std::string_view<t>;
+using Turned<lifetime p, lifetime q> = Pair<std::string_view<q>, int&<p>>;
+struct Held<lifetime a, lifetime b> {
+  std::string_view<b> text;
+  int&<a> n;
+  Held(int&<a> n, std::string_view<b> text) : text(text), n(n) {}
+  std::string_view<b> words() { return this.text; }
+};
+enum class Choice<lifetime a, lifetime b> {
+  none,
+  one(int&<a> n, std::string_view<b> text)
+};
+void parameter<lifetime a, lifetime b>(std::string_view<b> v, int&<a> w) {}
+std::string_view<b> result<lifetime a, lifetime b>(int&<a> w,
+                                                   std::string_view<b>[2] v) {
+  return v[0];
+}
+void alias<lifetime a, lifetime b>(Text<b> v, Turned<a, b> w) {}
+void argument<lifetime a, lifetime b>(Pair<std::string_view<b>, int&<a>> v) {}
+int main() { return 0; }
+)",
+      {{"function parameter", "call: (string_view<'b>, int32_t&<'a>) -> void"},
+       {"function result",
+        "call: (int32_t&<'a>, string_view<'b>[2]) -> string_view<'b>"},
+       {"class Held", "field text: string_view<'b>"},
+       {"constructor Held", "call: (int32_t&<'a>, string_view<'b>)"},
+       {"function Held::words", "call: () -> string_view<'b>"},
+       {"enum Choice", "payload one.1: string_view<'b>"},
+       {"function alias",
+        "call: (string_view<'b>, Pair<string_view<'b>, int32_t&<'a>>) -> void"},
+       {"function argument",
+        "call: (Pair<string_view<'b>, int32_t&<'a>>) -> void"}});
+}
+
+// A member alias means its class's lifetimes, whatever has the same name where
+// it is used.
+GTI_UNIT_TEST(region_choice_member_aliases) {
+  return check(
+      R"(
+struct Loan<lifetime a> { int&<a> r; Loan(int&<a> r) : r(r) {} };
+struct Pair<T, U> { T first; U second; };
+struct Both<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Both(int&<a> x, int&<b> y) : x(x), y(y) {}
+  using Row = Loan<b>;
+  using Again<lifetime b> = Pair<Row, Loan<b>>;
+  void inside(Row v) {}
+  void shadow<lifetime b>(Row v, int&<b> w) {}
+};
+struct Typed<lifetime a, lifetime b, T> {
+  T x;
+  int&<a> y;
+  int&<b> z;
+  Typed(T x, int&<a> y, int&<b> z) : x(x), y(y), z(z) {}
+  using Row = Pair<Loan<b>, T>;
+};
+void row<lifetime a, lifetime b>(Both<b, a>::Row v, int&<b> w) {}
+void unwritten(Both::Row v) {}
+void again<lifetime a, lifetime b, lifetime c>(Both<b, a>::Again<c> v,
+                                               int&<b> w) {}
+void typed<lifetime a, lifetime b>(Typed<b, a, int&<b>>::Row v) {}
+int main() { return 0; }
+)",
+      {{"function Both::inside", "call: (Loan<'b>) -> void"},
+       {"function Both::shadow", "receiver: Both<'a, 'b.2>&<'this>"},
+       {"function Both::shadow", "call: (Loan<'b.2>, int32_t&<'b.3>) -> void"},
+       {"function row", "call: (Loan<'a>, int32_t&<'b>) -> void"},
+       {"function unwritten", "call: (Loan<'2>) -> void"},
+       {"function again",
+        "call: (Pair<Loan<'a>, Loan<'c>>, int32_t&<'b>) -> void"},
+       {"function typed", "call: (Pair<Loan<'a>, int32_t&<'b>>) -> void"}});
+}
+
+// An associated type family gives each argument's lifetimes to the place the
+// conformance puts that argument in, written directly or once an instance
+// selects the conformance.
+GTI_UNIT_TEST(region_choice_associated_types) {
+  const std::string source = R"(
+concept storage<P> { typename pair<Left, Right>; };
+struct Loan<lifetime a> { int&<a> r; Loan(int&<a> r) : r(r) {} };
+struct Heap {};
+struct Duo<T, U> { T first; U second; };
+for concept storage<Heap> { using pair<X, Y> = Duo<Y, X>; };
+void direct<lifetime a, lifetime b>(storage<Heap>::pair<Loan<a>, Loan<b>> v,
+                                    int&<a> w) {}
+void open<P, lifetime a, lifetime b>(storage<P>::pair<Loan<a>, Loan<b>> v)
+    requires storage<P> {}
+int main() { return 0; }
+)";
+  int failures = check(
+      source, {{"function direct",
+                "call: (Duo<Loan<'b>, Loan<'a>>, int32_t&<'a>) -> void"}});
+  failures += !analyze(source, [&](SemanticVisitor &semantics,
+                                   const FrontendResult &program) {
+    const auto owners =
+        semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+    const RegionScheme &open = semantics.regionScheme(*ownerNamed(
+        owners, SchemeOwner::Kind::Function, "open", semantics.model()));
+    const RegionScheme &heap = semantics.regionScheme(*ownerNamed(
+        owners, SchemeOwner::Kind::Class, "Heap", semantics.model()));
+    RegionSubstitution substitution;
+    substitution.types.emplace(open.typeParameters.front().id, *heap.receiver);
+    substitution.regions = {{1, 40}, {2, 41}};
+    SchemeRegion next = 100;
+    const RegionTypes type = semantics.substituteRegionTypes(
+        open.parameters, substitution, {}, [&] { return next++; });
+    if (type.incomplete || type.types.front().arguments.size() != 2 ||
+        type.types.front().arguments[0].regions !=
+            std::vector<SchemeRegion>{41} ||
+        type.types.front().arguments[1].regions !=
+            std::vector<SchemeRegion>{40}) {
+      ++failures;
+      std::cerr << "a selected family has other lifetimes: "
+                << type.incomplete.value_or("") << '\n';
+    }
+  });
+  return failures;
+}
+
+// Where a lifetime comes from more than one place, or is a bound between two.
+GTI_UNIT_TEST(region_choice_sources_and_bounds) {
+  return check(
+      R"(
+import std.async;
+import std.memory;
+import std.meta;
+struct Loan<lifetime a> { int&<a> r; Loan(int&<a> r) : r(r) {} };
+struct Behind<lifetime a, lifetime b> {
+  Loan<b>&<a> r;
+  Behind(Loan<b>&<a> r) : r(r) {}
+};
+class Watch<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+public:
+  Watch(int&<a> x, int&<b> y) : x(x), y(y) {}
+  ~Watch() {}
+  async int later(int& n) { return n; }
+};
+Loan<_> mixed(std::erased_object& object, int& n) { return Loan(n); }
+void behind<lifetime a, lifetime b>(Behind<b, a> v) {}
+std::meta::field_type<T, 0> pick<T>(T& object, int n) { while (true) {} }
+int main() { return 0; }
+)",
+      {{"destructor Watch", "receiver: Watch<'a, 'b>"},
+       {"function Watch::later",
+        "outlives: 'this: '5, 'a: '5, 'b: '5, '4: '5, 'a: 'this, 'b: 'this"},
+       // An erased object supplies a result only when nothing typed does.
+       {"function mixed",
+        "call: (gti_internal::erased_object&<'1>, int32_t&<'2>) -> Loan<'2>"},
+       {"function behind", "outlives: 'a: 'b"},
+       {"function pick", "outlives: '1: '2, T: '2, T: '1"}});
+}
+
+GTI_UNIT_TEST(region_choice_application_order) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+struct Named<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Named(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+void turned<lifetime a, lifetime b>(Named<b, a> v) {}
+void each<Args...>(Args&... args) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const auto function = [&](const char *name) -> const RegionScheme & {
+          return semantics.regionScheme(*ownerNamed(
+              owners, SchemeOwner::Kind::Function, name, semantics.model()));
+        };
+        SchemeRegion next = 100;
+        const RegionSource fresh = [&] { return next++; };
+        const auto expect = [&](bool holds, const char *what) {
+          failures += !holds;
+          if (!holds)
+            std::cerr << what << '\n';
+        };
+        using Regions = std::vector<SchemeRegion>;
+        const RegionScheme &turned = function("turned");
+        RegionSubstitution both;
+        both.regions = {{1, 40}, {2, 41}};
+        const RegionTypes one =
+            semantics.substituteRegionTypes(turned.parameters, both, {}, fresh);
+        expect(!one.incomplete && one.types.front().regions == Regions{41, 40},
+               "a type's lifetimes changed places");
+
+        // `Args&...` with two elements: each keeps its own type's lifetimes,
+        // in order, behind a reference of its own.
+        const RegionScheme &each = function("each");
+        const GenericParameterId id = each.typeParameters.front().id;
+        const SemanticType named = one.types.front().erased;
+        const RegionTypes pack = semantics.freshRegionType(
+            SemanticType::concreteTypePack(id, {named, named}), fresh);
+        RegionSubstitution elements;
+        elements.types.emplace(id, pack.types.front());
+        const auto &given = pack.types.front().arguments;
+        const RegionTypes calls = semantics.substituteRegionTypes(
+            each.parameters, elements, {each.parameters[0].regions[0]}, fresh);
+        expect(!calls.incomplete && calls.types.size() == 2 &&
+                   given.size() == 2 && given[0].regions != given[1].regions &&
+                   calls.types[0].arguments[0] == given[0] &&
+                   calls.types[1].arguments[0] == given[1],
+               "a pack's elements changed places");
+        expect(calls.types.size() == 2 &&
+                   calls.types[0].regions != calls.types[1].regions,
+               "a pack's elements share a borrow");
+      });
   return failures;
 }

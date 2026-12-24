@@ -369,6 +369,9 @@ private:
   // slot without a name gets its region.
   struct Frame {
     std::unordered_map<std::string, SchemeRegion> names;
+    // Those of the enclosing class, which its member aliases mean even where a
+    // member declares the same name again.
+    std::unordered_map<std::string, SchemeRegion> ownerNames;
     RegionSource elide;
     std::function<SchemeRegion(SchemeRegionInfo)> add;
     // The slot of a type computed from other types, given those; `elide` when
@@ -1037,32 +1040,40 @@ auto SemanticVisitor::Impl::RegionSchemes::describeAlias(
   }
   Frame inner = frame;
   inner.names.clear();
+  inner.ownerNames.clear();
   inner.pattern = false;
   // The object type a member alias is read through supplies the class's
   // parameters. Inside the class they are already in scope by name.
   RegionSubstitution owner;
-  if (alias.specializedOwner) {
-    RegionType through;
+  const bool through =
+      alias.specializedOwner ||
+      (registered.ownerClass != 0 &&
+       (type.qualifiedOwner || type.name.segments.size() > 1) &&
+       !impl.classInfo(registered.ownerClass)
+            .declaration->lifetimeParameters()
+            .empty());
+  if (through) {
+    RegionType object;
     if (type.qualifiedOwner) {
-      through = describe(*type.qualifiedOwner, frame);
+      object = describe(*type.qualifiedOwner, frame);
     } else {
-      through = describe(
+      object = describe(
           TypeRef(NamePath(std::vector<Token>(type.name.segments.begin(),
                                               type.name.segments.end() - 1))),
           frame);
     }
-    if (through.erased.kind != SemanticType::Class)
+    if (object.erased.kind != SemanticType::Class)
       throw Incomplete{"a member alias's owner is not a class"};
-    const Key key{Kind::Class, through.erased.classId};
+    const Key key{Kind::Class, object.erased.classId};
     for (const Group *group : building)
       if (group->members.contains(key))
         throw Incomplete{"a member of '" + nameOf(key) +
                          "' names an alias of the same recursive type"};
-    const RegionScheme &open = scheme({Kind::Class, through.erased.classId});
+    const RegionScheme &open = scheme({Kind::Class, object.erased.classId});
     if (open.incomplete)
       throw Incomplete{*open.incomplete};
     RegionBindingRemainder remainder;
-    if (!bindRegionType(*open.receiver, through, owner, remainder) ||
+    if (!bindRegionType(*open.receiver, object, owner, remainder) ||
         !remainder.differing.empty())
       throw Incomplete{"a member alias's owner was read differently"};
     for (SchemeRegion region = 1; region < open.regions.size(); ++region)
@@ -1070,9 +1081,12 @@ auto SemanticVisitor::Impl::RegionSchemes::describeAlias(
         if (const auto bound = owner.regions.find(region);
             bound != owner.regions.end())
           inner.names.emplace(open.regions[region].name, bound->second);
+    // The names now stand for the object's own regions.
+    owner.regions.clear();
   } else if (registered.ownerClass != 0) {
-    inner.names = frame.names;
+    inner.names = frame.ownerNames;
   }
+  inner.ownerNames = inner.names;
   for (std::size_t index = 0; index < lifetimes.size(); ++index)
     inner.names[lifetimes[index].name.lexeme] =
         index < type.lifetimeArguments.size()
@@ -1083,7 +1097,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeAlias(
                       registered.ownerClass, {});
     return describe(registered.declaration->target(), inner);
   }();
-  return alias.specializedOwner ? apply(target, owner) : target;
+  return through ? apply(target, owner) : target;
 }
 
 auto SemanticVisitor::Impl::RegionSchemes::describeBlockType(
@@ -1177,12 +1191,10 @@ auto SemanticVisitor::Impl::RegionSchemes::describeBase(const TypeRef &type,
     return describeAlias(*alias, type, frame);
   }
   const auto slot = [&](SemanticType::Kind kind) {
-    RegionType view;
-    view.erased = kind;
-    view.regions.push_back(type.lifetimeArguments.empty()
-                               ? frame.elide()
-                               : named(type.lifetimeArguments.front(), frame));
-    return view;
+    // `std::string_view<a>` names an alias, which has read its lifetime.
+    if (!type.lifetimeArguments.empty())
+      throw Incomplete{"a text type's lifetime was not read"};
+    return RegionType{.erased = kind, .regions = {frame.elide()}};
   };
   switch (impl.compilerCapabilityType(type, space)) {
   case CompilerCapabilityTypeKind::TextView:
@@ -2071,6 +2083,7 @@ auto SemanticVisitor::Impl::RegionSchemes::ownerFrame(RegionScheme &scheme,
       frame.names.emplace(info.name, region);
     scheme.regions.push_back(std::move(info));
   }
+  frame.ownerNames = frame.names;
   for (const SchemeTypeParameter &parameter : open.typeParameters)
     scheme.typeParameters.push_back({.id = parameter.id});
   return frame;
@@ -2345,17 +2358,8 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     RegionType type = skeleton(capture.type, frame);
     self.arguments.push_back(type);
     if (isBorrowingCapture(capture.mode) &&
-        type.erased.kind != SemanticType::Reference) {
-      RegionType borrow;
-      borrow.erased = SemanticType::referenceTo(
-          type.erased, capture.mode == LambdaCaptureMode::BorrowMut
-                           ? AccessMode::Mutable
-                           : AccessMode::ReadOnly);
-      borrow.regions.push_back(frame.elide());
-      self.regions.push_back(borrow.regions.front());
-      borrow.arguments.push_back(std::move(type));
-      type = std::move(borrow);
-    }
+        type.erased.kind != SemanticType::Reference)
+      throw Incomplete{"a borrowing capture is not a reference"};
     scheme.members.push_back({.kind = SchemeMember::Kind::Field,
                               .selection = capture.bindingSymbol,
                               .element = scheme.members.size(),
@@ -2690,6 +2694,7 @@ void SemanticVisitor::Impl::RegionSchemes::openNominal(Key key,
     const Scope scope(impl, info.sourceUnit, info.namespaceScope, key.second,
                       {});
     scheme.receiver = openType(key, nominal, frame);
+    frame.ownerNames = frame.names;
     return;
   }
   const EnumInfo &info = impl.enums[key.second - 1];

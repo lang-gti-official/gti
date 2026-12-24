@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <span>
 
 namespace gti_test {
 
@@ -103,15 +104,24 @@ private:
   // Every lifetime that `type` writes is the one of that name, in its place.
   void written(const TypeRef &type, const RegionType &described,
                const std::string &what) {
+    // A member alias can use any part of what its owner names.
     Names expected;
-    writtenNames(type, expected);
+    if (!type.qualifiedOwner)
+      writtenNames(type, expected);
     std::erase(expected, "_");
     if (expected.empty())
       return;
     ++regionChoiceCounts().written;
     Names found;
     visit(described, [&](const RegionType &part) {
-      for (const SchemeRegion region : part.regions)
+      // An exact specialization repeats the lifetimes of its arguments.
+      std::span<const SchemeRegion> regions = part.regions;
+      if (part.erased.kind == SemanticType::Class && !part.arguments.empty())
+        if (const auto *info = model.findClassType(part.erased.classId);
+            info->declaration != nullptr && info->genericParameters.empty())
+          regions = regions.first(std::min(
+              regions.size(), info->declaration->lifetimeParameters().size()));
+      for (const SchemeRegion region : regions)
         if (const std::string &name = scheme.regions[region].name;
             !name.empty())
           found.push_back(name);
