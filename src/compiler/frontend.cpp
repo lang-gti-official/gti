@@ -2213,6 +2213,7 @@ struct SemanticPreambleBuild::State {
   SourceDebugProfile sourceDebugProfile = SourceDebugProfile::None;
   CompileLimits limits;
   bool reuseConstantEvaluations = true;
+  bool recordsLambdaSchemes = false;
   bool deferConstexprBodies = true;
   std::shared_ptr<SemanticPreambleCache> cache;
   // A deferred build first looks for a preamble another build stored since
@@ -2253,6 +2254,7 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
                             TrustedBodyAnalysis::Complete,
                             state->sourceDebugProfile, state->limits);
     builder.setConstantEvaluationReuse(state->reuseConstantEvaluations);
+    builder.setLambdaSchemeRecording(state->recordsLambdaSchemes);
     builder.setConstexprBodyDeferral(state->deferConstexprBodies);
     builder.setCancellation(cancellation);
     auto preamble = builder.buildPreamble(std::move(prefix));
@@ -2876,6 +2878,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
+      (options.inspectSemantics ? "\nlambda-schemes" : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
@@ -2991,6 +2994,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .limits = options.limits,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
+                    .recordsLambdaSchemes = bool(options.inspectSemantics),
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3123,6 +3127,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
+    semantic.setLambdaSchemeRecording(bool(options.inspectSemantics));
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);

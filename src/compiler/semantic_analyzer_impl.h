@@ -331,6 +331,8 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  // Whether specializedLambdaCalls is filled.
+  bool recordsLambdaSchemes = false;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts

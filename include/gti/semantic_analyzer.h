@@ -127,6 +127,9 @@ public:
   void setCancellation(const std::atomic<bool> *cancellation);
   // Offer review-only scaffolds for ordinary enums in the edited source.
   void setEnumSwitchCaseSuggestions(bool enabled);
+  // Keep what lambdaScheme needs from checked generic lambdas. Set before
+  // check(); without it those schemes are incomplete.
+  void setLambdaSchemeRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
   void

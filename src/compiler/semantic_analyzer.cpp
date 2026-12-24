@@ -28,6 +28,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->cancellation = cancellation;
   fresh->memberCompletionQuery = memberCompletionQuery;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
+  fresh->recordsLambdaSchemes = recordsLambdaSchemes;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
@@ -100,6 +101,10 @@ void SemanticVisitor::setCancellation(const std::atomic<bool> *cancellation) {
 
 void SemanticVisitor::setApplicationBodies(ApplicationBodyRequest *request) {
   impl->applicationBodies = request;
+}
+
+void SemanticVisitor::setLambdaSchemeRecording(bool record) {
+  impl->recordsLambdaSchemes = record;
 }
 
 void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
