@@ -65,8 +65,8 @@ brk('variance: the outer type does not count', TYPES,
 # --- control flow
 brk('no failure edge', BODY, '    case MirTerminatorKind::Invoke:\n      return {terminator.target, terminator.elseTarget};',
     '    case MirTerminatorKind::Invoke:\n      if (BROKEN && terminator.kind == MirTerminatorKind::Invoke) return {terminator.target};\n      return {terminator.target, terminator.elseTarget};')
-brk('no exit by failure', BODY, '    case MirTerminatorKind::PropagateFailure:\n    case MirTerminatorKind::Exit:\n      exits.push_back(at);',
-    '    case MirTerminatorKind::PropagateFailure:\n    case MirTerminatorKind::Exit:\n      if (!BROKEN) exits.push_back(at);')
+brk('no exit by failure', BODY, '        unsupported("a failure that carries a value");\n      exits.push_back(at);',
+    '        unsupported("a failure that carries a value");\n      if (!BROKEN) exits.push_back(at);')
 
 # --- what ends, is destroyed and is replaced (LC-5, LC-8)
 brk('a destructor writes nothing', BODY, '{at, std::move(part), AccessKind::Exclusive, std::nullopt}',
@@ -93,7 +93,7 @@ brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive
     'exclusive && (BROKEN || !reserve) ? AccessKind::Exclusive : AccessKind::Read')
 brk('no steps back to earlier relations', BODY, '.writable = layout.variance[i] != RegionVariance::Covariant',
     '.writable = !BROKEN && layout.variance[i] != RegionVariance::Covariant')
-brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    // Every', '    if (!BROKEN) checkRegained();\n    // Every')
+brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    // Until', '    if (!BROKEN) checkRegained();\n    // Until')
 brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(at, *holder, declared.type.referenceAccess);',
     '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(at, *holder, declared.type.referenceAccess);')
 
@@ -102,6 +102,21 @@ brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrow
 brk('a callee without a body needs nothing', BODY, '      unsupported("a call of a function without a body here");', '      if (!BROKEN) unsupported("a call of a function without a body here");')
 brk('a callee without a body stores nothing', TYPES, '        shape.stored[value.regions[i] - 1] = true;', '        shape.stored[value.regions[i] - 1] = !BROKEN;')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
+
+# --- nothing is left out in silence
+brk('an object passed by value is not borrowed', BODY, '        argument.type.kind != Kind::NullPtr) {\n      if (operand',
+    '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
+brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
+brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
+    'every use starts it now; this guards the next change')
+brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
+    'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
+brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
+brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
+brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
+brk('a failure may carry a value', BODY, '      if (terminator.value)\n        unsupported("a failure', '      if (terminator.value && !BROKEN)\n        unsupported("a failure')
+brk('a body that was not lowered completely is accepted', CHECK, '    if (incomplete.contains(&body) &&\n', '    if (!BROKEN && incomplete.contains(&body) &&\n')
+brk('callers through a base are not in doubt', CHECK, '      if (key.first == MirBodyKind::Function)\n        for (const FunctionId root', '      if (key.first == MirBodyKind::Function && !BROKEN)\n        for (const FunctionId root')
 
 # --- signatures and inferred relations (LC-7, LC-9)
 brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
