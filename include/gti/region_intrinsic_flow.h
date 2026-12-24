@@ -41,11 +41,6 @@ struct IntrinsicFlow {
 
   // Between the use's regions. Slots that become equal appear both ways.
   std::vector<SchemeOutlives> relations;
-  // The same, but `shorter` is a slot of a type that unsafe code named. The
-  // relation gives that slot the loans it hides. Where `shorter` belongs to
-  // the caller of the checked body, the author has asserted it instead, and
-  // the relation does not apply.
-  std::vector<SchemeOutlives> asserted;
 
   // The call constructs an object of this type from the arguments that follow
   // the first `firstArgument` parameters, by the constructor the call selected
@@ -70,12 +65,23 @@ struct IntrinsicFlow {
   struct Conversion {
     RegionType from;
     RegionType to;
+    // Regions `to` binds that are the lifetime of a reference to an erased
+    // object. A function that restores the object requires such a lifetime to
+    // outlive what the object holds. Its callers must show that, but a caller
+    // through `to` cannot even see it: `to` does not name the object's type.
+    // So the author of the unsafe body that restores it asserts it, here and
+    // nowhere else, and only for these regions: `from` may require that one of
+    // them outlives a slot that `to` does not show. Any other requirement of
+    // `from` that `to` does not state is an error, such as an argument stored
+    // in the restored object.
+    std::vector<SchemeRegion> erased;
   };
   std::optional<Conversion> conversion;
 
-  // The result has slots that nothing supplies, because it comes from an
-  // untyped address. Its unsafe author is responsible for them (LC-10).
-  bool unverified = false;
+  // Slots of the result that nothing supplies, because it comes from an untyped
+  // address. The checker must report them where the program is not unsafe; its
+  // unsafe author is responsible for them (LC-10).
+  std::vector<SchemeOutlives::Term> unverified;
 
   std::optional<std::string> incomplete;
 };

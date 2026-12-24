@@ -234,8 +234,8 @@ private:
       separate(list);
       list += this->type(type.arguments[index]);
     }
-    std::string binder = regionList(type.binder.describe().regions);
-    if (const auto &bounds = type.binder.describe().bounds; !bounds.empty())
+    std::string binder = regionList(type.binder.printable().regions);
+    if (const auto &bounds = type.binder.printable().bounds; !bounds.empty())
       binder += " where " + relations(bounds);
     return (binder.empty() ? "" : "for<" + binder + "> ") +
            this->type(type.arguments.front()) + "(" + list + ")";
