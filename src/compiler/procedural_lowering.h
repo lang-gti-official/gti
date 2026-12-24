@@ -568,6 +568,8 @@ public:
   }
 
   const VerifiedMacroUnit &unit() const { return *unit_; }
+  // The source name of one of the unit's functions, for messages.
+  [[nodiscard]] std::string_view functionName(HirFunctionInstanceId id) const;
   ProceduralLowering(const ProceduralLowering &) = default;
   ProceduralLowering &operator=(const ProceduralLowering &) = delete;
   // A copy that holds no unit, kept by a cache of prepared plans so that the

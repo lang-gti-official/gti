@@ -1,7 +1,8 @@
 #pragma once
 
 #include "gti/mir.h"
-#include "gti/mir_lowering.h"
+#include "gti/mir_effects.h"
+#include "gti/mir_verifier.h"
 
 #include <algorithm>
 #include <compare>
@@ -425,7 +426,7 @@ private:
 // exclusively borrows the parent analysis until the last worker has joined.
 class MirBodyWorkers {
 public:
-  enum class Input { Detached, Program };
+  enum class Input { Detached, WholeProgram };
   static unsigned count(std::size_t functions, unsigned jobs);
   static void
   run(unsigned workers, std::size_t bodies, MirCarrierAnalysis *parent,

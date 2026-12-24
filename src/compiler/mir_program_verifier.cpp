@@ -28499,7 +28499,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     checked.resize(addresses.size());
     MirBodyWorkers::run(
         workers, addresses.size() + 1, &carrierAnalysis,
-        MirBodyWorkers::Input::Program,
+        MirBodyWorkers::Input::WholeProgram,
         [&](std::size_t i, MirCarrierAnalysis *worker) {
           if (i-- == 0) {
             contracts = verifyMirProgramContracts(program, *worker);
