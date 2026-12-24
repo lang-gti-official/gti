@@ -42,6 +42,9 @@ struct SchemeOutlives {
 // A type with its regions. `erased` is the declared type before instance
 // substitution; it may name type parameters.
 //
+// A class definition written for exact arguments, such as `Box<int&>`, can
+// appear with or without them. The regions they name are in `regions` as well.
+//
 // `regions` holds the slots this type constructor introduces (LC-1): one for a
 // reference, a text view or an erased callable, a class's or enum's own regions
 // in its declaration's order, and none for a type parameter. `arguments` is
@@ -220,6 +223,9 @@ struct RegionSubstitution {
 // Types that a use of a scheme produced, or why they cannot be described.
 struct RegionTypes {
   std::vector<RegionType> types;
+  // Arguments can select a specialization with slots of its own. Several of
+  // the arguments' regions may supply such a slot; each of them outlives it.
+  std::vector<SchemeOutlives> bounds;
   std::optional<std::string> incomplete;
 };
 

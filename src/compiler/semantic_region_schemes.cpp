@@ -68,8 +68,12 @@ struct Incomplete {
       own.functionId != expected.functionId ||
       own.projectionConcept != expected.projectionConcept ||
       own.projectionMember != expected.projectionMember ||
-      own.concretePack != expected.concretePack ||
-      type.arguments.size() != expected.arguments.size())
+      own.concretePack != expected.concretePack)
+    return false;
+  // A definition written for exact arguments is also named without them.
+  if (own.kind == SemanticType::Class && expected.arguments.empty())
+    type.arguments.clear();
+  if (type.arguments.size() != expected.arguments.size())
     return false;
   for (std::size_t index = 0; index < type.arguments.size(); ++index)
     if (!adoptErased(type.arguments[index], expected.arguments[index]))
@@ -187,6 +191,7 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
     return true;
   }
   if (open.erased.kind != actual.erased.kind ||
+      open.erased.classId != actual.erased.classId ||
       open.regions.size() != actual.regions.size())
     return false;
   for (std::size_t index = 0; index < open.regions.size(); ++index)
@@ -208,6 +213,12 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
         actual.erased.arrayLengthParameterId != 0
             ? CompileTimeValue::parameter(actual.erased.arrayLengthParameterId)
             : CompileTimeValue::uint64(actual.erased.arrayLength));
+  // A definition written for exact arguments is also named without them; its
+  // own regions say what they named.
+  if (open.erased.kind == SemanticType::Class && actual.arguments.empty() &&
+      substitution.types.empty() && !open.arguments.empty() &&
+      !open.arguments.back().packExpansion)
+    return true;
   for (std::size_t index = 0; index < open.arguments.size(); ++index) {
     const RegionType &argument = open.arguments[index];
     if (!argument.packExpansion) {
@@ -270,6 +281,7 @@ private:
     RegionScheme *scheme = nullptr;
     std::size_t declared = 0;
     std::vector<SchemeRegionInfo> extra;
+    Frame frame;
   };
   struct Group {
     std::map<Key, Nominal> members;
@@ -281,6 +293,15 @@ private:
     GenericSubstitution erased;
     const std::unordered_set<SchemeRegion> &repeated;
     const RegionSource &fresh;
+    std::vector<SchemeOutlives> *bounds = nullptr;
+  };
+
+  // The arguments a definition was written for, when it has no parameters. Its
+  // type can appear without them, so the regions they name are also the
+  // class's own, after its slots.
+  struct ExactPattern {
+    std::vector<RegionType> types;
+    std::vector<SchemeRegion> regions;
   };
 
   // The declaration context a type is resolved in, independent of whatever
@@ -373,7 +394,12 @@ private:
                             const RegionSource &fresh);
   std::vector<SchemeRegion> ownRegions(Kind kind, std::size_t id,
                                        const std::vector<TypeRef> &lifetimes,
+                                       const std::vector<RegionType> *arguments,
                                        Frame &frame);
+  void appendPatternRegions(ClassId id,
+                            const std::vector<RegionType> *arguments,
+                            Frame &frame, std::vector<SchemeRegion> &regions);
+  void selectSpecialization(RegionType &type, const Substituting &substitution);
 
   // Substitution.
   RegionType apply(const RegionType &type, const Substituting &substitution);
@@ -412,7 +438,8 @@ private:
   bool dependsOnInstance(const LambdaInfo &lambda) const;
   void buildVariable(SymbolId id, RegionScheme &scheme);
   void buildNominals(Key root);
-  void describeMembers(Key key, Nominal &nominal, Group &group);
+  void openNominal(Key key, Nominal &nominal, Group &group);
+  void describeMembers(Key key, Nominal &nominal);
   RegionType openType(Key key, Nominal &nominal, Frame &frame);
   std::set<Key> component(Key root);
   void mentioned(const SemanticType &type, std::set<Key> &keys) const;
@@ -436,6 +463,7 @@ private:
   std::map<Key, std::unique_ptr<RegionScheme>> schemes;
   std::vector<std::pair<SemanticType, std::unique_ptr<RegionScheme>>>
       instanceLambdas;
+  std::map<ClassId, ExactPattern> exactPatterns;
   std::vector<Group *> building;
   // The schemes whose variances are not final yet.
   std::vector<RegionScheme *> solving;
@@ -718,7 +746,8 @@ auto SemanticVisitor::Impl::RegionSchemes::reduceComputed(
 
 auto SemanticVisitor::Impl::RegionSchemes::ownRegions(
     Kind kind, std::size_t id, const std::vector<TypeRef> &lifetimes,
-    Frame &frame) -> std::vector<SchemeRegion> {
+    const std::vector<RegionType> *arguments, Frame &frame)
+    -> std::vector<SchemeRegion> {
   const Key key{kind, id};
   std::vector<SchemeRegion> regions;
   for (Group *group : building) {
@@ -734,16 +763,48 @@ auto SemanticVisitor::Impl::RegionSchemes::ownRegions(
                             ? named(lifetimes[index], frame)
                             : frame.elide());
     regions.push_back(allSharedRegions);
+    if (kind == Kind::Class)
+      appendPatternRegions(id, arguments, frame, regions);
     return regions;
   }
   const RegionScheme &target = scheme({kind, id});
   if (target.incomplete)
     throw Incomplete{"'" + nameOf(key) +
                      "' cannot be described: " + *target.incomplete};
-  for (std::size_t index = 0; index < target.receiver->regions.size(); ++index)
+  const auto pattern =
+      kind == Kind::Class ? exactPatterns.find(id) : exactPatterns.end();
+  const std::size_t count =
+      target.receiver->regions.size() -
+      (pattern == exactPatterns.end() ? 0 : pattern->second.regions.size());
+  for (std::size_t index = 0; index < count; ++index)
     regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
                                                : frame.elide());
+  if (kind == Kind::Class)
+    appendPatternRegions(id, arguments, frame, regions);
   return regions;
+}
+
+void SemanticVisitor::Impl::RegionSchemes::appendPatternRegions(
+    ClassId id, const std::vector<RegionType> *arguments, Frame &frame,
+    std::vector<SchemeRegion> &regions) {
+  const auto pattern = exactPatterns.find(id);
+  if (pattern == exactPatterns.end())
+    return;
+  RegionSubstitution bound;
+  if (arguments != nullptr) {
+    bool matches = arguments->size() == pattern->second.types.size();
+    for (std::size_t index = 0; matches && index < arguments->size(); ++index)
+      matches = bindRegionType(pattern->second.types[index],
+                               (*arguments)[index], bound);
+    if (!matches)
+      throw Incomplete{"the arguments of a specialization of '" +
+                       nameOf({Kind::Class, id}) + "' were read differently"};
+  }
+  for (const SchemeRegion region : pattern->second.regions) {
+    const auto found = bound.regions.find(region);
+    regions.push_back(found == bound.regions.end() ? frame.elide()
+                                                   : found->second);
+  }
 }
 
 auto SemanticVisitor::Impl::RegionSchemes::parametersOf(Key key) const
@@ -837,6 +898,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeNominal(Kind kind,
       earlier.types.emplace(parameter.id, result.arguments.back());
     }
   // An exact specialization has no arguments left.
+  const std::vector<RegionType> applied = result.arguments;
   if (result.erased.arguments.empty())
     result.arguments.clear();
   if (!adoptErased(result, SemanticType(result.erased)))
@@ -848,7 +910,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeNominal(Kind kind,
   }
   result.regions =
       ownRegions(kind, isClass ? result.erased.classId : result.erased.enumId,
-                 type.lifetimeArguments, frame);
+                 type.lifetimeArguments, &applied, frame);
   return result;
 }
 
@@ -1153,11 +1215,12 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     if (isComputed(type.classId))
       result.regions.push_back(computedRegion(result.arguments, frame));
     else
-      result.regions = ownRegions(Kind::Class, type.classId, {}, frame);
+      result.regions =
+          ownRegions(Kind::Class, type.classId, {}, nullptr, frame);
     break;
   case SemanticType::Enum:
     nested();
-    result.regions = ownRegions(Kind::Enum, type.enumId, {}, frame);
+    result.regions = ownRegions(Kind::Enum, type.enumId, {}, nullptr, frame);
     break;
   case SemanticType::TypeName:
   case SemanticType::Function:
@@ -1209,27 +1272,45 @@ void SemanticVisitor::Impl::RegionSchemes::bindErased(
                                  skeleton(actual, frame));
     return;
   }
+  // A pack's elements are either together in one argument or in place, where
+  // arguments that follow it, such as a lambda's captures, come after them.
+  std::size_t next = 0;
   for (std::size_t index = 0; index < open.arguments.size(); ++index) {
     const RegionType &argument = open.arguments[index];
-    if (argument.packExpansion && isParameter(argument.erased) &&
-        index + 1 == open.arguments.size() &&
-        index <= actual.arguments.size()) {
-      if (index + 1 == actual.arguments.size() &&
-          actual.arguments[index].kind == SemanticType::TypePack)
-        return bindErased(argument, actual.arguments[index], substitution,
-                          frame);
-      std::vector<RegionType> elements;
-      for (std::size_t element = index; element < actual.arguments.size();
-           ++element)
-        elements.push_back(skeleton(actual.arguments[element], frame));
-      substitution.types.emplace(
-          argument.erased.genericParameterId,
-          packOf(argument.erased.genericParameterId, std::move(elements)));
-      return;
+    const std::size_t rest = open.arguments.size() - index - 1;
+    const bool together = next < actual.arguments.size() &&
+                          actual.arguments[next].kind == SemanticType::TypePack;
+    if (!argument.packExpansion ||
+        (together && !actual.arguments[next].concretePack)) {
+      if (next >= actual.arguments.size())
+        throw Incomplete{"a callable's type was read differently"};
+      bindErased(argument, actual.arguments[next++], substitution, frame);
+      continue;
     }
-    if (index >= actual.arguments.size())
+    if (actual.arguments.size() < next + rest)
       throw Incomplete{"a callable's type was read differently"};
-    bindErased(argument, actual.arguments[index], substitution, frame);
+    const std::vector<SemanticType> elements =
+        together
+            ? std::vector<SemanticType>(
+                  actual.arguments[next].arguments.begin(),
+                  actual.arguments[next].arguments.end())
+            : std::vector<SemanticType>(
+                  actual.arguments.begin() + static_cast<std::ptrdiff_t>(next),
+                  actual.arguments.end() - static_cast<std::ptrdiff_t>(rest));
+    next = together ? next + 1 : actual.arguments.size() - rest;
+    std::map<GenericParameterId, std::vector<RegionType>> packs;
+    if (isParameter(argument.erased))
+      packs[argument.erased.genericParameterId];
+    RegionType element = argument;
+    element.packExpansion = false;
+    for (const SemanticType &type : elements) {
+      RegionSubstitution lane;
+      bindErased(element, type, lane, frame);
+      for (auto &[id, bound] : lane.types)
+        packs[id].push_back(std::move(bound));
+    }
+    for (auto &[id, types] : packs)
+      substitution.types.emplace(id, packOf(id, std::move(types)));
   }
 }
 
@@ -1286,9 +1367,29 @@ auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
   });
   bindErased(self, type, substitution, frame);
   RegionType result = apply(self, substitution);
+  if (lambda) {
+    // Take the elements of a pack out where `type` has them in place.
+    std::vector<RegionType> arguments;
+    for (RegionType &argument : result.arguments) {
+      const std::size_t index = arguments.size();
+      if (argument.erased.concretePack && (index >= type.arguments.size() ||
+                                           !type.arguments[index].concretePack))
+        std::ranges::move(argument.arguments, std::back_inserter(arguments));
+      else
+        arguments.push_back(std::move(argument));
+    }
+    result.arguments = std::move(arguments);
+  }
   if (!adoptErased(result, type))
     throw Incomplete{"a callable's type was read differently"};
   return result;
+}
+
+bool SemanticVisitor::Impl::writesLifetimes(const TypeRef &type) {
+  return type.referenceLifetime || type.lifetimeBinder ||
+         !type.lifetimeArguments.empty() ||
+         (type.qualifiedOwner && writesLifetimes(*type.qualifiedOwner)) ||
+         std::ranges::any_of(type.arguments, writesLifetimes);
 }
 
 // A type written inside a body can use names that only its block sees. Without
@@ -1296,17 +1397,11 @@ auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
 auto SemanticVisitor::Impl::RegionSchemes::describedOrErased(
     const TypeRef &type, const SemanticType &expected, Frame &frame,
     const std::string &what) -> RegionType {
-  const std::function<bool(const TypeRef &)> namesLifetime =
-      [&](const TypeRef &part) {
-        return part.referenceLifetime || part.lifetimeBinder ||
-               !part.lifetimeArguments.empty() ||
-               (part.qualifiedOwner && namesLifetime(*part.qualifiedOwner)) ||
-               std::ranges::any_of(part.arguments, namesLifetime);
-      };
+
   try {
     return described(type, expected, frame, what);
   } catch (const Incomplete &) {
-    if (namesLifetime(type))
+    if (writesLifetimes(type))
       throw;
   }
   return skeleton(expected, frame);
@@ -1381,7 +1476,7 @@ void SemanticVisitor::Impl::RegionSchemes::applyTo(
       lane.regions.insert_or_assign(region, substitution.fresh());
     result.push_back(
         apply(element, Substituting{lane, erase(lane), substitution.repeated,
-                                    substitution.fresh}));
+                                    substitution.fresh, substitution.bounds}));
   }
 }
 
@@ -1425,8 +1520,19 @@ auto SemanticVisitor::Impl::RegionSchemes::apply(
     for (const GenericParameterId inner : terms.parameters)
       addBound(result.bounds, inner, shorter);
   }
-  for (const RegionType &argument : type.arguments)
-    applyTo(argument, substitution, result.arguments);
+  for (const RegionType &argument : type.arguments) {
+    if (type.erased.kind != SemanticType::Lambda || !argument.packExpansion) {
+      applyTo(argument, substitution, result.arguments);
+      continue;
+    }
+    // A lambda keeps the elements of a pack parameter together.
+    std::vector<RegionType> elements;
+    applyTo(argument, substitution, elements);
+    if (elements.size() == 1 && elements.front().packExpansion)
+      result.arguments.push_back(std::move(elements.front()));
+    else
+      result.arguments.push_back(packOf(0, std::move(elements)));
+  }
   result.erased = impl.substituteType(type.erased, substitution.erased);
   if (type.erased.isAssociatedTypeProjection() &&
       !result.erased.isAssociatedTypeProjection()) {
@@ -1449,20 +1555,53 @@ auto SemanticVisitor::Impl::RegionSchemes::apply(
   // Concrete arguments can select another definition of the same name.
   if (result.erased.kind == SemanticType::Class &&
       result.erased.classId != type.erased.classId) {
-    Frame unused;
-    unused.elide = [] { return staticSchemeRegion; };
-    if (ownRegions(Kind::Class, result.erased.classId, {}, unused).size() !=
-        result.regions.size())
-      throw Incomplete{"the specialization of '" +
-                       nameOf({Kind::Class, result.erased.classId}) +
-                       "' that these arguments select has other lifetimes"};
-    if (result.erased.arguments.empty())
-      result.arguments.clear();
+    selectSpecialization(result, substitution);
   }
   if (!adoptErased(result, SemanticType(result.erased)))
     throw Incomplete{"substitution changed the shape of '" +
                      spelled(type.erased) + "'"};
   return result;
+}
+
+// `type` names a specialization that only its arguments selected. A slot that
+// the primary definition does not have can only hold what the arguments do.
+void SemanticVisitor::Impl::RegionSchemes::selectSpecialization(
+    RegionType &type, const Substituting &substitution) {
+  const Key key{Kind::Class, type.erased.classId};
+  for (const Group *group : building)
+    if (group->members.contains(key))
+      throw Incomplete{"a specialization of '" + nameOf(key) +
+                       "' is part of the same recursive type"};
+  const RegionScheme &open = scheme({key.first, key.second});
+  if (open.incomplete)
+    throw Incomplete{*open.incomplete};
+  const auto pattern = exactPatterns.find(key.second);
+  const std::size_t count =
+      open.receiver->regions.size() -
+      (pattern == exactPatterns.end() ? 0 : pattern->second.regions.size());
+  if (type.regions.size() != count) {
+    Suppliers held;
+    freeTerms(type, held);
+    SchemeRegion region = staticSchemeRegion;
+    if (held.regions.size() == 1 && held.parameters.empty()) {
+      region = held.regions.front();
+    } else if (!held.regions.empty() || !held.parameters.empty()) {
+      if (substitution.bounds == nullptr)
+        throw Incomplete{"the specialization of '" + nameOf(key) +
+                         "' that these arguments select has other lifetimes"};
+      region = substitution.fresh();
+      for (const SchemeRegion longer : held.regions)
+        addBound(*substitution.bounds, longer, region);
+      for (const GenericParameterId longer : held.parameters)
+        addBound(*substitution.bounds, longer, region);
+    }
+    type.regions.assign(count, region);
+  }
+  Frame frame;
+  frame.elide = [] { return staticSchemeRegion; };
+  appendPatternRegions(key.second, &type.arguments, frame, type.regions);
+  if (type.erased.arguments.empty())
+    type.arguments.clear();
 }
 
 // An associated type whose arguments became concrete is the selected
@@ -1937,7 +2076,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
       return *region;
     };
     task.regions =
-        ownRegions(Kind::Class, function.returnType.classId, {}, call);
+        ownRegions(Kind::Class, function.returnType.classId, {}, nullptr, call);
     scheme.result = std::move(task);
   } else if (syntax.returnType().name.last().kind == TokenKind::AUTO) {
     scheme.result = skeleton(function.returnType, frame);
@@ -2068,9 +2207,13 @@ void SemanticVisitor::Impl::RegionSchemes::buildDestructor(
 
 void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
                                                        RegionScheme &scheme) {
-  if (lambda.declaration == nullptr)
-    throw Incomplete{"it has no written form"};
-  const Lambda &syntax = *lambda.declaration;
+  // Only an instance checks some lambdas. Their types then say everything,
+  // because no lifetime is written.
+  const Lambda *syntax = lambda.declaration;
+  if (syntax == nullptr &&
+      (lambda.writesLifetimes ||
+       lambda.captures.size() != lambda.type.lambdaCaptureTypes().size()))
+    throw Incomplete{"only an instance checks it, and it writes lifetimes"};
   // Lifetimes of the enclosing declaration stay visible.
   const FunctionInfo *enclosing =
       lambda.lexicalFunction == nullptr
@@ -2092,7 +2235,8 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
   const Scope scope(impl,
                     enclosing != nullptr ? enclosing->sourceUnit
                     : owner != 0         ? impl.classInfo(owner).sourceUnit
-                                         : impl.sourceUnitFor(syntax.bracket()),
+                    : syntax != nullptr  ? impl.sourceUnitFor(syntax->bracket())
+                                         : SourceUnitId{},
                     enclosing != nullptr ? enclosing->namespaceScope
                     : owner != 0         ? impl.classInfo(owner).namespaceScope
                                          : std::vector<std::string>{},
@@ -2126,9 +2270,12 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
   const auto readable = [](const TypeRef &type) {
     return type.name.last().kind != TokenKind::AUTO;
   };
-  if (syntax.parameters().size() == lambda.parameterTypes.size()) {
-    for (std::size_t index = 0; index < syntax.parameters().size(); ++index) {
-      const Parameter &parameter = syntax.parameters()[index];
+  if (syntax == nullptr) {
+    for (const SemanticType &type : lambda.parameterTypes)
+      scheme.parameters.push_back(skeleton(type, frame));
+  } else if (syntax->parameters().size() == lambda.parameterTypes.size()) {
+    for (std::size_t index = 0; index < syntax->parameters().size(); ++index) {
+      const Parameter &parameter = syntax->parameters()[index];
       RegionType type =
           readable(parameter.type)
               ? describedOrErased(parameter.type, lambda.parameterTypes[index],
@@ -2183,9 +2330,9 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     if (task.erased.arguments.size() != 1)
       throw Incomplete{"its task has no result type"};
     task.arguments.push_back(
-        syntax.infersReturnType()
+        syntax == nullptr || syntax->infersReturnType()
             ? skeleton(task.erased.arguments.front(), frame)
-            : describedOrErased(syntax.returnType(),
+            : describedOrErased(syntax->returnType(),
                                 task.erased.arguments.front(), frame,
                                 "the awaited result"));
     Frame call = frame;
@@ -2195,12 +2342,14 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
         region = bounded(inputs);
       return *region;
     };
-    task.regions = ownRegions(Kind::Class, task.erased.classId, {}, call);
+    task.regions =
+        ownRegions(Kind::Class, task.erased.classId, {}, nullptr, call);
     scheme.result = std::move(task);
-  } else if (syntax.infersReturnType() || !readable(syntax.returnType())) {
+  } else if (syntax == nullptr || syntax->infersReturnType() ||
+             !readable(syntax->returnType())) {
     scheme.result = skeleton(lambda.returnType, frame);
   } else {
-    scheme.result = describedOrErased(syntax.returnType(), lambda.returnType,
+    scheme.result = describedOrErased(syntax->returnType(), lambda.returnType,
                                       frame, "the result");
   }
 
@@ -2360,6 +2509,24 @@ auto SemanticVisitor::Impl::RegionSchemes::openType(Key key, Nominal &nominal,
       for (const TypeRef &pattern : patterns)
         open.arguments.push_back(describe(pattern, inner));
       frame.names = std::move(inner.names);
+      if (parameters.empty()) {
+        ExactPattern exact{.types = open.arguments};
+        std::unordered_set<SchemeRegion> seen{staticSchemeRegion};
+        const std::function<void(const RegionType &)> visit =
+            [&](const RegionType &type) {
+              seen.insert(type.binder.begin(), type.binder.end());
+              for (const SchemeRegion region : type.regions)
+                if (seen.insert(region).second)
+                  exact.regions.push_back(region);
+              for (const RegionType &argument : type.arguments)
+                visit(argument);
+            };
+        for (const RegionType &type : exact.types)
+          visit(type);
+        open.regions.insert(open.regions.end(), exact.regions.begin(),
+                            exact.regions.end());
+        exactPatterns[key.second] = std::move(exact);
+      }
       if (!adoptErased(open, SemanticType(open.erased)))
         throw Incomplete{"its argument patterns were read differently"};
       return open;
@@ -2390,12 +2557,12 @@ auto SemanticVisitor::Impl::RegionSchemes::openType(Key key, Nominal &nominal,
   return open;
 }
 
-void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
-                                                           Nominal &nominal,
-                                                           Group &group) {
+void SemanticVisitor::Impl::RegionSchemes::openNominal(Key key,
+                                                       Nominal &nominal,
+                                                       Group &group) {
   RegionScheme &scheme = *nominal.scheme;
   const bool isClass = key.first == Kind::Class;
-  Frame frame;
+  Frame &frame = nominal.frame;
   frame.declared = &scheme.declared;
   frame.add = [&nominal](SchemeRegionInfo info) {
     if (nominal.extra.size() >= maximumRegions)
@@ -2419,12 +2586,27 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
   for (const GenericParameterInfo &parameter : parameters)
     if (!parameter.value)
       scheme.typeParameters.push_back({.id = parameter.id});
-
   if (isClass) {
     const ClassInfo &info = impl.classInfo(key.second);
     const Scope scope(impl, info.sourceUnit, info.namespaceScope, key.second,
                       {});
     scheme.receiver = openType(key, nominal, frame);
+    return;
+  }
+  const EnumInfo &info = impl.enums[key.second - 1];
+  const Scope scope(impl, info.sourceUnit, info.namespaceScope, 0,
+                    {&info.genericParameters});
+  scheme.receiver = openType(key, nominal, frame);
+}
+
+void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
+                                                           Nominal &nominal) {
+  RegionScheme &scheme = *nominal.scheme;
+  Frame &frame = nominal.frame;
+  if (key.first == Kind::Class) {
+    const ClassInfo &info = impl.classInfo(key.second);
+    const Scope scope(impl, info.sourceUnit, info.namespaceScope, key.second,
+                      {});
     const CapabilityUse use = capabilityUse(info.compilerCapability);
     for (SchemeTypeParameter &parameter : scheme.typeParameters) {
       parameter.variance = use.variance;
@@ -2468,7 +2650,6 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
   const EnumInfo &info = impl.enums[key.second - 1];
   const Scope scope(impl, info.sourceUnit, info.namespaceScope, 0,
                     {&info.genericParameters});
-  scheme.receiver = openType(key, nominal, frame);
   const EnumTypeInfo *published = impl.semanticModel.findEnumType(key.second);
   if (published == nullptr)
     throw Incomplete{"its payloads are unknown"};
@@ -2504,7 +2685,9 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
   std::optional<std::string> failure;
   try {
     for (auto &[key, nominal] : group.members)
-      describeMembers(key, nominal, group);
+      openNominal(key, nominal, group);
+    for (auto &[key, nominal] : group.members)
+      describeMembers(key, nominal);
   } catch (const Incomplete &incomplete) {
     failure = incomplete.reason;
   }
@@ -2572,6 +2755,13 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
         renumber(argument);
     };
     renumber(*scheme.receiver);
+    if (const auto pattern = exactPatterns.find(key.second);
+        key.first == Kind::Class && pattern != exactPatterns.end()) {
+      for (RegionType &type : pattern->second.types)
+        renumber(type);
+      for (SchemeRegion &region : pattern->second.regions)
+        region = number(region);
+    }
     for (SchemeMember &member : scheme.members)
       renumber(member.type);
     for (SchemeOutlives &bound : scheme.declared) {
@@ -2876,7 +3066,8 @@ auto SemanticVisitor::Impl::RegionSchemes::substitute(
   RegionTypes result;
   const auto *before = std::exchange(current, nullptr);
   try {
-    const Substituting use{substitution, erase(substitution), repeated, fresh};
+    const Substituting use{substitution, erase(substitution), repeated, fresh,
+                           &result.bounds};
     for (const RegionType &type : types)
       applyTo(type, use, result.types);
   } catch (const Incomplete &incomplete) {
@@ -2912,7 +3103,7 @@ auto SemanticVisitor::Impl::RegionSchemes::lambdaScheme(
   const SchemeOwner owner{Kind::Lambda,
                           static_cast<std::size_t>(type.lambdaId)};
   const LambdaInfo *written = impl.semanticModel.findLambda(type.lambdaId);
-  if (written == nullptr || !dependsOnInstance(*written))
+  if (written != nullptr && !dependsOnInstance(*written))
     return scheme(owner);
   for (const auto &[known, scheme] : instanceLambdas)
     if (known == type)
@@ -2922,16 +3113,30 @@ auto SemanticVisitor::Impl::RegionSchemes::lambdaScheme(
   const auto *before = std::exchange(current, nullptr);
   try {
     std::optional<LambdaInfo> lambda = impl.lambdaInfoFor(type);
-    if (!lambda || lambda->declaration == nullptr)
+    if (const auto &calls = impl.requestSession.specializedLambdaCalls;
+        !lambda && calls)
+      if (const auto found = calls->find(type); found != calls->end())
+        lambda = found->second;
+    if (!lambda)
       throw Incomplete{"it is unknown"};
     const auto captures = type.lambdaCaptureTypes();
-    const auto &syntax = lambda->declaration->captures();
-    if (syntax.size() != captures.size())
+    if (lambda->declaration == nullptr) {
+      for (const LambdaCaptureMode mode : lambda->captureModes)
+        lambda->captures.push_back({.mode = mode});
+    } else {
+      const auto &syntax = lambda->declaration->captures();
+      for (std::size_t index = lambda->captures.size(); index < syntax.size();
+           ++index)
+        lambda->captures.push_back(
+            {.capture = syntax[index].name,
+             .declaration = syntax[index].name,
+             .mode = !syntax[index].borrow ? LambdaCaptureMode::Copy
+                     : syntax[index].mutKeyword
+                         ? LambdaCaptureMode::BorrowMut
+                         : LambdaCaptureMode::BorrowRead});
+    }
+    if (lambda->captures.size() != captures.size())
       throw Incomplete{"its captures differ from their types"};
-    for (std::size_t index = lambda->captures.size(); index < syntax.size();
-         ++index)
-      lambda->captures.push_back(
-          {.capture = syntax[index].name, .declaration = syntax[index].name});
     for (std::size_t index = 0; index < captures.size(); ++index)
       lambda->captures[index].type = captures[index];
     buildLambda(*lambda, *built);
