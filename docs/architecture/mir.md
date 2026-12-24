@@ -788,6 +788,12 @@ parameter keeps that text's owner, which the caller sees stored, and is
 allowed. A declared lifetime allows a value that refers to several parameters
 only when each of those stores is declared.
 
+A stored reference to an object that itself borrows has two parts: the loan
+names the object, and its stored dependency names what the object holds. The
+check applies to the object even when the caller supplied its contents. A
+declared store accepts such a reference only for the declared parameter and
+that parameter's own entry group.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary

@@ -1710,8 +1710,20 @@ bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
   const auto *loan = body.findLoan(id);
   if (body.referentStores.empty() || !loan ||
       loan->access != AccessMode::ReadOnly || loan->escapes ||
-      loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
+      loan->lifecycleBound || loan->twoPhase)
     return false;
+  // A referent that itself holds a borrow brings that borrow along. Its caller
+  // supplied it with the parameter, so only the parameter's own entry group
+  // qualifies.
+  if (loan->storedDependency) {
+    const auto *contents = body.findLoan(loan->storedDependency);
+    const auto *held = contents ? body.findPlace(contents->source) : nullptr;
+    const auto formal = mirReferentFormalPlace(body, loan->source);
+    if (!contents || !contents->entry ||
+        contents->kind != MirLoanKind::Stored || !held || !formal ||
+        held->root != MirPlaceRootKind::Binding || held->binding != *formal)
+      return false;
+  }
   // An object can refer to several parameters. Each referent needs its own
   // declared store: one that is declared says nothing about the others.
   const auto declared = [&](MirPlaceId source, MirLoanId parent) {
@@ -4546,9 +4558,26 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   // protect the referent. A constructor can set its own fields from what its
   // parameters refer to: its caller sees what they borrow. What the constructor
   // owns, such as a local, does not outlive it.
+  // A reference to an object that itself holds a borrow, such as `Slot(view)`
+  // storing `std::string_view&`. Its stored dependency keeps what the object
+  // holds; the loan still names the object's own storage, which ends with
+  // this body like any other.
+  const auto carrierReference = [&](MirLoanId id) {
+    const auto *loan = body.findLoan(id);
+    if (!loan || loan->kind != MirLoanKind::Stored || !loan->storedDependency ||
+        loan->entry || loan->escapes || loan->lifecycleBound || loan->twoPhase)
+      return false;
+    for (const auto *parent = body.findLoan(loan->parent); parent;
+         parent = parent->parent < parent->id ? body.findLoan(parent->parent)
+                                              : nullptr)
+      if (parent->kind == MirLoanKind::Stored && parent->entry)
+        return false;
+    return true;
+  };
   const auto bodyReference = [&](const MirInstruction &instruction,
                                  const MirCarrierRoot &target, MirLoanId id) {
-    if (!mirCallerStorage(body, target) || !mirBodyDependency(body, id, true) ||
+    if (!mirCallerStorage(body, target) ||
+        (!mirBodyDependency(body, id, true) && !carrierReference(id)) ||
         (body.kind != MirBodyKind::Function &&
          body.kind != MirBodyKind::Destructor &&
          body.kind != MirBodyKind::Lambda &&
