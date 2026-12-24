@@ -1860,6 +1860,168 @@ int main() {
                 {"plain", accepted}}) != 0;
 }
 
+// A result is borrowed where the source names it, before the variables end. MIR
+// makes the borrow there, and the return names it again after the drops.
+GTI_UNIT_TEST(region_check_ended_places) {
+  const std::string source = R"(
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> v) : owner(v) {}
+  ~Guard() { this.owner = 0; }
+};
+class Outer<lifetime a> {
+public:
+  mut Guard<a> inner;
+  Outer(mut int&<a> v) : inner(Guard<a>(v)) {}
+};
+class Hold<lifetime a> {
+public:
+  mut Guard<a> guard;
+  mut int&<a> other;
+  Hold(mut int&<a> v, mut int&<a> w) : guard(Guard<a>(v)), other(w) {}
+};
+class Quiet<lifetime a> {
+public:
+  mut int&<a> owner;
+  Quiet(mut int&<a> v) : owner(v) {}
+};
+class Reads<lifetime a> {
+public:
+  int&<a> owner;
+  Reads(int&<a> v) : owner(v) {}
+  ~Reads() { int n = this.owner; }
+};
+mut int&<a> field<lifetime a>(mut int&<a> s) {
+  mut Guard<a> v = Guard<a>(s);
+  return v.owner;
+}
+mut int&<a> parameter<lifetime a>(mut Guard<a> v) { return v.owner; }
+mut int&<a> nested<lifetime a>(mut int&<a> s) {
+  mut Outer<a> v = Outer<a>(s);
+  return v.inner.owner;
+}
+mut int&<a> branches<lifetime a>(mut int&<a> s, bool b) {
+  mut Guard<a> v = Guard<a>(s);
+  if (b) { return v.owner; }
+  return s;
+}
+mut int&<a> beside<lifetime a>(mut int&<a> s, mut int&<a> t) {
+  mut Hold<a> v = Hold<a>(s, t);
+  return v.other;
+}
+mut int&<a> quiet<lifetime a>(mut int&<a> s) {
+  mut Quiet<a> v = Quiet<a>(s);
+  return v.owner;
+}
+int&<a> reads<lifetime a>(int&<a> s) {
+  Reads<a> v = Reads<a>(s);
+  return v.owner;
+}
+int main() { return 0; }
+)";
+  int failures = check("results of ending variables", source,
+                       {{"field", rejected, "a destructor"},
+                        {"parameter", rejected, "a destructor"},
+                        {"nested", rejected, "a destructor"},
+                        {"branches", rejected},
+                        {"beside", accepted},
+                        {"quiet", accepted},
+                        {"reads", accepted}});
+  // The same return, if it borrowed the place itself. The object is gone.
+  failures +=
+      check("a borrow after the end", source,
+            {{"field", unsupported}, {"quiet", unsupported}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              for (const std::string_view name : {"field", "quiet"})
+                for (MirBlock &block : bodyOf(hir, mir, name).blocks)
+                  if (block.terminator.kind == MirTerminatorKind::Return)
+                    block.terminator.value->kind = MirOperandKind::BorrowWrite;
+            });
+  return failures != 0;
+}
+
+// A range loop keeps one borrow in a chain of variables, and a temporary in a
+// loop is made again after each of its ends. Neither is a use after the end.
+GTI_UNIT_TEST(region_check_repeated_places) {
+  return check("repeated places", R"(
+import std.algorithm;
+import std.vector;
+class Counted {
+public:
+  mut int n = 0;
+  Counted() = default;
+  ~Counted() { this.n = 1; }
+};
+Counted made() { return Counted(); }
+int number() {
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i++) { sum = sum + made().n; }
+  return sum;
+}
+void fill<Range, std::copyable T>(mut Range& values, T& value)
+  requires std::mutable_range_of<Range, T> {
+  for (mut T& element : values) { element = value; }
+}
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  fill(values, 2);
+  return values[0u64] - 2 + number();
+}
+)",
+               {{"number", accepted}, {"fill", accepted}});
+}
+
+// Each arm of a `?:` makes a temporary that ends behind the join. MIR borrows
+// from the value there and destroys it under its other name.
+GTI_UNIT_TEST(region_check_temporaries_of_arms) {
+  return check("temporaries of arms", R"(
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> v) : owner(v) {}
+  ~Guard() { this.owner = 0; }
+};
+class Reads<lifetime a> {
+public:
+  int&<a> owner;
+  Reads(int&<a> v) : owner(v) {}
+  ~Reads() { int n = this.owner; }
+};
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) {
+  mut std::vector<View<a>> list{};
+  list.push_back(View<a>(x));
+  return list;
+}
+std::vector<View<a>> both<lifetime a>(mut int&<a> x) {
+  return yes() ? list_of(Guard<a>(x).owner) : list_of(Guard<a>(x).owner);
+}
+std::vector<View<a>> one<lifetime a>(mut int&<a> x, int&<a> y) {
+  return yes() ? list_of(y) : list_of(Guard<a>(x).owner);
+}
+std::vector<View<a>> reads<lifetime a>(int&<a> x) {
+  return yes() ? list_of(Reads<a>(x).owner) : list_of(Reads<a>(x).owner);
+}
+int main() {
+  mut int x = 1; int y = 2;
+  int seen = reads(y)[0u64].get() + both(x)[0u64].get();
+  return seen + one(x, y)[0u64].get();
+}
+)",
+               {{"both", rejected, "a destructor"},
+                {"one", rejected, "a destructor"},
+                {"reads", accepted}});
+}
+
 // Nothing borrowed enters an operation in silence: each operand is related,
 // or the operation states why it is not.
 GTI_UNIT_TEST(region_check_unrelated_operands) {
@@ -2016,7 +2178,7 @@ int main() {
   for (const std::string_view line :
        {"region-check reject: kind=lifetime-too-short function=escape line=9 ",
         "region-check reject: kind=written-while-borrowed function=written "
-        "line=15 column=3 borrow-line=14 borrow-column=3 file=",
+        "line=15 column=3 borrow-line=14 borrow-column=15 file=",
         "region-check reject: kind=destroyed-while-borrowed function=ended "
         "line=24 column=5 borrow-line=24 borrow-column=17 file=",
         " unaccounted=0 "})
