@@ -453,5 +453,49 @@
     "checker": "the new checker",
     "missing": "reject",
     "reason": "A call of a function without a body is not judged if its signature leaves a relation open (0fb4fa092). Remove this entry when it is judged."
+  },
+  {
+    "where": "initialized_capture: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "async_store",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "Internal errors, and false rejections (GTI-S2017, GTI-S2045) of an async function that stores a borrow. RFC 0021 accepts these programs."
+  },
+  {
+    "where": "async: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "control flow: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "other constructs: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "control flow: holder enum",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1294,
+    "reason": "Internal errors when a function returns a payload enum with a borrowing object from one of two places."
+  },
+  {
+    "where": "control flow: holder enum_class",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1294,
+    "reason": "Internal errors when a function returns a payload enum with a borrowing object from one of two places."
   }
 ]

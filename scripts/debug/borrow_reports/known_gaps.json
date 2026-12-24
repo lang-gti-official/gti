@@ -684,6 +684,46 @@
    "name": "i1409_result_through_guard_parameter_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1411_callable_copies_enum",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1351_callable_keeps_enum",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1351_callable_keeps_text",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1351_callable_keeps_reference_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
   }
  ],
  "new": [
@@ -781,6 +821,66 @@
    "name": "i1409_result_through_guard_parameter",
    "got": "accept",
    "report": "the checker borrows again at the return, after the destructor"
+  },
+  {
+   "name": "i1411_callable_copies_enum",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_enum",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_enum_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_text",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_text_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_reference",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_reference_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
   }
  ]
 }

@@ -340,6 +340,15 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(said(library + report((), mir="no")), tool.UNCHECKED)
         self.assertEqual(said("", 1), NOT_REACHED)
         self.assertEqual(said(report() + "region-check NOT JUDGED: no\n"), tool.UNCHECKED)
+        linked = "region-check linked: bodies=2 by-declaration=0 unaccounted="
+        self.assertEqual(said(report() + linked + "0\n"), "accept")
+        self.assertEqual(said(report() + linked + "1\n"), tool.UNCHECKED)
+        unsure = report((("main", "unsupported"),))
+        reason = "region-check unsupported: {}: 1 bodies\n"
+        for why, want in (("today's checker reported an error in the body", "taken back"),
+                          ("a closure", "unsupported")):
+            self.assertEqual(said(unsure.replace("region-check total", reason.format(why)
+                                                 + "region-check total")), want)
 
     def test_an_internal_error_wins_over_a_rejection(self):
         ice = "error[GTI-B0001]: Internal compiler error\n"

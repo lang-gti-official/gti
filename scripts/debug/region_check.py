@@ -23,6 +23,8 @@ REASON = re.compile(r"region-check unsupported: (.*): \d+ bodies")
 TAKEN_BACK = "today's checker reported an error"
 # Bodies without anything to check: empty ones, and the compiler's own call of `main`.
 SKIPPED = ("skipped-empty", "skipped-startup")
+# Bodies that another object or analysis has. Older versions do not count them.
+ELSEWHERE = "skipped-omitted"
 STARTUP_KIND = "7"
 # A function of the program itself that is not generic, so it always has a body.
 FUNCTION = re.compile(r"^(?!async\b|extern\b|return\b|else\b)[A-Za-z_][\w:<>&*, ]* (\w+)"
@@ -98,7 +100,8 @@ def read(output: str) -> Report:
     # The last number of the line shows that it was not cut off.
     if "verify-us" not in total:
         raise NotJudged("the total is cut off")
-    whole, skipped = _count(total, "program"), sum(_count(total, name) for name in SKIPPED)
+    whole, skipped = _count(total, "program"), sum(
+        _count(total, name) for name in SKIPPED + ((ELSEWHERE,) if ELSEWHERE in total else ()))
     if whole != count + skipped:
         raise NotJudged(f"the program has {whole} bodies; {count} were checked and {skipped} "
                         "had nothing to check")

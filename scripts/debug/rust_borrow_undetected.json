@@ -84,6 +84,11 @@
       "container.*_element",
       "exchanged.exchange",
       "exchanged.swap",
+      "flow.both_arms",
+      "flow.conditional",
+      "flow.overwritten",
+      "flow.switched",
+      "flow.while_break",
       "out_parameter",
       "own_*.assign_*",
       "untyped_handle.copied",
@@ -198,5 +203,78 @@
       "mut_again"
     ],
     "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "async_store.local",
+      "async_result.local",
+      "async_result.local_unwritten"
+    ],
+    "events": [
+      "none"
+    ],
+    "reason": "Not caught: a local of an async function lives in the function's frame, and the frame still exists when the program reads it (tested with freed memory overwritten). Nothing promises that it does."
+  },
+  {
+    "routes": [
+      "async_store.*",
+      "async_result.parameter",
+      "held_across_await.in_list"
+    ],
+    "events": [
+      "ends"
+    ],
+    "reason": "Not caught: an `int` of an async function lives in the function's frame. The compiler marks no end of a variable there."
+  },
+  {
+    "routes": [
+      "task_argument.exclusive"
+    ],
+    "events": [
+      "read"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "flow_order.*",
+      "places.*",
+      "mut_loop.*"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not caught: the owner is still alive when it changes, and the change writes the value that is there already or is on a path that does not run."
+  },
+  {
+    "routes": [
+      "construct.array"
+    ],
+    "events": [
+      "write_second"
+    ],
+    "reason": "Not detectable at run time: only the other element of the array borrows the changed owner, and nothing reads that element. An array is one place for its borrows, in GTI as in Rust."
+  },
+  {
+    "routes": [
+      "ending_holder.*"
+    ],
+    "events": [
+      "read",
+      "borrow_again",
+      "mut_again"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "routes": [
+      "ending_holder.*"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not caught: the destructor writes the value that is there already, or only reads, and the owner is still alive. A write of another value would make every program of the shape wrong."
   }
 ]

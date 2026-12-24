@@ -10,8 +10,9 @@ of, or in a compiled package. Every route builds or checks each caller and reads
 report of `GTI_REGION_CHECK=all` for `main`:
 
     built without a check   the command succeeded and nothing judged `main`, or the check
-                            says that it did not judge the program
+                            says that it did not judge the program or a linked body
     not reached             the command failed and nothing judged `main`
+    taken back              accepted, but today's checker reported an error in a body
     accept, reject, unsupported    what the check said about the program
 
 Only the first two show that the check never saw the program, so both always fail. A
@@ -31,8 +32,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, NOT_REACHED, REJECT, UNCHECKED, UNSUPPORTED,
-                                          invoke)
+from debug.rust_borrow_comparison import (ACCEPT, NOT_REACHED, REJECT, TAKEN_BACK, UNCHECKED,
+                                          UNSUPPORTED, invoke)
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = 'manifest-version = 1\n[package]\nname = "{name}"\nversion = "1.0.0"\n'
@@ -65,8 +66,9 @@ def caller(call: str, dangling: bool, result: str = "out[0u64].value - 1") -> st
 
 def verdict_of_main(status: int, output: str) -> str:
     """What the check said about the program with `main`. A build may report several."""
-    if region_check.refusal(output):
-        return UNCHECKED
+    linked = re.findall(r"^region-check linked: .*\bunaccounted=(\d+)", output, re.M)
+    if region_check.refusal(output) or any(count != "0" for count in linked):
+        return NOT_REACHED if status else UNCHECKED
     lines = [line for line in output.splitlines() if line.startswith("region-check ")
              or line.startswith("  ")]
     reports, current = [], []
@@ -78,8 +80,11 @@ def verdict_of_main(status: int, output: str) -> str:
     for report in reports:
         verdicts = [match[3] for line in report if (match := region_check.BODY.fullmatch(line))]
         if any(line.startswith("region-check body main [") for line in report):
-            return (REJECT if "rejected" in verdicts else
-                    UNSUPPORTED if "unsupported" in verdicts else ACCEPT)
+            reasons = [found[1] for line in report if (found := region_check.REASON.fullmatch(line))]
+            return (REJECT if "rejected" in verdicts else ACCEPT if "unsupported" not in verdicts
+                    else TAKEN_BACK if reasons and all(
+                        reason.startswith(region_check.TAKEN_BACK) for reason in reasons)
+                    else UNSUPPORTED)
     return NOT_REACHED if status else UNCHECKED
 
 

@@ -193,10 +193,12 @@ def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
                 anchor, replacement.replace("BROKEN", f"regionBroken({number})"), 1)
     if RUN_ONCE not in text(CHECK):
         raise SystemExit(f"error: {CHECK} no longer runs the check where this script expects it")
-    start = "void printRegionCheck("
-    before, after = text(CHECK).replace(
-        RUN_ONCE, "    tryRegionBreaks(hir, mir, schemes);\n" + RUN_ONCE, 1).split(start, 1)
-    texts[CHECK] = before + "} // namespace lang\n" + RUN_ALL + "namespace lang {\n" + start + after
+    changed = text(CHECK).replace(
+        RUN_ONCE, "    tryRegionBreaks(hir, mir, schemes);\n" + RUN_ONCE, 1)
+    # The function that runs the check. What it returns differs between versions.
+    start = re.search(r"^(?:static )?[\w:<>, ]+ printRegionCheck\(", changed, re.M).start()
+    texts[CHECK] = (changed[:start] + "} // namespace lang\n" + RUN_ALL + "namespace lang {\n"
+                    + changed[start:])
     return {path: PRELUDE + changed for path, changed in texts.items()}, missing
 
 
@@ -329,6 +331,9 @@ class Harness:
                 result = self.results[number]
                 result.reached += 1
                 if faults.get(now) and now != kind:
+                    if not result.caught:  # it must not wait for the end of a long run
+                        print(f"caught: {number}\t{self.breaks[number - 1].name}\t{program.name} {now}ed",
+                              file=sys.stderr, flush=True)
                     if not result.caught or order < result.order:
                         result.caught, result.order = f"{program.name} {now}ed", order
                     continue
