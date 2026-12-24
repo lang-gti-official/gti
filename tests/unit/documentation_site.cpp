@@ -59,7 +59,11 @@ struct Fixture {
                        .license = "MIT",
                        .readmeMarkdown =
                            "# app\n\nIntro.\n\n## Use\n\nSee [`Circle`].\n\n"
-                           "And [`Missing`].\n",
+                           "And [`Missing`].\n\n"
+                           "[guide](docs/guide.md) [licence](LICENSE) "
+                           "[gone](#gone) ![logo](logo.png) [up](../x) "
+                           "[line](./src/app.shapes.gti#L2) "
+                           "[past](src/app.shapes.gti#L99) [use](#use)\n",
                        .dependencies = {std::string(dep), "gone@1.0.0"},
                        .selected = true}};
   }
@@ -424,6 +428,17 @@ GTI_UNIT_TEST(documentation_site_pages) {
          "package facts");
   expect(contains(home, "id=\"readme.use\"") && !contains(home, ">app</h2>"),
          "readme without its own title");
+  expect(contains(home, "<p>guide licence gone logo up <a href=\"src/app/src/"
+                        "app.shapes.gti.html#L2\">line</a> <a href=\"src/app/"
+                        "src/app.shapes.gti.html\">past</a> <a href=\""
+                        "#readme.use\">use</a></p>"),
+         "readme links");
+  const auto readme = home.find("<h2 id=\"readme\"");
+  const auto modules = home.find("<h2 id=\"modules\"");
+  const auto spaces = home.find("<h2 id=\"namespaces\"");
+  expect(home.find("Shapes &amp;") < readme && readme < modules &&
+             modules < spaces && spaces < home.find("<h2 id=\"dependencies\""),
+         "landing page order");
   expect(contains(home, "href=\"dep/index.html\"") &&
              contains(home, "gone@1.0.0"),
          "dependencies");
@@ -489,6 +504,9 @@ GTI_UNIT_TEST(documentation_site_pages) {
          "internal declaration");
   file(site, "app/ui/operator.operator-eq.html");
   file(site, "app/module.app.shapes.html");
+  const std::string module = file(site, "app/module.app.html");
+  expect(module.find("Everything.") < module.find("id=\"reexports\""),
+         "module documentation comes first");
   file(site, "app/all.html");
   const std::string source = file(site, "src/app/src/app.shapes.gti.html");
   expect(contains(source, "id=\"L2\"") && !contains(source, "two </span>"),

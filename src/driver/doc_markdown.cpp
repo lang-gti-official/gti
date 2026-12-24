@@ -1794,7 +1794,8 @@ private:
     const std::string fragment =
         hash == std::string::npos ? "" : written.substr(hash + 1);
     if (hash == 0) {
-      if (fragment.empty())
+      if (fragment.empty() || (context.options.resolveFile &&
+                               !context.headingIds.contains(fragment)))
         return Outcome::TextOnly;
       link.href = "#" + percentEncode(context.headingIds.contains(fragment)
                                           ? context.options.idPrefix + fragment
@@ -1802,6 +1803,12 @@ private:
       return Outcome::Link;
     }
     const auto path = declarationPath(written.substr(0, hash));
+    if (context.options.resolveFile &&
+        (!path || (!path->disambiguated &&
+                   path->path.find("::") == std::string::npos))) {
+      link.href = context.options.resolveFile(written);
+      return link.href.empty() ? Outcome::TextOnly : Outcome::Link;
+    }
     if (!path)
       return Outcome::TextOnly;
     // `[text](guide.html)` is a file, not a missing module.

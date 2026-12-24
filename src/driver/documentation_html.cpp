@@ -450,6 +450,10 @@ private:
     options.resolve = resolver(page, scope);
     options.headingOffset = offset;
     options.idPrefix = prefix;
+    if (source != nullptr && source->unit.ends_with("/README.md"))
+      options.resolveFile = [&](std::string_view destination) {
+        return sourceFileHref(page, destination);
+      };
     DocMarkdownResult result = renderDocMarkdown(markdown, options);
     // Only the selected package's authors can act on a broken link.
     if (source != nullptr && model.packages[scope.package].selected)
@@ -873,6 +877,78 @@ private:
 
   // --- Pages
 
+  // The page of a source file named by a path from the package root.
+  std::string sourceFileHref(const Page &page,
+                             std::string_view destination) const {
+    const auto hash = destination.find('#');
+    std::string_view path = destination.substr(0, hash);
+    while (path.starts_with("./"))
+      path.remove_prefix(2);
+    for (const DocSourcePage &source : model.sources) {
+      if (source.package != page.package || source.file->relativePath != path)
+        continue;
+      std::string_view line = hash == std::string_view::npos
+                                  ? std::string_view()
+                                  : destination.substr(hash + 1);
+      std::size_t number = 0;
+      if (line.starts_with('L') && line.size() < 9)
+        for (const char c : line.substr(1)) {
+          if (std::isdigit(static_cast<unsigned char>(c)) == 0) {
+            number = 0;
+            break;
+          }
+          number = number * 10 + static_cast<std::size_t>(c - '0');
+        }
+      return relativeHref(page.path, model.paths.path(source.page),
+                          number != 0 && number <= source.lines
+                              ? "L" + std::to_string(number)
+                              : std::string());
+    }
+    return {};
+  }
+
+  static std::string lettersOf(std::string_view text) {
+    std::string result;
+    for (const char c : lowered(text))
+      if (std::isalnum(static_cast<unsigned char>(c)) != 0 ||
+          static_cast<unsigned char>(c) >= 0x80U)
+        result += c;
+    return result;
+  }
+
+  void readme(Page &page, const DocPackage &package,
+              std::vector<SidebarLink> &contents) {
+    if (package.facts == nullptr || package.facts->readmeMarkdown.empty())
+      return;
+    std::string_view text = package.facts->readmeMarkdown;
+    std::size_t removed = 0;
+    while (!text.empty() && (text.front() == '\n' || text.front() == '\r')) {
+      removed += text.front() == '\n' ? 1 : 0;
+      text.remove_prefix(1);
+    }
+    // The page is already titled with the package.
+    if (const auto end = text.find('\n');
+        text.starts_with("# ") &&
+        lettersOf(text.substr(0, end)) == lettersOf(package.name)) {
+      text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+      ++removed;
+    }
+    const DocumentationSource source{.unit = package.identity + "/README.md",
+                                     .line = removed + 1,
+                                     .start = 0,
+                                     .end = 0};
+    std::vector<DocHeading> headings;
+    page.body += heading("readme", "Readme") +
+                 documentation(page, text,
+                               {.name = {},
+                                .selfType = {},
+                                .package = page.package,
+                                .module = noDocEntry},
+                               1, "readme.", &source, &headings);
+    contents.push_back(sidebarLink("#readme", "Readme"));
+    addHeadings(headings, true, contents);
+  }
+
   void packagePage(std::size_t id) {
     const DocPackage &package = model.packages[id];
     Page page{model.paths.path(package.page), id, {}, {}};
@@ -888,6 +964,7 @@ private:
       page.body += "<p>" + escapeHtml(package.facts->description) + "</p>\n";
 
     std::vector<SidebarLink> contents;
+    readme(page, package, contents);
     const auto section = [&](std::string_view name, std::string_view label,
                              std::size_t count, const std::string &rows) {
       page.body += heading(name, label, count) + "<dl class=\"items\">\n" +
@@ -895,19 +972,26 @@ private:
       contents.push_back(sidebarLink("#" + std::string(name), label, false,
                                      std::to_string(count)));
     };
-    if (!package.namespaces.empty()) {
-      std::string rows;
-      for (const std::size_t space : package.namespaces)
-        rows += namespaceRow(page, model.namespaces[space],
-                             model.namespaces[space].qualifiedName);
-      section("namespaces", "Namespaces", package.namespaces.size(), rows);
-    }
+    const auto namespaces = [&] {
+      if (!package.namespaces.empty()) {
+        std::string rows;
+        for (const std::size_t space : package.namespaces)
+          rows += namespaceRow(page, model.namespaces[space],
+                               model.namespaces[space].qualifiedName);
+        section("namespaces", "Namespaces", package.namespaces.size(), rows);
+      }
+    };
+    const bool multiple = package.modules.size() > 1;
+    if (!multiple)
+      namespaces();
     if (!package.modules.empty()) {
       std::string rows;
       for (const std::size_t module : package.modules)
         rows += moduleRow(page, model.modules[module]);
       section("modules", "Modules", package.modules.size(), rows);
     }
+    if (multiple)
+      namespaces();
     itemTables(page, topLevel(model.namespaces[package.globalNamespace]), false,
                contents);
     if (package.facts != nullptr && !package.facts->dependencies.empty()) {
@@ -936,37 +1020,11 @@ private:
       }
       section("dependencies", "Dependencies", dependencies.size(), rows);
     }
-    if (package.facts != nullptr && !package.facts->readmeMarkdown.empty()) {
-      std::string_view readme = package.facts->readmeMarkdown;
-      std::size_t removed = 0;
-      // The page is already titled with the package.
-      while (!readme.empty() &&
-             (readme.front() == '\n' || readme.front() == '\r')) {
-        removed += readme.front() == '\n' ? 1 : 0;
-        readme.remove_prefix(1);
-      }
-      if (readme.starts_with("# ")) {
-        const auto end = readme.find('\n');
-        readme.remove_prefix(end == std::string_view::npos ? readme.size()
-                                                           : end + 1);
-        ++removed;
-      }
-      const DocumentationSource source{.unit = package.identity + "/README.md",
-                                       .line = removed + 1,
-                                       .start = 0,
-                                       .end = 0};
-      std::vector<DocHeading> headings;
-      page.body +=
-          heading("readme", "Readme") +
-          documentation(
-              page, readme,
-              {.name = {}, .selfType = {}, .package = id, .module = noDocEntry},
-              1, "readme.", &source, &headings);
-      contents.push_back(sidebarLink("#readme", "Readme"));
-      addHeadings(headings, true, contents);
-    }
-    page.sidebar = onThisPage(contents) + namespaceList(page, noDocEntry) +
-                   moduleList(page, noDocEntry);
+    page.sidebar =
+        onThisPage(contents) +
+        (multiple
+             ? moduleList(page, noDocEntry) + namespaceList(page, noDocEntry)
+             : namespaceList(page, noDocEntry) + moduleList(page, noDocEntry));
     finish(page, package.version.empty()
                      ? package.name
                      : package.name + " " + package.version);

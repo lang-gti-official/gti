@@ -71,8 +71,16 @@ struct DocHeading {
   std::string text;
 };
 
+// Maps the relative destination of a link, such as `src/api.gti#L4`, to a page.
+// An empty result leaves the link as text.
+using DocFileResolver = std::function<std::string(std::string_view)>;
+
 struct DocMarkdownOptions {
   DocLinkResolver resolve;
+  // Set for a document written as a file, such as a README: a plain relative
+  // destination then names a file, never a declaration, and an unknown
+  // same-page destination stays text.
+  DocFileResolver resolveFile;
   unsigned headingOffset = 1;
   // Keeps heading ids apart from other ids on the page. Same-page links to a
   // heading of this text receive the prefix too.
