@@ -842,6 +842,9 @@ public:
         } else if (output.returnType.kind == SemanticType::Void) {
           terminate({.kind = MirTerminatorKind::Return});
         } else {
+          // The front end proved that no path gets here.
+          if (!bodylessDefinition())
+            provenDeadEnd = current;
           terminate({.kind = MirTerminatorKind::Unreachable});
         }
       }
@@ -1163,6 +1166,8 @@ public:
   }
 
   [[nodiscard]] bool isValid() const { return valid; }
+  // Whether some of the source is missing from the lowered body.
+  [[nodiscard]] bool isIncomplete() const { return unlowered; }
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
@@ -4235,6 +4240,10 @@ private:
     rebuildMirReachability(output);
     valid = rebuildMirValueUses(output) && valid;
     valid = validateSourceProvenance() && valid;
+    // What follows judges the finished body; everything before it built it.
+    unlowered = unlowered || !valid ||
+                (provenDeadEnd != 0 &&
+                 mirBlockIsExecutable(output, provenDeadEnd));
     finishSourceDebug();
     // A seed body (no retaining snapshot yet) only supplies storage-transfer
     // shapes to the rebuild; it is never executable and its verdict is never
@@ -17393,6 +17402,8 @@ private:
     }
     markReached(id);
     emitValueImpl(id, discardResult);
+    if (!terminated() && !emittedValues.contains(id))
+      unlowered = true;
     finishTerminalFullExpression(id);
   }
 
@@ -21987,6 +21998,8 @@ private:
         emitRegionReturn(*statement);
       else
         lowerReturn(*statement);
+      if (!terminated())
+        unlowered = true;
       return;
     case HirStatementKind::Empty:
       return;
@@ -25006,6 +25019,10 @@ private:
   std::unordered_map<MirLoanId, HirStatementId>
       enclosingTransferredLoanEndpoints;
   std::unordered_set<HirValueId> emittedValues;
+  // Some of the source is missing from the output.
+  bool unlowered = false;
+  // Where a body with a result ends without a return.
+  MirBlockId provenDeadEnd = 0;
   // Substituted program constants whose evaluation lowering has not entered
   // on a live path yet (see retainReachedProgramConstants).
   std::unordered_set<HirValueId> unreachedProgramConstants;
@@ -25112,8 +25129,10 @@ MirBody MirLowerer::lowerBody(
     lowerer = std::move(unshared.first);
     result = std::move(unshared.second);
   }
-  if (inputs)
+  if (inputs) {
     inputs->owned = std::move(lowerer->ownedContents);
+    inputs->incomplete = lowerer->isIncomplete();
+  }
   if (lowerer->joinedExits()) {
     ++cleanupSharingStatistics_.exitSharingBodies;
   }
