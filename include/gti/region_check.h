@@ -1,0 +1,74 @@
+#pragma once
+
+// The RFC 0021 borrow check. It runs beside today's checker only when a
+// developer asks for it, and never changes what the compiler accepts.
+
+#include "gti/mir.h"
+#include "gti/region_scheme.h"
+#include "gti/diagnostic.h"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace lang {
+
+// Where the check finds the lifetime scheme of a declaration.
+class RegionSchemeSource {
+public:
+  virtual ~RegionSchemeSource() = default;
+  // Null when there is none, which makes every use an unsupported one.
+  [[nodiscard]] virtual const RegionScheme *
+  find(const SchemeOwner &owner) const = 0;
+};
+
+enum class RegionVerdict : std::uint8_t { Accepted, Rejected, Unsupported };
+
+struct RegionCheckError {
+  std::string message;
+  MirInstructionId instruction = 0;
+  std::optional<SourceSpan> source;
+  // The steps that carry the borrow to where it is needed.
+  std::vector<std::string> path;
+};
+
+struct RegionBodyReport {
+  MirBodyAddress address;
+  std::string name;
+  RegionVerdict verdict = RegionVerdict::Accepted;
+  std::vector<RegionCheckError> errors;
+  // Why the body could not be checked, with how often.
+  std::map<std::string, std::size_t> unsupported;
+  // Set when the independent verifier refuses the solver's answer.
+  std::optional<std::string> verification;
+  // Relations callers must satisfy (LC-7), between positions in the
+  // signature's list of slots.
+  std::vector<std::pair<std::size_t, std::size_t>> inferred;
+
+  std::size_t instructions = 0;
+  std::size_t points = 0;
+  std::size_t regions = 0;
+  std::size_t flows = 0;
+  std::size_t loans = 0;
+  std::size_t accesses = 0;
+  std::uint64_t nodeVisits = 0;
+  // How often the fixed point over recursive functions checked the body.
+  std::size_t rounds = 0;
+  double generateMicroseconds = 0;
+  double solveMicroseconds = 0;
+  double verifyMicroseconds = 0;
+};
+
+struct RegionCheckReport {
+  std::vector<RegionBodyReport> bodies;
+};
+
+[[nodiscard]] RegionCheckReport
+checkRegions(const HirProgram &hir, const MirProgram &mir,
+             const RegionSchemeSource &schemes);
+
+[[nodiscard]] std::string formatRegionReport(const RegionCheckReport &report,
+                                             bool everyBody);
+
+} // namespace lang
