@@ -3463,8 +3463,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         primaryDiagnostics = result.diagnostics;
       const bool cleanSemantics = result.diagnostics.empty();
       std::unordered_set<const FunctionDecl *> candidates;
-      verifyLowering(entryPath, result, hir, semantic, reuse,
-                     candidates);
+      verifyLowering(entryPath, result, hir, semantic, reuse, candidates);
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
