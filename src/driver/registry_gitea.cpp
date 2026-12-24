@@ -1,5 +1,6 @@
 #include "gti/driver/manifest.h"
 #include "gti/driver/registry.h"
+#include "gti/driver/registry_shelf.h"
 #include "gti/http.h"
 #include "registry_credentials_internal.h"
 
@@ -544,6 +545,12 @@ public:
     }
     if (auto found = registries.find(name); found != registries.end()) {
       return *found->second;
+    }
+    if (name == "shelf") {
+      auto backend = makeShelfRegistry();
+      auto &result = *backend;
+      registries.emplace(name, std::move(backend));
+      return result;
     }
     if (!loaded) {
       load();

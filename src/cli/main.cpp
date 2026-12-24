@@ -23,6 +23,7 @@
 #include "gti/driver/project.h"
 #include "gti/driver/project_records.h"
 #include "gti/driver/registry.h"
+#include "gti/driver/registry_shelf.h"
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
 #include "gti/module_name.h"
@@ -347,6 +348,8 @@ struct FetchOptions {
 };
 
 struct RegistryOptions {
+  std::string publisher, alias;
+  bool explicitRegistry = false, publicVisibility = false, yes = false;
   std::vector<std::string> tags;
   std::string package;
   std::string requirement;
@@ -443,8 +446,12 @@ void printUsage(std::ostream &stream) {
          "       gti uninstall <name>... [--root <dir>]\n"
          "       gti new <path> [--name <name>]\n"
          "       gti init [path] [--name <name>] [--git]\n"
-         "       gti add <package[@requirement]> [--registry <name>]\n"
+         "       gti login [--no-browser] | logout | whoami\n"
+         "       gti add <[publisher/]package[@requirement]> [--as <alias>] "
+         "[--registry <name>]\n"
          "       gti fetch [dependency] [--offline] [--locked]\n"
+         "       gti publish --publisher <organization> [--public] [--yes] "
+         "[--dry-run]\n"
          "       gti publish [--registry <name>] [--name <name>] [--tag "
          "<tag>]... [--dry-run]\n"
          "       gti package [--output <path>]\n"
@@ -1897,6 +1904,21 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
       printUsage(std::cout);
       return ArgumentResult::ExitSuccess;
     }
+    if (publish && argument == "--public") {
+      options.publicVisibility = true;
+      continue;
+    }
+    if (publish && argument == "--yes") {
+      options.yes = true;
+      continue;
+    }
+    if ((publish && argument == "--publisher") ||
+        (!publish && argument == "--as")) {
+      if (++index >= argc || !argv[index][0])
+        return ArgumentResult::ExitFailure;
+      (publish ? options.publisher : options.alias) = argv[index];
+      continue;
+    }
     if (publish && argument == "--tag") {
       if (++index >= argc) {
         std::cerr << "gti: --tag needs a name\n";
@@ -1915,6 +1937,7 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
         return ArgumentResult::ExitFailure;
       }
       if (argument == "--registry") {
+        options.explicitRegistry = true;
         options.registry = argv[index];
       } else {
         options.package = argv[index];
@@ -1936,6 +1959,18 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
     std::cerr << "gti: unknown " << (publish ? "publish" : "add")
               << " argument '" << argument << "'\n";
     return ArgumentResult::ExitFailure;
+  }
+  if (publish && !options.explicitRegistry && options.publisher.empty() &&
+      options.package.empty())
+    if (const char *publisher = std::getenv("GTI_SHELF_PUBLISHER"))
+      options.publisher = publisher;
+  if (options.package.find('/') != std::string::npos ||
+      !options.publisher.empty() || options.publicVisibility || options.yes) {
+    if (options.explicitRegistry && options.registry != "shelf") {
+      std::cerr << "gti: Shelf options require the shelf registry.\n";
+      return ArgumentResult::ExitFailure;
+    }
+    options.registry = "shelf";
   }
   if (!publish && options.package.empty()) {
     std::cerr << "gti: add requires one package name\n";
@@ -2397,6 +2432,11 @@ void reportDiagnostics(const std::vector<lang::Diagnostic> &diagnostics,
 }
 
 int runRegistryAuthentication(const RegistryAuthenticationOptions &options) {
+  if (options.registry == "shelf") {
+    std::cerr << "gti: Shelf uses gti login, gti whoami and gti logout. "
+                 "For automation set GTI_SHELF_TOKEN.\n";
+    return exitCode(ExitStatus::Usage);
+  }
   using namespace lang::driver;
   try {
     auto store = systemRegistryCredentialStore();
@@ -5175,6 +5215,56 @@ int runBindgen(int argc, char *argv[]) {
              : exitCode(ExitStatus::Io);
 }
 
+int shelfSession(std::string_view action, int argc, char *argv[]) {
+  using namespace lang::driver;
+  const bool manual = argc == 3 && action == "login" &&
+                      std::string_view(argv[2]) == "--no-browser";
+  if (argc != 2 && !manual) {
+    std::cerr << "gti: expected login [--no-browser], logout or whoami\n";
+    return exitCode(ExitStatus::Usage);
+  }
+  try {
+    auto provider = configuredRegistries();
+    auto &registry = provider->get("shelf");
+    if (action == "login") {
+      shelfLogin(registry, [&](const ShelfDevicePrompt &prompt) {
+        const auto &url = prompt.verificationUriComplete.empty()
+                              ? prompt.verificationUri
+                              : prompt.verificationUriComplete;
+        std::cerr << "Open " << url << " and verify code " << prompt.userCode
+                  << " to authorize this device.\n"
+                  << std::flush;
+        if (!manual) {
+#if defined(__APPLE__)
+          (void)invokeProcess({"open", url});
+#elif defined(__linux__)
+          (void)invokeProcess({"xdg-open",url});
+#endif
+        }
+      });
+      std::cout << "Signed in to Shelf.\n";
+    } else if (action == "logout") {
+      shelfLogout(registry);
+      std::cout << "Signed out of Shelf.\n";
+    } else {
+      const auto state = shelfStatus(registry);
+      if (!state.authenticated) {
+        std::cerr << "Not signed in to Shelf.\n";
+        return 1;
+      }
+      std::cout << "Authenticated with Shelf ("
+                << (state.source == RegistryCredentialSource::Environment
+                        ? "automation token"
+                        : "device session")
+                << ").\n";
+    }
+    return 0;
+  } catch (const RegistryError &error) {
+    std::cerr << "gti: " << error.code << ": " << error.what() << '\n';
+    return 1;
+  }
+}
+
 int runDocumentation(int argc, char *argv[]) {
   lang::driver::PackageDocumentationRequest request;
   std::optional<std::filesystem::path> output;
@@ -5397,6 +5487,8 @@ int main(int argc, char *argv[]) {
     return runUninstall(options);
   }
 
+  if (command == "login" || command == "logout" || command == "whoami")
+    return shelfSession(command, argc, argv);
   if (command == "registry") {
     RegistryAuthenticationOptions options;
     const auto parsed =
@@ -5513,10 +5605,20 @@ int main(int argc, char *argv[]) {
         command == "add"
             ? lang::driver::addRegistryDependency(
                   *directory, options.package, options.requirement,
-                  options.registry, lang::cli::interactiveBuildScriptReview())
+                  options.registry, lang::cli::interactiveBuildScriptReview(),
+                  options.alias)
             : lang::driver::publishRegistryPackage(
                   *directory, options.registry, options.package, options.dryRun,
-                  options.tags);
+                  options.tags, options.publisher, options.publicVisibility,
+                  [&](std::string_view preview) {
+                    std::cerr << preview;
+                    if (options.yes)
+                      return true;
+                    std::cerr << "Publish this release? [y/N] " << std::flush;
+                    std::string answer;
+                    return std::getline(std::cin, answer) &&
+                           (answer == "y" || answer == "Y" || answer == "yes");
+                  });
     if (!result.succeeded()) {
       reportDiagnostics(result.diagnostics, result.sources);
       return exitCode(ExitStatus::Compilation);
