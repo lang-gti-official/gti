@@ -1,0 +1,16 @@
+// The enum cannot be read while a mut reference result is live.
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+mut Slot& pick(mut Slot& slot) { return slot; }
+int main() {
+  int number = 7;
+  mut Slot slot = Slot::held(number);
+  mut Slot& chosen = pick(slot);
+  int seen = read(slot); //~ ERROR GTI-S2017
+  return read(chosen) + seen;
+}

@@ -1706,19 +1706,36 @@ std::optional<HirBindingId> mirReferentFormal(const MirBody &body,
 }
 
 bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
-                              MirLoanId loan) {
-  if (body.referentStores.empty())
+                              MirLoanId id) {
+  const auto *loan = body.findLoan(id);
+  if (body.referentStores.empty() || !loan ||
+      loan->access != AccessMode::ReadOnly || loan->escapes ||
+      loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
     return false;
-  const auto source = mirReferentFormal(body, loan);
-  return source &&
-         std::any_of(body.referentStores.begin(), body.referentStores.end(),
-                     [&](const MirReferentStore &store) {
-                       return store.source == *source &&
-                              (store.destination == 0
-                                   ? target.kind == MirPlaceRootKind::This
-                                   : target.kind == MirPlaceRootKind::Binding &&
-                                         target.identity == store.destination &&
-                                         !target.packElement);
+  // An object can refer to several parameters. Each referent needs its own
+  // declared store: one that is declared says nothing about the others.
+  const auto declared = [&](MirPlaceId source, MirLoanId parent) {
+    const auto formal = mirReferentFormalPlace(body, source);
+    return formal &&
+           (!parent ||
+            (parent < id && mirReferentFormal(body, parent) == formal)) &&
+           std::any_of(
+               body.referentStores.begin(), body.referentStores.end(),
+               [&](const MirReferentStore &store) {
+                 return store.source == *formal &&
+                        (store.destination == 0
+                             ? target.kind == MirPlaceRootKind::This
+                             : target.kind == MirPlaceRootKind::Binding &&
+                                   target.identity == store.destination &&
+                                   !target.packElement);
+               });
+  };
+  return declared(loan->source, loan->parent) &&
+         std::all_of(loan->additionalDependencies.begin(),
+                     loan->additionalDependencies.end(),
+                     [&](const MirLoanDependency &dependency) {
+                       return dependency.access == AccessMode::ReadOnly &&
+                              declared(dependency.source, dependency.parent);
                      });
 }
 
@@ -4524,11 +4541,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                   self(self, dependency.parent, depth - 1)));
                        });
   };
-  // An object holding a reference this body took, such as `View(formal)`,
-  // kept where only the caller could protect the referent. A constructor can
-  // set its own fields from what its parameters refer to: its caller sees
-  // what they borrow. What the constructor owns, such as a local, does not
-  // outlive it.
+  // An object or enum holding a reference this body took, such as
+  // `View(formal)` or `Slot::held(formal)`, kept where only the caller could
+  // protect the referent. A constructor can set its own fields from what its
+  // parameters refer to: its caller sees what they borrow. What the constructor
+  // owns, such as a local, does not outlive it.
   const auto bodyReference = [&](const MirInstruction &instruction,
                                  const MirCarrierRoot &target, MirLoanId id) {
     if (!mirCallerStorage(body, target) || !mirBodyDependency(body, id, true) ||
@@ -4541,11 +4558,32 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
            callerReferent(callerReferent, id, 8)))))
       return false;
     const auto *loan = body.findLoan(id);
+    // An enum built from a view parameter's text holds that text, which the
+    // caller supplied and sees stored, as `keep(view)` does with the view
+    // itself. The view may arrive by value or by reference. A payload that
+    // refers to the view object publishes no text, so it is no exception.
+    const auto *source = body.findPlace(loan->source);
+    const bool referencedView =
+        source && source->root == MirPlaceRootKind::Binding &&
+        !source->capture && source->initiallyAvailable &&
+        source->projections.empty() &&
+        source->type.kind == SemanticType::Reference &&
+        source->type.arguments.size() == 1 &&
+        textType(source->type.arguments.front()) &&
+        loan->additionalDependencies.empty();
+    if (referencedView || viewOfFormal(viewOfFormal, id, 8))
+      for (const auto &block : body.blocks)
+        for (const auto &producer : block.instructions)
+          if (!producer.tombstone && producer.loan == id &&
+              producer.kind == MirInstructionKind::Compute &&
+              producer.operation == MirOperation::PayloadConstruct)
+            return !producer.dependentTextPublication;
     return loan->producedBy != 0 &&
            std::any_of(body.values.begin(), body.values.end(),
                        [&](const MirValue &value) {
                          return value.sourceValue == loan->producedBy &&
-                                value.info.type.kind == SemanticType::Class;
+                                (value.info.type.kind == SemanticType::Class ||
+                                 value.info.type.kind == SemanticType::Enum);
                        });
   };
   std::unordered_map<MirInstructionId,
@@ -17481,7 +17519,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           ((source->type.kind == SemanticType::Reference &&
             source->type.referenceAccess == loan.access &&
             loan.kind == MirLoanKind::Parameter) ||
-           (source->type.kind == SemanticType::Class &&
+           ((source->type.kind == SemanticType::Class ||
+             source->type.kind == SemanticType::Enum) &&
             source->traits.containsBorrowedState &&
             loan.kind == MirLoanKind::Stored &&
             !loan.designatedFields.empty()) ||

@@ -8233,7 +8233,8 @@ private:
           const SemanticType &element = value.info.type.arguments[index];
           const SemanticTypeTraits traits =
               instanceProvider->traitsFor(element);
-          const bool storedEntry = element.kind == SemanticType::Class &&
+          const bool storedEntry = (element.kind == SemanticType::Class ||
+                                    element.kind == SemanticType::Enum) &&
                                    model.isPackStoredEntry(value.symbol, index);
           HirCallInputKind inputKind = HirCallInputKind::Value;
           if (element.kind == SemanticType::Reference) {

@@ -11717,7 +11717,8 @@ auto SemanticVisitor::Impl::recordParameterEntryDependency(
         // Pack elements are individually identified, but cannot be named or
         // reassigned independently by source. Do not overwrite the whole
         // pack binding's single-carrier flow entry with its last element.
-        if (element.kind == SemanticType::Class &&
+        if ((element.kind == SemanticType::Class ||
+             element.kind == SemanticType::Enum) &&
             !loan.designatedFields.empty())
           semanticModel.recordPackStoredEntry(symbol, index);
         carrier->packElementDependencies.resize(carrier->type.arguments.size());
