@@ -11,6 +11,27 @@ $ gti build --verbose
 ? 65
 stderr: an edited function has errors
 stderr: error[GTI-S2045]
+// The callee starts keeping its argument's text through a raw pointer: a caller
+// two calls away frees that text. An override does the same.
+$ cp keeps.gti src/main.gti
+$ gti run
+? 7
+$ python3 edit.py "  unsafe { *surface.slot = Slot(); }@@  return 2;" "  unsafe { *surface.slot = Slot(); }@@  int two = 2;@@  return two;"
+$ gti run --verbose
+? 7
+stderr: compiled only 1 edited function
+$ python3 edit.py "  unsafe { *surface.slot = Slot(); }@@  int two" "  unsafe { surface.slot->label = surface.label; }@@  int two"
+$ gti build --verbose
+? 65
+stderr: an edited function has errors
+stderr: error[GTI-S2017]
+$ cp keeps.gti src/main.gti
+$ gti run
+? 7
+$ python3 edit.py "    unsafe { *surface.slot = Slot(); }@@    return 1;" "    unsafe { surface.slot->label = surface.label; }@@    return 1;"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
 // The callee starts failing: the caller is compiled again.
 $ cp failure.gti src/main.gti
 $ gti run
