@@ -8,6 +8,7 @@
 script emits the MIR of its programs and of a corpus, `tests/ui` and `examples`, and lists
 each form that occurs in the corpus and in no shape, with the function where it occurs.
 `Not in the corpus either` lists the names in `include/gti/mir.h` that neither one uses.
+At the end it lists the programs of the corpus that only the new checker accepts.
 
 A form is an instruction, operand, loan or terminator that creates, moves, copies, stores or
 ends a borrow, without the types and names in it. Only bodies written in the program itself
@@ -28,8 +29,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import region_check
 from debug import rust_borrow_model as model
-from debug.rust_borrow_comparison import invoke
+from debug.rust_borrow_comparison import GTI_BORROW, invoke
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = ROOT / "include/gti/mir.h"
@@ -72,8 +74,13 @@ def carries(line: str) -> bool:
     return items[0] == "1" or items[6] == "1"
 
 
-def bodies(mir: str, names: dict[str, list[str]]) -> list[Body]:
+def bodies(mir: str, names: dict[str, list[str]], wanted=None) -> list[Body]:
+    """The bodies, or only those whose kind and owner are `wanted`."""
     result: list[Body] = []
+    if wanted is not None:  # nearly all of the text is about the library
+        parts = re.split(r"^(?=body kind=)", mir, flags=re.M)
+        mir = "".join(part for part in parts if (found := re.match(r"body kind=(\d+) owner=(\d+)", part))
+                      and (int(found[1]), int(found[2])) in wanted)
     for line in mir.splitlines():
         if found := re.match(r"body kind=(\d+) owner=(\d+)", line):
             result.append(Body(int(found[1]), int(found[2])))
@@ -172,21 +179,34 @@ def written_in(source: str, report: str) -> dict[tuple[int, int], str]:
     return result
 
 
-def program_forms(compiler: str, path: Path, work: Path, names) -> dict[str, str] | None:
+def only_new_accepts(output: str) -> bool:
+    """Whether today's checker refuses the program and the new one accepts all of it."""
+    try:
+        report = region_check.read(output)
+    except region_check.NotJudged:
+        return False
+    return (any(code in output for code in GTI_BORROW) and "GTI-B0001" not in output
+            and report.reached and report.counts["accepted"] > 0
+            and not report.counts["rejected"] and not report.counts["unsupported"])
+
+
+def program_forms(compiler: str, path: Path, work: Path, names,
+                  disputed: list[Path]) -> dict[str, str] | None:
     """Each form in the program's own bodies with one function that has it."""
     target = work / (re.sub(r"\W+", "-", str(path)) + ".mir")
     status, output = invoke(["/usr/bin/env", "GTI_REGION_CHECK=all", compiler, str(path),
                              "--emit-mir", "-o", str(target)], path.parent)
+    if only_new_accepts(output):
+        disputed.append(path)
     if not target.exists():
         return None
     mir = target.read_text(encoding="utf-8")
     target.unlink()
     own = written_in(path.read_text(encoding="utf-8"), output)
     result: dict[str, str] = {}
-    for body in bodies(mir, names):
-        if (name := own.get((body.kind, body.owner))) is not None:
-            for form in forms_of(body, names):
-                result.setdefault(form, name)
+    for body in bodies(mir, names, own):
+        for form in forms_of(body, names):
+            result.setdefault(form, own[body.kind, body.owner])
     return result
 
 
@@ -206,6 +226,7 @@ def main() -> int:
     if arguments.only:
         cases = [case for case in cases if any(fnmatchcase(case.key, glob) for glob in arguments.only)]
     corpus = [path for part in arguments.corpus for path in sorted((ROOT / part).rglob("*.gti"))]
+    disputed: list[Path] = []
     with tempfile.TemporaryDirectory(prefix="gti-coverage-") as directory:
         work = Path(directory)
         programs = work / "programs"
@@ -214,11 +235,11 @@ def main() -> int:
         def shape(case):
             path = programs / (case.key.replace("/", "-") + ".gti")
             path.write_text(model.render(case).gti, encoding="utf-8")
-            return model.shape_of(case), program_forms(compiler, path, work, names)
+            return model.shape_of(case), program_forms(compiler, path, work, names, [])
 
         with ThreadPoolExecutor(arguments.jobs) as pool:
             shapes = list(pool.map(shape, cases))
-            others = list(zip(corpus, pool.map(lambda path: program_forms(compiler, path, work, names), corpus)))
+            others = list(zip(corpus, pool.map(lambda path: program_forms(compiler, path, work, names, disputed), corpus)))
     reached: dict[str, set[str]] = defaultdict(set)
     for name, forms in shapes:
         for form in forms or ():
@@ -230,7 +251,8 @@ def main() -> int:
     if arguments.json:
         arguments.json.write_text(json.dumps(
             {"shapes": {form: sorted(by) for form, by in sorted(reached.items())},
-             "corpus": dict(sorted(seen.items()))}, indent=1) + "\n", encoding="utf-8")
+             "corpus": dict(sorted(seen.items())),
+             "only the new checker accepts": sorted(str(path.relative_to(ROOT)) for path in disputed)}, indent=1) + "\n", encoding="utf-8")
     missing = sorted(set(seen) - set(reached), key=lambda form: (-len(seen[form]), form))
     print(f"{len(shapes)} generated programs, {sum(f is None for _, f in shapes)} without MIR; "
           f"{len(others)} in the corpus, {sum(f is None for _, f in others)} without MIR")
@@ -244,6 +266,10 @@ def main() -> int:
         absent = [item for item in items if not re.search(
             rf"\b{re.escape(dashed(item) if short == 'instruction' else item)}\b", text)]
         print(f"  {ENUMS[short]}: {', '.join(absent) or 'none'}")
+    print(f"{len(disputed)} programs of the corpus that today's checker refuses and the new one "
+          "accepts; look at each, no rustc has judged them:")
+    for path in sorted(disputed):
+        print(f"  {path.relative_to(ROOT)}")
     return 0
 
 

@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from itertools import combinations
 import re
-from typing import Callable, Iterator, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 
 class Pair(NamedTuple):
@@ -715,7 +715,10 @@ EVENTS = ("none", "write", "write_after_use", "write_sibling", "move", "ends",
 # `mut_again` borrow a second time what a `mut` borrow has.
 SHAPE_EVENTS = (*EVENTS, "read", "write_held", "borrow_again", "mut_again")
 CONTROLS = ("once", "if", "loop")
+# `called` is `value` through a function that gets the vector. It exists where selecting the
+# element directly is an internal error today, which would hide the verdict.
 USES = ("value", "whole")
+CALLED = "called"
 
 
 @dataclass(frozen=True)
@@ -743,7 +746,28 @@ def _fill(pair: Pair, name: str) -> Pair:
                 .replace("\x01", "{").replace("\x02", "}"))
 
 
+def read_by_call(case: Case) -> Pair | None:
+    """What the function that reads for `case` gets, if a direct read is an internal error."""
+    read = find_route(case.route).read
+    if read == Pair("read(out[0u64][0u64])", "read(&out[0][0])"):  # GTI issue 1394
+        return Pair("first(out[0u64])", "first(&out[0])")
+    if (read == Pair("read(out[0u64])", "read(&out[0])") and case.owner in ("string", "text_object")
+            and case.holder in ("enum", "enum_class")):  # GTI issue 1307
+        return Pair("first(out)", "first(&out)")
+    return None
+
+
+def with_calls(chosen: Iterable[Case]) -> Iterator[Case]:
+    """The cases, and each one that reads a value again with the read in a function."""
+    for case in chosen:
+        yield case
+        if case.use == "value" and read_by_call(case):
+            yield replace(case, use=CALLED)
+
+
 def admissible(case: Case) -> bool:
+    if case.use == CALLED:
+        return read_by_call(case) is not None and admissible(replace(case, use="value"))
     owner, holder, route = ALL_OWNERS[case.owner], HOLDERS[case.holder], find_route(case.route)
     if route.excludes(owner, case.holder):
         return False
@@ -792,7 +816,7 @@ def render_raw(case: Case) -> str | None:
     error today, so a class takes their place.
     """
     owner = {"string": "element", "text_object": "object"}.get(case.owner, case.owner)
-    case = replace(case, owner=owner,
+    case = replace(case, owner=owner, use="value" if case.use == CALLED else case.use,
                    holder="class" if case.holder in ("list", "enum") else case.holder)
     case = replace(case, route=find_route(case.route).raw or case.route)
     if find_route(case.route).holders and case.holder not in find_route(case.route).holders:
@@ -820,9 +844,14 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     elif case.control == "loop":
         store = Pair("for (mut int i = 0; i < 2; ++i) {\n    " + store.gti + "\n  }",
                      "for _ in 0..2 {\n    " + store.rust + "\n  }")
-    last = route.read if case.use == "value" else route.whole
+    last = route.whole if case.use == "whole" else route.read
     if callable(last):
         last = last(c)
+    if case.use == CALLED:
+        last, of = read_by_call(case), c.elided_type()
+        functions = _join(functions, Pair(
+            f"int first(std::vector<{of.gti}>& list) {{ return read(list[0u64]); }}",
+            f"fn first(list: &Vec<{c.type().rust}>) -> i32 {{ read(&list[0]) }}"))
     read = Pair(f"int seen = {last.gti};", f"let seen = {last.rust};")
     changed = f"o.{route.part}" if route.part else "o"
     write = _fill(owner.write, changed)
@@ -876,6 +905,11 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
 
 
 def cases() -> Iterator[Case]:
+    yield from with_calls(_product())
+    yield from shape_cases()
+
+
+def _product() -> Iterator[Case]:
     for owner in OWNERS:
         for holder in HOLDERS:
             for route in ROUTES:
@@ -885,7 +919,6 @@ def cases() -> Iterator[Case]:
                             case = Case(owner, holder, route, control, event, use)
                             if admissible(case):
                                 yield case
-    yield from shape_cases()
 
 
 def sample(selected: list[Case]) -> set[Case]:
@@ -941,7 +974,7 @@ def shape_cases() -> tuple[Case, ...]:
             if variant.never:
                 chosen += cover(_choices([f"{shape.name}.{variant.name}"]), 1)
         chosen += (Case(*key.split("/")) for key in shape.also)
-    return tuple(chosen)
+    return tuple(with_calls(chosen))
 
 
 def _choices(routes: list[str]) -> list[Case]:
@@ -968,7 +1001,7 @@ def parse_key(key: str) -> Case:
     try:
         known = (case.owner in ALL_OWNERS and case.holder in HOLDERS and case.control in CONTROLS
                  and case.event in (EVENTS if case.route in ROUTES else SHAPE_EVENTS)
-                 and case.use in USES and admissible(case))
+                 and case.use in (*USES, CALLED) and admissible(case))
     except KeyError:
         known = False
     if not known:

@@ -97,5 +97,17 @@
     "match": "*/global_state.part_of_global/*",
     "outcome": "UNSOUND?",
     "reason": "The function changes another part of the global. RFC 0021 counts it as a change of the whole; today's checker looks at the part, which is safe."
+  },
+  {
+    "match": "*/enum*/kept_unwritten/*",
+    "outcome": "too strict",
+    "issue": 1315,
+    "reason": "Today's checker cannot express that the owner must outlive the list, so it refuses the function that stores the payload. RFC 0021 infers the relation and rejects only the wrong caller."
+  },
+  {
+    "match": "*/*/kept_list/*",
+    "outcome": "too strict",
+    "issue": 1317,
+    "reason": "Today's checker cannot express that the owner must outlive the list, so it refuses the function that stores the inner list. RFC 0021 infers the relation and rejects only the wrong caller."
   }
 ]

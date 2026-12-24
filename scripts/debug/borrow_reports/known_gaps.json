@@ -644,6 +644,36 @@
    "name": "review_temporary_arrow_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1399_override_keeps_text_class",
+   "got": "accept",
+   "report": "#1399"
+  },
+  {
+   "name": "i1399_override_keeps_text_through_interface",
+   "got": "accept",
+   "report": "#1399"
+  },
+  {
+   "name": "i1400_constructor_payload_owner_replaced",
+   "got": "accept",
+   "report": "#1400"
+  },
+  {
+   "name": "i1400_constructor_payload_owner_dies",
+   "got": "accept",
+   "report": "#1400"
+  },
+  {
+   "name": "i1399_override_keeps_text_through_interface_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1401_view_of_local_holder",
+   "got": "ice",
+   "report": "#1401"
   }
  ],
  "new": [
@@ -726,6 +756,11 @@
    "name": "review_chain_two",
    "got": "accept",
    "report": "found in the review of RFC 0021"
+  },
+  {
+   "name": "i1401_view_of_local_holder",
+   "got": "ice",
+   "report": "#1401"
   }
  ]
 }

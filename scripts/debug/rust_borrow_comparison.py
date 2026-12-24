@@ -80,8 +80,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
 from debug import region_check
 from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
-from debug.rust_borrow_model import (FIRST_SET, ROUTES, Case, cases, find_route, group_of,
-                                     parse_key, render, render_raw, sample, shape_of, shapes)
+from debug.rust_borrow_model import (CALLED, FIRST_SET, ROUTES, Case, cases, find_route,
+                                     group_of, parse_key, render, render_raw, sample, shape_of, shapes)
 
 ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
@@ -453,6 +453,8 @@ def one_sided(results: list[Result], checker: str) -> list[tuple[str, str]]:
     for result in results:
         case = parse_key(result.key)
         shape, route = shape_of(case), find_route(case.route)
+        if case.use == CALLED:  # the same program as another one, so it adds no kind
+            continue
         if route.unrelated:  # wrong for any caller, so it says nothing about the others
             continue
         verdict, agreement = ((result.rust, AGREE) if checker == "rustc"

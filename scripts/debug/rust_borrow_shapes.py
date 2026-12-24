@@ -1533,13 +1533,94 @@ CHAINS = Shape("reborrow_chain", tuple(
 MORE_MUT = Group("As `mut` borrows above. A payload enum is an `enum`, a designated initializer a "
                  "struct expression.", (MUT_PLACES, CHAINS))
 
+# Async -----------------------------------------------------------------------------
+
+TICK = ("async uint64_t tick() { await std::async::yield_now(); return 1u64; }\n",
+        "async fn tick() -> u64 { 1 }\n")
+
+
+def awaited(name: str, functions: tuple[str, str], store: tuple[str, str], before=None,
+            read: Pair = FIRST, whole: Pair | None = OUT, **options) -> Route:
+    return variant(name, T(TICK[0] + functions[0], TICK[1] + functions[1]),
+                   before or vector("$H(_)"), T(*store), read, whole, awaits=True,
+                   imports=("std.async",), **options)
+
+
+def keeps(name: str, body: str, rust: str, unwritten: bool = False, task: bool = False,
+          **options) -> Route:
+    """An async function that stores in its caller's list.
+
+    The frame of a call that is awaited at once is part of its caller's frame. A `task` has
+    an allocation of its own, whose release the memory check sees.
+    """
+    head = ("async int keep(mut std::vector<$H(e)>& out, $E x)" if unwritten else
+            "async int keep<lifetime a>(mut std::vector<$H(a)>& out, $P x)")
+    store = ("{ auto task = keep(out, $O); [[discard]] await task; }",
+             "{ let task = keep(&mut out, $O); task.await; }") if task else (
+                 "[[discard]] await keep(out, $O);", "keep(&mut out, $O).await;")
+    return awaited(name, (f"{head} {{ {body} return 1; }}",
+                          f"async fn keep<'a>(out: &mut Vec<$H(a)>, x: $P) -> i32 {{ {rust} 1 }}"),
+                   store, **options)
+
+
+def builds(name: str, local: bool, unwritten: bool) -> Route:
+    head, region = (("async $H(e) build($E x)", "_") if unwritten else
+                    ("async $H(a) build<lifetime a>($P x)", "a"))
+    start, value = ("$L ", "$l") if local else ("", "x")
+    return awaited(name, (f"{head} {{ {start}{WAIT[0]} return $M({value};{region}); }}",
+                          f"async fn build<'a>(x: $P) -> $H(a) {{ {start}{WAIT[1]} $M({value};a) }}"),
+                   ("{ auto task = build($O); out.push_back(await task); }",
+                    "{ let task = build($O); out.push(task.await); }"), never=local, inner=local,
+                   raw=f"async_result.{'local' if local else 'parameter'}_unwritten")
+
+
+def tasks(name: str, functions: tuple[str, str], store: tuple[str, str], **options) -> Route:
+    """The task holds the borrow until it is awaited, and then nothing does."""
+    return awaited(name, functions, store, NONE, Pair("await task", "task.await"), None,
+                   repeatable=False, **options)
+
+
+WAIT = "[[discard]] await tick();", "tick().await;"
+
+ASYNC = Group(
+    "`std::task<T>` is a future. A GTI task starts at the call and must be awaited; a Rust "
+    "future starts when it is awaited and may be dropped. Both hold the borrows of their "
+    "arguments until then.", (
+        Shape("async_store", (
+            keeps("after_await", f"{WAIT[0]} out.push_back($M(x;a));", f"{WAIT[1]} out.push($M(x;a));"),
+            keeps("before_await", f"out.push_back($M(x;a)); {WAIT[0]}", f"out.push($M(x;a)); {WAIT[1]}"),
+            keeps("unwritten", f"{WAIT[0]} out.push_back($M(x;_));", f"{WAIT[1]} out.push($M(x;a));",
+                  unwritten=True),
+            keeps("local", f"$L {WAIT[0]} out.push_back($M($l;a));", f"$L {WAIT[1]} out.push($M($l;a));",
+                  task=True, never=True, inner=True))),
+        Shape("async_result", (
+            builds("parameter", False, False), builds("parameter_unwritten", False, True),
+            builds("local", True, False), builds("local_unwritten", True, True))),
+        Shape("held_across_await", (
+            awaited("in_list", ("", ""), ("out.push_back($M($O;_));", "out.push($M($O;_));"),
+                    finish=T(*WAIT)),
+            awaited("in_local", ("", ""), ("$H(_) c = $M($O;_);", "let c = $M($O;_);"), NONE,
+                    Pair("read(c)", "read(&c)"), UNUSED, finish=T(*WAIT), repeatable=False))),
+        Shape("task_argument", (
+            tasks("borrow", (f"async int hold<lifetime a>($P x) {{ {WAIT[0]} return $R(x); }}",
+                             f"async fn hold<'a>(x: $P) -> i32 {{ {WAIT[1]} $R(x) }}"),
+                  ("auto task = hold($O);", "let task = hold($O);")),
+            tasks("object", (f"async int hold<lifetime a>($H(a) x) {{ {WAIT[0]} return read(x); }}",
+                             f"async fn hold<'a>(x: $H(a)) -> i32 {{ {WAIT[1]} read(&x) }}"),
+                  ("auto task = hold($M($O;_));", "let task = hold($M($O;_));")),
+            tasks("exclusive", (f"async int hold<lifetime a>($X x) {{ {WAIT[0]} $S(x) return $D(x); }}",
+                                f"async fn hold<'a>(x: $X) -> i32 {{ {WAIT[1]} $S(x) $D(x) }}"),
+                  ("auto task = hold($W);", "let task = hold($W);"), holders=ONE)),
+              approximate="a Rust future starts later and may be dropped"),
+    ))
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
     "generics": GENERICS, "method results": RESULTS,
     "hidden borrows": HIDDEN_BORROWS, "missing bodies": ELSEWHERE,
     "library owners": LIBRARY, "globals": GLOBALS,
-    "temporaries": TEMPORARIES, "mut places": MORE_MUT}
+    "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

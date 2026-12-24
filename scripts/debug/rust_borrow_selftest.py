@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 from itertools import combinations
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -42,7 +43,17 @@ class ModelTest(unittest.TestCase):
         crossed = [c for c in model.cases() if c.route in model.ROUTES]
         used = [set(column) for column in zip(*(c.key.split("/") for c in crossed))]
         self.assertEqual(used, [set(model.OWNERS), set(model.HOLDERS), set(model.ROUTES),
-                                set(model.CONTROLS), set(model.EVENTS), set(model.USES)])
+                                set(model.CONTROLS), set(model.EVENTS), {*model.USES, model.CALLED}])
+
+    def test_a_read_that_crashes_is_also_made_in_a_function(self) -> None:
+        chosen = set(model.cases())
+        called = {case for case in chosen if case.use == model.CALLED}
+        self.assertTrue(called)
+        for case in called:
+            self.assertIn(replace(case, use="value"), chosen)
+            self.assertRegex(model.render(case).gti, r"int first\((.|\n)*seen = first\(out")
+            self.assertRegex(model.render(case).rust, r"fn first\((.|\n)*seen = first\(&out")
+        self.assertRaises(ValueError, model.parse_key, "int/class/push/once/none/called")
 
     def test_every_shape_is_covered_in_pairs(self) -> None:
         chosen = list(model.shape_cases())
@@ -151,6 +162,8 @@ class VerdictTest(unittest.TestCase):
             "loan: Stored mut of Binding.Field escapes", "instruction: assign",
             "operand: assign Value", "destination: assign Binding.Field",
             "terminator: Return with Value"})
+        self.assertEqual(len(coverage.bodies(text, names, {(3, 7): "f"})), 1)
+        self.assertEqual(coverage.bodies(text, names, {(3, 8): "f"}), [])
 
     def test_the_coverage_counts_only_the_programs_own_bodies(self) -> None:
         from debug import borrow_coverage as coverage
