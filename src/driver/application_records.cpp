@@ -1271,11 +1271,11 @@ bool ApplicationRecords::edit(const std::string &path,
       if (!unit.text.empty() &&
           contains(*sources_->find(unit.path), function.name))
         if (const auto *source = read(unit.path);
-            !source || std::ranges::any_of(
-                           source->functions, [&](const auto &constructor) {
-                             return contains(constructor.initializers,
-                                             function.name);
-                           }))
+            !source ||
+            std::ranges::any_of(
+                source->functions, [&](const auto &constructor) {
+                  return constructor.initializerUses.contains(function.name);
+                }))
           return miss("a constructor's initializer uses an edited function");
   return (!function.generic && !function.constant) || affect(function);
 }
@@ -1323,7 +1323,8 @@ bool ApplicationRecords::affect(const SourceFunction &function,
       if (!user || position < user->body || position >= user->end)
         return miss("a declaration uses an edited function");
       if (position < user->block)
-        return miss("a constructor's initializer uses an edited function");
+        return !user->initializerUses.contains(name) ||
+               miss("a constructor's initializer uses an edited function");
       return edit(unit.path, *user);
     };
     if (!replay) {
@@ -1570,9 +1571,13 @@ ApplicationRecords::entries() const {
     result->checked.emplace(
         path, std::make_shared<const CheckedPackageFunctions>(std::move(rows)));
   for (const auto &[identity, row] : functions_) {
-    if (row.contract.empty() || !row.mayRaiseDefinedFailure ||
+    if (row.contract.empty() ||
         bodies_.at({unsigned(MirBodyKind::Function), identity}).testSelector)
       continue;
+    if (!row.mayRaiseDefinedFailure) {
+      result->unfailing.insert(row.contract);
+      continue;
+    }
     result->symbols.insert(row.contract);
     result->definitions.emplace(row.contract, row.symbol);
     if (!row.storage.empty())

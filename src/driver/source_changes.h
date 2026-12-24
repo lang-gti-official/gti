@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,6 +26,9 @@ struct SourceFunction {
   // A constructor's initializers, and whether its block is empty. The checks of
   // whatever constructs the object read them.
   std::string initializers;
+  // The names in them that can be a function's: not the field a value goes to,
+  // nor the constructor's own parameter.
+  std::set<std::string, std::less<>> initializerUses;
   std::size_t block = 0;
   // Its uses do not spell its name.
   bool unnamed = false;
