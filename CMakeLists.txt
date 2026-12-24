@@ -665,6 +665,8 @@ add_library(
   "src/compiler/mir_carrier_flow.cpp"
   "src/compiler/mir_function_summary.cpp"
   "src/compiler/mir_dominance.cpp"
+  "src/compiler/regions/solver.cpp"
+  "src/compiler/regions/solution_verifier.cpp"
   "src/compiler/mir_verification_cache.cpp"
   "src/compiler/hir_mir_reuse.cpp"
   "src/compiler/mir_body_verification_key.cpp"
