@@ -1,0 +1,22 @@
+// Character ordering uses unsigned code units in constants and native code.
+//@ run-pass
+import std.string_view;
+constexpr bool digit(char c) { return c >= '0' && c <= '9'; }
+static_assert(digit('5') && !digit('/') && !digit(':'));
+static_assert(char(127) < char(128) && char(255) > char(0));
+static_assert('a' <= 'a' && 'a' >= 'a');
+
+bool before<std::totally_ordered T>(T left, T right) { return left < right; }
+
+bool ordered(char a, char b) {
+  return a < b && a <= b && b > a && b >= a && !(b < a) && !(a > b);
+}
+
+int main() {
+  if (!ordered(char(127), char(128)) || !ordered(char(0), char(255))) return 1;
+  if (!before('a', 'z') || before(char(255), char(1))) return 2;
+  for (auto c : "0aZ9") {
+    if (digit(c) != (c == '0' || c == '9')) return 3;
+  }
+  return 0;
+}

@@ -1,0 +1,32 @@
+export module kit;
+
+export namespace kit {
+  class Cell<T> {
+    T value;
+  public:
+    Cell(T value) : value(value) {}
+    T get() {
+      return this.value;
+    }
+  };
+  // The package holds a copy of Cell<int>::get, but none of read<int>.
+  int twice(int value) {
+    return Cell<int>(value).get() * 2;
+  }
+  T read<T>(Cell<T>& cell) {
+    return cell.get();
+  }
+
+  struct Pair {
+    mut int left = 5;
+    mut int right = 1;
+    Pair() {}
+  };
+  mut Pair slots{};
+  void replace() {
+    slots.right = 2;
+  }
+  void replace_right() {
+    replace();
+  }
+}

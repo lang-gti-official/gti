@@ -1521,7 +1521,8 @@ record stays until the next one.
 **When the build compiles everything.** An edit is compiled in full if it
 changes something outside functions, an import, an embedded file, a
 dependency, what a constructor initializes, the effects of a constructor or
-destructor, or a name that a dependency might call back; if it needs storage that the
+destructor, a method that a constructor's initializer calls, or a name that a
+dependency might call back; if it needs storage that the
 recorded program does not have; or if the affected functions report anything
 other than a few warnings that depend only on one body. `--verbose` reports
 `compiled only 2 edited functions` or `compiled every function, because …`.

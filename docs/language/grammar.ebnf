@@ -1322,9 +1322,9 @@ unsigned-integer-type  = "uint" | "uint8_t" | "uint16_t" | "uint32_t"
                        | "uint8" | "uint16" | "uint32" | "uint64" ;
 
 (* `char` is one exact unsigned 8-bit character code unit and remains distinct
-   from `uint8_t`. It supports initialization, assignment, and equality with
-   another `char`; it does not participate in arithmetic or integer
-   constraints. Explicit `uint8_t(character)` extraction and `char(uint8_t)`
+   from `uint8_t`. It supports initialization, assignment, equality and
+   unsigned ordering with another `char`. It does not participate in arithmetic
+   or integer constraints. Explicit `uint8_t(character)` extraction and `char(uint8_t)`
    construction preserve the same eight code-unit bits. Explicit
    `uint32_t(character)` zero-extends the code unit. No conversion here
    is implicit, makes `char` numeric or performs Unicode conversion. A
