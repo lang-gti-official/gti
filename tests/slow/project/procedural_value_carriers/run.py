@@ -295,7 +295,7 @@ optional_value_or: text_static text string pointer cleanup array texts optional 
 optional_rvalue: text_static text
 conditional: string cleanup optional optional_text vector unique
 conditional_text_call: text_static text pointer array texts
-return_twice: text_static text pointer array texts
+return_twice: text pointer array texts
 generic: text_static text pointer array texts
 pointer: pointer array texts
 pointer_write: array texts

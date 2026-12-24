@@ -1,2 +1,3 @@
 // A compiled package made by the other macro engine supplies its sources alone.
+slow
 $ python3 check.py "$GTI" detached
