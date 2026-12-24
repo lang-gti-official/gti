@@ -123,7 +123,23 @@ struct Reference {
     need.assign(p.regions.size(), std::vector<bool>(p.pointCount, false));
     for (const Variable &v : p.variables) {
       const auto used = live(v.uses, v.definitions, {});
-      const auto dropped = live(v.drops, v.definitions, v.moves);
+      auto dropped = live(v.drops, v.definitions, v.moves);
+      // After a move there is no value to destroy.
+      std::vector<bool> present(p.pointCount, false);
+      present[p.blocks[p.entry].first] = true;
+      const std::set<Point> made(v.definitions.begin(), v.definitions.end());
+      const std::set<Point> moved(v.moves.begin(), v.moves.end());
+      for (bool grew = true; grew;) {
+        grew = false;
+        for (Point q = 0; q < p.pointCount; ++q)
+          if (made.contains(q) || (present[q] && !moved.contains(q)))
+            for (const Point r : next[q])
+              if (!present[r])
+                present[r] = grew = true;
+      }
+      for (Point q = 0; q < p.pointCount; ++q)
+        if (!v.moves.empty() && !present[q])
+          dropped[q] = false;
       for (const Region r : v.regions)
         need[r] = used;
       for (const Region r : v.observed)
@@ -411,6 +427,27 @@ GTI_UNIT_TEST(region_solver_rules) {
     expect("observed by the destructor", b.conflicts(), 1);
     b.problem.variables.back().moves = {1};
     expect("moved out before", b.conflicts(), 0);
+    // The drop finds nothing; the move itself is a use where a body has one.
+    b.problem.variables.back().moves = {3};
+    expect("moved out after", b.conflicts(), 0);
+    b.problem.variables.back().uses = {3};
+    expect("used by the later move", b.conflicts(), 1);
+  }
+  {
+    // Moved on one path only: a write there is allowed, one after the paths
+    // meet is not.
+    Builder b({1, 3, 1, 3}, {{0, 1}, {0, 2}, {1, 3}, {2, 3}});
+    const Region v = b.variable({}, {0});
+    b.borrow(v, 0, 1);
+    b.problem.variables.back().drops = {7};
+    b.problem.variables.back().observed = {v};
+    b.problem.variables.back().moves = {1};
+    b.access(3, 1);
+    expect("where it was moved", b.conflicts(), 0);
+    b.access(4, 1);
+    expect("where it was not", b.conflicts(), 1);
+    b.access(5, 1);
+    expect("where the paths meet", b.conflicts(), 2);
   }
   {
     // A borrow through a reference stops mattering when it is replaced.
@@ -781,6 +818,26 @@ GTI_UNIT_TEST(region_verifier_rejects_damage) {
       if (!verifySolution(problem, damaged))
         return 1;
     }
+    // Forgetting that a value may still be there.
+    for (std::size_t v = 0; v < solution.present.size(); ++v)
+      if (!solution.present[v].empty()) {
+        Solution damaged = solution;
+        damaged.present[v].erase(damaged.present[v].begin());
+        if (!verifySolution(problem, damaged)) {
+          std::cerr << "a forgotten value was accepted\n";
+          return 1;
+        }
+        // One that ends early, where only the step to the next point shows it.
+        damaged = solution;
+        if (PointRange &range = damaged.present[v].back();
+            range.first < range.last) {
+          --range.last;
+          if (!verifySolution(problem, damaged)) {
+            std::cerr << "a value that ended early was accepted\n";
+            return 1;
+          }
+        }
+      }
     // Forgetting a need.
     for (std::size_t v = 0; v < solution.used.size(); ++v)
       if (!solution.used[v].empty()) {

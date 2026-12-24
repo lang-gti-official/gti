@@ -163,12 +163,72 @@ private:
     return live;
   }
 
+  // Forward from each value of the variable to the moves that take it.
+  Ranges presentIn(const Variable &variable, std::vector<std::uint32_t> &seen,
+                   std::uint32_t mark) {
+    std::vector<Point> definitions = variable.definitions;
+    std::sort(definitions.begin(), definitions.end());
+    std::vector<Point> moves;
+    for (const Point move : variable.moves)
+      if (!std::binary_search(definitions.begin(), definitions.end(), move))
+        moves.push_back(move);
+    std::sort(moves.begin(), moves.end());
+    Ranges present;
+    std::vector<std::uint32_t> pending;
+    const auto enter = [&](std::uint32_t b) {
+      if (seen[b] != mark) {
+        seen[b] = mark;
+        pending.push_back(b);
+      }
+    };
+    const auto leave = [&](std::uint32_t b) {
+      for (const std::uint32_t after : problem.blocks[b].successors)
+        enter(after);
+    };
+    const auto walk = [&](std::uint32_t b, Point first) {
+      const Point last = problem.blocks[b].last;
+      const auto move = std::lower_bound(moves.begin(), moves.end(), first);
+      if (move != moves.end() && *move <= last) {
+        present.push_back({first, *move});
+        return;
+      }
+      present.push_back({first, last});
+      leave(b);
+    };
+    enter(problem.entry);
+    for (const Point made : definitions)
+      if (const std::uint32_t b = blockOf[made]; made == problem.blocks[b].last)
+        leave(b);
+      else
+        walk(b, made + 1);
+    while (!pending.empty()) {
+      const std::uint32_t b = pending.back();
+      pending.pop_back();
+      walk(b, problem.blocks[b].first);
+    }
+    normalize(present, blockOf);
+    return present;
+  }
+
+  static Ranges common(const Ranges &one, const Ranges &other) {
+    Ranges both;
+    for (std::size_t i = 0, j = 0; i < one.size() && j < other.size();) {
+      const Point first = std::max(one[i].first, other[j].first);
+      const Point last = std::min(one[i].last, other[j].last);
+      if (first <= last)
+        both.push_back({first, last});
+      ++(one[i].last < other[j].last ? i : j);
+    }
+    return both;
+  }
+
   void findNeeds() {
     const std::size_t count = problem.variables.size();
     std::vector<std::uint32_t> seen(problem.blocks.size(), 0);
     std::uint32_t mark = 0;
     result.used.resize(count);
     result.dropped.resize(count);
+    result.present.resize(count);
     usedOrDropped.resize(count);
     observed.assign(problem.regions.size(), false);
     for (std::size_t v = 0; v < count; ++v) {
@@ -183,6 +243,10 @@ private:
       kills.insert(kills.end(), variable.moves.begin(), variable.moves.end());
       result.dropped[v] =
           liveFrom(variable.drops, std::move(kills), seen, ++mark);
+      if (!variable.moves.empty()) {
+        result.present[v] = presentIn(variable, seen, ++mark);
+        result.dropped[v] = common(result.dropped[v], result.present[v]);
+      }
       usedOrDropped[v] = result.used[v];
       usedOrDropped[v].insert(usedOrDropped[v].end(), result.dropped[v].begin(),
                               result.dropped[v].end());

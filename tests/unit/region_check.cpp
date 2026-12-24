@@ -21,6 +21,7 @@ struct Expected {
 };
 constexpr RegionVerdict accepted = RegionVerdict::Accepted;
 constexpr RegionVerdict rejected = RegionVerdict::Rejected;
+constexpr RegionVerdict unsupported = RegionVerdict::Unsupported;
 
 int check(std::string_view what, const std::string &source,
           const std::vector<Expected> &expected) {
@@ -635,6 +636,273 @@ int main() { return constructed() + constructedOwn() + moved(); }
                {{"constructed", rejected, "conflicts with a borrow"},
                 {"constructedOwn", accepted},
                 {"moved", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// What is put into raw storage is kept by the owner that is named for it, also
+// when the address reached the operation through an untyped pointer.
+GTI_UNIT_TEST(region_check_raw_owners) {
+  return check("raw owners", "import std.memory;\n" + classes + R"(
+unsafe T* typed<T>(int64_t* from) {
+  return std::typed_address<T>(std::erase_address(from));
+}
+class Hidden {
+  mut std::uninitialized<int64_t> bytes{};
+public:
+  Hidden() {}
+  void put<std::layout_queryable T>(T value) mut {
+    unsafe {
+      std::construct_owned_at(typed<T>(this.bytes.data()), this, value);
+    }
+  }
+  void init<std::layout_queryable T>(T value) mut
+      requires std::move_constructible<T> {
+    unsafe {
+      std::initialize_owned_at(typed<T>(this.bytes.data()), this,
+                               std::move(value));
+    }
+  }
+};
+class Shown<std::layout_queryable T> {
+  mut std::uninitialized<int64_t> bytes{};
+public:
+  Shown() {}
+  void put(T value) mut {
+    unsafe {
+      std::construct_owned_at(typed<T>(this.bytes.data()), this, value);
+    }
+  }
+  void init(T value) mut requires std::move_constructible<T> {
+    unsafe {
+      std::initialize_owned_at(typed<T>(this.bytes.data()), this,
+                               std::move(value));
+    }
+  }
+  int64_t* address() mut { return this.bytes.data(); }
+  int size() { return 1; }
+};
+unsafe void place(mut Shown<View<_>>& owner, View<_> value) {
+  unsafe {
+    std::construct_owned_at(typed<View<_>>(owner.address()), owner, value);
+  }
+}
+int placed() {
+  mut Shown<View<_>> shown{};
+  { int x = 1; View<_> seen{x}; unsafe { place(shown, seen); } }
+  return shown.size();
+}
+int placedOwn() {
+  int x = 1; mut Shown<View<_>> shown{};
+  { View<_> seen{x}; unsafe { place(shown, seen); } }
+  return shown.size();
+}
+int hiddenPut() {
+  mut Hidden hidden{};
+  { int x = 1; View<_> seen{x}; hidden.put(seen); }
+  return 0;
+}
+int hiddenInit() {
+  mut Hidden hidden{};
+  { int x = 1; View<_> seen{x}; hidden.init(seen); }
+  return 0;
+}
+int hiddenNumber() {
+  mut Hidden hidden{};
+  { int x = 1; hidden.put(x); }
+  return 0;
+}
+int shownPut() {
+  mut Shown<View<_>> shown{};
+  { int x = 1; View<_> seen{x}; shown.put(seen); }
+  return shown.size();
+}
+int shownInit() {
+  mut Shown<View<_>> shown{};
+  { int x = 1; View<_> seen{x}; shown.init(seen); }
+  return shown.size();
+}
+int shownOwn() {
+  int x = 1; mut Shown<View<_>> shown{};
+  { View<_> seen{x}; shown.put(seen); shown.init(seen); }
+  return shown.size();
+}
+int main() {
+  return hiddenPut() + hiddenInit() + hiddenNumber() + shownPut() +
+         shownInit() + shownOwn() + placed() + placedOwn();
+}
+)",
+               {{"hiddenPut", unsupported},
+                {"hiddenInit", unsupported},
+                {"hiddenNumber", accepted},
+                {"shownPut", rejected, "conflicts with a borrow"},
+                {"shownInit", rejected, "conflicts with a borrow"},
+                {"shownOwn", accepted},
+                {"placed", rejected, "conflicts with a borrow"},
+                {"placedOwn", accepted}});
+}
+
+// Rules that one program each depends on.
+GTI_UNIT_TEST(region_check_single_rules) {
+  // LC-4: a class that writes through its type argument may not shorten it.
+  const int variance = check("a written type argument", classes + R"(
+class Link<T, lifetime a> {
+  mut T&<a> to;
+public:
+  Link(mut T&<a> to) : to(to) {}
+  void put(T value) mut { this.to = value; }
+};
+int linked() {
+  int y = 1; mut int x = 1; mut View<_> seen{y};
+  mut Link<View<_>, _> link{seen};
+  link.put(View<_>(x));
+  x = 2;
+  return seen.get();
+}
+int linkedOwn() {
+  int y = 1; mut int x = 1; mut View<_> seen{y};
+  mut Link<View<_>, _> link{seen};
+  link.put(View<_>(y));
+  x = 2;
+  return seen.get();
+}
+int main() { return linked() + linkedOwn(); }
+)",
+                             {{"linked", rejected, "conflicts with a borrow"},
+                              {"linkedOwn", accepted}});
+  // LC-8: a destructor writes what it reaches through a `mut` reference, and
+  // a value that was moved away has no destructor left to run.
+  const int drops = check("destructors that write", classes + R"(
+class Clear<lifetime a> {
+public:
+  mut int&<a> to;
+  Clear(mut int&<a> to) : to(to) {}
+  ~Clear() { this.to = 0; }
+};
+class Quiet<lifetime a> {
+public:
+  mut int&<a> to;
+  Quiet(mut int&<a> to) : to(to) {}
+};
+int cleared(int& start) {
+  mut int x = 1; mut View<_> seen{start};
+  { mut Clear<_> clear{x}; seen = View<_>(clear.to); }
+  return seen.get();
+}
+int quiet(int& start) {
+  mut int x = 1; mut View<_> seen{start};
+  { mut Quiet<_> clear{x}; seen = View<_>(clear.to); }
+  return seen.get();
+}
+void take(Clear<_> clear) {}
+int moved() {
+  mut int x = 1; mut Clear<_> clear{x};
+  take(std::move(clear));
+  x = 2;
+  return x;
+}
+int movedMaybe(bool away) {
+  mut int x = 1; mut Clear<_> clear{x};
+  if (away) { take(std::move(clear)); }
+  x = 2;
+  return x;
+}
+int kept() {
+  mut int x = 1; mut Clear<_> clear{x};
+  x = 2;
+  return x;
+}
+int main() { int x = 1; return cleared(x) + quiet(x) + moved() +
+         movedMaybe(true) + kept(); }
+)",
+                          {{"cleared", rejected, "a destructor"},
+                           {"quiet", accepted},
+                           {"moved", accepted},
+                           {"movedMaybe", rejected, "conflicts with a borrow"},
+                           {"kept", rejected, "conflicts with a borrow"}});
+  // LC-7: the second round of a recursive function finds what the first
+  // did not know.
+  const int rounds = check("recursion", classes + R"(
+void turns(mut Box<View<_>>& to, View<_> one, View<_> two, int left) {
+  if (left > 0) { turns(to, two, one, left - 1); }
+  else { to.set(one); }
+}
+int second() {
+  int y = 1; mut int x = 1; mut Box<View<_>> box{View<_>(y)};
+  turns(box, View<_>(y), View<_>(x), 1);
+  x = 2;
+  return box.get().get();
+}
+int neither() {
+  int y = 1; mut int x = 1; mut Box<View<_>> box{View<_>(y)};
+  turns(box, View<_>(y), View<_>(y), 1);
+  x = 2;
+  return box.get().get();
+}
+int main() { return second() + neither(); }
+)",
+                           {{"turns", accepted},
+                            {"second", rejected, "conflicts with a borrow"},
+                            {"neither", accepted}});
+  // A two-phase borrow only reads until its call starts.
+  const int phases =
+      check("two-phase borrows", R"(
+class Count {
+  mut int n;
+public:
+  Count(int n) : n(n) {}
+  void add(int by) mut { this.n = this.n + by; }
+  int& look() { return this.n; }
+};
+int reserved() {
+  mut Count count{0};
+  int& seen = count.look();
+  count.add(seen);
+  return count.look();
+}
+int usedAfter() {
+  mut Count count{0};
+  int& seen = count.look();
+  count.add(seen);
+  return seen;
+}
+int main() { return reserved() + usedAfter(); }
+)",
+            {{"reserved", accepted},
+             {"usedAfter", rejected, "conflicts with a borrow"}});
+  // A field of the reference that a call returned is borrowed from the call's
+  // argument.
+  const int chains = check("a field of a returned reference", R"(
+class Inner {
+public:
+  mut int n;
+  Inner(int n) : n(n) {}
+};
+class Outer {
+public:
+  mut Inner inner;
+  mut int other;
+  Outer(int n) : inner(Inner(n)), other(n) {}
+  Inner& get() { return this.inner; }
+};
+int chained() {
+  mut Outer outer{1};
+  int& seen = outer.get().n;
+  outer = Outer(2);
+  return seen;
+}
+int chainedOwn() {
+  mut Outer outer{1};
+  int& seen = outer.get().n;
+  int last = seen;
+  outer = Outer(2);
+  return last;
+}
+Inner&<static> kept(Outer& outer) { return outer.inner; }
+int main() { return chained() + chainedOwn(); }
+)",
+                           {{"chained", rejected, "conflicts with a borrow"},
+                            {"chainedOwn", accepted},
+                            {"kept", rejected, "must outlive static"}});
+  return variance + drops + rounds + phases + chains;
 }
 
 // Relations through a value that has ended outlast it: what enters the last

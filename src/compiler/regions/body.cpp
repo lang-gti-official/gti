@@ -938,6 +938,21 @@ private:
     return {};
   }
 
+  // The owner of raw storage holds what is put there. Its type has to show the
+  // element: the address may have lost it on the way through an untyped one.
+  void keepIn(Point at, Typed owner, const Typed &object) {
+    if (types.slots(object.type) == 0)
+      return;
+    if (owner.type.kind == Kind::Reference)
+      owner = types.referent(owner);
+    for (std::size_t i = 0; i < owner.type.arguments.size(); ++i)
+      if (sameShape(owner.type.arguments[i], object.type)) {
+        assign(at, types.argument(owner, i), object, "its owner");
+        return;
+      }
+    unsupported("an owner whose type does not show what it keeps");
+  }
+
   // Keeps an operand from one point to the next.
   Typed park(Typed value, Point at, Point until) {
     if (value.regions.empty())
@@ -1829,6 +1844,8 @@ private:
               make(instruction, {values.begin() + first, values.end()},
                    object.type, at))
         assign(at, object, *made, "a construction in raw storage");
+      if (kind == IntrinsicKind::ObjectConstructOwned)
+        keepIn(at, values[1], object);
       return;
     }
     case IntrinsicKind::ObjectInitializeOwned:
@@ -1836,6 +1853,7 @@ private:
         break;
       assign(at, types.argument(values[0], 0), values[2],
              "a store in raw storage");
+      keepIn(at, values[1], types.argument(values[0], 0));
       return;
     case IntrinsicKind::ObjectRelocate:
     case IntrinsicKind::ObjectRelocateRange:
@@ -1847,6 +1865,8 @@ private:
         break;
       assign(at, types.argument(values[0], 0),
              types.argument(values[source], 0), "a move in raw storage");
+      if (kind == IntrinsicKind::ObjectRelocateOwned)
+        keepIn(at, values[1], types.argument(values[0], 0));
       return;
     }
     case IntrinsicKind::ObjectTake:
