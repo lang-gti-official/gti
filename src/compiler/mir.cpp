@@ -4327,7 +4327,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return instruction.operands.front().loan;
     return 0;
   };
+  std::optional<mir_detail::CallWrittenContents> callWritten;
   std::unordered_set<MirLoanId> replacedDependencies;
+  // Those an assignment stored, rather than a call or a first value.
+  std::unordered_set<MirLoanId> assignedDependencies;
   std::unordered_set<MirLoanId> conditionalViewDependencies;
   for (const auto &block : body.blocks)
     for (const auto &instruction : block.instructions) {
@@ -4386,8 +4389,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         continue;
       }
       for (const auto id : *inputs->second) {
-        if (plainStoredDependency(id))
+        if (plainStoredDependency(id)) {
           replacedDependencies.insert(id);
+          if (instruction.kind == MirInstructionKind::Assign)
+            assignedDependencies.insert(id);
+        }
       }
     }
   const auto textType = [](const SemanticType &type) {
@@ -10614,12 +10620,30 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                        block.id);
     }
 
+    const auto *returnedValue =
+        block.terminator.value &&
+                block.terminator.value->kind == MirOperandKind::Value
+            ? body.findValue(block.terminator.value->value)
+            : nullptr;
+    const bool returnsBorrowedRecord =
+        returnedValue && returnedValue->info.traits.containsBorrowedState;
+    const auto returnedGroups = carried.returned.find(block.id);
+    const bool returnsReplacedRecord =
+        body.returnType.kind == SemanticType::Class &&
+        returnedGroups != carried.returned.end() && returnedGroups->second &&
+        std::any_of(
+            returnedGroups->second->begin(), returnedGroups->second->end(),
+            [&](MirLoanId id) { return replacedDependencies.contains(id); });
+    const bool returnsAssignedRecord =
+        returnsReplacedRecord &&
+        std::any_of(
+            returnedGroups->second->begin(), returnedGroups->second->end(),
+            [&](MirLoanId id) { return assignedDependencies.contains(id); });
     if (const auto read = carried.unavailableExits.find(block.id);
         read != carried.unavailableExits.end() && read->second)
       for (const auto loan : *read->second) {
         // Initialization and aggregate construction retain dependencies too:
         // a return cannot erase their expiry merely by avoiding Assign.
-        // Explicit return-loan transfers keep their existing authority checks.
         // Ending a callee-local capability does not expire its caller-owned
         // referent. This exception is solely for value return publication;
         // all store/ordinary read checks still require active dependencies,
@@ -10630,7 +10654,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             body.findLoan(loan) &&
             (mir_detail::callerOwnedSharedContents(body,
                                                    *body.findLoan(loan)) ||
-             mir_detail::callerOwnedTextContents(body, *body.findLoan(loan))))
+             mir_detail::callerOwnedTextContents(body, *body.findLoan(loan)) ||
+             // Only a record with a visible borrow has a result contract
+             // that admits every one of these owners by name.
+             (returnsBorrowedRecord && mir_detail::callerOwnedSharedSuppliers(
+                                           body, *body.findLoan(loan)))))
           continue;
         // RFC 0003 M6: caller-owned referents stored where no stored
         // reference path reaches leave with the result the same way, at any
@@ -10644,17 +10672,25 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           continue;
         // RFC 0003 M6: so do those of views an object keeps beside its
         // reference field, which publishes its own group as the return
-        // loan. Any other group such an object carries out escapes.
+        // loan. Any other group such an object carries out escapes. Once the
+        // object was assigned, a group beside the published one may instead be
+        // its reference field's from another path, which nothing publishes.
         const bool viewsBesideReference =
             block.terminator.kind == MirTerminatorKind::Return &&
             block.terminator.returnLoan && program != nullptr &&
             mir_detail::storedAndOpaqueBorrows(*program, body.returnType) &&
             loan != publishedReturnSource(*block.terminator.returnLoan);
-        if (viewsBesideReference && body.findLoan(loan) &&
+        if (viewsBesideReference && !returnsAssignedRecord &&
+            body.findLoan(loan) &&
             mir_detail::callerOwnedOpaqueContents(body, *body.findLoan(loan)))
           continue;
+        // The Return loan keeps only the group it took over, which has not
+        // expired. When a store replaced what the value holds, a group beside
+        // that one, as from another path, may borrow an unrelated owner that
+        // nothing protects any more.
         if (block.terminator.kind == MirTerminatorKind::Return &&
-            (!block.terminator.returnLoan || viewsBesideReference) &&
+            (!block.terminator.returnLoan || viewsBesideReference ||
+             returnsReplacedRecord) &&
             (plainStoredDependency(loan) ||
              mirBodyDependency(body, loan, true))) {
           auto rejected =
@@ -10677,6 +10713,42 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return rejected;
         }
       }
+    // A store replaced what the returned record holds, and a call wrote to it
+    // too. The groups flow knows of do not then show all it may refer to.
+    if (const auto returned = carried.returned.find(block.id);
+        block.terminator.kind == MirTerminatorKind::Return &&
+        body.returnType.kind == SemanticType::Class && returnsBorrowedRecord &&
+        returned != carried.returned.end() && returned->second) {
+      const auto &held = *returned->second;
+      const auto replaced =
+          std::find_if(held.begin(), held.end(), [&](MirLoanId id) {
+            return replacedDependencies.contains(id);
+          });
+      if (replaced != held.end()) {
+        if (!callWritten)
+          callWritten = mir_detail::callWrittenContents(body, carried);
+        const auto *read = mir_detail::definitionFor(body, returnedValue->id);
+        const auto *local = read && read->operands.size() == 1
+                                ? body.findPlace(read->operands.front().place)
+                                : nullptr;
+        if ((local && local->root == MirPlaceRootKind::Binding &&
+             callWritten->locals.contains(local->binding)) ||
+            // Groups beside the published one were proved or rejected above.
+            (block.terminator.returnLoan &&
+             callWritten->groups.contains(
+                 publishedReturnSource(*block.terminator.returnLoan)))) {
+          auto rejected = failure(body, owner,
+                                  "returned value holds dependency loan " +
+                                      std::to_string(*replaced) +
+                                      " beside contents a call may have stored",
+                                  block.id);
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::ExpiredDependency,
+              .loan = *replaced};
+          return rejected;
+        }
+      }
+    }
     if (block.terminator.value) {
       if (auto invalid =
               checkOperand(*block.terminator.value, "a terminator")) {

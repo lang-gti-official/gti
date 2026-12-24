@@ -2,12 +2,15 @@
 
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
+#include "mir_carrier_flow.h"
 
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace lang::mir_detail {
 
@@ -401,5 +404,24 @@ opaqueResultLendsReferentContents(const MirProgram &program,
 // a retained read-only group; the caller's result relation is checked apart.
 [[nodiscard]] bool callerOwnedTextContents(const MirBody &body,
                                            const MirLoan &loan);
+// Locals a call may have written, and the groups they hold. A call can leave
+// a borrow of its argument's own storage in that argument, or, through a
+// constructor, a borrow flow does not follow. What flow knows such a local
+// holds is therefore not all that it may refer to.
+struct CallWrittenContents {
+  std::set<HirBindingId> locals;
+  std::unordered_set<MirLoanId> groups;
+};
+[[nodiscard]] CallWrittenContents
+callWrittenContents(const MirBody &body, const MirCarrierFlow &flow);
+// The formals, or the receiver, that own everything a shared group of a record
+// borrows, or nothing if this body owns any of it or an owner is unknown. The
+// return signature must admit each of them, as for callerOwnedSharedContents.
+[[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+callerOwnedSharedSuppliers(const MirBody &body, const MirLoan &loan);
+// Whether a Return loan takes over everything `group` protects: the same
+// owners, at the same access.
+[[nodiscard]] bool publishesWholeGroup(const MirLoan &published,
+                                       const MirLoan &group);
 
 } // namespace lang::mir_detail

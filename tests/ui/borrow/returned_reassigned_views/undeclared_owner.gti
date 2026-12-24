@@ -1,0 +1,28 @@
+// A returned local may not hold a borrow its result's region does not name.
+//@ check-fail
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> one_branch<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = View<_>(y);  //~ ERROR GTI-S2127
+  }
+  return view;
+}
+
+View<a> first_value<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
+  mut View<_> view = View<_>(y);  //~ ERROR GTI-S2127
+  if (k) {
+    view = View<_>(x);
+  }
+  return view;
+}
+
+int main() { return 0; }

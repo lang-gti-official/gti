@@ -3176,14 +3176,25 @@ private:
                    (snapshot.source &&
                     baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
                    checkedInPackage(*unit, *declaration, snapshot.source))) {
-        for (const auto &entries : unit->packageEntries) {
+        const auto keys = [&]() -> PackageInstanceKeys & {
           if (!packageKeys)
             packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
                                                                 output.program);
+          return *packageKeys;
+        };
+        const bool unfailing =
+            std::ranges::any_of(unit->packageEntries, [&](const auto &entries) {
+              return entries->application && !entries->unfailing.empty() &&
+                     entries->unfailing.contains(
+                         applicationContract(keys(), output.program, snapshot));
+            });
+        for (const auto &entries : unit->packageEntries) {
+          if (unfailing)
+            break;
           const auto symbol =
               entries->application
-                  ? applicationContract(*packageKeys, output.program, snapshot)
-                  : packageKeys->symbol(entries->scope, snapshot.id);
+                  ? applicationContract(keys(), output.program, snapshot)
+                  : keys().symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
           if (entries->application && snapshot.source &&

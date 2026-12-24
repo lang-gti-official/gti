@@ -150,6 +150,10 @@ struct CheckedPackageEntries {
   // and name position) are compiled again.
   bool application = false;
   std::map<std::string, std::string> definitions;
+  // Its functions that cannot fail. The code that is kept calls them that way,
+  // so a package's copy, whose callers must check for a failure, cannot stand
+  // in for one.
+  std::set<std::string> unfailing;
   // For an application's previous build: each dynamic view's implementations
   // by persistent class shape, true when the implementation cannot carry a
   // checked borrow (see ApplicationInventory). An edited program that omits
