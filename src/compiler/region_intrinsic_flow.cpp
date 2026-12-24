@@ -153,10 +153,11 @@ std::optional<SchemeOwner> declarationFor(RegionSchemeProvider &schemes,
     const RegionScheme &scheme = schemes.regionScheme(owner);
     if (scheme.incomplete)
       continue;
-    // Only the shapes matter here.
-    RegionSubstitution substitution;
-    RegionBindingRemainder remainder;
+    // Only the shapes matter here. An operand can be recorded without its
+    // reference, so one position says nothing about a type in another.
     const auto fits = [&](const RegionType &open, const RegionType &actual) {
+      RegionSubstitution substitution;
+      RegionBindingRemainder remainder;
       return bindRegionType(referentOf(open), referentOf(actual), substitution,
                             remainder);
     };
@@ -282,9 +283,11 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       equate(referent(0), use.result, flow.relations);
       break;
     case IntrinsicKind::ExactTypeParameterConstruction:
-      // One value of exactly the result's type.
       flow.basis = Basis::Operation;
-      equate(argument(0), use.result, flow.relations);
+      // One value of exactly the result's type, which a pack can supply.
+      equate(argument(0).erased.concretePack ? argument(0).arguments.at(0)
+                                             : argument(0),
+             use.result, flow.relations);
       break;
     case IntrinsicKind::RawPointerConversion:
       flow.basis = Basis::Operation;

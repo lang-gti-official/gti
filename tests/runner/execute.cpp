@@ -1241,9 +1241,9 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
     if (!lang::bindRegionType(*open.receiver, self.types.front(), substitution,
                               remainder))
       report(name, "the owner's type does not match its scheme");
-    else if (!remainder.differing.empty())
-      report(name, "the owner's type gives one place two lifetimes");
     else
+      // The slots are fresh, so a definition that names one lifetime twice,
+      // such as `Callback<R&<a>(), a>`, still has to relate them.
       return true;
     return false;
   };
