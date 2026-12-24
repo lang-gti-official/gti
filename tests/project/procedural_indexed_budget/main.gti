@@ -1,0 +1,3 @@
+// Invoke the procedural helper from an ordinary caller.
+import "library.gti";
+int main() { return choose!({42}); }

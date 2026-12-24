@@ -1,0 +1,7 @@
+// main.gti
+import "library.gti";
+
+int main() {
+    int local = 13;
+    return choose!({local}) + choose!({7}) + choose!({local}) - 33;
+}

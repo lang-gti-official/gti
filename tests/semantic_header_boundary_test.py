@@ -81,6 +81,10 @@ def main() -> None:
         # Injects an unresolved requirement into a concrete instance provider;
         # Frontend cannot expose or substitute that semantic-to-HIR boundary.
         "tests/unit/provisional_call_boundary.cpp",
+        # Drops an error or repeats an attempt inside one analysis to check
+        # that a native refusal it explained returns or goes with it; Frontend
+        # exposes neither attempts nor diagnostics before the analysis ends.
+        "tests/unit/procedural_omitted_refusal.cpp",
         # Compares direct HIR demand phases for one semantic model; the
         # Frontend facade does not expose the raw demand trace.
         "tests/unit/hir_demand_trace.cpp",

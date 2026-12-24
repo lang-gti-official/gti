@@ -1,10 +1,12 @@
 #include "gti/driver/build_script.h"
+#include "../compiler/verified_macro_unit.h"
 #include "gti/build_inputs.h"
 
 #include "build_source_identity.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/build.h"
 #include "gti/driver/process.h"
+#include "gti/driver/project_records.h"
 #include "gti/target.h"
 
 #define TOML_EXCEPTIONS 0
@@ -84,6 +86,7 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
   identity.add("cxx", options.cppCompiler);
   if (plan.source) {
     identity.add("gti-compiler", options.compilerIdentity);
+    identity.add("macro-engine", proceduralEngine());
     identity.add("host-cxx", options.hostCppCompiler);
     if (project.backend() != BackendKind::Cpp)
       identity.add("host-backend", backendKindName(project.backend()));
@@ -629,6 +632,7 @@ std::optional<std::vector<std::string>> buildScriptCommand(
         .projectModelIdentity =
             "gti-build-script-host-v1:" + script.packageIdentity,
     };
+    ProjectRecords::open(hostCache->root);
     for (const PackageSourceRoot &root : script.programSources)
       for (const PackageSourceDependency &edge : root.dependencies)
         hostCache->projectModelIdentity += "\nimport:" + root.identity + ":" +

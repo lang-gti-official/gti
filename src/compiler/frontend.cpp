@@ -27,6 +27,7 @@
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
+#include "verified_macro_unit.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1686,11 +1687,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           bodiesOf(error.body.kind, error.body.owner);
       (void)exitSource;
       const bool cleanupBoundResult =
-          exclusive != nullptr && exclusive->access == AccessMode::Mutable &&
-          exitBody != nullptr &&
-          exitBody->returnType.kind == SemanticType::Reference &&
-          std::any_of(exitBody->loans.begin(), exitBody->loans.end(),
-                      [](const MirLoan &loan) { return loan.lifecycleBound; });
+          error.borrow.cleanupWrite ||
+          (exclusive != nullptr && exclusive->access == AccessMode::Mutable &&
+           exitBody != nullptr &&
+           exitBody->returnType.kind == SemanticType::Reference &&
+           std::any_of(
+               exitBody->loans.begin(), exitBody->loans.end(),
+               [](const MirLoan &loan) { return loan.lifecycleBound; }));
       const auto shell =
           staticResult(error.body.kind, error.body.owner) || cleanupBoundResult
               ? std::nullopt
@@ -1753,7 +1756,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                                      dropped->binding) != loan.carriers.end();
                         });
         const std::size_t before = check.diagnostics.size();
-        if (cleanupBound)
+        if (error.borrow.cleanupWrite)
+          add(span,
+              "Cannot return a borrow of storage that a destructor may still "
+              "change as the function returns.");
+        else if (cleanupBound)
           add(span,
               "An exclusive borrow retained by a cleanup-bound carrier cannot "
               "escape through a reference return.");
@@ -1766,10 +1773,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
               {tokenSpan(*name),
                "'" + name->lexeme +
                    "' is destroyed when the function returns." +
-                   (cleanupBound ? " Its cleanup still uses the borrow."
-                                 : "")});
+                   (error.borrow.cleanupWrite
+                        ? " Its destructor can write through the 'mut' "
+                          "reference it holds."
+                    : cleanupBound ? " Its cleanup still uses the borrow."
+                                   : "")});
           diagnostic.hints.emplace_back(
-              cleanupBound
+              cleanupBound || error.borrow.cleanupWrite
                   ? "Keep the borrow within the carrier's lifetime, or return "
                     "an owned value."
                   : "Return an owned value, or return a borrow of storage the "
@@ -2524,6 +2534,8 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                    });
           }))
     macroStore = nullptr;
+  const bool proofInputs =
+      macroProofAccess() && options.reuseConstantEvaluations;
   const auto parseStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-parse");
@@ -2546,7 +2558,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       if (!source)
         return;
       auto &row = kept[index];
-      if (macroStore)
+      if (macroStore || proofInputs)
         row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
       if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
           unit->embeddedFiles.empty() && unit->tokens &&
@@ -2558,7 +2570,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             row.parsed = readParsedBodies(*bytes, *unit, *source);
       }
     };
-    if (macroStore || (options.bodyStore && !options.cache))
+    if (macroStore || proofInputs || (options.bodyStore && !options.cache))
       MirBodyWorkers::run(
           std::min<unsigned>(
               {static_cast<unsigned>(std::max<std::size_t>(order.size(), 1)),
@@ -2590,7 +2602,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               : std::nullopt;
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
-      if (macroStore && bodySource)
+      if ((macroStore || proofInputs) && bodySource)
         unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
       if (!cached) {
         bodyKey = std::move(kept[at].bodyKey);
@@ -2892,6 +2904,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   std::string frontendCacheContext =
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
+      "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       "\nsource-owners:" +
@@ -3142,6 +3155,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
+    semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,

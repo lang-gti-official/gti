@@ -8236,6 +8236,80 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       const bool passiveCleanup = cleanup && !observingCleanup &&
                                   instruction.operands.empty() &&
                                   !instruction.receiver;
+      // A destructor may write everything the exclusive references of its
+      // object reach. A loan of such a referent that was made through the
+      // object, and that outlives it as a returned borrow does, names no part
+      // of the object itself, so the drop's own place check does not see it.
+      if (cleanup && instruction.destination &&
+          mirCleanupObservesContents(program, body, instruction)) {
+        const auto written = [&](MirPlaceId id) {
+          const auto *source = body.findPlace(id);
+          const auto *object = body.findPlace(*instruction.destination);
+          if (!source || !object || source->root != object->root ||
+              source->binding != object->binding ||
+              source->value != object->value ||
+              source->temporary != object->temporary ||
+              source->loan != object->loan)
+            return false;
+          std::vector<SymbolId> path;
+          bool reached = false;
+          for (const auto &projection : source->projections) {
+            reached = projection.kind == MirProjectionKind::Dereference;
+            if (reached)
+              break;
+            if (projection.kind == MirProjectionKind::Field)
+              path.push_back(projection.field);
+          }
+          if (!reached)
+            return false;
+          // What the object holds says how it holds this referent. An unknown
+          // path may be exclusive.
+          bool shared = false;
+          for (const auto &held : body.loans) {
+            if (held.kind != MirLoanKind::Stored || !held.lifecycleBound ||
+                std::find(held.carriers.begin(), held.carriers.end(),
+                          object->binding) == held.carriers.end())
+              continue;
+            const auto access = [&](const auto &dependency) {
+              if (dependency.designatedFields != path &&
+                  !dependency.designatedFields.empty())
+                return true;
+              shared = true;
+              return dependency.access == AccessMode::ReadOnly;
+            };
+            if (!access(held) ||
+                !std::all_of(held.additionalDependencies.begin(),
+                             held.additionalDependencies.end(), access))
+              return true;
+          }
+          return !shared;
+        };
+        for (const auto id : liveLoanIds()) {
+          const auto &loan = body.loans[id - 1];
+          if (active[id - 1] == MirLoanFlowState::Inactive || !loan.escapes ||
+              loan.entry ||
+              (!written(loan.source) &&
+               std::none_of(loan.additionalDependencies.begin(),
+                            loan.additionalDependencies.end(),
+                            [&](const auto &dependency) {
+                              return written(dependency.source);
+                            })))
+            continue;
+          auto rejected =
+              failure(body, owner,
+                      "cleanup may write storage that escaping loan " +
+                          std::to_string(id) + " borrows through its object",
+                      block.id, instruction.id);
+          rejected.errors.back().borrow = {.kind =
+                                               MirBorrowRejectionKind::Conflict,
+                                           .write = true,
+                                           .loanAccess = loan.access,
+                                           .cleanupWrite = true,
+                                           .loan = id,
+                                           .instruction = instruction.kind};
+          return rejected;
+        }
+      }
       // After a local loan ends, an unknown borrow cannot prove its owner
       // is still available. Report a lifetime error even without a loan id.
       if (!instruction.tombstone && !passiveCleanup &&
@@ -16343,6 +16417,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   mir_detail::VerificationSession *reuse = nullptr) {
   countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
+  if (reuse)
+    reuse->beginBody();
   std::string functionKey;
   if (!observations && body.kind == MirBodyKind::Function && reuse &&
       reuse->functionReceiptsEnabled()) {
@@ -16353,6 +16429,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                observations, program, analysis, reuse,
                                functionKey);
   }
+  if (reuse)
+    reuse->recordStructureCheck();
   if (auto sourceDebug = verifyMirSourceDebugStructure(body, owner);
       !sourceDebug.valid())
     return sourceDebug;

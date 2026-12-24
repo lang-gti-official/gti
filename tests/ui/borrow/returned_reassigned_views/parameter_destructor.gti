@@ -21,7 +21,7 @@ public:
 View<a> assigned<lifetime a>(Growing<a> growing, int&<a> other) {
   mut View<_> view = View<_>(other);
   view = View<_>(growing.values[0u64]);
-  return view;  //~ ERROR GTI-S2127
+  return view;  //~ ERROR GTI-S2017
 }
 
 int main() {

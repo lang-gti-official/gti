@@ -7290,16 +7290,21 @@ retentionRecord(const Callable &function,
 } // namespace
 
 std::optional<std::string>
-packageRetention(const MirFunctionInstance &function,
+packageRetention(const MirProgram &program, const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects) {
-  // A partial relation cannot encode the separate proof that no store
-  // reaches external storage. Overrides passing text by value may need
-  // that proof, so keep the body available for the client's analysis.
-  if (!effects.complete && effects.effects.empty() &&
-      std::ranges::any_of(function.parameterTypes, [](const auto &type) {
-        return type.kind == SemanticType::StringView ||
-               type.kind == SemanticType::CString;
-      }))
+  // A partial relation cannot encode the separate proof that no store reaches
+  // external storage, and a caller must then assume that text or a reference
+  // it passes, also inside an object, is kept. Keep the body available for
+  // the client's analysis.
+  const auto carries = [&](const SemanticType &type) {
+    return mir_detail::mirTypeMayCarryTextOrReference(program, type);
+  };
+  const auto *owner = function.owner && !function.staticMember
+                          ? program.findClassInstance(*function.owner)
+                          : nullptr;
+  if (!effects.complete &&
+      (std::ranges::any_of(function.parameterTypes, carries) ||
+       (owner && carries(owner->type))))
     return std::nullopt;
   return retentionRecord(function, effects);
 }

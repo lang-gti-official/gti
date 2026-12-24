@@ -1,0 +1,11 @@
+export module macros;
+import std.syntax;
+import "helpers.gti";
+
+export #macro(proc) std::syntax::expr same(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  if (add(measured<int>(1), add(shared(2), idle(3))) != 20)
+    return std::syntax::fail(at, "wrong helper value");
+  return std::syntax::parse(
+      std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

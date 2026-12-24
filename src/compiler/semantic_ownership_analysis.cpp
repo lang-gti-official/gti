@@ -7289,10 +7289,32 @@ auto SemanticVisitor::Impl::holdsOpaqueBorrows(const SemanticType &type) const
   return holdsOpaqueBorrows(type, visiting);
 }
 
+namespace {
+
+// Whether `type` names more than `budget` types, counting repeats. Stops
+// counting there: a type that doubles at each nesting level is huge as a tree.
+bool typeExceeds(const SemanticType &type, std::size_t &budget) {
+  if (budget == 0)
+    return true;
+  --budget;
+  return std::ranges::any_of(type.arguments, [&](const SemanticType &argument) {
+    return typeExceeds(argument, budget);
+  });
+}
+
+} // namespace
+
 // A nominal type's answer is remembered in the sealed catalog, as its traits
-// are. A positive answer is always complete. A negative one is complete
-// unless the walk was cut short at a type already being walked, whose answer
-// the walk around it then supplies.
+// are. A positive answer is complete unless the walk gave up. A negative one
+// is complete unless the walk was cut short at a type already being walked,
+// whose answer the walk around it then supplies.
+//
+// A generic type can own an instance of itself with other arguments, as
+// `Node<T>` with a `Node<Two<T>>` field does, so its nested types never repeat.
+// Such a walk meets ever larger instances of one declaration, or, with value
+// arguments, ever more of them. It then gives up and answers that the value may
+// hold a borrow. Where it gives up depends on where it began, so only the type
+// it began with remembers that answer.
 auto SemanticVisitor::Impl::holdsOpaqueBorrows(
     const SemanticType &type, std::vector<SemanticType> &visiting,
     std::optional<AccessMode> access) const -> bool {
@@ -7301,10 +7323,9 @@ auto SemanticVisitor::Impl::holdsOpaqueBorrows(
                     : *access == AccessMode::Mutable
                         ? &Facts::opaqueMutableBorrows
                         : &Facts::opaqueReadBorrows;
-  const bool remembered =
-      catalog.typeFacts &&
-      (type.kind == SemanticType::Class || type.kind == SemanticType::Enum) &&
-      closedType(type);
+  const bool nominal =
+      type.kind == SemanticType::Class || type.kind == SemanticType::Enum;
+  const bool remembered = catalog.typeFacts && nominal && closedType(type);
   if (remembered)
     if (const auto found = catalog.typeFacts->find(type);
         found != catalog.typeFacts->end() && found->second.*fact) {
@@ -7316,14 +7337,52 @@ auto SemanticVisitor::Impl::holdsOpaqueBorrows(
     ++opaqueBorrowCycleCuts;
     return false;
   }
-  if (!remembered)
-    return computeHoldsOpaqueBorrows(type, visiting, access);
+  const bool outermost = visiting.empty();
+  if (outermost)
+    opaqueBorrowFreeTypes.clear();
+  if (nominal) {
+    // Finite types can nest a larger instance of a container a few times.
+    // Each growing level can double the reference paths its parts hold, so a
+    // walk must not follow many.
+    constexpr std::ptrdiff_t maximumGrowth = 6;
+    constexpr std::size_t maximumNesting =
+        4 * GenericInstantiationLimits::maximumDepth;
+    std::size_t budget = 4096;
+    const auto grows = [&, complexity = std::optional<std::size_t>{}](
+                           const SemanticType &active) mutable {
+      if (active.kind != type.kind || active.classId != type.classId ||
+          active.enumId != type.enumId)
+        return false;
+      if (!complexity)
+        complexity = semanticTypeComplexity(type);
+      return semanticTypeComplexity(active) < *complexity;
+    };
+    if (visiting.size() >= maximumNesting || typeExceeds(type, budget) ||
+        std::ranges::count_if(visiting, grows) >= maximumGrowth) {
+      ++opaqueBorrowLimitHits;
+      return true;
+    }
+  }
   const auto cuts = opaqueBorrowCycleCuts;
+  if (!remembered) {
+    // An open type has no row, so only this walk remembers it. Without that, a
+    // type whose fields repeat an argument is walked twice at each level.
+    const auto free = std::pair{type, access};
+    if (nominal && std::ranges::find(opaqueBorrowFreeTypes, free) !=
+                       opaqueBorrowFreeTypes.end())
+      return false;
+    const bool result = computeHoldsOpaqueBorrows(type, visiting, access);
+    if (nominal && !result && cuts == opaqueBorrowCycleCuts)
+      opaqueBorrowFreeTypes.push_back(free);
+    return result;
+  }
+  const auto limits = opaqueBorrowLimitHits;
   std::vector<SemanticType> asked;
   auto *enclosing = std::exchange(enumsAsked, &asked);
   const bool result = computeHoldsOpaqueBorrows(type, visiting, access);
   enumsAsked = enclosing;
-  const bool complete = result || cuts == opaqueBorrowCycleCuts;
+  const bool complete = result ? outermost || limits == opaqueBorrowLimitHits
+                               : cuts == opaqueBorrowCycleCuts;
   auto *row = complete ? &(*catalog.typeFacts)[type] : nullptr;
   if (row)
     row->*fact = result;

@@ -89,6 +89,7 @@ struct ProcessedSourceUnit {
   std::vector<Directive> directives;
   std::vector<SourceSpan> inactiveSpans;
   std::vector<ConfigurationToken> configurationTokens;
+  bool hashDirectiveFree = false;
 };
 
 struct CachedLexedSource {
