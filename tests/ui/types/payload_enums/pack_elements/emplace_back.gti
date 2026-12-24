@@ -1,0 +1,24 @@
+// emplace_back builds elements from enums that store references.
+//@ run-pass
+import std.utility;
+import std.vector;
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  int number = 7;
+  Slot named = Slot::held(number);
+  Slot moved = Slot::held(number);
+  mut std::vector<Slot> slots{};
+  slots.emplace_back(Slot::none);
+  slots.emplace_back(Slot::held(number));
+  slots.emplace_back(named);
+  slots.emplace_back(std::move(moved));
+  mut Slot& last = slots.emplace_back(Slot::held(number));
+  int seen = read(last);
+  return seen + read(slots[1u64]) + read(slots[2u64]) + read(slots[3u64]) + read(named) - 35;
+}

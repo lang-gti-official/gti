@@ -773,6 +773,14 @@ parent, access and path under the selected payload field and variant guard.
 The program verifier independently checks the complete ordered field mapping;
 this ancestry adapter supplies no proof for missing or unknown owners.
 
+A payload enum that stores a reference is a carrier like a class that does. A
+call returning a reference to one borrows the enum object, through a
+`CallResult` loan whose stored dependency is the enum's own group. It does not
+stand for the stored referents alone. Each element of a concrete parameter pack
+with such a type is a formal of its own: its entry loan has the same guarded
+paths, alternatives and external referents as an ordinary formal's, and
+`completeBorrowParameterEntryFact` proves them for that element.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary

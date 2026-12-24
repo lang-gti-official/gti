@@ -7783,6 +7783,16 @@ storedCarrierReferentPlace(const MirProgram &program, const MirBody &body,
   return std::nullopt;
 }
 
+// The element that a place names within a formal pack, if it names exactly one.
+[[nodiscard]] std::optional<std::size_t>
+packElementIndex(const MirPlace &place) {
+  if (place.root != MirPlaceRootKind::Binding ||
+      place.projections.size() != 1 ||
+      place.projections.front().kind != MirProjectionKind::PackElement)
+    return std::nullopt;
+  return place.projections.front().constantIndex;
+}
+
 struct CompleteBorrowParameterEntry {
   MirPlaceId carrier = 0;
   MirLoanId group = 0;
@@ -7793,10 +7803,13 @@ struct CompleteBorrowParameterEntry {
 // Establish the external dependency domain of one exact formal independently
 // of value annotations. Nonempty facts require the full typed entry contract,
 // including every guarded path, and its exact already-materialized referents.
+// `element` selects one element of a concrete trailing pack, which is a formal
+// of its own.
 [[nodiscard]] std::optional<CompleteBorrowParameterEntry>
-completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
-                                 std::size_t owner, HirBindingId binding,
-                                 bool unconditional = false) {
+completeBorrowParameterEntryFact(
+    const MirProgram &program, const MirBody &body, std::size_t owner,
+    HirBindingId binding, bool unconditional = false,
+    std::optional<std::size_t> element = std::nullopt) {
   const auto *function = body.kind == MirBodyKind::Function
                              ? program.findFunctionInstance(owner)
                              : nullptr;
@@ -7828,8 +7841,12 @@ completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
   // One trailing source binding can represent zero or many ABI lanes.
   // Only the fixed prefix still maps one-to-one. Verify the concrete
   // suffix before using a prefix slot; never index an empty pack as a lane.
-  if (bindings->size() != types->size()) {
-    if (bindings->empty() || (!receiverClass && index >= bindings->size() - 1))
+  if (element && (receiverClass || index + 1 != bindings->size() ||
+                  index + *element >= types->size()))
+    return std::nullopt;
+  if (element || bindings->size() != types->size()) {
+    if (bindings->empty() ||
+        (!element && !receiverClass && index >= bindings->size() - 1))
       return std::nullopt;
     const auto fixed = bindings->size() - 1;
     if (types->size() < fixed ||
@@ -7847,7 +7864,8 @@ completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
             }))
       return std::nullopt;
   }
-  const auto &formal = receiverClass ? receiverClass->type : (*types)[index];
+  const auto &formal = receiverClass ? receiverClass->type
+                                     : (*types)[index + element.value_or(0)];
   const bool reference =
       receiverClass || formal.kind == SemanticType::Reference;
   if (!receiverClass && reference && formal.arguments.size() != 1)
@@ -7862,7 +7880,12 @@ completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
     return (receiverClass ? place.root == MirPlaceRootKind::This
                           : place.root == MirPlaceRootKind::Binding &&
                                 place.binding == binding) &&
-           place.type == formal && place.projections.empty() &&
+           place.type == formal &&
+           (element ? place.projections.size() == 1 &&
+                          place.projections.front().kind ==
+                              MirProjectionKind::PackElement &&
+                          place.projections.front().constantIndex == *element
+                    : place.projections.empty()) &&
            (receiverClass
                 ? place.key && place.key->domain == body.placeDomain &&
                       place.key->receiver && !place.key->root &&
@@ -8985,7 +9008,8 @@ verifyStoredEntryPaths(const MirProgram &program, const MirBody &body,
       const auto entry = (source->root == MirPlaceRootKind::Binding ||
                           source->root == MirPlaceRootKind::This)
                              ? completeBorrowParameterEntryFact(
-                                   program, body, owner, source->binding)
+                                   program, body, owner, source->binding, false,
+                                   packElementIndex(*source))
                              : std::nullopt;
       if (!entry || entry->group != loan.id || entry->carrier != source->id ||
           (abstractEntry &&
@@ -20237,6 +20261,16 @@ enum class CompleteBorrowEvidence {
       if (const auto entry = completeBorrowParameterEntryFact(
               program, body, owner, binding, preciseParts))
         publish(initial, entry->carrier, entry->dependencies);
+  // Each element of a concrete pack is a formal of its own.
+  for (const auto &loan : body.loans)
+    if (const auto *source = loan.entry && loan.kind == MirLoanKind::Stored
+                                 ? body.findPlace(loan.source)
+                                 : nullptr)
+      if (const auto element = packElementIndex(*source))
+        if (const auto entry = completeBorrowParameterEntryFact(
+                program, body, owner, source->binding, preciseParts, element);
+            entry && entry->group == loan.id)
+          publish(initial, entry->carrier, entry->dependencies);
   if (function && function->owner && !function->staticMember)
     if (const auto entry =
             completeBorrowParameterEntryFact(program, body, owner, 0))
@@ -21789,7 +21823,8 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
       const auto entry = source && (source->root == MirPlaceRootKind::Binding ||
                                     source->root == MirPlaceRootKind::This)
                              ? completeBorrowParameterEntryFact(
-                                   program, body, owner, source->binding)
+                                   program, body, owner, source->binding, false,
+                                   packElementIndex(*source))
                              : std::nullopt;
       valid = entry && entry->group == loan.id;
       if (valid)
@@ -23753,8 +23788,27 @@ verifyMirProgramContracts(const MirProgram &program,
           const bool textElement = type.kind == SemanticType::StringView ||
                                    type.kind == SemanticType::CString;
           const auto storedPaths = findStoredCarrierReferences(program, type);
+          // References that only some alternatives hold have no plain path.
+          // Their complete guarded entry is checked as one formal's is.
+          const auto &carrierType =
+              referenceElement && type.arguments.size() == 1
+                  ? type.arguments.front()
+                  : type;
+          const auto inventory =
+              findStoredCarrierReferenceInventory(program, carrierType);
+          const bool guarded =
+              inventory && std::any_of(inventory->begin(), inventory->end(),
+                                       [](const auto &path) {
+                                         return !path.conditions.empty();
+                                       });
+          const auto guardedEntry =
+              guarded ? completeBorrowParameterEntryFact(
+                            program, body, owner, binding, false, element)
+                      : std::nullopt;
           const bool storedCarrier =
-              type.kind == SemanticType::Class && !storedPaths.empty();
+              !referenceElement &&
+              (guarded ||
+               (type.kind == SemanticType::Class && !storedPaths.empty()));
           // Each reference lane requires the same independently typed content
           // entry as an ordinary reference formal, whether or not it returns
           // a borrow. Stored-entry verification checks all field paths and
@@ -23773,7 +23827,8 @@ verifyMirProgramContracts(const MirProgram &program,
           const bool textReference =
               textLeaf && (textLeaf->kind == SemanticType::StringView ||
                            textLeaf->kind == SemanticType::CString);
-          const bool needsContents = textReference || !lanePaths.empty();
+          const bool needsContents = textReference || !lanePaths.empty() ||
+                                     (referenceElement && guarded);
           std::size_t contentEntries = 0;
           std::size_t entryLoans = 0;
           for (const MirLoan &loan : body.loans) {
@@ -23791,10 +23846,11 @@ verifyMirProgramContracts(const MirProgram &program,
                 loan.parent == 0 && loan.storedDependency == 0 &&
                 !loan.escapes && !loan.lifecycleBound && source->type == type &&
                 source->initiallyAvailable &&
-                (textReference
-                     ? loan.access == AccessMode::ReadOnly &&
-                           loan.designatedFields.empty() &&
-                           loan.additionalDependencies.empty()
+                (textReference ? loan.access == AccessMode::ReadOnly &&
+                                     loan.designatedFields.empty() &&
+                                     loan.additionalDependencies.empty()
+                 : guarded
+                     ? guardedEntry && guardedEntry->group == loan.id
                      : loan.designatedFields == lanePaths.front().fields &&
                            loan.access ==
                                lanePaths.front().reference.referenceAccess) &&
@@ -23813,8 +23869,10 @@ verifyMirProgramContracts(const MirProgram &program,
                 (referenceElement && loan.kind == MirLoanKind::Parameter &&
                  loan.access == type.referenceAccess) ||
                 (storedCarrier && loan.kind == MirLoanKind::Stored &&
-                 loan.access ==
-                     storedPaths.front().reference.referenceAccess) ||
+                 (guarded
+                      ? guardedEntry && guardedEntry->group == loan.id
+                      : loan.access ==
+                            storedPaths.front().reference.referenceAccess)) ||
                 (textElement && loan.kind == MirLoanKind::Stored &&
                  loan.access == AccessMode::ReadOnly &&
                  loan.designatedFields.empty() &&

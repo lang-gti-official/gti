@@ -12397,7 +12397,11 @@ private:
             sourceArgument = {.kind = MirOperandKind::BorrowRead,
                               .place = elementPlace,
                               .type = parameter};
-          } else if (expansion.kind == HirCallInputKind::MoveValue) {
+          } else if (expansion.kind == HirCallInputKind::MoveValue ||
+                     (expansion.kind == HirCallInputKind::Value &&
+                      !expansion.traits.copyable && expansion.traits.movable)) {
+            // An enum without cleanup is staged as a plain value, but one that
+            // holds a `mut` reference is still move-only.
             ExpressionInfo movedInfo{.type = element,
                                      .category = ValueCategory::Value,
                                      .access = AccessMode::ReadOnly,
