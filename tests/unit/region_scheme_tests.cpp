@@ -6,6 +6,7 @@
 #include "gti/semantic_analyzer.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
@@ -231,6 +232,44 @@ int main() { return 0; }
        {"class Virtual", "types: T invariant"}});
 }
 
+// What a function stores through a pointer that can be written has to fit the
+// caller's object exactly; one that only reads can take a longer-lived object.
+// The two parameters of `keep` have slots of their own, so a store between them
+// is a relation its callers see.
+GTI_UNIT_TEST(region_scheme_pointer_parameters) {
+  return check(
+      R"(
+import std.functional;
+struct Slot { mut std::string_view label; Slot(std::string_view label) : label(label) {} };
+void keep(mut Slot* target, std::string_view text) { unsafe { *target = Slot(text); } }
+void look(const Slot* target, std::string_view text) {}
+struct Writes { Slot* target = nullptr; };
+struct Reads { const Slot* target = nullptr; };
+struct Nested { const Slot** target = nullptr; };
+struct PassesWritable<T> {
+  std::function_ref<void(T*)> f;
+  PassesWritable(std::function_ref<void(T*)> f) : f(f) {}
+};
+struct PassesReadOnly<T> {
+  std::function_ref<void(const T*)> f;
+  PassesReadOnly(std::function_ref<void(const T*)> f) : f(f) {}
+};
+struct ReturnsWritable<T> {
+  std::function_ref<T*()> f;
+  ReturnsWritable(std::function_ref<T*()> f) : f(f) {}
+};
+int main() { return 0; }
+)",
+      {{"function keep", "call: (Slot<'1>*, string_view<'2>) -> void"},
+       {"function look", "call: (Slot<'1> const*, string_view<'2>) -> void"},
+       {"class Writes", "regions: '1 elided invariant"},
+       {"class Reads", "regions: '1 elided covariant"},
+       {"class Nested", "regions: '1 elided invariant"},
+       {"class PassesWritable", "types: T invariant not held"},
+       {"class PassesReadOnly", "types: T contravariant not held"},
+       {"class ReturnsWritable", "types: T invariant not held"}});
+}
+
 GTI_UNIT_TEST(region_scheme_library_variance) {
   return check(
       R"(
@@ -421,9 +460,9 @@ GTI_UNIT_TEST(region_scheme_unborrowed_parameters) {
   return !stated;
 }
 
-// Arguments can select a definition with slots of its own. What fills them
-// comes from the arguments: one region is that region, several give a bounded
-// one.
+// Arguments can select a definition with slots of its own. One region among
+// them fills such a slot. With several, no answer would be the same for every
+// use of the type, so there is none.
 GTI_UNIT_TEST(region_scheme_specializations) {
   const std::string source = R"(
 struct Two<T, U> { T a; U b; };
@@ -480,7 +519,7 @@ int main() { return 0; }
       return semantics.substituteRegionTypes({type}, substitution, {}, fresh);
     };
     const RegionTypes one = member(use->members[0].type, reference(40));
-    if (one.incomplete || !one.bounds.empty() ||
+    if (one.incomplete ||
         one.types.front().regions != std::vector<SchemeRegion>{40}) {
       ++failures;
       std::cerr << "the reference specialization lost its argument's region: "
@@ -503,14 +542,170 @@ int main() { return 0; }
       return;
     }
     const RegionTypes text = member(late, pair.types.front());
-    if (text.incomplete || text.bounds.size() != 2 ||
-        text.types.front().regions.empty() ||
-        text.types.front().regions.front() < 100) {
+    if (!text.incomplete) {
       ++failures;
-      std::cerr << "the pair specialization is not bounded by both regions: "
-                << text.incomplete.value_or("") << '\n';
+      std::cerr << "one of two regions was chosen for a specialization\n";
     }
   });
+  return failures;
+}
+
+// Two accesses to one field have to agree about its borrow: `set` stores what a
+// later `get` reads. The field's own slot can hold either argument's borrow.
+GTI_UNIT_TEST(region_scheme_specialization_with_two_suppliers) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+struct Duo<T, U> { T first; U second; Duo(T a, U b) : first(a), second(b) {} };
+struct Duo<T&, U&> {
+  mut std::string_view text;
+  Duo(std::string_view text) : text(text) {}
+};
+struct G<T, U> {
+  mut Duo<T, U> open;
+  G(Duo<T, U> open) : open(open) {}
+};
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const RegionScheme &scheme = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Class, "G", semantics.model()));
+        SchemeRegion next = 100;
+        const RegionSource fresh = [&] { return next++; };
+        const auto field = [&](const SemanticType &first,
+                               const SemanticType &second) {
+          RegionSubstitution use;
+          use.types.emplace(
+              scheme.typeParameters[0].id,
+              semantics.freshRegionType(first, fresh).types.front());
+          use.types.emplace(
+              scheme.typeParameters[1].id,
+              semantics.freshRegionType(second, fresh).types.front());
+          return semantics.substituteRegionTypes({scheme.members[0].type}, use,
+                                                 {}, fresh);
+        };
+        const SemanticType reference = SemanticType::referenceTo(
+            SemanticType::Int32, AccessMode::ReadOnly);
+        const RegionTypes both = field(reference, reference);
+        if (!both.incomplete ||
+            both.incomplete->find("several of them") == std::string::npos) {
+          ++failures;
+          std::cerr << "the field's borrow was chosen without a rule\n";
+        }
+        // The primary definition has nothing of its own to choose.
+        if (field(reference, SemanticType::Int32).incomplete) {
+          ++failures;
+          std::cerr << "the primary definition is incomplete\n";
+        }
+      });
+  return failures;
+}
+
+// Binding names regions; it does not check a value. Where the two types say
+// different things about one place, the caller is told.
+GTI_UNIT_TEST(region_scheme_binding_reports_disagreements) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+struct Pair<T, U> { T a; U b; };
+void twice<T>(Pair<T, T> value) {}
+void apart<T, U>(Pair<T, U> value) {}
+void fixed(Pair<int&<static>, int> value) {}
+void named<lifetime a>(Pair<int&<a>, int&<a>> value) {}
+void views(Pair<std::string_view, std::string_view> value) {}
+void references(Pair<int&, int&> value) {}
+void one(Pair<int&, int> value) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const auto parameter = [&](const char *name) {
+          return semantics
+              .regionScheme(*ownerNamed(owners, SchemeOwner::Kind::Function,
+                                        name, semantics.model()))
+              .parameters.front();
+        };
+        using Pairs = std::vector<std::pair<SchemeRegion, SchemeRegion>>;
+        const auto expect = [&](const char *open, const char *actual,
+                                const Pairs &differing) {
+          RegionSubstitution substitution;
+          RegionBindingRemainder remainder;
+          if (!bindRegionType(parameter(open), parameter(actual), substitution,
+                              remainder) ||
+              remainder.differing != differing) {
+            ++failures;
+            std::cerr << "binding '" << open << "' to '" << actual << "' left "
+                      << remainder.differing.size() << " pairs\n";
+          }
+        };
+        expect("twice", "views", {{1, 2}});
+        expect("twice", "references", {{1, 2}});
+        expect("named", "references", {{1, 2}});
+        expect("apart", "views", {});
+        expect("fixed", "one", {{staticSchemeRegion, 1}});
+        expect("fixed", "fixed", {});
+        // One parameter cannot be two types.
+        RegionSubstitution substitution;
+        RegionBindingRemainder remainder;
+        if (bindRegionType(parameter("twice"), parameter("one"), substitution,
+                           remainder)) {
+          ++failures;
+          std::cerr << "a parameter was bound to two types\n";
+        }
+      });
+  return failures;
+}
+
+// A call gets the signature's regions and what it requires of them together.
+GTI_UNIT_TEST(region_scheme_signature_calls) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.functional;
+void both(std::function_ref<std::string_view(std::string_view,
+                                             std::string_view)> f) {}
+void hold<R, Args...>(std::function_ref<R(Args...)> f) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const RegionType callable =
+            semantics
+                .regionScheme(*ownerNamed(owners, SchemeOwner::Kind::Function,
+                                          "both", semantics.model()))
+                .parameters.front();
+        SchemeRegion next = 100;
+        std::vector<SchemeOutlives> required;
+        const RegionType call = instantiateSignature(
+            callable.arguments.front(), [&](SchemeRegion) { return next++; },
+            required);
+        const auto region = [&](std::size_t index) {
+          return call.arguments[index].regions.front();
+        };
+        if (!call.binder.empty() || next != 103 || required.size() != 2 ||
+            std::ranges::find(required, SchemeOutlives{region(1), region(0)}) ==
+                required.end() ||
+            std::ranges::find(required, SchemeOutlives{region(2), region(0)}) ==
+                required.end()) {
+          ++failures;
+          std::cerr << "a call lost what its signature requires\n";
+        }
+        // Binding `R(Args...)` takes a signature apart and says so.
+        const RegionScheme &holder = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Function, "hold", semantics.model()));
+        RegionSubstitution substitution;
+        RegionBindingRemainder remainder;
+        if (!bindRegionType(holder.parameters.front(), callable, substitution,
+                            remainder) ||
+            remainder.bounds.size() != 2 || !remainder.differing.empty()) {
+          ++failures;
+          std::cerr << "a binding lost what a signature requires\n";
+        }
+      });
   return failures;
 }
 

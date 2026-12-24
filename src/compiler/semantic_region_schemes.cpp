@@ -87,9 +87,9 @@ void visitRegions(RegionType &type,
                   const std::function<void(SchemeRegion &)> &visit) {
   for (SchemeRegion &region : type.regions)
     visit(region);
-  for (SchemeRegion &region : type.binder)
+  for (SchemeRegion &region : type.binder.describe().regions)
     visit(region);
-  for (SchemeOutlives &bound : type.bounds) {
+  for (SchemeOutlives &bound : type.binder.describe().bounds) {
     if (auto *region = std::get_if<SchemeRegion>(&bound.longer))
       visit(*region);
     visit(bound.shorter);
@@ -184,19 +184,118 @@ struct CapabilityUse {
 
 } // namespace
 
-bool bindRegionType(const RegionType &open, const RegionType &actual,
-                    RegionSubstitution &substitution) {
-  if (isParameter(open.erased)) {
-    substitution.types.emplace(open.erased.genericParameterId, actual);
+namespace {
+
+using RegionPairs = std::vector<std::pair<SchemeRegion, SchemeRegion>>;
+
+// `bound` maps what the enclosing signatures of `left` bind to what those of
+// `right` do.
+[[nodiscard]] bool
+pairSlots(const RegionType &left, const RegionType &right,
+          std::unordered_map<SchemeRegion, SchemeRegion> bound,
+          RegionPairs &differing) {
+  const auto &[leftBinds, leftBounds] = left.binder.describe();
+  const auto &[rightBinds, rightBounds] = right.binder.describe();
+  if (left.erased.kind != right.erased.kind ||
+      left.erased.classId != right.erased.classId ||
+      left.regions.size() != right.regions.size() ||
+      left.arguments.size() != right.arguments.size() ||
+      leftBinds.size() != rightBinds.size() ||
+      leftBounds.size() != rightBounds.size())
+    return false;
+  for (std::size_t index = 0; index < leftBinds.size(); ++index)
+    bound.insert_or_assign(leftBinds[index], rightBinds[index]);
+  const auto pair = [&](SchemeRegion from, SchemeRegion to) {
+    if (const auto found = bound.find(from); found != bound.end())
+      return found->second == to;
+    const std::pair slots{from, to};
+    if (from != to && std::ranges::find(differing, slots) == differing.end())
+      differing.push_back(slots);
     return true;
+  };
+  for (std::size_t index = 0; index < left.regions.size(); ++index)
+    if (!pair(left.regions[index], right.regions[index]))
+      return false;
+  for (std::size_t index = 0; index < leftBounds.size(); ++index) {
+    const auto *from = std::get_if<SchemeRegion>(&leftBounds[index].longer);
+    const auto *to = std::get_if<SchemeRegion>(&rightBounds[index].longer);
+    if ((from == nullptr) != (to == nullptr) ||
+        (from == nullptr &&
+         leftBounds[index].longer != rightBounds[index].longer) ||
+        (from != nullptr && !pair(*from, *to)) ||
+        !pair(leftBounds[index].shorter, rightBounds[index].shorter))
+      return false;
   }
+  for (std::size_t index = 0; index < left.arguments.size(); ++index)
+    if (!pairSlots(left.arguments[index], right.arguments[index], bound,
+                   differing))
+      return false;
+  return true;
+}
+
+// The first supplier of a type parameter decides; the others have to agree.
+[[nodiscard]] bool bindParameter(GenericParameterId id, RegionType actual,
+                                 RegionSubstitution &substitution,
+                                 RegionBindingRemainder &remainder) {
+  const auto known = substitution.types.find(id);
+  if (known != substitution.types.end())
+    return pairRegions(known->second, actual, remainder.differing);
+  substitution.types.emplace(id, std::move(actual));
+  return true;
+}
+
+} // namespace
+
+bool pairRegions(const RegionType &left, const RegionType &right,
+                 RegionPairs &differing) {
+  return pairSlots(left, right, {}, differing);
+}
+
+RegionType instantiateSignature(
+    const RegionType &signature,
+    const std::function<SchemeRegion(SchemeRegion bound)> &fresh,
+    std::vector<SchemeOutlives> &required) {
+  std::unordered_map<SchemeRegion, SchemeRegion> regions;
+  for (const SchemeRegion region : signature.binder.describe().regions)
+    regions.emplace(region, fresh(region));
+  RegionType result = signature;
+  visitRegions(result, [&](SchemeRegion &region) {
+    if (const auto found = regions.find(region); found != regions.end())
+      region = found->second;
+  });
+  const auto &bounds = result.binder.describe().bounds;
+  required.insert(required.end(), bounds.begin(), bounds.end());
+  result.binder = {};
+  return result;
+}
+
+bool bindRegionType(const RegionType &open, const RegionType &actual,
+                    RegionSubstitution &substitution,
+                    RegionBindingRemainder &remainder) {
+  if (isParameter(open.erased))
+    return bindParameter(open.erased.genericParameterId, actual, substitution,
+                         remainder);
   if (open.erased.kind != actual.erased.kind ||
       open.erased.classId != actual.erased.classId ||
       open.regions.size() != actual.regions.size())
     return false;
-  for (std::size_t index = 0; index < open.regions.size(); ++index)
+  for (std::size_t index = 0; index < open.regions.size(); ++index) {
+    SchemeRegion kept = staticSchemeRegion;
     if (open.regions[index] != staticSchemeRegion)
-      substitution.regions.emplace(open.regions[index], actual.regions[index]);
+      kept = substitution.regions
+                 .emplace(open.regions[index], actual.regions[index])
+                 .first->second;
+    const std::pair pair{kept, actual.regions[index]};
+    if (pair.first != pair.second &&
+        std::ranges::find(remainder.differing, pair) ==
+            remainder.differing.end())
+      remainder.differing.push_back(pair);
+  }
+  if (open.binder.empty()) {
+    const auto &bounds = actual.binder.describe().bounds;
+    remainder.bounds.insert(remainder.bounds.end(), bounds.begin(),
+                            bounds.end());
+  }
   const auto bindValue = [&](const CompileTimeValue &from,
                              const CompileTimeValue &to) {
     if (from.kind == CompileTimeValue::Parameter)
@@ -223,7 +322,8 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
     const RegionType &argument = open.arguments[index];
     if (!argument.packExpansion) {
       if (index >= actual.arguments.size() ||
-          !bindRegionType(argument, actual.arguments[index], substitution))
+          !bindRegionType(argument, actual.arguments[index], substitution,
+                          remainder))
         return false;
       continue;
     }
@@ -233,14 +333,15 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
       return false;
     if (actual.arguments.size() == index + 1 &&
         actual.arguments[index].packExpansion)
-      return bindRegionType(argument, actual.arguments[index], substitution);
-    substitution.types.emplace(
+      return bindRegionType(argument, actual.arguments[index], substitution,
+                            remainder);
+    return bindParameter(
         argument.erased.genericParameterId,
         packOf(argument.erased.genericParameterId,
                std::vector<RegionType>(actual.arguments.begin() +
                                            static_cast<std::ptrdiff_t>(index),
-                                       actual.arguments.end())));
-    return true;
+                                       actual.arguments.end())),
+        substitution, remainder);
   }
   return open.arguments.size() == actual.arguments.size();
 }
@@ -257,6 +358,7 @@ public:
                          const RegionSource &fresh);
   RegionTypes freshType(const SemanticType &type, const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
+  std::vector<SchemeOwner> intrinsics(IntrinsicKind kind);
 
 private:
   using Kind = SchemeOwner::Kind;
@@ -293,7 +395,6 @@ private:
     GenericSubstitution erased;
     const std::unordered_set<SchemeRegion> &repeated;
     const RegionSource &fresh;
-    std::vector<SchemeOutlives> *bounds = nullptr;
   };
 
   // The arguments a definition was written for, when it has no parameters. Its
@@ -399,7 +500,7 @@ private:
   void appendPatternRegions(ClassId id,
                             const std::vector<RegionType> *arguments,
                             Frame &frame, std::vector<SchemeRegion> &regions);
-  void selectSpecialization(RegionType &type, const Substituting &substitution);
+  void selectSpecialization(RegionType &type);
 
   // Substitution.
   RegionType apply(const RegionType &type, const Substituting &substitution);
@@ -461,6 +562,7 @@ private:
 
   Impl &impl;
   std::map<Key, std::unique_ptr<RegionScheme>> schemes;
+  std::optional<std::multimap<IntrinsicKind, FunctionId>> intrinsicFunctions;
   std::vector<std::pair<SemanticType, std::unique_ptr<RegionScheme>>>
       instanceLambdas;
   std::map<ClassId, ExactPattern> exactPatterns;
@@ -583,7 +685,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
   const auto bind = [&](std::string name) {
     const SchemeRegion region =
         frame.add({.kind = SchemeRegionKind::Bound, .name = std::move(name)});
-    result.binder.push_back(region);
+    result.binder.describe().regions.push_back(region);
     return region;
   };
   if (type.lifetimeBinder)
@@ -648,11 +750,11 @@ auto SemanticVisitor::Impl::RegionSchemes::signatureResultRegion(
       !suppliers.repeated && suppliers.regions.front() != allSharedRegions)
     return suppliers.regions.front();
   const SchemeRegion result = frame.add({.kind = SchemeRegionKind::Bound});
-  signature.binder.push_back(result);
+  signature.binder.describe().regions.push_back(result);
   for (const SchemeRegion region : suppliers.regions)
-    addBound(signature.bounds, region, result);
+    addBound(signature.binder.describe().bounds, region, result);
   for (const GenericParameterId parameter : suppliers.parameters)
-    addBound(signature.bounds, parameter, result);
+    addBound(signature.binder.describe().bounds, parameter, result);
   return result;
 }
 
@@ -791,12 +893,13 @@ void SemanticVisitor::Impl::RegionSchemes::appendPatternRegions(
   if (pattern == exactPatterns.end())
     return;
   RegionSubstitution bound;
+  RegionBindingRemainder remainder;
   if (arguments != nullptr) {
     bool matches = arguments->size() == pattern->second.types.size();
     for (std::size_t index = 0; matches && index < arguments->size(); ++index)
       matches = bindRegionType(pattern->second.types[index],
-                               (*arguments)[index], bound);
-    if (!matches)
+                               (*arguments)[index], bound, remainder);
+    if (!matches || !remainder.differing.empty())
       throw Incomplete{"the arguments of a specialization of '" +
                        nameOf({Kind::Class, id}) + "' were read differently"};
   }
@@ -957,7 +1060,9 @@ auto SemanticVisitor::Impl::RegionSchemes::describeAlias(
     const RegionScheme &open = scheme({Kind::Class, through.erased.classId});
     if (open.incomplete)
       throw Incomplete{*open.incomplete};
-    if (!bindRegionType(*open.receiver, through, owner))
+    RegionBindingRemainder remainder;
+    if (!bindRegionType(*open.receiver, through, owner, remainder) ||
+        !remainder.differing.empty())
       throw Incomplete{"a member alias's owner was read differently"};
     for (SchemeRegion region = 1; region < open.regions.size(); ++region)
       if (!open.regions[region].name.empty())
@@ -1233,8 +1338,9 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     Frame inner = frame;
     inner.computed = {};
     inner.elide = [&] {
-      result.binder.push_back(frame.add({.kind = SchemeRegionKind::Bound}));
-      return result.binder.back();
+      result.binder.describe().regions.push_back(
+          frame.add({.kind = SchemeRegionKind::Bound}));
+      return result.binder.describe().regions.back();
     };
     std::vector<RegionType> parameters;
     for (std::size_t index = 1; index < type.arguments.size(); ++index) {
@@ -1336,7 +1442,8 @@ auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
     for (const RegionType &argument : self.arguments) {
       const std::function<void(const RegionType &)> visit =
           [&](const RegionType &part) {
-            nested.insert(part.binder.begin(), part.binder.end());
+            nested.insert(part.binder.describe().regions.begin(),
+                          part.binder.describe().regions.end());
             for (const RegionType &next : part.arguments)
               visit(next);
           };
@@ -1344,14 +1451,16 @@ auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
     }
     for (SchemeRegion region = 1; region < open.regions.size(); ++region)
       if (!nested.contains(region))
-        self.binder.push_back(region);
-    self.bounds = open.declared;
+        self.binder.describe().regions.push_back(region);
+    self.binder.describe().bounds = open.declared;
   }
   RegionSubstitution substitution;
-  std::unordered_set<SchemeRegion> own(self.binder.begin(), self.binder.end());
+  std::unordered_set<SchemeRegion> own(self.binder.describe().regions.begin(),
+                                       self.binder.describe().regions.end());
   const std::function<void(const RegionType &)> visit =
       [&](const RegionType &part) {
-        own.insert(part.binder.begin(), part.binder.end());
+        own.insert(part.binder.describe().regions.begin(),
+                   part.binder.describe().regions.end());
         for (const RegionType &next : part.arguments)
           visit(next);
       };
@@ -1476,7 +1585,7 @@ void SemanticVisitor::Impl::RegionSchemes::applyTo(
       lane.regions.insert_or_assign(region, substitution.fresh());
     result.push_back(
         apply(element, Substituting{lane, erase(lane), substitution.repeated,
-                                    substitution.fresh, substitution.bounds}));
+                                    substitution.fresh}));
   }
 }
 
@@ -1499,26 +1608,26 @@ auto SemanticVisitor::Impl::RegionSchemes::apply(
   };
   for (const SchemeRegion region : type.regions)
     result.regions.push_back(map(region));
-  for (const SchemeRegion region : type.binder)
-    result.binder.push_back(map(region));
-  for (const SchemeOutlives &bound : type.bounds) {
+  for (const SchemeRegion region : type.binder.describe().regions)
+    result.binder.describe().regions.push_back(map(region));
+  for (const SchemeOutlives &bound : type.binder.describe().bounds) {
     const SchemeRegion shorter = map(bound.shorter);
     if (const auto *region = std::get_if<SchemeRegion>(&bound.longer)) {
-      addBound(result.bounds, map(*region), shorter);
+      addBound(result.binder.describe().bounds, map(*region), shorter);
       continue;
     }
     const auto parameter = std::get<GenericParameterId>(bound.longer);
     const auto found = substitution.regions.types.find(parameter);
     if (found == substitution.regions.types.end()) {
-      addBound(result.bounds, parameter, shorter);
+      addBound(result.binder.describe().bounds, parameter, shorter);
       continue;
     }
     Suppliers terms;
     freeTerms(found->second, terms);
     for (const SchemeRegion region : terms.regions)
-      addBound(result.bounds, region, shorter);
+      addBound(result.binder.describe().bounds, region, shorter);
     for (const GenericParameterId inner : terms.parameters)
-      addBound(result.bounds, inner, shorter);
+      addBound(result.binder.describe().bounds, inner, shorter);
   }
   for (const RegionType &argument : type.arguments) {
     if (type.erased.kind != SemanticType::Lambda || !argument.packExpansion) {
@@ -1555,7 +1664,7 @@ auto SemanticVisitor::Impl::RegionSchemes::apply(
   // Concrete arguments can select another definition of the same name.
   if (result.erased.kind == SemanticType::Class &&
       result.erased.classId != type.erased.classId) {
-    selectSpecialization(result, substitution);
+    selectSpecialization(result);
   }
   if (!adoptErased(result, SemanticType(result.erased)))
     throw Incomplete{"substitution changed the shape of '" +
@@ -1564,9 +1673,10 @@ auto SemanticVisitor::Impl::RegionSchemes::apply(
 }
 
 // `type` names a specialization that only its arguments selected. A slot that
-// the primary definition does not have can only hold what the arguments do.
+// the primary definition does not have is given the one region that the
+// arguments have, or `static` when they have none.
 void SemanticVisitor::Impl::RegionSchemes::selectSpecialization(
-    RegionType &type, const Substituting &substitution) {
+    RegionType &type) {
   const Key key{Kind::Class, type.erased.classId};
   for (const Group *group : building)
     if (group->members.contains(key))
@@ -1586,14 +1696,11 @@ void SemanticVisitor::Impl::RegionSchemes::selectSpecialization(
     if (held.regions.size() == 1 && held.parameters.empty()) {
       region = held.regions.front();
     } else if (!held.regions.empty() || !held.parameters.empty()) {
-      if (substitution.bounds == nullptr)
-        throw Incomplete{"the specialization of '" + nameOf(key) +
-                         "' that these arguments select has other lifetimes"};
-      region = substitution.fresh();
-      for (const SchemeRegion longer : held.regions)
-        addBound(*substitution.bounds, longer, region);
-      for (const GenericParameterId longer : held.parameters)
-        addBound(*substitution.bounds, longer, region);
+      // Each use of the type would need the same answer, and nothing records
+      // one.
+      throw Incomplete{"the specialization of '" + nameOf(key) +
+                       "' that these arguments select has a lifetime that "
+                       "several of them can supply"};
     }
     type.regions.assign(count, region);
   }
@@ -1636,12 +1743,17 @@ auto SemanticVisitor::Impl::RegionSchemes::reduceProjection(
   frame.elide = [&] { return frame.add({}); };
   addLifetimes(block.declaration->lifetimeParameters(), frame);
   RegionSubstitution substitution;
+  RegionBindingRemainder remainder;
   for (std::size_t index = 0; index < arity; ++index) {
     const RegionType pattern =
         describe(block.declaration->target().arguments[index], frame);
-    if (!bindRegionType(pattern, arguments[index], substitution))
+    if (!bindRegionType(pattern, arguments[index], substitution, remainder))
       throw Incomplete{"a conformance pattern was read differently"};
   }
+  // Its type would have to choose between them.
+  if (!remainder.differing.empty())
+    throw Incomplete{"a conformance pattern repeats a type that these "
+                     "arguments give different lifetimes"};
   const std::size_t patternRegions = regions.size();
   const RegionType target = describeBlockType(
       block, projection.projectionMember,
@@ -1702,8 +1814,10 @@ void SemanticVisitor::Impl::RegionSchemes::freeTerms(const RegionType &type,
     return;
   }
   const auto bound = [&](SchemeRegion region) {
-    return isBound(region) || std::find(type.binder.begin(), type.binder.end(),
-                                        region) != type.binder.end();
+    return isBound(region) ||
+           std::find(type.binder.describe().regions.begin(),
+                     type.binder.describe().regions.end(),
+                     region) != type.binder.describe().regions.end();
   };
   for (const SchemeRegion region : type.regions)
     if (region != staticSchemeRegion && !bound(region))
@@ -1807,8 +1921,10 @@ void SemanticVisitor::Impl::RegionSchemes::impliedBounds(
         scheme({isClass ? Kind::Class : Kind::Enum,
                 isClass ? type.erased.classId : type.erased.enumId});
     RegionSubstitution use;
+    // Fewer bounds are implied where the arguments disagree, never others.
+    RegionBindingRemainder remainder;
     if (open.receiver && !open.declared.empty() &&
-        bindRegionType(*open.receiver, type, use))
+        bindRegionType(*open.receiver, type, use, remainder))
       for (const SchemeOutlives &bound : open.declared) {
         const auto shorter = use.regions.find(bound.shorter);
         if (shorter == use.regions.end() && bound.shorter != staticSchemeRegion)
@@ -1934,7 +2050,8 @@ auto SemanticVisitor::Impl::RegionSchemes::ownerFrame(RegionScheme &scheme,
   const std::function<void(const RegionType &)> visit =
       [&](const RegionType &type) {
         used.insert(type.regions.begin(), type.regions.end());
-        used.insert(type.binder.begin(), type.binder.end());
+        used.insert(type.binder.describe().regions.begin(),
+                    type.binder.describe().regions.end());
         for (const RegionType &argument : type.arguments)
           visit(argument);
       };
@@ -2367,7 +2484,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     if (added) {
       position->second = frame.add({.kind = SchemeRegionKind::Bound,
                                     .name = region == closure ? "this" : ""});
-      self.binder.push_back(position->second);
+      self.binder.describe().regions.push_back(position->second);
     }
     return position->second;
   };
@@ -2376,7 +2493,8 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     std::unordered_set<SchemeRegion> nested;
     const std::function<void(const RegionType &)> visit =
         [&](const RegionType &part) {
-          nested.insert(part.binder.begin(), part.binder.end());
+          nested.insert(part.binder.describe().regions.begin(),
+                        part.binder.describe().regions.end());
           for (const RegionType &next : part.arguments)
             visit(next);
         };
@@ -2393,7 +2511,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     if (auto *region = std::get_if<SchemeRegion>(&mapped.longer))
       *region = map(*region);
     mapped.shorter = map(mapped.shorter);
-    self.bounds.push_back(std::move(mapped));
+    self.binder.describe().bounds.push_back(std::move(mapped));
   }
   self.arguments.insert(self.arguments.begin(),
                         std::make_move_iterator(call.begin()),
@@ -2514,7 +2632,8 @@ auto SemanticVisitor::Impl::RegionSchemes::openType(Key key, Nominal &nominal,
         std::unordered_set<SchemeRegion> seen{staticSchemeRegion};
         const std::function<void(const RegionType &)> visit =
             [&](const RegionType &type) {
-              seen.insert(type.binder.begin(), type.binder.end());
+              seen.insert(type.binder.describe().regions.begin(),
+                          type.binder.describe().regions.end());
               for (const SchemeRegion region : type.regions)
                 if (seen.insert(region).second)
                   exact.regions.push_back(region);
@@ -2735,10 +2854,10 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
           regions.push_back(firstShared + static_cast<SchemeRegion>(index));
       }
       type.regions = std::move(regions);
-      for (SchemeRegion &region : type.binder)
+      for (SchemeRegion &region : type.binder.describe().regions)
         region = number(region);
       std::vector<SchemeOutlives> bounds;
-      for (const SchemeOutlives &bound : type.bounds) {
+      for (const SchemeOutlives &bound : type.binder.describe().bounds) {
         const auto *region = std::get_if<SchemeRegion>(&bound.longer);
         if (region == nullptr) {
           bounds.push_back({bound.longer, number(bound.shorter)});
@@ -2750,7 +2869,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
                               number(bound.shorter)});
         }
       }
-      type.bounds = std::move(bounds);
+      type.binder.describe().bounds = std::move(bounds);
       for (RegionType &argument : type.arguments)
         renumber(argument);
     };
@@ -2924,7 +3043,10 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
       this->scheme({isClass ? Kind::Class : Kind::Enum,
                     isClass ? type.erased.classId : type.erased.enumId});
   RegionSubstitution bound;
-  if (!open.receiver || !bindRegionType(*open.receiver, type, bound)) {
+  RegionBindingRemainder remainder;
+  if (!open.receiver ||
+      !bindRegionType(*open.receiver, type, bound, remainder) ||
+      !remainder.differing.empty()) {
     // Nothing is known about the use, so nothing may change through it.
     for (const SchemeRegion region : type.regions)
       use(region, fixed);
@@ -3012,6 +3134,22 @@ auto SemanticVisitor::Impl::RegionSchemes::scheme(const SchemeOwner &owner)
   return *(schemes[key] = std::move(built));
 }
 
+auto SemanticVisitor::Impl::RegionSchemes::intrinsics(IntrinsicKind kind)
+    -> std::vector<SchemeOwner> {
+  if (!intrinsicFunctions) {
+    intrinsicFunctions.emplace();
+    for (FunctionId id = 1; id < impl.nextFunctionId; ++id)
+      if (const FunctionInfo *function = impl.semanticModel.findFunction(id);
+          function != nullptr && function->intrinsic != IntrinsicKind::None)
+        intrinsicFunctions->emplace(function->intrinsic, id);
+  }
+  std::vector<SchemeOwner> result;
+  const auto [first, last] = intrinsicFunctions->equal_range(kind);
+  for (auto function = first; function != last; ++function)
+    result.push_back({Kind::Function, function->second});
+  return result;
+}
+
 auto SemanticVisitor::Impl::RegionSchemes::owners(SourceUnitId unit)
     -> std::vector<SchemeOwner> {
   std::vector<SchemeOwner> result;
@@ -3066,8 +3204,7 @@ auto SemanticVisitor::Impl::RegionSchemes::substitute(
   RegionTypes result;
   const auto *before = std::exchange(current, nullptr);
   try {
-    const Substituting use{substitution, erase(substitution), repeated, fresh,
-                           &result.bounds};
+    const Substituting use{substitution, erase(substitution), repeated, fresh};
     for (const RegionType &type : types)
       applyTo(type, use, result.types);
   } catch (const Incomplete &incomplete) {
@@ -3187,6 +3324,11 @@ auto SemanticVisitor::Impl::freshRegionType(const SemanticType &type,
                                             const RegionSource &fresh)
     -> RegionTypes {
   return regionSchemeBuilder().freshType(type, fresh);
+}
+
+auto SemanticVisitor::Impl::intrinsicDeclarations(IntrinsicKind kind)
+    -> std::vector<SchemeOwner> {
+  return regionSchemeBuilder().intrinsics(kind);
 }
 
 auto SemanticVisitor::Impl::regionSchemeOwners(SourceUnitId unit)

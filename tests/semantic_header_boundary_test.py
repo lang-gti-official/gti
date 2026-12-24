@@ -95,6 +95,7 @@ def main() -> None:
         # ordinary build does no work; a finished Frontend result cannot be
         # asked for them.
         "tests/runner/execute.cpp",
+        "tests/unit/region_intrinsic_flow_tests.cpp",
         "tests/unit/region_scheme_tests.cpp",
     }
     actual: set[str] = set()

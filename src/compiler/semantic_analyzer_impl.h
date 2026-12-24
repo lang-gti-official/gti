@@ -300,6 +300,7 @@ public:
   RegionTypes freshRegionType(const SemanticType &type,
                               const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
+  std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
 
   [[nodiscard]] bool rawAuditEnabled() const {
@@ -330,6 +331,8 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  // Whether specializedLambdaCalls is filled.
+  bool recordsLambdaSchemes = false;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts

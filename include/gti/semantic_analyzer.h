@@ -127,6 +127,9 @@ public:
   void setCancellation(const std::atomic<bool> *cancellation);
   // Offer review-only scaffolds for ordinary enums in the edited source.
   void setEnumSwitchCaseSuggestions(bool enabled);
+  // Keep what lambdaScheme needs from checked generic lambdas. Set before
+  // check(); without it those schemes are incomplete.
+  void setLambdaSchemeRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
   void
@@ -238,6 +241,8 @@ public:
                                             const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
+  [[nodiscard]] std::vector<SchemeOwner>
+  intrinsicDeclarations(IntrinsicKind kind) override;
   // Every declaration that has a scheme, in declaration order, or those of
   // one source unit.
   [[nodiscard]] std::vector<SchemeOwner>

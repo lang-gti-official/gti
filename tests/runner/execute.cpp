@@ -6,7 +6,10 @@
 #include "gti/compile_limits.h"
 #include "gti/driver/build.h"
 #include "gti/driver/compilation.h"
+#include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/native_toolchain.h"
+#include "gti/driver/project.h"
+#include "gti/driver/project_facts.h"
 #include "gti/formatter.h"
 #include "gti/frontend.h"
 #include "gti/frontend_cache.h"
@@ -15,6 +18,7 @@
 #include "gti/lowered_program.h"
 #include "gti/optimization/report.h"
 #include "gti/parser.h"
+#include "gti/region_intrinsic_flow.h"
 #include "gti/region_scheme_printer.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/semantic_preamble.h"
@@ -1233,9 +1237,14 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
       report(name, self.incomplete ? *self.incomplete : *open.incomplete);
       return false;
     }
-    if (lang::bindRegionType(*open.receiver, self.types.front(), substitution))
+    lang::RegionBindingRemainder remainder;
+    if (!lang::bindRegionType(*open.receiver, self.types.front(), substitution,
+                              remainder))
+      report(name, "the owner's type does not match its scheme");
+    else
+      // The slots are fresh, so a definition that names one lifetime twice,
+      // such as `Callback<R&<a>(), a>`, still has to relate them.
       return true;
-    report(name, "the owner's type does not match its scheme");
     return false;
   };
   const auto bindArguments =
@@ -1361,6 +1370,59 @@ std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
     if (type.incomplete)
       report("lambda " + printer.print(instance.type), *type.incomplete);
   }
+  // Every intrinsic call must be able to say where its borrows go.
+  const auto checkIntrinsics = [&](const std::string &name,
+                                   const lang::HirBody &body) {
+    for (const lang::HirValue &value : body.values) {
+      if (value.intrinsic == lang::IntrinsicKind::None || value.constant)
+        continue;
+      ++count;
+      lang::IntrinsicUse use{.kind = value.intrinsic};
+      std::vector<lang::SemanticType> types = value.parameterTypes;
+      // A move that the program does not write names no parameters.
+      if (types.empty() && value.intrinsic == lang::IntrinsicKind::Move)
+        for (const lang::HirValueId operand : value.operands)
+          if (const lang::HirValue *found = body.findValue(operand))
+            types.push_back(found->info.type);
+      // A value's type leaves out the reference a call returns.
+      types.push_back(
+          value.borrowOrigin != lang::BorrowOriginKind::None &&
+                  value.info.category == lang::ValueCategory::Place &&
+                  value.info.type.kind != lang::SemanticType::Reference
+              ? lang::SemanticType::referenceTo(value.info.type,
+                                                value.borrowAccess)
+              : value.info.type);
+      std::optional<std::string> problem;
+      for (const lang::SemanticType &type : types) {
+        lang::RegionTypes described = semantics.freshRegionType(type, fresh);
+        if (described.incomplete) {
+          problem = *described.incomplete;
+          break;
+        }
+        use.parameters.push_back(std::move(described.types.front()));
+      }
+      if (!problem) {
+        use.result = std::move(use.parameters.back());
+        use.parameters.pop_back();
+        problem = lang::describeIntrinsicFlow(semantics, use).incomplete;
+      }
+      if (problem)
+        report("an intrinsic call in " + name,
+               std::to_string(static_cast<int>(value.intrinsic)) + ": " +
+                   *problem);
+    }
+  };
+  checkIntrinsics("the module", hir.module());
+  for (const lang::HirFunctionInstance &instance : hir.functionInstances())
+    if (const auto *info = semantics.model().findFunction(instance.declaration))
+      checkIntrinsics(info->qualifiedName, instance.body);
+  for (const lang::HirConstructorInstance &instance :
+       hir.constructorInstances())
+    checkIntrinsics("a constructor", instance.body);
+  for (const lang::HirDestructorInstance &instance : hir.destructorInstances())
+    checkIntrinsics("a destructor", instance.body);
+  for (const lang::HirLambda &instance : hir.lambdaInstances())
+    checkIntrinsics("a lambda", instance.body);
   return count;
 }
 
@@ -1384,32 +1446,22 @@ int printRegionSchemes(const char *self,
   }
   const auto layout = lang::driver::discoverToolchainLayout(self);
   const fs::path directory =
-      fs::temp_directory_path() /
+      fs::canonical(fs::temp_directory_path()) /
       ("gti-region-schemes-" + std::to_string(::getpid())) / "case";
   const auto parses = std::make_shared<lang::FrontendCache>();
   const auto preambles = std::make_shared<lang::SemanticPreambleCache>();
   std::size_t failures = 0;
   std::size_t declarations = 0;
   std::size_t incomplete = 0;
-  for (const fs::path &source : sources) {
-    const TestFile test = parseTestFile(fs::absolute(source), source.string());
-    std::error_code error;
-    fs::create_directories(directory, error);
-    const Materialized files =
-        materialize(test, directory, layout.standardLibrary);
-    const lang::StandardLibraryLayout &standard =
-        files.standardLibrary ? *files.standardLibrary : layout.standardLibrary;
-    const lang::driver::AnalysisConfiguration configuration(
-        lang::TargetInfo::host(),
-        test.concurrent ? lang::ExecutionProfile::Concurrent
-                        : lang::ExecutionProfile::SingleThreaded,
-        lang::driver::RuntimeProfile::Hosted, test.defines);
-    lang::FrontendOptions options{
-        .target = configuration.target(),
-        .configurationFlags = configuration.configurationFlags(),
-        .stopAfter = instances ? lang::FrontendPhase::Hir
-                               : lang::FrontendPhase::Semantics,
-        .toolingOccurrences = false};
+  // Analyzes one program with the schemes of its declarations reported.
+  // `everywhere` includes those of the units it imports.
+  const auto inspect = [&](const std::string &name,
+                           lang::FrontendOptions options, bool everywhere,
+                           const std::function<lang::FrontendResult(
+                               const lang::Frontend &)> &analyze) {
+    options.stopAfter =
+        instances ? lang::FrontendPhase::Hir : lang::FrontendPhase::Semantics;
+    options.toolingOccurrences = false;
     options.cache = parses;
     options.preambleCache = preambles;
     bool inspected = false;
@@ -1422,7 +1474,7 @@ int printRegionSchemes(const char *self,
         return;
       }
       for (const lang::SchemeOwner &owner : semantics.regionSchemeOwners(
-               library ? 0 : program.sourceGraph.entryUnit())) {
+               everywhere ? 0 : program.sourceGraph.entryUnit())) {
         const lang::RegionScheme &scheme = semantics.regionScheme(owner);
         ++declarations;
         incomplete += scheme.incomplete.has_value();
@@ -1430,20 +1482,115 @@ int printRegionSchemes(const char *self,
           std::cout << lang::printRegionScheme(scheme, semantics.model());
       }
     };
-    const auto result = lang::Frontend(options).analyze(
-        files.entry, std::nullopt,
-        test.noPrelude ? std::vector<fs::path>{}
-                       : std::vector<fs::path>{standard.prelude},
-        {}, {standard.root});
+    const lang::FrontendResult result = analyze(lang::Frontend(options));
     if (incomplete != before)
-      std::cout << "in " << source.string() << '\n';
-    if (!inspected) {
-      ++failures;
-      std::cerr << source.string() << ": not analyzed\n";
-      for (const auto &diagnostic : result.diagnostics)
-        std::cerr << "  " << diagnostic.code << ": " << diagnostic.message
-                  << '\n';
+      std::cout << "in " << name << '\n';
+    if (inspected)
+      return;
+    ++failures;
+    std::cerr << name << ": not analyzed\n";
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << "  " << diagnostic.code << ": " << diagnostic.message
+                << '\n';
+  };
+  // Every target of a project, as `gti check` resolves it. What its build
+  // generates or compiles first must exist.
+  const auto inspectProject = [&](const fs::path &root) {
+    const auto facts = lang::driver::resolveProjectFacts(root);
+    if (!facts.succeeded())
+      throw std::runtime_error("the project does not resolve");
+    for (const auto &target : facts.facts->targets()) {
+      const std::string name = root.string() + ":" + target.name;
+      const lang::driver::ProjectBuildRequest selected(
+          root, target.name, facts.facts->defaultProfileName(),
+          lang::TargetInfo::host(), {}, std::nullopt, {},
+          lang::driver::RuntimeProfile::Hosted);
+      std::optional<lang::driver::ProjectBuildPlan> plan;
+      if (target.kind == lang::driver::ProjectTargetKind::Test) {
+        auto tests = lang::driver::resolveProjectTests(selected);
+        for (auto &candidate : tests.plans)
+          if (candidate.targetName() == target.name)
+            plan = std::move(candidate);
+      } else {
+        plan = lang::driver::resolveProjectBuild(selected).plan;
+      }
+      if (!plan) {
+        ++failures;
+        std::cerr << name << ": not analyzed\n  no build plan\n";
+        continue;
+      }
+      const auto request =
+          lang::driver::CompilationRequest(
+              plan->entry(), layout.standardLibrary, plan->target(),
+              plan->optimization(), plan->cppStandard(), plan->packageSources(),
+              plan->configurationFlags(), {}, plan->warnings(),
+              plan->debugInfo(), plan->packageWarnings(),
+              plan->rawPointerAudit(), plan->programRequest(),
+              plan->declaredConfigurationFlags(),
+              plan->rawPointerAuditLibraryFindings())
+              .withBackend(plan->backend())
+              .withCompileLimits(plan->compileLimits());
+      try {
+        lang::driver::CompilationInputs inputs =
+            plan->compiledImports().empty()
+                ? lang::driver::loadCompilationInputs(request)
+                : lang::driver::loadProjectLibraryInputs(
+                      request, plan->compiledImports(), layout.runtimeLibrary,
+                      nullptr)
+                      .compilation;
+        lang::FrontendOptions options{
+            .target = request.target(),
+            .configurationFlags = request.configurationFlags(),
+            .declaredConfigurationFlags = request.declaredConfigurationFlags()};
+        options.limits = request.compileLimits();
+        options.program = request.program();
+        inspect(name, options, true, [&](const lang::Frontend &frontend) {
+          return frontend.analyzeLoaded(
+              request.entry(), std::move(inputs.sourceGraph),
+              std::move(inputs.sources), std::move(inputs.diagnostics),
+              inputs.sourceValid);
+        });
+      } catch (const std::exception &error) {
+        ++failures;
+        std::cerr << name << ": not analyzed\n  " << error.what() << '\n';
+      }
     }
+  };
+  for (const fs::path &source : sources) {
+    std::error_code error;
+    if (fs::is_directory(source, error)) {
+      inspectProject(source);
+      continue;
+    }
+    const TestFile test = parseTestFile(fs::absolute(source), source.string());
+    fs::create_directories(directory, error);
+    const Materialized files =
+        materialize(test, directory, layout.standardLibrary);
+    const lang::StandardLibraryLayout &standard =
+        files.standardLibrary ? *files.standardLibrary : layout.standardLibrary;
+    const auto profile = test.concurrent
+                             ? lang::ExecutionProfile::Concurrent
+                             : lang::ExecutionProfile::SingleThreaded;
+    const lang::TargetInfo host = lang::TargetInfo::host();
+    const std::optional<lang::TargetInfo> named =
+        test.target.empty() ? host : lang::parseTargetTriple(test.target);
+    const lang::driver::AnalysisConfiguration configuration(
+        named.value_or(host), profile, lang::driver::RuntimeProfile::Hosted,
+        test.defines);
+    lang::FrontendOptions options{.target = configuration.target(),
+                                  .configurationFlags =
+                                      configuration.configurationFlags()};
+    for (const auto &[name, value] : test.compileLimits)
+      if (const auto *limit = lang::findCompileLimit(name))
+        options.limits.*limit->field = value;
+    inspect(
+        source.string(), options, library, [&](const lang::Frontend &frontend) {
+          return frontend.analyze(files.entry, std::nullopt,
+                                  test.noPrelude
+                                      ? std::vector<fs::path>{}
+                                      : std::vector<fs::path>{standard.prelude},
+                                  {}, {standard.root});
+        });
     fs::remove_all(directory.parent_path(), error);
   }
   if (incompleteOnly)

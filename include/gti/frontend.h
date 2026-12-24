@@ -86,6 +86,8 @@ struct FrontendOptions {
   FrontendPhase stopAfter = FrontendPhase::Mir;
   // Developer inspection of a program that passed analysis, before its
   // semantic state is released. No build, check or editor request sets it.
+  // Analysis keeps what lifetime schemes need from checked generic lambdas
+  // only when it is set.
   std::function<void(SemanticVisitor &, const FrontendResult &)>
       inspectSemantics;
   // The same for MIR, with the program's lifetime schemes still available. It

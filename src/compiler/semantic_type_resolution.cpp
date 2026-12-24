@@ -9027,7 +9027,8 @@ void SemanticVisitor::Impl::finishInstanceResult(
     return;
   for (const auto &[declaration, info] : result.model.lambdas) {
     const bool specialized = info.specialization != nullptr;
-    if ((!specialized && semanticModel.findLambda(info.id)) ||
+    if ((specialized ? !recordsLambdaSchemes
+                     : semanticModel.findLambda(info.id) != nullptr) ||
         !info.type.hasLambdaShape() || containsOpenTypeParameter(info.type))
       continue;
     // A dependent constexpr branch can first introduce its lambda in this
@@ -9041,11 +9042,12 @@ void SemanticVisitor::Impl::finishInstanceResult(
       calls =
           std::make_shared<RequestSessionContext::InstanceLambdaCalls>(*calls);
     std::vector<LambdaCaptureMode> captureModes;
-    for (const LambdaCaptureInfo &capture : info.captures)
-      captureModes.push_back(capture.mode);
+    if (recordsLambdaSchemes)
+      for (const LambdaCaptureInfo &capture : info.captures)
+        captureModes.push_back(capture.mode);
     // Without the declaration a written lifetime cannot be described later.
     const bool writtenLifetimes =
-        info.declaration == nullptr ||
+        !recordsLambdaSchemes || info.declaration == nullptr ||
         writesLifetimes(info.declaration->returnType()) ||
         std::ranges::any_of(info.declaration->parameters(),
                             [](const Parameter &parameter) {

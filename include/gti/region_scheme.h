@@ -25,6 +25,8 @@
 
 namespace lang {
 
+enum class IntrinsicKind;
+
 // Indexes RegionScheme::regions. Region 0 of every scheme is `static`.
 using SchemeRegion = std::uint32_t;
 inline constexpr SchemeRegion staticSchemeRegion = 0;
@@ -37,6 +39,37 @@ struct SchemeOutlives {
 
   friend bool operator==(const SchemeOutlives &,
                          const SchemeOutlives &) = default;
+};
+
+// What a callable signature binds. Each call through the value gets fresh
+// regions for these; they are not caller lifetimes and must not reach the
+// environment (LC-9). One named `this` is the borrow of the callable itself: a
+// caller cannot choose it, so a conversion may assume nothing about how long
+// it lasts.
+//
+// Without `bounds` the bound regions would look independent, so a call takes
+// both through instantiateSignature. describe() is for code that writes,
+// compares or prints a signature.
+class RegionBinder {
+public:
+  struct Description {
+    // Scheme regions of kind Bound.
+    std::vector<SchemeRegion> regions;
+    // What each call requires of them, such as that every argument its result
+    // may borrow outlives the result.
+    std::vector<SchemeOutlives> bounds;
+
+    friend bool operator==(const Description &, const Description &) = default;
+  };
+
+  [[nodiscard]] bool empty() const { return bound.regions.empty(); }
+  [[nodiscard]] const Description &describe() const { return bound; }
+  [[nodiscard]] Description &describe() { return bound; }
+
+  friend bool operator==(const RegionBinder &, const RegionBinder &) = default;
+
+private:
+  Description bound;
 };
 
 // A type with its regions. `erased` is the declared type before instance
@@ -53,16 +86,8 @@ struct RegionType {
   SemanticType erased = SemanticType::Unknown;
   std::vector<SchemeRegion> regions;
   std::vector<RegionType> arguments;
-  // On a callable signature: the scheme regions bound here, of kind Bound. Each
-  // call through the value gets fresh ones; they are not caller lifetimes and
-  // must not reach the environment (LC-9). One named `this` is the borrow of
-  // the callable itself: a caller cannot choose it, so a conversion may assume
-  // nothing about how long it lasts.
-  std::vector<SchemeRegion> binder;
-  // On a callable signature: what each call requires of the regions it binds,
-  // such as that every argument its result may borrow outlives the result.
-  // Without these the bound regions are independent.
-  std::vector<SchemeOutlives> bounds;
+  // On a callable signature.
+  RegionBinder binder;
   // This type repeats once for each element of the parameter packs it names.
   // An element's regions replace the pack parameter position by position, so
   // LC-2 holds for each element. In `RegionScheme::parameters` it stands for
@@ -214,18 +239,46 @@ struct RegionSubstitution {
   std::unordered_map<GenericParameterId, CompileTimeValue> values;
 };
 
-// Records what `actual` supplies for each region and type parameter of `open`.
-// The first occurrence decides. False means the shapes differ.
+// What a binding leaves for its caller to relate.
+struct RegionBindingRemainder {
+  // `first` is what the substitution has for a place, or `static` where the
+  // open type says so; `second` is what `actual` has there. They differ. A
+  // parameter that occurs twice can only stand for one type.
+  std::vector<std::pair<SchemeRegion, SchemeRegion>> differing;
+  // What `actual`'s signatures require of regions that they bind and that the
+  // substitution now holds.
+  std::vector<SchemeOutlives> bounds;
+};
+
+// Records what `actual` supplies for each region and type parameter of `open`,
+// the first occurrence of each, and adds what else has to hold to `remainder`.
+// False means the shapes differ.
+//
+// This is never a check of a value: it only names regions. The flow of the
+// value into the substituted type is still owed (LC-3).
 [[nodiscard]] bool bindRegionType(const RegionType &open,
                                   const RegionType &actual,
-                                  RegionSubstitution &substitution);
+                                  RegionSubstitution &substitution,
+                                  RegionBindingRemainder &remainder);
+
+// Adds the regions that two types of one shape have in the same place and that
+// differ, those of `left` first. Signatures inside them have to bind and
+// require the same. False means that they do not or that the shapes differ.
+[[nodiscard]] bool
+pairRegions(const RegionType &left, const RegionType &right,
+            std::vector<std::pair<SchemeRegion, SchemeRegion>> &differing);
+
+// One call through a callable's type: `signature` with a region from `fresh`,
+// which is told the bound region it replaces, for each one it binds, and
+// nothing bound. What the call requires is added to `required`.
+[[nodiscard]] RegionType instantiateSignature(
+    const RegionType &signature,
+    const std::function<SchemeRegion(SchemeRegion bound)> &fresh,
+    std::vector<SchemeOutlives> &required);
 
 // Types that a use of a scheme produced, or why they cannot be described.
 struct RegionTypes {
   std::vector<RegionType> types;
-  // Arguments can select a specialization with slots of its own. Several of
-  // the arguments' regions may supply such a slot; each of them outlives it.
-  std::vector<SchemeOutlives> bounds;
   std::optional<std::string> incomplete;
 };
 
@@ -263,6 +316,11 @@ public:
   // describes the instance's type.
   [[nodiscard]] virtual const RegionScheme &
   lambdaScheme(const SemanticType &type) = 0;
+
+  // The functions that declare a compiler intrinsic. Several can declare one
+  // operation for different types.
+  [[nodiscard]] virtual std::vector<SchemeOwner>
+  intrinsicDeclarations(IntrinsicKind kind) = 0;
 };
 
 } // namespace lang
