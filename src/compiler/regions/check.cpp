@@ -16,6 +16,7 @@
 #include <ctime>
 #include <deque>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -623,6 +624,35 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
   return out.str();
 }
 
+std::string formatRegionCheck(const FrontendResult &result,
+                              const RegionCheckReport *report, bool everyBody) {
+  // After an internal error nobody knows whether the check read the program's
+  // real MIR. An ordinary error says nothing against the verdicts.
+  const Diagnostic *internal = nullptr, *first = nullptr;
+  for (const Diagnostic &diagnostic : result.diagnostics) {
+    if (diagnostic.severity != DiagnosticSeverity::Error)
+      continue;
+    if (!first)
+      first = &diagnostic;
+    if (!internal && diagnostic.phase == DiagnosticPhase::Backend)
+      internal = &diagnostic;
+  }
+  std::string reason;
+  if (internal)
+    reason = internal->message;
+  else if (!report || !result.hirValid) // Or only an abandoned attempt did.
+    reason = first ? first->message : "the analysis ended before the check";
+  else if (report->bodies.empty() && report->skipped.contains("omitted"))
+    reason = "every body that the program needs was left out";
+  if (!reason.empty())
+    return "region-check NOT JUDGED: " + reason + '\n';
+  return formatRegionReport(*report, everyBody, &result.sources);
+}
+
+bool regionCheckRequested() {
+  return std::getenv("GTI_REGION_CHECK") != nullptr;
+}
+
 void printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
@@ -642,14 +672,14 @@ void printRegionCheck(
   options.bodyStore = nullptr;
   options.preambleCache = nullptr;
   // One analysis can lower a program again; the last MIR counts.
-  RegionCheckReport report;
+  std::optional<RegionCheckReport> report;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
   };
   const FrontendResult result = analyze(options);
-  std::cerr << formatRegionReport(report, std::string_view(requested) == "all",
-                                  &result.sources);
+  std::cerr << formatRegionCheck(result, report ? &*report : nullptr,
+                                 std::string_view(requested) == "all");
 }
 
 } // namespace lang

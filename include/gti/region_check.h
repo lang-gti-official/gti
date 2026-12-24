@@ -102,6 +102,17 @@ struct RegionCheckReport {
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
                    const SourceManager *sources = nullptr);
 
+// The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
+// in place of all of it: without `report` the analysis never reached the
+// check, and after an internal error its verdicts say nothing.
+[[nodiscard]] std::string formatRegionCheck(const FrontendResult &result,
+                                            const RegionCheckReport *report,
+                                            bool everyBody);
+
+// Whether GTI_REGION_CHECK is set. A build then analyses every target: the
+// cache does not say whether this check judged what it holds.
+[[nodiscard]] bool regionCheckRequested();
+
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the
 // report to standard error. `all` lists accepted bodies too. Nothing is shared

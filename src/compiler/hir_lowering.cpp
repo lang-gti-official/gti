@@ -1831,7 +1831,18 @@ private:
                                               info.parameterTypes};
     auto referents =
         info.declaredReferentParameters(info.parameterTypes.size());
-    if (!referents.empty()) {
+    if (info.borrowParameter) {
+      construction.borrowOrigin = BorrowOriginKind::Argument;
+      construction.borrowArgument = *info.borrowParameter;
+      construction.borrowAccess = info.borrowAccess;
+      construction.borrowArguments = info.borrowParameters;
+    } else if (info.completeBorrow &&
+               !info.completeBorrow->dependencies.empty()) {
+      construction.borrowOrigin = BorrowOriginKind::Argument;
+      construction.borrowArgument =
+          info.completeBorrow->dependencies.front().parameter;
+      construction.borrowFields = info.completeBorrow->dependencies;
+    } else if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
       if (referents.size() > 1)
@@ -4253,14 +4264,15 @@ private:
       region(instance.staticFieldInitializers);
     }
     for (auto &function : output.program.functions)
-      generated(function.body, function.source && function.source->body());
+      generated(function.body, !function.bodyOmitted && function.source &&
+                                   function.source->body());
     for (auto &constructor : output.program.constructors)
-      generated(constructor.body, !constructor.generatedDefault &&
-                                      constructor.source &&
-                                      constructor.source->body());
+      generated(constructor.body,
+                !constructor.bodyOmitted && !constructor.generatedDefault &&
+                    constructor.source && constructor.source->body());
     for (auto &destructor : output.program.destructors)
-      generated(destructor.body,
-                destructor.source && destructor.source->body());
+      generated(destructor.body, !destructor.bodyOmitted && destructor.source &&
+                                     destructor.source->body());
   }
 
   void ensurePlaceDomain(HirBody &body) {
