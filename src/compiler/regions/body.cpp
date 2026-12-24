@@ -86,7 +86,15 @@ public:
         if (!instruction.tombstone) {
           current = instruction.id;
           begin();
-          generate(instruction, nextPoint());
+          makesLoan = ownLoan(instruction);
+          if (instruction.kind == MirInstructionKind::Initialize ||
+              instruction.kind == MirInstructionKind::InitializeBase)
+            stagedInitializers.insert(instruction.constructorInitializer);
+          const Point at = nextPoint();
+          generate(instruction, at);
+          makesLoan = false;
+          if (instruction.result)
+            results.emplace_back(*instruction.result, at);
           settle(instruction);
         }
         endBindings(block->id, instruction.id);
@@ -177,6 +185,9 @@ private:
   std::unordered_map<MirLoanId, Reservation> loanReservations;
   Typed declaredResult;
   bool hasResult = false;
+  // Initializers of this constructor that an instruction names, and fields
+  // that MIR fills through a loan or a published value.
+  std::unordered_set<std::size_t> stagedInitializers;
   std::unordered_set<SymbolId> initializedFields;
 
   void unsupported(std::string reason) {
@@ -218,8 +229,7 @@ private:
     Place,
     // The value ends here.
     Ends,
-    // A record of the older analysis, or a borrow that a later instruction
-    // states.
+    // A record of the older analysis that nothing in the body names.
     Restated,
   };
   std::uint32_t operation = 0;
@@ -694,9 +704,8 @@ private:
   // the loan where the source names the variable.
   std::unordered_map<MirLoanId, std::uint32_t> keptLoans;
   std::unordered_map<MirLoanId, std::vector<MirPlaceId>> loanPlaces;
-  // Loans used without a place of their own, and those a store names with one.
+  // Loans used without a place of their own.
   std::unordered_set<MirLoanId> unplacedLoans;
-  std::unordered_set<MirLoanId> restatedLoans;
   void keepLoan(const MirInstruction &store) {
     const MirOperand &operand = store.operands.front();
     const MirPlace *target = body.findPlace(*store.destination);
@@ -731,6 +740,64 @@ private:
     return storage;
   }
 
+  // An operation's result that is destroyed at the end of its full expression.
+  // MIR borrows from the value, and past a `?:` it destroys the temporary.
+  std::unordered_map<MirTemporaryId, MirValueId> heldResults;
+  void holdResult(const MirInstruction &instruction) {
+    if (!instruction.result || !instruction.successResultDrop)
+      return;
+    const auto drop =
+        std::find_if(body.dropObligations.begin(), body.dropObligations.end(),
+                     [&](const MirDropObligation &one) {
+                       return one.id == *instruction.successResultDrop;
+                     });
+    const MirPlace *place = drop != body.dropObligations.end()
+                                ? body.findPlace(drop->place)
+                                : nullptr;
+    if (!place || place->root != MirPlaceRootKind::Temporary ||
+        !place->projections.empty())
+      return;
+    const auto [found, added] =
+        heldResults.emplace(place->temporary, *instruction.result);
+    if (!added && found->second != *instruction.result)
+      unsupported("a temporary that keeps two results");
+  }
+
+  // Whether an operand that names both a place and a loan means the reference
+  // that an earlier `borrow` made. The place may have ended since: a return
+  // names it after the drops. An instruction that makes a loan of its own
+  // names the parent, and borrows the place there.
+  bool handedOn(const MirOperand &operand) const {
+    const auto found = placedLoans.find(operand.loan);
+    return operand.kind == MirOperandKind::Loan && operand.place != 0 &&
+           !makesLoan && found != placedLoans.end() &&
+           found->second == operand.place && !keptLoans.contains(operand.loan);
+  }
+  // The place that every user of a borrow names, 0 if they differ. The borrow
+  // itself may name only the object it goes through.
+  std::unordered_map<MirLoanId, MirPlaceId> placedLoans;
+  std::optional<MirPlaceId> placeOf(MirLoanId loan) const {
+    const auto found = placedLoans.find(loan);
+    return found != placedLoans.end() && found->second != 0
+               ? std::optional(found->second)
+               : std::nullopt;
+  }
+  void placeLoan(const MirOperand &operand) {
+    const MirInstruction *producer =
+        operand.loan < producers.size() ? producers[operand.loan] : nullptr;
+    if (!producer || producer->kind != MirInstructionKind::Borrow ||
+        producer->result)
+      return;
+    const auto [found, added] =
+        placedLoans.emplace(operand.loan, operand.place);
+    if (added || found->second == operand.place)
+      namedLoans.insert(operand.loan);
+    else
+      found->second = 0;
+  }
+  bool makesLoan = false;
+  bool returns = false;
+
   // The storage that keeps the reference a loan stands for.
   std::uint32_t loanStorage(MirLoanId id) {
     if (const auto kept = keptLoans.find(id); kept != keptLoans.end())
@@ -753,9 +820,15 @@ private:
       unsupported("a loan without the instruction that makes it");
       return addStorage(Root::Loan, id, SemanticType::Unknown, false);
     }
-    if (const auto carrier = carrierStorage(*producer))
+    if (const auto carrier = carrierStorage(*producer); carrier && !placeOf(id))
       return *carrier;
     SemanticType type = producer->info.type;
+    if (const auto place = placeOf(id)) {
+      // What the place holds may allow more than the loan does.
+      type = resolve(*place).typed.type;
+      while (type.kind == Kind::Reference)
+        type = SemanticType(type.arguments.front());
+    }
     if (type.kind != Kind::Reference)
       type = SemanticType::referenceTo(std::move(type), loan->access);
     return addStorage(Root::Loan, id, std::move(type), true);
@@ -778,6 +851,9 @@ private:
         return SemanticType(Kind::Unknown);
       });
     case MirPlaceRootKind::Temporary:
+      if (const auto result = heldResults.find(place.temporary);
+          result != heldResults.end())
+        return valueStorage(result->second);
       return existing(Root::Temporary, place.temporary, [&] {
         const auto type = temporaryTypes.find(place.temporary);
         if (type != temporaryTypes.end())
@@ -1284,6 +1360,11 @@ private:
                     mode == AccessMode::Mutable ? reserve : nullptr);
     }
     case MirOperandKind::Loan: {
+      if (handedOn(operand)) {
+        const std::uint32_t storage = loanStorage(operand.loan);
+        use(storage, at);
+        return storages[storage].typed;
+      }
       const MirLoan *loan = body.findLoan(operand.loan);
       AccessMode mode = loan ? loan->access : AccessMode::ReadOnly;
       if (operand.type.kind == Kind::Reference)
@@ -1310,8 +1391,10 @@ private:
           return borrow(at, place, mode, reserve);
         }
       const std::uint32_t storage = loanStorage(operand.loan);
-      if (storages[storage].root == Root::Loan) {
-        // The reference is handed on, not borrowed from again.
+      if (storages[storage].root == Root::Loan ||
+          (returns && storages[storage].typed.type.kind == Kind::Reference)) {
+        // The reference is handed on, not borrowed from again. The variable
+        // that a return names has ended.
         use(storage, at);
         return storages[storage].typed;
       }
@@ -1344,9 +1427,83 @@ private:
 
   void define(std::uint32_t storage, Point at) {
     storages[storage].filled = true;
+    begun.emplace_back(storage, at);
     if (storages[storage].variable != noVariable)
       output.problem.variables[storages[storage].variable]
           .definitions.push_back(at);
+  }
+  std::vector<std::pair<std::uint32_t, Point>> begun;
+  // Where each value is made, also if it borrows nothing.
+  std::vector<std::pair<MirValueId, Point>> results;
+
+  // A place whose object was dropped, or whose storage ended, is not there
+  // any more. What the source evaluates before that must not be read or
+  // borrowed after it: no destructor would conflict with such a borrow.
+  std::vector<std::uint32_t> dropped;
+  void checkEnded() {
+    enum class Event : std::uint8_t { Begins, Touched, Ends };
+    std::map<std::uint32_t, std::map<Point, Event>> events;
+    const auto note = [&](std::uint32_t storage, Point at, Event event) {
+      const auto [found, added] = events[storage].emplace(at, event);
+      if (!added)
+        found->second = std::min(found->second, event);
+    };
+    std::set<std::uint32_t> ending;
+    std::set<std::pair<std::uint32_t, Point>> ends;
+    for (const Access &one : output.problem.accesses)
+      if (one.kind == AccessKind::End && one.place.projections.empty()) {
+        ending.insert(one.place.root);
+        ends.emplace(one.place.root, one.at);
+      }
+    for (const auto &[storage, at] : begun)
+      if (ending.contains(storage))
+        note(storage, at, Event::Begins);
+    for (const auto &[value, at] : results)
+      if (const auto storage = storageIndex.find({Root::Value, value});
+          storage != storageIndex.end() && ending.contains(storage->second))
+        note(storage->second, at, Event::Begins);
+    for (const Access &one : output.problem.accesses)
+      if (one.kind != AccessKind::EndBody && ending.contains(one.place.root) &&
+          !ends.contains({one.place.root, one.at}))
+        note(one.place.root, one.at,
+             one.kind == AccessKind::Write ? Event::Begins
+             : one.kind == AccessKind::End ? Event::Ends
+                                           : Event::Touched);
+    const std::vector<Block> &blocks = output.problem.blocks;
+    for (const auto &[storage, at] : ends) {
+      const auto found = events.find(storage);
+      if (found == events.end())
+        continue;
+      // Whether the first event from `from` on in the block is a touch, or
+      // there is none and the walk goes on.
+      const auto first = [&](Point from, Point last) -> std::optional<Event> {
+        const auto next = found->second.lower_bound(from);
+        return next == found->second.end() || next->first > last
+                   ? std::nullopt
+                   : std::optional(next->second);
+      };
+      const auto start = std::upper_bound(blocks.begin(), blocks.end(), at,
+                                          [](Point point, const Block &block) {
+                                            return point < block.first;
+                                          }) -
+                         1;
+      std::optional<Event> met = first(at + 1, start->last);
+      std::vector<std::uint32_t> work;
+      if (!met)
+        work = start->successors;
+      std::set<std::uint32_t> seen(work.begin(), work.end());
+      while (!work.empty() && met != Event::Touched) {
+        const Block &block = blocks[work.back()];
+        work.pop_back();
+        met = first(block.first, block.last);
+        if (!met)
+          for (const std::uint32_t after : block.successors)
+            if (seen.insert(after).second)
+              work.push_back(after);
+      }
+      if (met == Event::Touched)
+        return unsupported("a place that is used after its end");
+    }
   }
 
   void defineResult(const MirInstruction &instruction, Point at, Typed value,
@@ -1378,16 +1535,7 @@ private:
     }
     if (target.place.projections.empty())
       define(target.storage, at);
-    if (storages[target.storage].root == Root::This)
-      noteInitialized(destination);
     assign(at, target.typed, std::move(value), what);
-  }
-
-  void noteInitialized(MirPlaceId id) {
-    const MirPlace *place = body.findPlace(id);
-    if (place && !place->projections.empty() &&
-        place->projections.front().kind == MirProjectionKind::Field)
-      initializedFields.insert(place->projections.front().field);
   }
 
   // The accesses and needs of destroying what `place` holds (LC-8).
@@ -1413,21 +1561,36 @@ private:
 
   // ---- The signature ----
 
+  static bool ownLoan(const MirInstruction &instruction) {
+    return instruction.loan &&
+           (instruction.operands.empty() ||
+            instruction.operands.front().kind != MirOperandKind::Loan ||
+            instruction.operands.front().loan != *instruction.loan);
+  }
+
   void index() {
     definitions.assign(body.values.size() + 1, nullptr);
     producers.assign(body.loans.size() + 1, nullptr);
+    std::vector<const MirOperand *> placed;
+    std::vector<const MirOperand *> keepers;
     const auto named = [&](const MirOperand &operand) {
-      if (operand.kind == MirOperandKind::Loan && operand.place == 0) {
+      if (operand.kind != MirOperandKind::Loan)
+        return;
+      if (operand.place == 0) {
         namedLoans.insert(operand.loan);
         unplacedLoans.insert(operand.loan);
+      } else if (!makesLoan) {
+        placed.push_back(&operand);
       }
     };
     for (const MirBlock &block : body.blocks) {
+      std::unordered_set<MirLoanId> waiting;
       for (const MirInstruction &instruction : block.instructions) {
         if (instruction.tombstone)
           continue;
         if (instruction.result && *instruction.result < definitions.size())
           definitions[*instruction.result] = &instruction;
+        holdResult(instruction);
         if (instruction.loan && *instruction.loan < producers.size() &&
             (instruction.kind == MirInstructionKind::Borrow ||
              instruction.result)) {
@@ -1436,8 +1599,15 @@ private:
               instruction.kind != MirInstructionKind::EndBorrow && !producer)
             producer = &instruction;
         }
+        makesLoan = ownLoan(instruction);
         if (instruction.receiver)
           named(*instruction.receiver);
+        if (instruction.kind == MirInstructionKind::Borrow &&
+            instruction.loan && !instruction.result)
+          waiting.insert(*instruction.loan);
+        // The first store behind a borrow names the borrowed place. Later ones
+        // may name it through the variable that this one fills, and borrow
+        // again from there.
         if (instruction.kind == MirInstructionKind::Initialize &&
             instruction.operands.size() == 1 && instruction.destination &&
             instruction.operands.front().kind == MirOperandKind::Loan &&
@@ -1445,14 +1615,30 @@ private:
           if (const MirPlace *target = body.findPlace(*instruction.destination);
               target && target->root == MirPlaceRootKind::Binding &&
               target->projections.empty() &&
-              target->type.kind == Kind::Reference)
-            restatedLoans.insert(instruction.operands.front().loan);
+              target->type.kind == Kind::Reference &&
+              waiting.erase(instruction.operands.front().loan) != 0)
+            keepers.push_back(&instruction.operands.front());
         for (const MirOperand &operand : instruction.operands)
           named(operand);
       }
+      makesLoan = false;
       if (block.terminator.value)
         named(*block.terminator.value);
+      for (const auto *list :
+           {&block.terminator.targetArguments, &block.terminator.elseArguments})
+        for (const MirOperand &operand : *list)
+          named(operand);
+      for (const MirSwitchTarget &target : block.terminator.switchTargets)
+        for (const MirOperand &operand : target.arguments)
+          named(operand);
     }
+    for (const MirOperand *operand : keepers)
+      placeLoan(*operand);
+    std::erase_if(placed, [&](const MirOperand *operand) {
+      return placedLoans.contains(operand->loan);
+    });
+    for (const MirOperand *operand : placed)
+      placeLoan(*operand);
     for (const MirPlace &place : body.places) {
       if (place.root == MirPlaceRootKind::Loan) {
         namedLoans.insert(place.loan);
@@ -1925,6 +2111,7 @@ private:
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
     checkRegained();
+    checkEnded();
     // Until it is activated, a reserved borrow counts as a read-only one.
     const auto waits = [&](const Reservation &reserved, std::uint32_t holder) {
       const VariableIndex variable = storages[holder].variable;
@@ -1944,18 +2131,32 @@ private:
       if (storage.variable != noVariable && !storage.filled &&
           !output.problem.variables[storage.variable].uses.empty())
         unsupported("a borrowed value that nothing makes");
+    // The same for one that is only destroyed: MIR may have made it under
+    // another name.
+    for (const std::uint32_t storage : dropped)
+      if (!storages[storage].filled &&
+          !storages[storage].typed.regions.empty()) {
+        unsupported("the end of a borrowed value that nothing makes");
+        break;
+      }
   }
 
+  // MIR leaves some initializers out: it has the record, and no instruction
+  // that runs the base's constructor or fills the field. An assignment in the
+  // constructor's body does not stand for it.
   void checkInitializers() {
     const MirConstructorInstance *constructor =
         program.findConstructorInstance(address.owner);
-    for (const MirConstructorInitializer &initializer :
-         constructor->initializers)
-      if (initializer.kind == ConstructorInitializerTargetKind::Field &&
-          !initializer.generatedDefault && initializer.field != 0 &&
-          !initializedFields.contains(initializer.field) &&
-          types.slots(initializer.targetType) != 0)
+    for (std::size_t i = 0; i < constructor->initializers.size(); ++i) {
+      const MirConstructorInitializer &initializer =
+          constructor->initializers[i];
+      if (!needsInstruction(initializer) || stagedInitializers.contains(i + 1))
+        continue;
+      if (initializer.kind == ConstructorInitializerTargetKind::Base)
+        unsupported("a base initializer without its instruction");
+      else if (!initializedFields.contains(initializer.field))
         unsupported("a field initializer without its instruction");
+    }
   }
 
   // ---- Instructions ----
@@ -2466,6 +2667,9 @@ private:
       if (whole.type.kind == Kind::Array ||
           (pack &&
            instruction.operands.size() == whole.type.arguments.size())) {
+        // `{}` makes elements of their own defaults.
+        if (instruction.operands.empty())
+          leave(whole, Unrelated::Nothing);
         for (std::size_t i = 0; i < instruction.operands.size(); ++i) {
           const Typed element = types.argument(whole, pack ? i : 0);
           assign(at, element,
@@ -2697,10 +2901,12 @@ private:
       unsupported("a borrow without its place");
       return;
     }
-    if (carrierStorage(instruction) && !instruction.result)
-      return leaveOperands(Unrelated::Restated);
-    // The store that follows names the borrowed place and makes the borrow.
-    if (restatedLoans.contains(*instruction.loan) && !instruction.result)
+    // Its users name the borrowed place exactly.
+    MirOperand operand = instruction.operands.front();
+    if (const auto place = placeOf(*instruction.loan);
+        place && !instruction.result)
+      operand.place = *place;
+    else if (carrierStorage(instruction) && !instruction.result)
       return leaveOperands(Unrelated::Restated);
     const MirLoan *loan = body.findLoan(*instruction.loan);
     const bool constructorField =
@@ -2712,8 +2918,7 @@ private:
     const std::uint32_t kept = instruction.result
                                    ? valueStorage(*instruction.result)
                                    : loanStorage(*instruction.loan);
-    const Typed value =
-        evaluate(instruction.operands.front(), at, storages[kept].typed.type);
+    const Typed value = evaluate(operand, at, storages[kept].typed.type);
     if (instruction.result)
       defineResult(instruction, at, value, "a borrow");
     if (namedLoans.contains(*instruction.loan) && !instruction.result) {
@@ -2867,6 +3072,7 @@ private:
       {
         leaveOperands(Unrelated::Ends);
         const Resolved place = resolve(*instruction.destination);
+        dropped.push_back(place.storage);
         access(at, place, AccessKind::End, "the end of its value");
         if (types.destroys(place.typed.type))
           destroyPart(place, at);
@@ -2883,8 +3089,11 @@ private:
     case MirInstructionKind::CallBody:
       break;
     case MirInstructionKind::AllocateObject:
-      // Its place is still empty.
+      // Its place is still empty. If the constructor fails, only the storage is
+      // given back.
       leaveOperands(Unrelated::Nothing);
+      if (instruction.destination)
+        define(resolve(*instruction.destination).storage, at);
       if (instruction.result)
         defineResult(instruction, at, constant(instruction.info.type),
                      "an allocation");
@@ -2999,7 +3208,9 @@ private:
       break;
     case MirTerminatorKind::Return:
       if (terminator.value) {
+        returns = true;
         const Typed value = evaluate(*terminator.value, at, body.returnType);
+        returns = false;
         if (hasResult)
           assign(at, declaredResult, value, "a return");
         else if (!value.regions.empty() && types.slots(body.returnType) != 0)

@@ -47,6 +47,7 @@ public:
       : hir(hir), program(program), types(program, schemes) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
+    initializing = findInitializing();
   }
 
   RegionCheckReport run() {
@@ -91,6 +92,7 @@ private:
   std::set<Key> relating;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
+  std::set<const MirBody *> initializing;
 
   // What an unsupported body requires of its callers is not known, so a caller
   // without errors is not accepted. One with errors stays rejected: a further
@@ -180,7 +182,8 @@ private:
       ++result.programBodies;
       if (skipped)
         ++result.skipped[skipped];
-      else if (!incomplete.contains(&body) && body.instructionCount() == 0 &&
+      else if (!incomplete.contains(&body) && !initializes(body) &&
+               body.instructionCount() == 0 &&
                std::none_of(body.blocks.begin(), body.blocks.end(),
                             [](const MirBlock &block) {
                               return block.terminator.value.has_value();
@@ -220,10 +223,29 @@ private:
       count(*startup, "startup");
   }
 
+  // Constructors whose record asks for something, even if MIR has no
+  // instruction for it.
+  bool initializes(const MirBody &body) const {
+    return initializing.contains(&body);
+  }
+  std::set<const MirBody *> findInitializing() const {
+    std::set<const MirBody *> found;
+    for (const MirConstructorInstance &constructor :
+         program.constructorInstances()) {
+      const auto *source = hir.findConstructorInstance(constructor.id);
+      if (constructor.definitionKind == MirDefinitionKind::Source &&
+          !(source && source->bodyOmitted) &&
+          std::any_of(constructor.initializers.begin(),
+                      constructor.initializers.end(), needsInstruction))
+        found.insert(&constructor.body);
+    }
+    return found;
+  }
+
   // A declaration and an empty function have nothing to check, and the
   // compiler's own call of `main` borrows nothing.
   bool hasBody(const MirBody &body) const {
-    return incomplete.contains(&body) ||
+    return incomplete.contains(&body) || initializes(body) ||
            std::any_of(body.blocks.begin(), body.blocks.end(),
                        [](const MirBlock &block) {
                          return !block.instructions.empty() ||

@@ -82,9 +82,16 @@ int check(std::string_view what, const std::string &source,
       if (body.verdict != one.verdict) {
         fail(one.function, "unexpected verdict");
         std::cerr << formatRegionReport({{body}}, true);
-      } else if (!one.error.empty() && body.errors.front().message.find(
-                                           one.error) == std::string::npos) {
-        fail(one.function, body.errors.front().message);
+      } else if (!one.error.empty()) {
+        // An unsupported body has reasons and no errors.
+        std::string all;
+        for (const auto &[reason, count] : body.unsupported)
+          all += reason + "; ";
+        const std::string &text = one.verdict == RegionVerdict::Unsupported
+                                      ? all
+                                      : body.errors.front().message;
+        if (text.find(one.error) == std::string::npos)
+          fail(one.function, text);
       }
     }
     if (!found)
@@ -98,6 +105,12 @@ MirBody &bodyOf(const HirProgram &hir, MirProgram &mir, std::string_view name) {
     if (function.source && function.source->name().lexeme == name)
       return const_cast<MirBody &>(
           *findMirBody(mir, {MirBodyKind::Function, function.id}));
+  for (const HirConstructorInstance &constructor : hir.constructorInstances())
+    if (constructor.source &&
+        std::string(constructor.source->name().lexeme) + "::constructor" ==
+            name)
+      return const_cast<MirBody &>(
+          *findMirBody(mir, {MirBodyKind::Constructor, constructor.id}));
   throw std::runtime_error("no such function");
 }
 
@@ -1801,7 +1814,64 @@ int main() { return two() + read() + after(); }
 // Lowering can give up on a part of a body and go on. The check must not
 // accept what is left. An endless loop leaves nothing out.
 GTI_UNIT_TEST(region_check_incomplete_bodies) {
-  return check("incomplete bodies", R"(
+  // One error can stand for a part that several bodies lack.
+  const int instances = check(
+      "instances", R"(
+class View<T> {
+public:
+  T& borrowed;
+  mut int owned = 1;
+  View(T& source) : borrowed(source) {}
+  mut int& invalid() mut {
+    mut View<T> local{this.borrowed};
+    mut int& parent = local.owned;
+    mut int& child = parent;
+    return child;
+  }
+};
+int number() { int x = 1; mut View<int> v{x}; return v.invalid(); }
+int truth() { bool x = true; mut View<bool> v{x}; return v.invalid(); }
+int other() { return 1; }
+int main() { return number() + truth() + other(); }
+)",
+      {{"number", unsupported}, {"truth", unsupported}, {"other", accepted}});
+  // The error points into the macro, and the mark is on the body that uses it.
+  const int expanded = check("a macro", R"(
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int&<a> ref() { return this.value; }
+  int get() { return this.value; }
+};
+class One<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  One(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+class Two<lifetime a, lifetime b> {
+public:
+  mut std::vector<View<a>> lefts;
+  mut std::vector<View<b>> rights;
+  Two(int&<a> x, int&<b> y) {
+    this.lefts.push_back(View<a>(x));
+    this.rights.push_back(View<b>(y));
+  }
+};
+#macro int first(int x, int y) {
+  Two<_, _> t{x, y};
+  View<_> v = t.lefts[0];
+  int& r = v.ref();
+  return r;
+}
+int uses(int& x, int& y) { return first!(x, y); }
+int other() { return 1; }
+int main() { int x = 1; int y = 2; return uses(x, y) + other(); }
+)",
+                             {{"uses", unsupported}, {"other", accepted}});
+  return instances + expanded +
+             check("incomplete bodies", R"(
 class View {
 public:
   int& borrowed;
@@ -1823,7 +1893,8 @@ int endless(int n) {
 }
 int main() { return endless(3); }
 )",
-               {{"View::invalid", unsupported}, {"endless", accepted}}) != 0;
+                   {{"View::invalid", unsupported}, {"endless", accepted}}) !=
+         0;
 }
 
 // A call through a base may run an override that the check does not cover.
@@ -1864,6 +1935,256 @@ int main() {
                 {"plain", accepted}}) != 0;
 }
 
+// A result is borrowed where the source names it, before the variables end. MIR
+// makes the borrow there, and the return names it again after the drops.
+GTI_UNIT_TEST(region_check_ended_places) {
+  const std::string source = R"(
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> v) : owner(v) {}
+  ~Guard() { this.owner = 0; }
+};
+class Outer<lifetime a> {
+public:
+  mut Guard<a> inner;
+  Outer(mut int&<a> v) : inner(Guard<a>(v)) {}
+};
+class Hold<lifetime a> {
+public:
+  mut Guard<a> guard;
+  mut int&<a> other;
+  Hold(mut int&<a> v, mut int&<a> w) : guard(Guard<a>(v)), other(w) {}
+};
+class Quiet<lifetime a> {
+public:
+  mut int&<a> owner;
+  Quiet(mut int&<a> v) : owner(v) {}
+};
+class Reads<lifetime a> {
+public:
+  int&<a> owner;
+  Reads(int&<a> v) : owner(v) {}
+  ~Reads() { int n = this.owner; }
+};
+mut int&<a> field<lifetime a>(mut int&<a> s) {
+  mut Guard<a> v = Guard<a>(s);
+  return v.owner;
+}
+mut int&<a> parameter<lifetime a>(mut Guard<a> v) { return v.owner; }
+mut int&<a> nested<lifetime a>(mut int&<a> s) {
+  mut Outer<a> v = Outer<a>(s);
+  return v.inner.owner;
+}
+mut int&<a> branches<lifetime a>(mut int&<a> s, bool b) {
+  mut Guard<a> v = Guard<a>(s);
+  if (b) { return v.owner; }
+  return s;
+}
+mut int&<a> beside<lifetime a>(mut int&<a> s, mut int&<a> t) {
+  mut Hold<a> v = Hold<a>(s, t);
+  return v.other;
+}
+mut int&<a> quiet<lifetime a>(mut int&<a> s) {
+  mut Quiet<a> v = Quiet<a>(s);
+  return v.owner;
+}
+int&<a> reads<lifetime a>(int&<a> s) {
+  Reads<a> v = Reads<a>(s);
+  return v.owner;
+}
+int main() { return 0; }
+)";
+  int failures = check("results of ending variables", source,
+                       {{"field", rejected, "a destructor"},
+                        {"parameter", rejected, "a destructor"},
+                        {"nested", rejected, "a destructor"},
+                        {"branches", rejected},
+                        {"beside", accepted},
+                        {"quiet", accepted},
+                        {"reads", accepted}});
+  // The same return, if it borrowed the place itself. The object is gone.
+  failures +=
+      check("a borrow after the end", source,
+            {{"field", unsupported}, {"quiet", unsupported}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              for (const std::string_view name : {"field", "quiet"})
+                for (MirBlock &block : bodyOf(hir, mir, name).blocks)
+                  if (block.terminator.kind == MirTerminatorKind::Return)
+                    block.terminator.value->kind = MirOperandKind::BorrowWrite;
+            });
+  return failures != 0;
+}
+
+// MIR leaves some base and field initializers out. What they would do with a
+// borrowed argument is then unknown, and not nothing.
+GTI_UNIT_TEST(region_check_missing_initializers) {
+  const std::string source = R"(
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Base<lifetime a> {
+public:
+  View<a> item;
+  Base(View<a> item) : item(item) {}
+};
+class Named<lifetime a> {
+public:
+  std::string_view<a> text;
+  Named(std::string_view<a> text) : text(text) {}
+};
+class Made<lifetime a> : public Base<a> {
+public:
+  Made(int& x) : Base<a>(View<a>(x)) {}
+};
+class Given<lifetime a> : public Base<a> {
+public:
+  Given(View<_> v) : Base<a>(v) {}
+};
+class Text<lifetime a> : public Named<a> {
+public:
+  Text(std::string_view text) : Named<a>(text) {}
+};
+class Written<lifetime a> {
+public:
+  mut View<a> item;
+  Written(View<a> v) : item(v) { this.item = v; }
+};
+class Default {
+public:
+  int number = 1;
+  Default() {}
+};
+class Plain : public Default {
+public:
+  int other;
+  Plain(int n) : other(n) {}
+};
+int main() {
+  int x = 1;
+  Made<_> made{x};
+  Given<_> given{View<_>(x)};
+  Text<_> text{"text"};
+  Written<_> written{View<_>(x)};
+  Plain plain{2};
+  return made.item.value + given.item.value + written.item.value +
+         plain.other + plain.number;
+}
+)";
+  int failures =
+      check("missing initializers", source,
+            {{"Made::constructor", unsupported, "a base initializer"},
+             {"Given::constructor", unsupported, "a base initializer"},
+             {"Text::constructor", accepted},
+             {"Written::constructor", accepted},
+             {"Default::constructor", accepted},
+             {"Plain::constructor", accepted}});
+  // The assignment in the body fills the same field. A constructor that keeps
+  // no instruction at all is not an empty one.
+  failures += check(
+      "removed initializers", source,
+      {{"Written::constructor", unsupported, "a field initializer"},
+       {"Default::constructor", unsupported, "a field initializer"},
+       {"Plain::constructor", unsupported, "a base initializer"}},
+      [](const HirProgram &hir, MirProgram &mir) {
+        for (const std::string_view name :
+             {"Written::constructor", "Default::constructor",
+              "Plain::constructor"})
+          for (MirBlock &block : bodyOf(hir, mir, name).blocks) {
+            std::erase_if(block.instructions, [&](const auto &instruction) {
+              return name == "Default::constructor" ||
+                     instruction.constructorInitializer == 1;
+            });
+            for (MirInstruction &instruction : block.instructions)
+              instruction.hirValue = 0;
+          }
+      });
+  return failures;
+}
+
+// A range loop keeps one borrow in a chain of variables, and a temporary in a
+// loop is made again after each of its ends. Neither is a use after the end.
+GTI_UNIT_TEST(region_check_repeated_places) {
+  return check("repeated places", R"(
+import std.iterator;
+import std.vector;
+class Counted {
+public:
+  mut int n = 0;
+  Counted() = default;
+  ~Counted() { this.n = 1; }
+};
+Counted made() { return Counted(); }
+int number() {
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i++) { sum = sum + made().n; }
+  return sum;
+}
+void fill<Range, std::copyable T>(mut Range& values, T& value)
+  requires std::mutable_range_of<Range, T> {
+  for (mut T& element : values) { element = value; }
+}
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  fill(values, 2);
+  return values[0u64] - 2 + number();
+}
+)",
+               {{"number", accepted}, {"fill", accepted}});
+}
+
+// Each arm of a `?:` makes a temporary that ends behind the join. MIR borrows
+// from the value there and destroys it under its other name.
+GTI_UNIT_TEST(region_check_temporaries_of_arms) {
+  return check("temporaries of arms", R"(
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> v) : owner(v) {}
+  ~Guard() { this.owner = 0; }
+};
+class Reads<lifetime a> {
+public:
+  int&<a> owner;
+  Reads(int&<a> v) : owner(v) {}
+  ~Reads() { int n = this.owner; }
+};
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) {
+  mut std::vector<View<a>> list{};
+  list.push_back(View<a>(x));
+  return list;
+}
+std::vector<View<a>> both<lifetime a>(mut int&<a> x) {
+  return yes() ? list_of(Guard<a>(x).owner) : list_of(Guard<a>(x).owner);
+}
+std::vector<View<a>> one<lifetime a>(mut int&<a> x, int&<a> y) {
+  return yes() ? list_of(y) : list_of(Guard<a>(x).owner);
+}
+std::vector<View<a>> reads<lifetime a>(int&<a> x) {
+  return yes() ? list_of(Reads<a>(x).owner) : list_of(Reads<a>(x).owner);
+}
+int main() {
+  mut int x = 1; int y = 2;
+  int seen = reads(y)[0u64].get() + both(x)[0u64].get();
+  return seen + one(x, y)[0u64].get();
+}
+)",
+               {{"both", rejected, "a destructor"},
+                {"one", rejected, "a destructor"},
+                {"reads", accepted}});
+}
+
 // Nothing borrowed enters an operation in silence: each operand is related,
 // or the operation states why it is not.
 GTI_UNIT_TEST(region_check_unrelated_operands) {
@@ -1871,6 +2192,7 @@ GTI_UNIT_TEST(region_check_unrelated_operands) {
 int seen(int& x) {
   View<_> view{x};
   int n = view.get();
+  int one = 1;
   return n;
 }
 int main() { int x = 1; return seen(x); }
@@ -1893,6 +2215,34 @@ int main() { int x = 1; return seen(x); }
                           if (instruction.kind == MirInstructionKind::Lifecycle)
                             instruction.operands = {operand};
                     });
+  // An operation that evaluates a borrow and does nothing with it.
+  failures += check("an operand of a literal", source, {{"seen", unsupported}},
+                    [&](const HirProgram &hir, MirProgram &mir) {
+                      MirBody &body = bodyOf(hir, mir, "seen");
+                      const MirOperand operand = borrowed(body);
+                      bool changed = false;
+                      for (MirBlock &block : body.blocks)
+                        for (MirInstruction &instruction : block.instructions)
+                          if (instruction.kind == MirInstructionKind::Compute &&
+                              instruction.operation == MirOperation::Literal) {
+                            instruction.operands = {operand};
+                            changed = true;
+                          }
+                      if (!changed)
+                        throw std::runtime_error("no literal");
+                    });
+  // `{}` takes nothing in.
+  failures += check("an empty array", R"(
+import std.string_view;
+class Slots<T> {
+  mut T values[3];
+public:
+  Slots() : values({}) {}
+  T first() { return this.values[0]; }
+};
+int main() { return int(Slots<std::string_view>().first().size()); }
+)",
+                    {{"Slots::constructor", accepted}});
   // MIR gives this end no value today; one that had a value would hand it to
   // the caller.
   failures += check("a value of a failure", source, {{"seen", unsupported}},
@@ -1991,7 +2341,7 @@ int main() {
   for (const std::string_view line :
        {"region-check reject: kind=lifetime-too-short function=escape line=9 ",
         "region-check reject: kind=written-while-borrowed function=written "
-        "line=15 column=3 borrow-line=14 borrow-column=3 file=",
+        "line=15 column=3 borrow-line=14 borrow-column=15 file=",
         "region-check reject: kind=destroyed-while-borrowed function=ended "
         "line=24 column=5 borrow-line=24 borrow-column=17 file=",
         " unaccounted=0 "})
