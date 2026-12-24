@@ -73,13 +73,29 @@ struct SignatureShape {
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
 
-  // LC-7: whether a body could need a relation that this does not write. The
-  // shorter side is unwritten, or is `static` for a slot of a type argument.
-  [[nodiscard]] bool canInfer() const {
+  // LC-7: the lifetimes that an input lets a body store under. One that every
+  // input may shorten is no place to store anything.
+  std::vector<bool> stored;
+
+  // Whether a body could relate an unwritten lifetime at all. A checked body
+  // shows whether it does.
+  [[nodiscard]] bool mayRelate() const {
     return unwritten.size() > names.size() ||
            (unwritten.size() > 1 &&
             std::find(unwritten.begin(), unwritten.end(), true) !=
                 unwritten.end());
+  }
+
+  // LC-7: whether a body could need a relation that this does not write. The
+  // shorter side is an unwritten lifetime that something can be stored under,
+  // or it is `static` for a slot of a type argument.
+  [[nodiscard]] bool canInfer() const {
+    if (unwritten.size() > names.size())
+      return true;
+    for (std::size_t i = 0; unwritten.size() > 1 && i < stored.size(); ++i)
+      if (stored[i] && unwritten[i])
+        return true;
+    return false;
   }
 };
 

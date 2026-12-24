@@ -100,6 +100,7 @@ brk('a holder passed by value is not borrowed', BODY, '          values[i] = bor
 # --- what is reported instead of guessed
 brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrowed value that nothing makes");', '        if (!BROKEN) unsupported("a borrowed value that nothing makes");')
 brk('a callee without a body needs nothing', BODY, '      unsupported("a call of a function without a body here");', '      if (!BROKEN) unsupported("a call of a function without a body here");')
+brk('a callee without a body stores nothing', TYPES, '        shape.stored[value.regions[i] - 1] = true;', '        shape.stored[value.regions[i] - 1] = !BROKEN;')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
 
 # --- signatures and inferred relations (LC-7, LC-9)

@@ -413,7 +413,7 @@ private:
         key.first == MirBodyKind::Constructor) {
       const SignatureShape *signature = generated.signature;
       // A pointer in the result can hide what a body does with it, too.
-      if (!signature || signature->canInfer() ||
+      if (!signature || signature->mayRelate() ||
           (signature->result && !signature->result->regions.empty()))
         relating.insert(key);
     }

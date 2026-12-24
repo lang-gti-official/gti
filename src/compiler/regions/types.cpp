@@ -749,6 +749,19 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     finish(value);
   if (shape.result)
     finish(*shape.result);
+  shape.stored.assign(shape.unwritten.size(), false);
+  const auto storedIn = [&](const Typed &value, bool whole) {
+    const TypeLayout &outer = layout(value.type);
+    for (std::size_t i = 0; i < value.regions.size(); ++i)
+      if (value.regions[i] != staticRegion &&
+          (whole || outer.variance[i] != RegionVariance::Covariant))
+        shape.stored[value.regions[i] - 1] = true;
+  };
+  // A constructor or destructor writes the object itself.
+  if (shape.receiver)
+    storedIn(*shape.receiver, shape.receiver->type.kind != Kind::Reference);
+  for (const Typed &value : shape.parameters)
+    storedIn(value, false);
   for (const auto &[longer, shorter] : bounds) {
     if ((shorter != staticRegion && positionOf[shorter] == staticRegion) ||
         (longer != staticRegion && positionOf[longer] == staticRegion)) {
@@ -914,7 +927,11 @@ TypeTable::declarationShape(const RegionScheme &declared,
       for (; next < use.parameters.size(); ++next) {
         RegionSubstitution one;
         parameters.push_back(use.parameters[next].erased);
-        if (!bindRegionType(stripped(element), stripped(use.parameters[next]),
+        // An element that is not declared as a reference can be one.
+        const bool reference = element.erased.kind == Kind::Reference;
+        if (!bindRegionType(stripped(element),
+                            reference ? stripped(use.parameters[next])
+                                      : use.parameters[next],
                             one, unused)) {
           fail("an argument its declaration does not describe");
           return std::nullopt;

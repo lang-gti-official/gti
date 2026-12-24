@@ -666,6 +666,7 @@ GTI_UNIT_TEST(region_check_missing_bodies) {
 void put(mut View<_>& to, View<_> value);
 void putWritten<lifetime a>(mut View<a>& to, View<a> value);
 int look(View<_> value);
+int both(View<_> value, View<_> other);
 int unknown() {
   int y = 1; mut View<_> seen{y};
   { int x = 2; put(seen, View<_>(x)); }
@@ -682,13 +683,17 @@ int writtenOwn() {
   return seen.get();
 }
 int looked() { int x = 2; return look(View<_>(x)); }
-int main() { return unknown() + written() + writtenOwn() + looked(); }
+int two() { int y = 1; int x = 2; return both(View<_>(x), View<_>(y)); }
+int main() {
+  return unknown() + written() + writtenOwn() + looked() + two();
+}
 )",
                {{"unknown", unsupported},
-                // The borrow of `to` itself is still unwritten.
-                {"written", unsupported},
-                {"writtenOwn", unsupported},
-                {"looked", accepted}});
+                // Nothing can be stored under the unwritten borrow of `to`.
+                {"written", rejected, "conflicts"},
+                {"writtenOwn", accepted},
+                {"looked", accepted},
+                {"two", accepted}});
 }
 
 // LC-9: a caller through the interface sees only the interface's signature.
