@@ -4618,22 +4618,18 @@ Version 10 adds a row for every entry with what its body requires of callers
 beyond its signature (LC-7 of RFC 0021). The row holds pairs of positions in
 the signature's list of lifetimes, the first outliving the second or being
 `static`, and a digest of how those positions are numbered. A row can also say
-that the producer could not determine this. Only the RFC 0021 check reads the
-rows: it lowers a function, constructor or destructor from the package's source
-when the row is missing or undetermined, or when its digest is not the one that
-the caller computes. A caller whose callee has neither a usable row nor a
-source body cannot be checked. A call through a `virtual` or `extern "C"`
-declaration uses the declared signature alone and needs no row. Producers do
-not run the check yet, so every row is undetermined. An archive of an older
+that the producer could not determine this. The rows are only a format so far:
+no producer runs the RFC 0021 check, so every row is undetermined, and that
+check reads none. It lowers every body from source, a package's included. A
+call to a body without source cannot be judged yet. A call through a
+`virtual` or `extern "C"` declaration uses the declared signature alone and
+needs no row. An archive of an older
 version binds no entries.
 
-A row also depends on the rows of the functions its body calls. Within a
-package, the producer checks all of them together. A callee in another package
-is covered by that package's exact archive digest and by the digests of its
-sources, which the calling package records. The records of an application's
-last build hold the same row with each function's other facts, so a function
-whose row changes has its callers checked again, and theirs, until no row
-changes.
+A row also depends on the rows of the functions its body calls, in the same
+package or another. Checking callers again when such a row changes is not done
+yet. An application's records of its last build have a place for the row beside
+each function's other facts.
 
 A native entry can also name globals and thread-local variables of a package.
 MIR computes the transitive read and write set. It is the summary a consumer

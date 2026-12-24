@@ -44,8 +44,6 @@ public:
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
         uncalledConstructors(scope.uncalledConstructors),
-        requireRelations(scope.requireRelations),
-        relationSources(scope.relationSources),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -3088,17 +3086,6 @@ private:
                                           : std::optional(row->second);
   }
 
-  // Whether the RFC 0021 check can do without the body of an entry.
-  template <class Source>
-  bool relationsKnown(const std::optional<RegionRelations> &row,
-                      const Source *source) const {
-    return !requireRelations ||
-           (row && row->determined &&
-            !(source && relationSources &&
-              relationSources->contains(
-                  {source->name().source.text(), source->name().position})));
-  }
-
   // The package entry that defines a constructor or destructor instance.
   // `symbol` names the instance within one package's scope.
   template <class Instance, class Symbol>
@@ -3117,8 +3104,6 @@ private:
         continue;
       HirPackageEntry entry{entries, {}, {}};
       entry.relations = relationsRow(*entries, name);
-      if (!relationsKnown(entry.relations, instance.source))
-        continue;
       if (const auto retention = entries->retentions.find(name);
           retention != entries->retentions.end())
         entry.retention = retention->second;
@@ -3237,8 +3222,6 @@ private:
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
           auto relations = relationsRow(*entries, symbol);
-          if (!relationsKnown(relations, snapshot.source))
-            continue;
           if (entries->application && snapshot.source &&
               editedSince(*entries, *snapshot.source))
             break;
@@ -9407,9 +9390,6 @@ private:
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
   bool uncalledConstructors = false;
-  bool requireRelations = false;
-  const std::set<std::pair<std::string, std::size_t>> *relationSources =
-      nullptr;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

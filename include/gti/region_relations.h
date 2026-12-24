@@ -4,6 +4,9 @@
 // for callers that do not have the body: a compiled package's functions, and
 // those that an incremental build took from the previous one.
 //
+// Only the format so far. No body is recorded as determined, and the check
+// does not read a record: it analyses every body from source.
+//
 // Calls through `virtual` and `extern "C"` declarations never need this. They
 // use the declared signature alone, whatever body they reach. That is safe:
 // an override that stores what its signature does not say is an error at the

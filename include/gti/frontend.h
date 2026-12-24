@@ -91,15 +91,12 @@ struct FrontendOptions {
   std::function<void(SemanticVisitor &, const FrontendResult &)>
       inspectSemantics;
   // The same for MIR, with the program's lifetime schemes still available. It
-  // sees MIR that the borrow checker rejected too.
+  // sees MIR that the borrow checker rejected too. A body that a package or an
+  // earlier build defines is lowered from source as well: the RFC 0021 check
+  // does not apply the relations that their records can hold yet.
   std::function<void(RegionSchemeProvider &, const HirProgram &,
                      const MirProgram &)>
       inspectMir;
-  // With `inspectMir`, a function, constructor or destructor that a package or
-  // an earlier build defines is lowered from source unless its row determines
-  // its borrow relations. So are these, named by file and name position: the
-  // ones whose row the check could not use.
-  std::set<std::pair<std::string, std::size_t>> relationSources;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;

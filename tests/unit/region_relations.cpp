@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <functional>
 #include <iostream>
-#include <set>
 #include <stdexcept>
 
 namespace {
@@ -83,12 +82,10 @@ using Inspect = std::function<void(RegionSchemeProvider &, const HirProgram &,
                                    const MirProgram &)>;
 
 // Analyses the application against `entries` for the library, if any.
-FrontendResult
-analyze(const std::filesystem::path &root,
-        std::shared_ptr<const CheckedPackageEntries> entries,
-        Inspect inspect = {},
-        std::set<std::pair<std::string, std::size_t>> sources = {},
-        const std::string &text = application) {
+FrontendResult analyze(const std::filesystem::path &root,
+                       std::shared_ptr<const CheckedPackageEntries> entries,
+                       Inspect inspect = {},
+                       const std::string &text = application) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
   auto graph = loader.load(root / "main.gti", text, {},
@@ -106,7 +103,6 @@ analyze(const std::filesystem::path &root,
   options.lowerReachableOnly = true;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = std::move(inspect);
-  options.relationSources = std::move(sources);
   return Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
                                          loader.sources());
 }
@@ -213,8 +209,8 @@ GTI_UNIT_TEST(region_relations_rows) {
   return failures;
 }
 
-// A checking analysis binds an entry only if its row is enough. Without it,
-// the caller is judged by the source body: it keeps the owner alive or not.
+// The check does not apply rows yet, so none may stand in for a body: what
+// `put` stores must show in its callers' verdicts, whatever its row says.
 GTI_UNIT_TEST(region_relations_bindings) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
@@ -234,83 +230,70 @@ GTI_UNIT_TEST(region_relations_bindings) {
   if (failures != 0)
     return failures;
 
-  const auto check =
-      [&](std::string_view what, const auto &change, bool bound,
-          std::set<std::pair<std::string, std::size_t>> sources = {}) {
-        auto entries =
-            std::make_shared<CheckedPackageEntries>(*producer.entries);
-        for (const std::string &symbol :
-             {producer.put, producer.tagged, producer.constructor,
-              producer.destructor})
-          change(entries->relations, symbol);
-        const auto expected = entries->relations;
-        bool inspected = false;
-        const FrontendResult result = analyze(
-            root, entries,
-            [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                const MirProgram &mir) {
-              inspected = true;
-              const auto *put = function(hir, "put");
-              const auto *tagged = function(hir, "tagged");
-              if (!put || !tagged)
-                return fail(what, "the application lost a call");
-              for (const auto *one : {put, tagged})
-                if (mir.checkedPackageDefinition(one->id) != bound)
-                  fail(what, bound ? "a function was lowered from source"
-                                   : "a function was bound");
-              const auto *row =
-                  mir.regionRelations({MirBodyKind::Function, put->id});
-              if (bound && (!row || *row != expected.at(producer.put)))
-                fail(what, "the caller does not see the row");
-              if (!bound && row)
-                fail(what, "a source body has the package's row");
-              if (bound)
-                return; // `Tag` is not reached.
-              bool constructed = false, destroyed = false;
-              for (const auto &one : hir.constructorInstances())
-                constructed |= mir.packageConstructor(one.id) != nullptr;
-              for (const auto &one : hir.destructorInstances())
-                destroyed |= mir.packageDestructor(one.id);
-              if (constructed || destroyed)
-                fail(what, "a constructor or destructor was bound");
-              int judged = 0;
-              for (const auto &body : checkRegions(hir, mir, schemes).bodies) {
-                judged += body.name == "alive" || body.name == "changed";
-                if (body.name == "alive" &&
-                    body.verdict != RegionVerdict::Accepted)
-                  fail(what, "rejected a caller that keeps the owner");
-                if (body.name == "changed" &&
-                    body.verdict != RegionVerdict::Rejected)
-                  fail(what, "accepted a caller that changes the owner");
-              }
-              if (judged != 2)
-                fail(what, "a caller was not judged");
-            },
-            std::move(sources), application + changing);
-        if (!inspected) {
-          fail(what, "the application was not analysed");
-          for (const Diagnostic &diagnostic : result.diagnostics)
-            std::cerr << diagnostic.message << '\n';
-        }
-      };
-  const auto keep = [](PackageRelations &, const std::string &) {};
-  check("determined", keep, true);
-  check(
-      "missing",
-      [](PackageRelations &rows, const std::string &symbol) {
-        rows.erase(symbol);
-      },
-      false);
-  check(
-      "undetermined",
-      [](PackageRelations &rows, const std::string &symbol) {
-        rows[symbol] = {};
-      },
-      false);
-  std::set<std::pair<std::string, std::size_t>> sources;
-  for (const std::string_view name : {"put(", "tagged(", "Tag(int", "Tag()"})
-    sources.emplace((root / "kit.gti").string(), library.find(name));
-  check("named by the check", keep, false, sources);
+  const auto check = [&](std::string_view what, const auto &change) {
+    auto entries = std::make_shared<CheckedPackageEntries>(*producer.entries);
+    for (const std::string &symbol :
+         {producer.put, producer.tagged, producer.constructor,
+          producer.destructor})
+      change(entries->relations, symbol);
+    bool inspected = false;
+    const FrontendResult result = analyze(
+        root, entries,
+        [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+            const MirProgram &mir) {
+          inspected = true;
+          const auto *put = function(hir, "put");
+          const auto *tagged = function(hir, "tagged");
+          if (!put || !tagged)
+            return fail(what, "the application lost a call");
+          for (const auto *one : {put, tagged})
+            if (mir.checkedPackageDefinition(one->id))
+              fail(what, "a function was bound");
+          if (mir.regionRelations({MirBodyKind::Function, put->id}))
+            fail(what, "a source body has the package's row");
+          bool constructed = false, destroyed = false;
+          for (const auto &one : hir.constructorInstances())
+            constructed |= mir.packageConstructor(one.id) != nullptr;
+          for (const auto &one : hir.destructorInstances())
+            destroyed |= mir.packageDestructor(one.id);
+          if (constructed || destroyed)
+            fail(what, "a constructor or destructor was bound");
+          int judged = 0;
+          for (const auto &body : checkRegions(hir, mir, schemes).bodies) {
+            judged += body.name == "alive" || body.name == "changed";
+            if (body.name == "alive" && body.verdict != RegionVerdict::Accepted)
+              fail(what, "rejected a caller that keeps the owner");
+            if (body.name == "changed" &&
+                body.verdict != RegionVerdict::Rejected)
+              fail(what, "accepted a caller that changes the owner");
+          }
+          if (judged != 2)
+            fail(what, "a caller was not judged");
+        },
+        application + changing);
+    if (!inspected) {
+      fail(what, "the application was not analysed");
+      for (const Diagnostic &diagnostic : result.diagnostics)
+        std::cerr << diagnostic.message << '\n';
+    }
+  };
+  // The row of `put` has the pair that rejects `changed`.
+  check("determined", [](PackageRelations &, const std::string &) {});
+  check("numbered another way",
+        [](PackageRelations &rows, const std::string &symbol) {
+          rows[symbol] = determinedRegionRelations("another numbering",
+                                                   rows[symbol].pairs);
+        });
+  check("without its pair",
+        [](PackageRelations &rows, const std::string &symbol) {
+          rows[symbol] = determinedRegionRelations(numbering, {});
+        });
+  check("missing", [](PackageRelations &rows, const std::string &symbol) {
+    rows.erase(symbol);
+  });
+  check("undetermined", [](PackageRelations &rows, const std::string &symbol) {
+    rows[symbol] = {};
+  });
 
   // Today's compiler binds the entries whatever the rows say.
   auto entries = std::make_shared<CheckedPackageEntries>(*producer.entries);
@@ -322,14 +305,12 @@ GTI_UNIT_TEST(region_relations_bindings) {
   return failures;
 }
 
-// The check asks for source facts, which a body that another object defines
-// does not have. It needs none; a body that is present still does.
+// An analysis for source facts can bind a body that another object defines. It
+// has none and needs none; a body that is present still does.
 GTI_UNIT_TEST(region_relations_source_facts) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
-  const FrontendResult result = analyze(
-      root, producer.entries,
-      [](RegionSchemeProvider &, const HirProgram &, const MirProgram &) {});
+  const FrontendResult result = analyze(root, producer.entries);
   int failures = 0;
   const auto expect = [&](bool value, std::string_view what) {
     if (!value) {

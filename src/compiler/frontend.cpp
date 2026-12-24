@@ -3652,14 +3652,12 @@ HirLoweringResult Frontend::lowerHir(
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly && bindPackages)
+        !options.lowerEntryUnitOnly && bindPackages && !options.inspectMir)
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
     // The RFC 0021 check judges constructors that nothing calls (gti#1187).
     scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
-    scope.requireRelations = static_cast<bool>(options.inspectMir);
-    scope.relationSources = &options.relationSources;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||
