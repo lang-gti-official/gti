@@ -72,7 +72,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, NOT_JUDGED, OTHER, REJECT,
+from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, INCOMPLETE, NOT_JUDGED, OTHER, REJECT,
                                           RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -420,6 +420,8 @@ def run(args: argparse.Namespace) -> int:
     if new:
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")
+        unfinished = sum(m.verdict.message == INCOMPLETE for m in measured.values())
+        print(f"  {unfinished} programs have {INCOMPLETE}")
     print(f"  {len(both)} of the rejections prove little: the valid pair is rejected too")
     if args.gaps:
         print("".join(f"  {name}: rejected together with its valid pair\n" for name in both),

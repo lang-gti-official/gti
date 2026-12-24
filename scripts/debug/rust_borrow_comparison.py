@@ -115,6 +115,8 @@ RESTRICTIONS = re.compile(
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
+# The new checker's reason for a body that lowering did not finish.
+INCOMPLETE = "a body that was not lowered completely"
 # Accepted, but for an error of today's checker in one of the bodies. It is neither: most of
 # these programs are right, and one that rustc rejects would be a wrong acceptance.
 TAKEN_BACK = "taken back"
@@ -130,6 +132,7 @@ OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, TA
             NO_VERDICT, UNCHECKED, INVALID)
 CURRENT, NEW = "today's checker", "the new checker"
 TIMEOUT_SECONDS = 60
+PAUSE_SECONDS = 5
 # A process that passes either limit has crashed; it has given no verdict.
 MEMORY_BYTES = 4 << 30
 
@@ -227,12 +230,16 @@ def judge_new(status: int, output: str, source: str, mir: str | None
         return Verdict(REJECT, sorted({r.kind for r in report.rejections})), report
     if report.taken_back:
         return Verdict(TAKEN_BACK, message=report.reasons[0]), report
-    kind = UNSUPPORTED if report.counts["unsupported"] else ACCEPT
+    kind, message = ACCEPT, ""
+    if report.counts["unsupported"]:
+        # What today's compiler leaves unfinished says nothing about the new checker.
+        kind = UNSUPPORTED
+        message = INCOMPLETE if INCOMPLETE in report.reasons else "; ".join(sorted(report.reasons))
     # Without MIR nothing but the report says that every body was checked. A rejection
     # needs no more, because the caller looks at its place or at rustc's verdict.
     if mir is None:
         kind = UNCONFIRMED_ACCEPT if kind == ACCEPT else f"{kind}, {UNCONFIRMED}"
-    return Verdict(kind), report
+    return Verdict(kind, message=message), report
 
 
 def classify_rust(status: int, output: str, source: str = "") -> Verdict:
@@ -294,8 +301,19 @@ def memory(pid: int) -> int:
     return int(used[1]) * 1024 if used else 0
 
 
+def wait_while_paused() -> None:
+    """Start nothing while the file that `GTI_SWEEP_PAUSE` names exists.
+
+    Another task that needs the machine creates the file, and removes it when it is done.
+    """
+    pause = os.environ.get("GTI_SWEEP_PAUSE")
+    while pause and os.path.exists(pause):
+        time.sleep(PAUSE_SECONDS)
+
+
 def invoke(command: list[str], cwd: Path) -> tuple[int, str]:
     """The exit status and the output, or -1 and which limit the process passed."""
+    wait_while_paused()
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
                                    stderr=output, start_new_session=True)
@@ -557,6 +575,33 @@ def flat_differences(results: list[Result]) -> list[str]:
     return failures
 
 
+def unjudged(results: list[Result]) -> list[str]:
+    """Lines that say why the new checker did not judge programs, by rustc's verdict."""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for result in results:
+        verdict = result.new
+        if verdict and result.rust.kind in (ACCEPT, REJECT) and verdict.kind not in (ACCEPT, REJECT):
+            reason = INCOMPLETE if verdict.message == INCOMPLETE else verdict.kind
+            counts[reason][result.rust.kind] += 1
+    return [f"  {reason}: {number[REJECT]} that rustc rejects, {number[ACCEPT]} that it accepts"
+            for reason, number in sorted(counts.items())]
+
+
+def rejections_by_rule(results: list[Result], checker: str) -> str:
+    """How many programs that rustc accepts are rejected, apart from decided differences."""
+    named: Counter[str] = Counter()
+    others = 0
+    for result in results:
+        if result.judged(checker)[1] == STRICT:
+            route = find_route(parse_key(result.key).route)
+            if route and route.difference:
+                named[route.difference] += 1
+            else:
+                others += 1
+    return "; ".join([str(others), *(f"and {count} by the rule `{name}`"
+                                     for name, count in sorted(named.items()))])
+
+
 def named_differences(results: list[Result]) -> tuple[list[str], list[str]]:
     """Lines that count the decided differences between the languages, and failures.
 
@@ -764,6 +809,8 @@ def run(args: argparse.Namespace) -> int:
         print(f"  the verdict of rustc from {checker}: {agreed} of {len(judged)} judged, "
               f"{len(results) - len(judged)} not judged")
         print(f"  programs rustc rejects that {checker} accepts: {acceptances(results, checker)}")
+        print(f"  programs rustc accepts that {checker} rejects: "
+              f"{rejections_by_rule(results, checker)}")
     for checker in checkers:
         pairs = [(r.gti, r.flat) if checker == CURRENT else (r.new, r.new_flat)
                  for r in results if r.flat]
@@ -787,6 +834,9 @@ def run(args: argparse.Namespace) -> int:
                 print(f"  {r.memory.kind} ({r.memory.detail}): {r.key}")
     known = Counter((r.outcome, e.issue, e.reason) for r in differences
                     if (e := explained[id(r)]) is not None)
+    if args.new:
+        print(f"\nwhy {NEW} did not judge:")
+        print("\n".join(unjudged(results)))
     named, wrongly_named = named_differences(results)
     if named:
         print("\ndecided differences, valid in GTI and refused by rustc in the same words:")

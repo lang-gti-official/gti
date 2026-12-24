@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 from itertools import combinations
+import os
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -118,6 +119,27 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.rust(1, "error[E0308]: mismatched types"), "other")
         self.assertEqual(self.rust(1, "error[E0597]: `x`", "error[E0308]: mismatched"), "other")
         self.assertEqual(self.rust(1), "other")
+
+    def test_reasons_and_rules_are_counted_apart(self) -> None:
+        verdict = comparison.Verdict
+
+        def result(route: str, rust: str, new: str, message: str = "") -> comparison.Result:
+            key = next(c.key for c in model.cases() if c.route == route)
+            return comparison.Result(key, "agree", verdict("accept"), verdict(rust),
+                                     new=verdict(new, message=message),
+                                     new_outcome=comparison.STRICT)
+
+        self.assertEqual(comparison.unjudged([
+            result("kept", "reject", "unsupported", comparison.INCOMPLETE),
+            result("kept", "accept", "unsupported", "a closure body"),
+            result("kept", "reject", "unsupported", "a closure body"),
+            result("kept", "accept", "accept")]),
+            [f"  {comparison.INCOMPLETE}: 1 that rustc rejects, 0 that it accepts",
+             "  unsupported: 1 that rustc rejects, 1 that it accepts"])
+        self.assertEqual(comparison.rejections_by_rule([
+            result("kept", "accept", "reject"), result("late_receiver.local", "accept", "reject")],
+            comparison.NEW), "1; and 1 by the rule `"
+            + model.find_route("late_receiver.local").difference + "`")
 
     def test_outcomes(self) -> None:
         verdict = comparison.Verdict
@@ -379,6 +401,22 @@ class LimitTest(unittest.TestCase):
         self.limit("TIMEOUT_SECONDS", 1)
         status, output = self.outcome("import time; time.sleep(60)")
         self.assertEqual((status, output), (-1, "stopped after 1 s"))
+
+    def test_nothing_starts_while_the_pause_file_exists(self) -> None:
+        self.limit("PAUSE_SECONDS", 0.01)
+        with tempfile.TemporaryDirectory() as folder:
+            pause = Path(folder) / "quiet"
+            pause.touch()
+            waits = []
+
+            def sleep(_: float) -> None:
+                waits.append(pause.exists())
+                pause.unlink()
+
+            with mock.patch.dict(os.environ, {"GTI_SWEEP_PAUSE": str(pause)}), \
+                    mock.patch.object(comparison.time, "sleep", sleep):
+                comparison.wait_while_paused()
+            self.assertEqual(waits, [True])
 
     def test_a_crash_after_a_diagnostic_is_no_rejection(self) -> None:
         output = "error[GTI-S2017]: no\n"
