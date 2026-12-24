@@ -522,12 +522,12 @@
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_dead",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_ok",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
   },
   {
