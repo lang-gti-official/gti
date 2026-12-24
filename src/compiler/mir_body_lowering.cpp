@@ -4241,9 +4241,9 @@ private:
     valid = rebuildMirValueUses(output) && valid;
     valid = validateSourceProvenance() && valid;
     // What follows judges the finished body; everything before it built it.
-    unlowered = unlowered || !valid ||
-                (provenDeadEnd != 0 &&
-                 mirBlockIsExecutable(output, provenDeadEnd));
+    unlowered =
+        unlowered || !valid ||
+        (provenDeadEnd != 0 && mirBlockIsExecutable(output, provenDeadEnd));
     finishSourceDebug();
     // A seed body (no retaining snapshot yet) only supplies storage-transfer
     // shapes to the rebuild; it is never executable and its verdict is never
