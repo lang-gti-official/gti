@@ -1,0 +1,18 @@
+// Distinct regions never acquire the same-region shared supplier alternatives.
+//@ run-pass
+enum Triple<lifetime a, lifetime b, lifetime c> {
+  triple(mut int&<a> first, int&<b> second, mut int&<c> third)
+};
+Triple<a, b, c> make<lifetime a, lifetime b, lifetime c>(
+    mut int&<a> first, int&<b> second, mut int&<c> third) {
+  return Triple<a, b, c>::triple(first, second, third);
+}
+int main() {
+  mut int first = 11;
+  int second = 13;
+  mut int third = 17;
+  { auto triple = make(first, second, third); }
+  first = 7;
+  third = 9;
+  return first + third - 16;
+}

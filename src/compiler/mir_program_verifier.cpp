@@ -3804,6 +3804,9 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
   return {};
 }
 
+using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
+    const MirBody &, std::size_t, MirValueId)>;
+
 [[nodiscard]] MirVerificationResult verifyMirBorrowProducers(
     const MirProgram &program, const MirBody &body, std::size_t owner,
     const std::function<bool(HirFunctionInstanceId)> &completeReturnProof,
@@ -3811,6 +3814,7 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         &completeConstructorProof,
     const std::function<bool(const MirBody &, std::size_t, MirInstructionId)>
         &noNormalResultProof,
+    const CompleteBorrowValueLookup &completeValueFact,
     MirCarrierAnalysis &carrierAnalysis) {
   if (auto entries = verifyStoredEntryPaths(program, body, owner);
       !entries.valid()) {
@@ -7867,8 +7871,36 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                                  mappedAlternatives.begin(),
                                  mappedAlternatives.end());
         }
-        if (!inlineSources && expectedSources.size() <= 1 &&
-            actualSources.size() <= 1 && instruction.borrowArguments.empty()) {
+        // A complete enum contract states its suppliers per result field.
+        // The same mutable input may also supply a shared field. Flattening
+        // it to the input's one permission loses that declared alternative.
+        // Obtain the exact expected tuples from independent executable flow,
+        // never from the result value's attached dependency claim alone.
+        bool completeMappedSources = false;
+        const bool mixedSourceAccess = std::any_of(
+            actualSources.begin(), actualSources.end(),
+            [&](const auto &source) {
+              return source.source != 0 &&
+                     std::any_of(actualSources.begin(), actualSources.end(),
+                                 [&](const auto &other) {
+                                   return source.source == other.source &&
+                                          source.access != other.access;
+                                 });
+            });
+        if (mixedSourceAccess && completeFunction && completeResult &&
+            instruction.dispatch == CallDispatch::Static &&
+            instruction.info.type.kind == SemanticType::Enum &&
+            instruction.result) {
+          const auto *observed =
+              completeValueFact(body, owner, *instruction.result);
+          if (observed) {
+            expectedSources = observed->dependencies;
+            completeMappedSources = true;
+          }
+        }
+        if (!completeMappedSources && !inlineSources &&
+            expectedSources.size() <= 1 && actualSources.size() <= 1 &&
+            instruction.borrowArguments.empty()) {
           // A compact sole-origin loan may omit its destination path, but an
           // explicitly published path must still describe the result, never
           // a field from the selected input's different carrier layout.
@@ -7992,9 +8024,12 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           return std::any_of(
               sources.begin(), sources.end(), [&](const auto &candidate) {
                 return candidate.access == source.access &&
-                       ((!mappedConstruction && mappedCallSources.empty()) ||
+                       ((!completeMappedSources && !mappedConstruction &&
+                         mappedCallSources.empty()) ||
                         candidate.designatedFields ==
                             source.designatedFields) &&
+                       (!completeMappedSources ||
+                        candidate.conditions == source.conditions) &&
                        sameCanonicalPlace(expected,
                                           canonical(candidate.source));
               });
@@ -13089,6 +13124,7 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
         &completeConstructorProof,
     const std::function<bool(const MirBody &, std::size_t, MirInstructionId)>
         &noNormalResultProof,
+    const CompleteBorrowValueLookup &completeValueFact,
     const std::function<bool(const MirFunctionInstance &, MirBlockId)>
         &emptyReturn) {
   // Establish the storage invariant before allowing a text-field shell to
@@ -13101,37 +13137,38 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
   appendVerification(result,
                      verifyMirCallableMetadata(program, program.module(), 0,
                                                nullptr, completeReturnProof));
-  appendVerification(result, verifyMirBorrowProducers(
-                                 program, program.module(), 0,
-                                 completeReturnProof, completeConstructorProof,
-                                 noNormalResultProof, carrierAnalysis));
+  appendVerification(result,
+                     verifyMirBorrowProducers(
+                         program, program.module(), 0, completeReturnProof,
+                         completeConstructorProof, noNormalResultProof,
+                         completeValueFact, carrierAnalysis));
   for (const MirClassInstance &instance : program.classInstances()) {
     appendVerification(result, verifyMirCallableMetadata(
                                    program, instance.fieldInitializers,
                                    instance.id, nullptr, completeReturnProof));
     appendVerification(
-        result, verifyMirBorrowProducers(program, instance.fieldInitializers,
-                                         instance.id, completeReturnProof,
-                                         completeConstructorProof,
-                                         noNormalResultProof, carrierAnalysis));
+        result, verifyMirBorrowProducers(
+                    program, instance.fieldInitializers, instance.id,
+                    completeReturnProof, completeConstructorProof,
+                    noNormalResultProof, completeValueFact, carrierAnalysis));
     appendVerification(result, verifyMirCallableMetadata(
                                    program, instance.staticFieldInitializers,
                                    instance.id, nullptr, completeReturnProof));
-    appendVerification(result, verifyMirBorrowProducers(
-                                   program, instance.staticFieldInitializers,
-                                   instance.id, completeReturnProof,
-                                   completeConstructorProof,
-                                   noNormalResultProof, carrierAnalysis));
+    appendVerification(
+        result, verifyMirBorrowProducers(
+                    program, instance.staticFieldInitializers, instance.id,
+                    completeReturnProof, completeConstructorProof,
+                    noNormalResultProof, completeValueFact, carrierAnalysis));
   }
   for (const MirFunctionInstance &instance : program.functionInstances()) {
     appendVerification(result, verifyMirCallableMetadata(program, instance.body,
                                                          instance.id, &instance,
                                                          completeReturnProof));
     appendVerification(
-        result,
-        verifyMirBorrowProducers(program, instance.body, instance.id,
-                                 completeReturnProof, completeConstructorProof,
-                                 noNormalResultProof, carrierAnalysis));
+        result, verifyMirBorrowProducers(
+                    program, instance.body, instance.id, completeReturnProof,
+                    completeConstructorProof, noNormalResultProof,
+                    completeValueFact, carrierAnalysis));
     appendVerification(
         result,
         verifyMirFunctionBorrowSummary(
@@ -13154,10 +13191,10 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                                                          instance.id, nullptr,
                                                          completeReturnProof));
     appendVerification(
-        result,
-        verifyMirBorrowProducers(program, instance.body, instance.id,
-                                 completeReturnProof, completeConstructorProof,
-                                 noNormalResultProof, carrierAnalysis));
+        result, verifyMirBorrowProducers(
+                    program, instance.body, instance.id, completeReturnProof,
+                    completeConstructorProof, noNormalResultProof,
+                    completeValueFact, carrierAnalysis));
     appendVerification(
         result, verifyMirConstructorBorrowSummary(
                     program, instance, completeConstructorProof(instance.id)));
@@ -13167,20 +13204,20 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                                                          instance.id, nullptr,
                                                          completeReturnProof));
     appendVerification(
-        result,
-        verifyMirBorrowProducers(program, instance.body, instance.id,
-                                 completeReturnProof, completeConstructorProof,
-                                 noNormalResultProof, carrierAnalysis));
+        result, verifyMirBorrowProducers(
+                    program, instance.body, instance.id, completeReturnProof,
+                    completeConstructorProof, noNormalResultProof,
+                    completeValueFact, carrierAnalysis));
   }
   for (const MirLambdaInstance &instance : program.lambdaInstances()) {
     appendVerification(result, verifyMirCallableMetadata(program, instance.body,
                                                          instance.id, nullptr,
                                                          completeReturnProof));
     appendVerification(
-        result,
-        verifyMirBorrowProducers(program, instance.body, instance.id,
-                                 completeReturnProof, completeConstructorProof,
-                                 noNormalResultProof, carrierAnalysis));
+        result, verifyMirBorrowProducers(
+                    program, instance.body, instance.id, completeReturnProof,
+                    completeConstructorProof, noNormalResultProof,
+                    completeValueFact, carrierAnalysis));
   }
   return result;
 }
@@ -19581,10 +19618,19 @@ completeBorrowSourcePath(const MirProgram &program,
                          const MirFunctionInstance &function,
                          const BorrowedFieldOrigin &mapping);
 
+enum class CompleteBorrowEvidence {
+  Ordinary,
+  ObservedReferences,
+  OwnedStorage,
+};
+
 [[nodiscard]] CompleteBorrowFlow reconstructCompleteBorrowFlow(
     const MirProgram &program, const MirBody &body, std::size_t owner,
     const CompleteBorrowCallSummaryLookup &callSummary,
-    bool observedReferencesOnly = false, bool preciseParts = false) {
+    CompleteBorrowEvidence evidence = CompleteBorrowEvidence::Ordinary,
+    bool preciseParts = false) {
+  const bool observedReferencesOnly =
+      evidence != CompleteBorrowEvidence::Ordinary;
   // Program-contract verification also runs when a structural verifier has
   // reported errors. Never index malformed identities while collecting the
   // independent dependency-set diagnostics.
@@ -20168,7 +20214,33 @@ completeBorrowSourcePath(const MirProgram &program,
         projectedReferenceSource(*place))
       return MirBorrowDependencySet{
           .dependencies = {{.source = id, .access = place->access}}};
-    if (observedReferencesOnly || place->root == MirPlaceRootKind::Loan ||
+    const auto *ownedRoot = [&]() -> const MirPlace * {
+      if (evidence != CompleteBorrowEvidence::OwnedStorage ||
+          place->root != MirPlaceRootKind::Binding || !place->binding ||
+          place->foreignStorage ||
+          !std::all_of(place->projections.begin(), place->projections.end(),
+                       [](const auto &projection) {
+                         return projection.kind == MirProjectionKind::Field ||
+                                projection.kind == MirProjectionKind::Index ||
+                                projection.kind ==
+                                    MirProjectionKind::PackElement ||
+                                projection.kind == MirProjectionKind::Base;
+                       }))
+        return nullptr;
+      for (const auto &root : body.places)
+        if (root.root == MirPlaceRootKind::Binding &&
+            root.binding == place->binding && root.projections.empty() &&
+            !root.foreignStorage && !root.traits.containsBorrowedState &&
+            root.type.kind != SemanticType::Reference &&
+            root.type.kind != SemanticType::RawPointer &&
+            root.type.kind != SemanticType::Unknown &&
+            root.type.kind != SemanticType::TypeParameter &&
+            root.type.kind != SemanticType::TypePack)
+          return &root;
+      return nullptr;
+    }();
+    if ((observedReferencesOnly && !ownedRoot) ||
+        place->root == MirPlaceRootKind::Loan ||
         place->type.kind == SemanticType::Reference ||
         std::any_of(place->projections.begin(), place->projections.end(),
                     [](const auto &projection) {
@@ -20779,7 +20851,8 @@ completeBorrowSourcePath(const MirProgram &program,
         if (publication.returnType == instruction.info.type)
           result = callResult(state, instruction, publication, *summary);
       }
-    } else if (instruction.kind == MirInstructionKind::Construct &&
+    } else if (evidence != CompleteBorrowEvidence::OwnedStorage &&
+               instruction.kind == MirInstructionKind::Construct &&
                instruction.constructorTarget && instruction.loan) {
       const auto *constructor =
           program.findConstructorInstance(*instruction.constructorTarget);
@@ -21915,6 +21988,19 @@ public:
            observed.noNormalBorrowResults.contains(instruction);
   }
 
+  const MirBorrowDependencySet *valueFact(const MirBody &body,
+                                          std::size_t owner, MirValueId value) {
+    const auto *producer = definitionFor(body, value);
+    if (!producer || !producer->functionTarget ||
+        !strictContract(*producer->functionTarget))
+      return nullptr;
+    const auto &observed = strictFlowFor(body, owner);
+    if (!observed.verification.valid() || value == 0 ||
+        value > observed.values.size() || !observed.values[value - 1])
+      return nullptr;
+    return &*observed.values[value - 1];
+  }
+
 private:
   enum class State { Unqueried, Visiting, Complete };
   const MirProgram &program;
@@ -21931,6 +22017,11 @@ private:
       constructorSummaries;
   std::vector<std::optional<CompleteBorrowFlow>> constructorFlows;
   std::unordered_map<const MirBody *, CompleteBorrowFlow> terminalFlows;
+  // Only the mixed-access enum proof uses this stricter, verifier-local
+  // lane. It never upgrades the legacy unknown-summary fallback (#1190).
+  std::vector<State> strictStates;
+  std::vector<bool> strictContracts;
+  std::unordered_map<const MirBody *, CompleteBorrowFlow> strictFlows;
   MirVerificationResult verification;
 
   bool constructorFieldPublication(const MirConstructorInstance &constructor,
@@ -22125,7 +22216,7 @@ private:
             return precise;
           return query(target);
         },
-        false, true);
+        CompleteBorrowEvidence::Ordinary, true);
     if (!flow.verification.valid())
       return std::nullopt;
     return flow;
@@ -22173,6 +22264,52 @@ private:
                        });
   }
 
+  const FunctionBorrowDependencySummary *
+  strictContract(HirFunctionInstanceId id) {
+    if (!id || id > program.functionInstances().size())
+      return nullptr;
+    if (strictStates.empty()) {
+      strictStates.resize(program.functionInstances().size());
+      strictContracts.resize(program.functionInstances().size());
+    }
+    if (strictStates[id - 1] == State::Visiting)
+      return nullptr;
+    if (strictStates[id - 1] == State::Complete)
+      return strictContracts[id - 1] ? query(id) : nullptr;
+    strictStates[id - 1] = State::Visiting;
+    const auto *function = program.findFunctionInstance(id);
+    const auto *claim = query(id);
+    if (function && claim &&
+        function->definitionKind == MirDefinitionKind::Source &&
+        function->body.kind == MirBodyKind::Function &&
+        function->body.returnType == function->returnType &&
+        !function->neverReturns) {
+      const auto &flow = strictFlowFor(function->body, id);
+      if (flow.verification.valid())
+        if (auto seen = summaryOf(*function, flow);
+            seen && covering(*claim, *seen))
+          strictContracts[id - 1] = true;
+    }
+    strictStates[id - 1] = State::Complete;
+    return strictContracts[id - 1] ? claim : nullptr;
+  }
+
+  const CompleteBorrowFlow &strictFlowFor(const MirBody &body,
+                                          std::size_t owner) {
+    if (const auto found = strictFlows.find(&body); found != strictFlows.end())
+      return found->second;
+    auto flow = reconstructCompleteBorrowFlow(
+        program, body, owner,
+        [&](std::size_t target,
+            bool constructing) -> const FunctionBorrowDependencySummary * {
+          // Constructor evidence currently uses the ordinary callee lookup.
+          // Keep such borrowing chains unavailable in this strict lane.
+          return constructing ? nullptr : strictContract(target);
+        },
+        CompleteBorrowEvidence::OwnedStorage);
+    return strictFlows.emplace(&body, std::move(flow)).first->second;
+  }
+
   std::optional<FunctionBorrowDependencySummary>
   reconstruct(const MirFunctionInstance &function,
               bool observedReferencesOnly = false) {
@@ -22195,7 +22332,8 @@ private:
           // attached claim as executable evidence.
           return observedReferencesOnly ? observedSummary(target) : claim;
         },
-        observedReferencesOnly);
+        observedReferencesOnly ? CompleteBorrowEvidence::ObservedReferences
+                               : CompleteBorrowEvidence::Ordinary);
     if (!observedReferencesOnly)
       flows[function.id - 1] = std::move(reconstructed);
     const auto &flow =
@@ -28570,6 +28708,9 @@ verifyMirProgramContracts(const MirProgram &program,
               MirInstructionId instruction) {
             return completeBorrowSummaries.excludesNormalResult(body, owner,
                                                                 instruction);
+          },
+          [&](const MirBody &body, std::size_t owner, MirValueId value) {
+            return completeBorrowSummaries.valueFact(body, owner, value);
           },
           [&](const MirFunctionInstance &function, MirBlockId block) {
             if (completeBorrowSummaries.query(function.id))

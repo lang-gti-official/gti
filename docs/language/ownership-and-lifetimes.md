@@ -908,6 +908,11 @@ or carries (`GTI-S2045`). An example is `other` in
 Rust reports the same store as E0621. Using such a borrow only while the
 constructor runs is allowed.
 
+A constructor may copy an initialized field containing shared references into
+a local value when every incoming field value has known, available owners.
+The copy retains the owners of the value read, including values supplied by a
+loop backedge. Replacing the field does not release the local copy's borrows.
+
 An override may keep what it is passed, or a borrow of what a reference
 argument refers to, only if its own lifetimes and those of every base method
 that can reach it declare that store.

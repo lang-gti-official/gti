@@ -23712,9 +23712,18 @@ private:
                !(operands.size() == 1 &&
                  completeEmptyBorrowValue(*statement.value, operands.front(),
                                           binding->info.type))) {
-      if (!contractTextFieldCopy(*statement.value))
+      const auto *copy =
+          operands.size() == 1 && operands.front().kind == MirOperandKind::Value
+              ? mir_detail::definitionFor(output, operands.front().value)
+              : nullptr;
+      // The constructor has no abstract caller-held receiver entry. Its
+      // actual field contents flow through this Load and Initialize. Do not
+      // freeze a prefix owner set here: a later loop backedge can change it.
+      // verifyMirLoanState checks the completed CFG's exact read facts.
+      const bool copiedText = contractTextFieldCopy(*statement.value);
+      if (!copiedText && !(copy && mirConstructorFieldCopy(output, *copy)))
         valid = false;
-      else if (binding->info.access == AccessMode::ReadOnly)
+      else if (copiedText && binding->info.access == AccessMode::ReadOnly)
         copiedContractText.insert(binding->id);
     }
     if (binding != nullptr) {

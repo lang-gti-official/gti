@@ -1,0 +1,21 @@
+// A shared result field retains both permitted suppliers, including a mutable input.
+//@ run-pass
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+int sum(Pair<_>& value) {
+  switch (value) {
+    case Pair<_>::pair(auto& first, auto& second): return first + second;
+  }
+}
+int main() {
+  int first = 17;
+  mut int second = 25;
+  {
+    auto pair = make(first, second);
+    if (sum(pair) != 42) return 1;
+  }
+  second = 9;
+  return second - 9;
+}
