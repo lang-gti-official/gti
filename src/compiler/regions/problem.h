@@ -80,6 +80,9 @@ enum class AccessKind : std::uint8_t {
   Exclusive,
   // The storage ends or its value is destroyed.
   End,
+  // The body ends, and with it the storage of every `local` loan. The access
+  // names no place.
+  EndBody,
 };
 
 struct Loan {
@@ -89,6 +92,9 @@ struct Loan {
   // A two-phase borrow is two loans: a read-only one from its reservation,
   // and an exclusive one from its activation.
   bool exclusive = false;
+  // The place's root is storage of this body, not a global or an object the
+  // caller owns.
+  bool local = false;
 };
 
 struct Access {

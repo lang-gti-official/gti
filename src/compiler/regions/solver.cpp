@@ -424,15 +424,21 @@ private:
 
   void solveLoans() {
     std::unordered_map<std::uint32_t, bool> onlyRead;
+    bool ends = false;
     for (const Access &access : problem.accesses) {
+      if (access.kind == AccessKind::EndBody) {
+        ends = true;
+        continue;
+      }
       auto &read = onlyRead.try_emplace(access.place.root, true).first->second;
       read = read && access.kind == AccessKind::Read;
     }
     std::vector<LoanIndex> order;
     for (LoanIndex l = 0; l < problem.loans.size(); ++l) {
       const auto root = onlyRead.find(problem.loans[l].place.root);
-      if (root != onlyRead.end() &&
-          (!root->second || problem.loans[l].exclusive))
+      if ((ends && problem.loans[l].local) ||
+          (root != onlyRead.end() &&
+           (!root->second || problem.loans[l].exclusive)))
         order.push_back(l);
     }
     std::stable_sort(order.begin(), order.end(), [&](LoanIndex a, LoanIndex b) {
@@ -466,11 +472,12 @@ private:
       for (; at != accessOrder.end() && problem.accesses[*at].at <= range.last;
            ++at) {
         const Access &access = problem.accesses[*at];
-        const auto root = byRoot.find(access.place.root);
-        if (root == byRoot.end())
-          continue;
-        for (std::uint64_t loans = holding.loans & root->second; loans != 0;
-             loans &= loans - 1) {
+        std::uint64_t candidates = holding.loans;
+        if (access.kind != AccessKind::EndBody) {
+          const auto root = byRoot.find(access.place.root);
+          candidates &= root == byRoot.end() ? 0 : root->second;
+        }
+        for (std::uint64_t loans = candidates; loans != 0; loans &= loans - 1) {
           const auto bit = static_cast<std::size_t>(std::countr_zero(loans));
           const LoanIndex loan = batch.sources[bit];
           if (access.through != loan && conflicts(problem.loans[loan], access))
@@ -711,6 +718,11 @@ private:
 } // namespace
 
 bool conflicts(const Loan &loan, const Access &access) {
+  if (access.kind == AccessKind::EndBody)
+    return loan.local && conflicts(loan, {.at = access.at,
+                                          .place = {.root = loan.place.root},
+                                          .kind = AccessKind::End,
+                                          .through = std::nullopt});
   if (loan.place.root != access.place.root ||
       (!loan.exclusive && access.kind == AccessKind::Read))
     return false;

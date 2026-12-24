@@ -451,15 +451,19 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       }
   }
 
+  // A type that names a member of a parameter, such as `result_of<F>`, cannot
+  // be matched. The parameter must then occur elsewhere, or applying the
+  // scheme reports it.
   const auto bind = [&](const RegionType &open, const SemanticType &actual) {
     const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
-    if (numbered.incomplete)
+    if (numbered.incomplete) {
       fail("a type without lifetimes: " + *numbered.incomplete);
-    else if (!bindRegionType(open, numbered.types.front(), substitution))
-      fail("a signature type that differs from its scheme");
-    else
-      return true;
-    return false;
+      return false;
+    }
+    RegionSubstitution matched = substitution;
+    if (bindRegionType(open, numbered.types.front(), matched))
+      substitution = std::move(matched);
+    return true;
   };
   std::optional<SemanticType> receiver;
   if (scheme.receiver && object) {
@@ -493,7 +497,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     std::map<GenericParameterId, std::vector<RegionType>> lanes;
     const std::function<void(const RegionType &)> find =
         [&](const RegionType &part) {
-          if (part.erased.kind == Kind::TypePack && !part.erased.concretePack &&
+          if (isParameter(part.erased) &&
               !substitution.types.contains(part.erased.genericParameterId))
             lanes.try_emplace(part.erased.genericParameterId);
           for (const RegionType &argument : part.arguments)

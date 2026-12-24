@@ -312,7 +312,12 @@ private:
   void checkUnsolvedLoans(const std::vector<bool> &solved) {
     std::map<std::uint32_t, std::vector<std::uint32_t>> changes;
     std::set<std::uint32_t> accessed;
+    std::vector<std::uint32_t> bodyEnds;
     for (std::uint32_t a = 0; a < problem.accesses.size(); ++a) {
+      if (problem.accesses[a].kind == AccessKind::EndBody) {
+        bodyEnds.push_back(a);
+        continue;
+      }
       accessed.insert(problem.accesses[a].place.root);
       if (problem.accesses[a].kind != AccessKind::Read)
         changes[problem.accesses[a].place.root].push_back(a);
@@ -323,6 +328,9 @@ private:
       const Loan &loan = problem.loans[l];
       if (loan.exclusive && accessed.contains(loan.place.root))
         return fail("an exclusive borrow was not solved");
+      for (const std::uint32_t access : bodyEnds)
+        if (conflicts(loan, problem.accesses[access]))
+          return fail("a borrow of a local was not solved");
       if (const auto found = changes.find(loan.place.root);
           found != changes.end())
         for (const std::uint32_t access : found->second)

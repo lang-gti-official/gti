@@ -4,6 +4,8 @@
 #include "gti/mir_effects.h"
 
 #include <algorithm>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -630,10 +632,13 @@ private:
                     bool exclusive) {
     if (place.references.empty())
       storages[place.storage].borrowed = true;
-    output.problem.loans.push_back({.region = region,
-                                    .issued = at,
-                                    .place = place.place,
-                                    .exclusive = exclusive});
+    const Root root = storages[place.storage].root;
+    output.problem.loans.push_back(
+        {.region = region,
+         .issued = at,
+         .place = place.place,
+         .exclusive = exclusive,
+         .local = root != Root::This && root != Root::Symbol});
     output.loans.push_back(current);
     if (exclusive)
       exclusiveLoans[current] =
@@ -1038,6 +1043,8 @@ private:
     findDormantLoans();
     findRangeReads();
     if (!body.sourceDebug.tables) {
+      if (bindingTypes.empty())
+        return;
       unsupported("a body without its variables' scopes");
       return;
     }
@@ -1134,10 +1141,12 @@ private:
   // The debug tables end a scope's variables together, before its drops run.
   // In the language they end one by one, the last declared first, so a
   // variable ends after the drops of those declared after it (LC-8).
+  std::set<std::tuple<MirBlockId, MirInstructionId, HirBindingId>> placedEnds;
+  // Paths that enter a block with the same variables left go on alike.
+  std::set<std::pair<MirBlockId, std::vector<HirBindingId>>> placedPaths;
   void placeEnds(MirBlockId block, MirInstructionId after,
                  std::vector<HirBindingId> pending,
                  const std::unordered_set<HirBindingId> &dropped) {
-    std::unordered_set<MirBlockId> seen;
     struct Path {
       MirBlockId block;
       MirInstructionId after;
@@ -1149,16 +1158,16 @@ private:
       paths.pop_back();
       const auto end = [&](std::size_t from) {
         std::vector<HirBindingId> &ends = endsAfter[{path.block, path.after}];
-        ends.insert(ends.end(),
-                    path.pending.begin() + static_cast<std::ptrdiff_t>(from),
-                    path.pending.end());
+        // Paths that share their drops share these ends.
+        for (std::size_t i = from; i < path.pending.size(); ++i)
+          if (placedEnds.emplace(path.block, path.after, path.pending[i])
+                  .second)
+            ends.push_back(path.pending[i]);
         path.pending.resize(from);
       };
-      const auto waits = [&] {
-        return std::any_of(
-            path.pending.begin(), path.pending.end(),
-            [&](HirBindingId binding) { return dropped.contains(binding); });
-      };
+      auto waiting = std::count_if(
+          path.pending.begin(), path.pending.end(),
+          [&](HirBindingId binding) { return dropped.contains(binding); });
       const MirBlock *at = body.findBlock(path.block);
       if (!at)
         continue;
@@ -1171,7 +1180,7 @@ private:
         if (next != at->instructions.end())
           ++next;
       }
-      for (; next != at->instructions.end() && waits(); ++next) {
+      for (; next != at->instructions.end() && waiting != 0; ++next) {
         if (next->tombstone)
           continue;
         if (next->kind == MirInstructionKind::Drop && next->destination) {
@@ -1182,6 +1191,10 @@ private:
                                              path.pending.end(), place->binding)
                                  : path.pending.end();
           if (found != path.pending.end()) {
+            waiting -= std::count_if(found, path.pending.end(),
+                                     [&](HirBindingId binding) {
+                                       return dropped.contains(binding);
+                                     });
             end(static_cast<std::size_t>(found - path.pending.begin()) + 1);
             path.after = next->id;
             end(path.pending.size() - 1);
@@ -1194,14 +1207,14 @@ private:
           break;
         path.after = next->id;
       }
-      if (next != at->instructions.end() || !waits() ||
-          !seen.insert(at->id).second) {
+      if (next != at->instructions.end() || waiting == 0) {
         end(0);
         continue;
       }
       // At an exit every variable ends in any case.
       for (const MirBlockId target : successors(at->terminator))
-        paths.push_back({target, 0, path.pending});
+        if (placedPaths.emplace(target, path.pending).second)
+          paths.push_back({target, 0, path.pending});
     }
   }
 
@@ -1472,11 +1485,11 @@ private:
       if (end != fullEnds.end())
         endStorage(storage, end->second);
     }
-    for (std::uint32_t s = 0; s < storages.size(); ++s)
-      if (storages[s].borrowed && storages[s].root != Root::This &&
-          storages[s].root != Root::Symbol)
-        for (const Point at : exits)
-          endStorage(s, at);
+    for (const Point at : exits) {
+      output.problem.accesses.push_back(
+          {at, {}, AccessKind::EndBody, std::nullopt});
+      output.accesses.push_back({current, "the end of its storage"});
+    }
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
   }
@@ -1821,12 +1834,22 @@ private:
       finishResult(instruction, result, at);
       return;
     }
+    case IntrinsicKind::TextViewNarrow:
+      if (!values.empty()) {
+        Typed view = values[0];
+        if (view.type.kind == Kind::Reference)
+          view = types.referent(view);
+        finishResult(instruction, view, at);
+        return;
+      }
+      break;
     case IntrinsicKind::TextViewFromAddress:
-      if (values.size() == 3 && values[2].type.kind == Kind::Reference &&
+    case IntrinsicKind::CStringFromAddress:
+      if (!values.empty() && values.back().type.kind == Kind::Reference &&
           instruction.result) {
         finishResult(instruction,
                      {.type = valueType(*instruction.result).first,
-                      .regions = {values[2].regions.front()}},
+                      .regions = {values.back().regions.front()}},
                      at);
         return;
       }
