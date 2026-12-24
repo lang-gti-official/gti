@@ -2424,7 +2424,14 @@ private:
         const Typed object = types.argument(values[0], 0);
         Typed result{.type = SemanticType::referenceTo(
                          object.type, *intrinsicReference(kind))};
-        result.regions.push_back(staticRegion);
+        // An accessor names the owner that keeps the object.
+        const bool owned = values.size() == 2 &&
+                           values[1].type.kind == Kind::Reference &&
+                           !values[1].regions.empty();
+        if (owned)
+          leave(values[1], Unrelated::Read);
+        result.regions.push_back(owned ? values[1].regions.front()
+                                       : staticRegion);
         result.regions.insert(result.regions.end(), object.regions.begin(),
                               object.regions.end());
         finishResult(instruction, result, at);
