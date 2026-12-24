@@ -370,6 +370,24 @@ require reviewing those as well.
 model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
+## Borrow checker compile-time budget
+
+`scripts/debug/borrow_checker_budget.py` measures the budget of
+[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23): a full build, the
+build after a one-line edit, editor diagnostics after an edit, peak memory, and how
+much longer a function takes when it doubles in size. It alternates two compilers and
+reports `ok`, `rework` or `stop` for each row, with the noise beside it.
+
+```sh
+python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate new/gti
+python3 scripts/debug/borrow_checker_budget.py --baseline old/gti --candidate old/gti
+```
+
+The second command compares a compiler with itself and shows the noise of the machine.
+On macOS CPU time, instructions and memory are those of `gti` alone. A whole build can
+hide the cost of one phase, so read the growth rows and the time of the generated
+functions as well. The tool is run by hand; timing never gates CI.
+
 ## Failure capture and opt-in fuzzing
 
 `scripts/debug/capture_compiler_failure.py` retains a replayable direct-source
