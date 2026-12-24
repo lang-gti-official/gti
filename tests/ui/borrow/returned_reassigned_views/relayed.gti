@@ -1,0 +1,30 @@
+// Returning a call's result also ends the borrow its argument held. Both name
+// the same owner, which the caller keeps.
+//@ run-pass
+import std.utility;
+
+class View<T> {
+  T& value;
+
+public:
+  View(T& value) : value(value) {}
+  T get() { return this.value; }
+};
+
+struct Owner {
+  int number;
+  Owner(int number) : number(number) {}
+  int& current() { return this.number; }
+};
+
+View<T> forward<T>(View<T> view) { return std::move(view); }
+
+View<int> relayed(Owner& owner) {
+  View<int> direct = View<int>(owner.current());
+  return forward<int>(std::move(direct));
+}
+
+int main() {
+  Owner owner{7};
+  return relayed(owner).get() == 7 ? 0 : 1;
+}

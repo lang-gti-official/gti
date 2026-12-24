@@ -9975,6 +9975,45 @@ verifyMirAsyncReturn(const MirProgram &program,
                                 "async result stores text of its task", true);
 }
 
+// Whether destroying a value can run code, which may write through the
+// references the value holds.
+[[nodiscard]] bool cleanupMayWriteContents(const MirProgram &program,
+                                           const SemanticType &type) {
+  const auto *record =
+      findMirClassByType(program, type, MirClassTypeMatch::Unique);
+  return !record || record->requiresActiveCleanup;
+}
+
+// Whether the group a Return loan took over was ever assigned, rather than
+// only being what the returned value was first made with.
+[[nodiscard]] bool publishesAssignedGroup(const MirProgram &program,
+                                          const MirBody &body,
+                                          const MirLoan &published) {
+  const MirLoan *group = nullptr;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions)
+      if (!instruction.tombstone && instruction.loan == published.id &&
+          instruction.kind == MirInstructionKind::Borrow &&
+          instruction.operands.size() == 1 &&
+          instruction.operands.front().kind == MirOperandKind::Loan)
+        group = body.findLoan(instruction.operands.front().loan);
+  if (!group || group->kind != MirLoanKind::Stored || group->entry)
+    return false;
+  const auto carried = deriveMirCarrierFlow(body, &program);
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions) {
+      if (instruction.tombstone ||
+          instruction.kind != MirInstructionKind::Assign)
+        continue;
+      const auto stored = carried.storeInputs.find(instruction.id);
+      if (stored != carried.storeInputs.end() && stored->second &&
+          std::find(stored->second->begin(), stored->second->end(),
+                    group->id) != stored->second->end())
+        return true;
+    }
+  return false;
+}
+
 [[nodiscard]] MirVerificationResult verifyMirFunctionBorrowSummary(
     const MirProgram &program, const MirFunctionInstance &instance,
     bool completeReturnProof = false,
@@ -10122,54 +10161,79 @@ verifyMirAsyncReturn(const MirProgram &program,
                               "path, permission, or input");
     }
   }
-  // A copied record may carry several independently retained owner groups.
-  // Its actual returned SSA value, not carrier annotations or the signature
-  // alone, must prove that every group is an admitted caller-owned referent.
+  // A copied record may carry several independently retained owner groups, as
+  // when a local was given a new value on one path. Such a return publishes
+  // no loan. Its actual returned SSA value, not carrier annotations or the
+  // signature alone, must prove that every group borrows only from admitted
+  // caller-owned storage.
+  std::unordered_set<MirBlockId> copiedRecordReturns;
   const auto copiedRecordPaths =
       findStoredCarrierReferenceInventory(program, instance.returnType);
-  // An undifferentiated owner set cannot prove which owner belongs to which
-  // field. Until that relation is reconstructed, do not use this proof for
-  // multiple borrowed fields or guarded alternatives with distinct contracts.
-  const bool copiedRecordReturns =
-      instance.returnType.kind == SemanticType::Class && copiedRecordPaths &&
-      copiedRecordPaths->size() == 1 &&
-      copiedRecordPaths->front().conditions.empty() &&
-      copiedRecordPaths->front().reference.referenceAccess ==
-          AccessMode::ReadOnly &&
-      instance.explicitReturnBorrowOrigin &&
-      instance.returnBorrowOrigin == BorrowOriginKind::Argument &&
+  // An undifferentiated owner set cannot tell which owner belongs to which
+  // field. A result with several paths therefore also needs the complete
+  // proof, which reconstructs that relation. So does a field summary, which
+  // may promise the caller less than a whole supplier.
+  if (instance.returnType.kind == SemanticType::Class && copiedRecordPaths &&
+      !copiedRecordPaths->empty() &&
+      (completeReturnProof || (copiedRecordPaths->size() == 1 &&
+                               (instance.explicitReturnBorrowOrigin ||
+                                instance.returnBorrowFields.empty()))) &&
+      std::all_of(copiedRecordPaths->begin(), copiedRecordPaths->end(),
+                  [](const auto &path) {
+                    return path.conditions.empty() &&
+                           path.reference.referenceAccess ==
+                               AccessMode::ReadOnly;
+                  }) &&
+      (instance.returnBorrowOrigin == BorrowOriginKind::Argument ||
+       instance.returnBorrowOrigin == BorrowOriginKind::Receiver) &&
       instance.returnBorrowAccess == AccessMode::ReadOnly &&
       !instance.returnBorrowPlace &&
       std::any_of(body.blocks.begin(), body.blocks.end(),
-                  [](const auto &block) {
+                  [&](const auto &block) {
                     return block.reachable &&
-                           block.terminator.kind == MirTerminatorKind::Return;
-                  }) &&
-      std::all_of(body.blocks.begin(), body.blocks.end(),
-                  [](const auto &block) {
-                    return !block.reachable ||
-                           block.terminator.kind != MirTerminatorKind::Return ||
-                           !block.terminator.returnLoan;
-                  });
-  if (copiedRecordReturns) {
+                           block.terminator.kind == MirTerminatorKind::Return &&
+                           !block.terminator.returnLoan &&
+                           !(emptyReturn && emptyReturn(block.id));
+                  })) {
+    const bool receiver =
+        instance.returnBorrowOrigin == BorrowOriginKind::Receiver;
     const auto suppliers =
-        instance.returnBorrowParameters.empty()
+        instance.returnBorrowParameters.empty() && !receiver
             ? std::vector<std::size_t>{instance.returnBorrowParameter}
             : instance.returnBorrowParameters;
-    std::unordered_set<HirBindingId> admitted;
+    std::set<MirCarrierRoot> admitted;
+    if (receiver && instance.owner && !instance.staticMember &&
+        instance.receiverMutability != ReceiverMutability::Consuming)
+      admitted.insert({MirPlaceRootKind::This, 0});
     for (const auto index : suppliers) {
       if (index >= instance.parameterTypes.size() ||
-          index >= instance.parameterBindings.size() ||
-          instance.parameterTypes[index].kind != SemanticType::Reference ||
-          instance.parameterTypes[index].referenceAccess !=
-              AccessMode::ReadOnly)
+          index >= instance.parameterBindings.size())
         return invalidSummary("copied record return has an invalid supplier");
-      admitted.insert(instance.parameterBindings[index]);
+      const auto &type = instance.parameterTypes[index];
+      const auto held = type.kind == SemanticType::Class
+                            ? findStoredCarrierReferenceInventory(program, type)
+                            : std::nullopt;
+      // A shared reference lends its referent. If the referent holds borrows
+      // too, the region that names this supplier may mean those instead. A
+      // by-value carrier lends only what it holds, all of it under one path,
+      // and only if its cleanup, which runs as the body returns, runs no code.
+      const bool lends =
+          type.kind == SemanticType::Reference
+              ? type.referenceAccess == AccessMode::ReadOnly &&
+                    type.arguments.size() == 1 &&
+                    !mirTypeMayHoldBorrow(program, type.arguments.front())
+              : held && !cleanupMayWriteContents(program, type) &&
+                    (held->size() == 1 ||
+                     (completeReturnProof && !held->empty()));
+      if (lends)
+        admitted.insert(
+            {MirPlaceRootKind::Binding, instance.parameterBindings[index]});
     }
     const auto carried = deriveMirCarrierFlow(body, &program);
     for (const auto &block : body.blocks) {
       if (!block.reachable ||
-          block.terminator.kind != MirTerminatorKind::Return)
+          block.terminator.kind != MirTerminatorKind::Return ||
+          block.terminator.returnLoan || (emptyReturn && emptyReturn(block.id)))
         continue;
       const auto &operand = block.terminator.value;
       const auto *copy = operand && operand->kind == MirOperandKind::Value
@@ -10177,33 +10241,48 @@ verifyMirAsyncReturn(const MirProgram &program,
                              : nullptr;
       const auto returned = carried.returned.find(block.id);
       if (!operand || operand->type != instance.returnType || !copy ||
-          copy->kind != MirInstructionKind::Load ||
+          (copy->kind != MirInstructionKind::Load &&
+           copy->kind != MirInstructionKind::Move) ||
           !copy->info.traits.copyable ||
           copy->info.type != instance.returnType ||
           copy->operands.size() != 1 ||
-          copy->operands.front().kind != MirOperandKind::Copy ||
+          (copy->operands.front().kind != MirOperandKind::Copy &&
+           copy->operands.front().kind != MirOperandKind::Move) ||
           returned == carried.returned.end() || !returned->second ||
           returned->second->empty())
         return verificationFailure(
             body, instance.id,
             "copied record return lacks complete value provenance", block.id);
       for (const auto id : *returned->second) {
+        if (mirCoveredReference(body, *returned->second, id))
+          continue;
         const auto *loan = body.findLoan(id);
-        const auto *source = loan ? body.findPlace(loan->source) : nullptr;
-        if (!loan || !source ||
-            !mir_detail::callerOwnedSharedContents(body, *loan) ||
-            !admitted.contains(source->binding)) {
+        const auto owners =
+            loan ? mir_detail::callerOwnedSharedSuppliers(body, *loan)
+                 : std::nullopt;
+        if (!owners || !std::all_of(owners->begin(), owners->end(),
+                                    [&](const auto &owner) {
+                                      return admitted.contains(owner);
+                                    })) {
           auto rejected = verificationFailure(
               body, instance.id,
-              "copied record return uses an undeclared or local supplier",
+              "copied record return uses an undeclared or local supplier in "
+              "loan " +
+                  std::to_string(id),
               block.id);
           rejected.errors.back().borrow = {
               .kind = MirBorrowRejectionKind::Supplier, .loan = id};
           return rejected;
         }
       }
+      copiedRecordReturns.insert(block.id);
     }
-    return {};
+    if (std::none_of(
+            body.blocks.begin(), body.blocks.end(), [](const auto &block) {
+              return block.terminator.kind == MirTerminatorKind::Return &&
+                     block.terminator.returnLoan;
+            }))
+      return {};
   }
 
   // Inline text arrays export their value's complete dependency set, not a
@@ -10552,6 +10631,8 @@ verifyMirAsyncReturn(const MirProgram &program,
       }
       continue;
     }
+    if (copiedRecordReturns.contains(block.id))
+      continue;
     if (!block.terminator.returnLoan) {
       // A dependency summary bounds the lifetime of dependent alternatives;
       // it does not give a static text literal a fictitious owner. Require
@@ -10746,6 +10827,46 @@ verifyMirAsyncReturn(const MirProgram &program,
           "owner-dependent return loan does not match the function "
           "summary",
           block.id);
+    }
+    // A formal whose referent holds borrows can supply a result region with
+    // its own storage or with what that storage holds. The signature's
+    // supplier list does not say which one the region names. A by-value formal
+    // with a destructor may write what its references reach as the body
+    // returns. A group that was assigned to a local may not be published from
+    // either.
+    if (instance.returnType.kind == SemanticType::Class) {
+      const auto unproved = [&](MirPlaceId id) {
+        const auto *place = body.findPlace(id);
+        if (!place || place->root != MirPlaceRootKind::Binding)
+          return false;
+        const auto formal =
+            std::find(instance.parameterBindings.begin(),
+                      instance.parameterBindings.end(), place->binding);
+        const auto index = static_cast<std::size_t>(
+            formal - instance.parameterBindings.begin());
+        if (index >= instance.parameterTypes.size())
+          return false;
+        if (instance.parameterTypes[index].kind != SemanticType::Reference)
+          return cleanupMayWriteContents(program,
+                                         instance.parameterTypes[index]);
+        return (instance.parameterTypes[index].arguments.size() != 1 ||
+                mirTypeMayHoldBorrow(
+                    program, instance.parameterTypes[index].arguments.front()));
+      };
+      auto sources = loan->additionalSources();
+      sources.push_back(loan->source);
+      if (std::any_of(sources.begin(), sources.end(), unproved) &&
+          publishesAssignedGroup(program, body, *loan)) {
+        auto rejected = verificationFailure(
+            body, instance.id,
+            "returned local was given a borrow of a formal that does not show "
+            "the owner stays unchanged for the result's region",
+            block.id);
+        rejected.errors.back().borrow = {
+            .kind = MirBorrowRejectionKind::UnnamedResultSupplier,
+            .loan = loan->id};
+        return rejected;
+      }
     }
     const MirLoan *verifiedValueEntry = nullptr;
     const MirPlace *verifiedValueSource = nullptr;

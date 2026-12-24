@@ -1,0 +1,33 @@
+// A by-value parameter's destructor runs as the function returns and may change
+// what its references reach.
+//@ check-fail
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+
+View<a> assigned<lifetime a>(Growing<a> growing, int&<a> other) {
+  mut View<_> view = View<_>(other);
+  view = View<_>(growing.values[0u64]);
+  return view;  //~ ERROR GTI-S2127
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(5);
+  int other = 5;
+  View<_> view = assigned(Growing<_>(values), other);
+  return view.get() == 5 ? 0 : 1;
+}
