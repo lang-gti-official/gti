@@ -323,7 +323,7 @@ sum(range(2_000_000 + lines * {each_line}))
 
     def test_the_new_checker_must_judge_every_run(self) -> None:
         def report(**changes) -> str:
-            n = {"bodies": 2, "accepted": 2, "rejected": 0, "unsupported": 0, **changes}
+            n = {"program": 2, "skipped-empty": 0, "skipped-startup": 0, "bodies": 2, "accepted": 2, "rejected": 0, "unsupported": 0, **changes}
             return ("region-check summary: mir=yes checked=2 "
                     f"accepted={n['accepted']} rejected=0 unsupported={n['unsupported']}\n"
                     + "region-check body f [3 1]: unsupported points=1\n" * n["unsupported"]

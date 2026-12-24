@@ -1,7 +1,7 @@
 """Reads the report of RFC 0021's borrow checker while it runs beside today's.
 
 With `GTI_REGION_CHECK=all` in its environment, `gti` prints a summary, a line for
-every body it checked and a total. Only a complete report counts. Anything less
+every body it checked, one for every rejection and a total. Only a complete report counts. Anything less
 raises `NotJudged`, and no caller may use the outcome of the compilation instead:
 that is the verdict of the other checker.
 """
@@ -16,9 +16,10 @@ VERDICTS = ("accepted", "rejected", "unsupported")
 SUMMARY = "region-check summary:"
 TOTAL = "region-check total:"
 BODY = re.compile(r"region-check body (.*) \[(\d+ \d+)\]: (\w+) \S+=\S+( \S+=\S+)*")
-ERROR = re.compile(r"  error(?: at line (\d+))?: ")
-# The field of the total that counts the bodies the program has with anything in them.
-PROGRAM_BODIES = "program-bodies"
+REJECTION = "region-check reject:"
+# Bodies without anything to check: empty ones, and the compiler's own call of `main`.
+SKIPPED = ("skipped-empty", "skipped-startup")
+STARTUP_KIND = "7"
 # A function of the program itself that is not generic, so it always has a body.
 FUNCTION = re.compile(r"^(?!async\b|extern\b|return\b|else\b)[A-Za-z_][\w:<>&*, ]* (\w+)"
                       r"\([^;{}]*\)(?: requires [^;{}]*)? \{", re.M)
@@ -28,17 +29,23 @@ class NotJudged(Exception):
     """The checker did not say what it thinks of the program."""
 
 
+@dataclass(frozen=True)
+class Rejection:
+    kind: str
+    function: str
+    file: str
+    line: int | None
+
+
 @dataclass
 class Report:
     # False when an earlier error left nothing to check.
     reached: bool
     counts: dict[str, int]
-    # How many bodies the program has, if the total says so.
-    program_bodies: int | None
     # Name and verdict of the bodies it lists, by address.
     bodies: dict[str, tuple[str, str]] = field(default_factory=dict)
-    # The body and, if it is known, the line of every error in a rejected body.
-    errors: list[tuple[str, int | None]] = field(default_factory=list)
+    # Kind, function, file and line of every rejection. An unknown line is None.
+    rejections: list[Rejection] = field(default_factory=list)
 
 
 def _numbers(line: str) -> dict[str, str]:
@@ -73,23 +80,25 @@ def read(output: str) -> Report:
     # The last number of the line shows that it was not cut off.
     if "verify-us" not in total:
         raise NotJudged("the total is cut off")
-    whole = _count(total, PROGRAM_BODIES) if PROGRAM_BODIES in total else None
-    if whole not in (None, count):
-        raise NotJudged(f"{count} bodies were checked and the program has {whole}")
-    report = Report(reached, counts, whole)
-    name = None
-    for line in output.splitlines():
-        if (error := ERROR.match(line)) and name:
-            report.errors.append((name, int(error[1]) if error[1] else None))
-        if line.startswith("region-check "):
-            name = None
+    whole, skipped = _count(total, "program"), sum(_count(total, name) for name in SKIPPED)
+    if whole != count + skipped:
+        raise NotJudged(f"the program has {whole} bodies; {count} were checked and {skipped} "
+                        "had nothing to check")
+    report = Report(reached, counts)
+    for line in lines:
+        if line.startswith(REJECTION):
+            place = _numbers(line)
+            if not place.get("kind") or not place.get("function"):
+                raise NotJudged(f"unreadable: {line}")
+            report.rejections.append(Rejection(place["kind"], place["function"],
+                                               place.get("file", ""),
+                                               _count(place, "line") or None))
         if not line.startswith("region-check body "):
             continue
         found = BODY.fullmatch(line)
         if not found or found[2] in report.bodies:
             raise NotJudged(f"unreadable or repeated: {line}")
         report.bodies[found[2]] = found[1], found[3]
-        name = found[1] if found[3] == "rejected" else None
     listed = [verdict for _, verdict in report.bodies.values()]
     # With another value than `all` the accepted bodies are only counted.
     accepted = {0, counts["accepted"]} if len(listed) < count else {counts["accepted"]}
@@ -97,6 +106,10 @@ def read(output: str) -> Report:
             or listed.count("accepted") not in accepted \
             or any(listed.count(name) != counts[name] for name in VERDICTS[1:]):
         raise NotJudged(f"{len(listed)} bodies are listed and the total counts {count}")
+    rejected = {name.replace(" ", "-") for name, verdict in report.bodies.values()
+                if verdict == "rejected"}
+    if rejected != {rejection.function for rejection in report.rejections}:
+        raise NotJudged("the rejections do not name the rejected bodies")
     return report
 
 
@@ -106,23 +119,21 @@ def expected_bodies(mir: str) -> set[str]:
     if not parts:
         raise NotJudged("the MIR of the program has no body")
     return {" ".join(re.match(r"body kind=(\d+) owner=(\d+) ", part).groups())
-            for part in parts if re.search(r"^ *i\d+ |^ *term .* value=v", part, re.M)}
+            for part in parts if not part.startswith(f"body kind={STARTUP_KIND} ")
+            and re.search(r"^ *i\d+ |^ *term .* value=v", part, re.M)}
 
 
-def check_coverage(report: Report, source: str, mir: str | None,
-                   need_count: bool = True) -> None:
+def check_coverage(report: Report, source: str, mir: str | None) -> None:
     """Refuses a report that leaves out a body of the program.
 
-    The total must say how many bodies the program has. That is the checker's own
-    word, so the MIR that today's checker writes and the plain functions of the source
-    are compared too. There is no MIR for a program today's checker refuses.
+    `read` compared the bodies with the number the total states. That is the checker's
+    own word, so the MIR that today's checker writes and the plain functions of the
+    source are compared too. There is no MIR for a program today's checker refuses.
     """
     if not report.reached:
         if mir is not None:
             raise NotJudged("the checker says it had no program, and there is one")
         return
-    if need_count and report.program_bodies is None:
-        raise NotJudged(f"the total has no {PROGRAM_BODIES}")
     if len(report.bodies) != sum(report.counts.values()):
         raise NotJudged("the accepted bodies are not listed")
     if mir is not None and (missing := expected_bodies(mir) - report.bodies.keys()):

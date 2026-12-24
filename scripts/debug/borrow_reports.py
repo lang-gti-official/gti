@@ -91,7 +91,10 @@ class Entry:
     # An issue ("#46"), a pull request ("PR #885") or the document that asks for it.
     report: str = ""
     pair: str | None = None
-    # Where a rejection may point: {"in": function, "lines": [...]}.
+    # Where a rejection may point: {"in": function, "lines": [...]}. That is the access
+    # that breaks the rule. For an owner that ends with its scope it is any of the
+    # owner's declaration, the borrow, the statement that lets the borrow out, the end of
+    # the scope and the later use.
     place: dict | None = None
     # rustc's verdict and codes, or the reason why there is no Rust program.
     rust: dict = field(default_factory=dict)
@@ -217,14 +220,12 @@ class Options:
     compiler: list[str]
     # Whether to read the new checker's report and not today's outcome.
     new: bool = False
-    # Whether the report must state the number of bodies of the program.
-    need_count: bool = True
     execute: bool = True
     proof: re.Pattern | None = None
 
 
-def shadow_verdict(entry: Entry, status: int, output: str, source: str, mir: str | None,
-                   need_count: bool = True) -> tuple[Verdict, bool]:
+def shadow_verdict(entry: Entry, status: int, output: str, source: str,
+                   mir: str | None) -> tuple[Verdict, bool]:
     """The new checker's own verdict, and whether the place of a rejection is right.
 
     It never depends on what today's checker says.
@@ -234,28 +235,29 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str, mir: str
         return outcome, False
     try:
         report = region_check.read(output)
-        region_check.check_coverage(report, source, mir, need_count)
+        region_check.check_coverage(report, source, mir)
     except region_check.NotJudged as problem:
         return Verdict(NOT_JUDGED, message=str(problem)), False
     if not report.reached:
         return Verdict(NOT_REACHED), False
     if report.counts["rejected"]:
-        return placed(entry, report.errors)
+        return placed(entry, report.rejections)
     return Verdict(UNSUPPORTED if report.counts["unsupported"] else ACCEPT), False
 
 
-def placed(entry: Entry, errors: list[tuple[str, int | None]]) -> tuple[Verdict, bool]:
-    """A rejection counts only if one of its errors is where the rule is broken."""
+def placed(entry: Entry, rejections: list[region_check.Rejection]) -> tuple[Verdict, bool]:
+    """A program is rejected rightly only if that is where its rule is broken."""
     if not entry.place:
         return Verdict(REJECT), False
-    here = [line for name, line in errors if name == entry.place["in"]]
+    here = [r.line for r in rejections if r.function == entry.place["in"]
+            and (r.line is None or Path(r.file).name == f"{entry.name.replace('/', '-')}.gti")]
     if set(here) & set(entry.place["lines"]):
         return Verdict(REJECT), True
     if None in here:
         return Verdict(REJECT), False
-    found = ", ".join(f"{name}:{line or '?'}" for name, line in sorted(set(errors), key=str))
+    found = ", ".join(f"{r.function}:{r.line or '?'}" for r in rejections)
     return Verdict(WRONG_PLACE, message=f"expected {entry.place['in']} at "
-                   f"{entry.place['lines']}, got {found or 'no error'}"), False
+                   f"{entry.place['lines']}, got {found}"), False
 
 
 def profile(source: str) -> list[str]:
@@ -269,6 +271,8 @@ class Measured:
     verdict: Verdict
     # Whether a rejection was at the expected place.
     placed: bool = False
+    # Whether an internal error also happens without the new checker.
+    todays: bool = False
 
 
 def measure(entry: Entry, options: Options, work: Path) -> Measured:
@@ -285,7 +289,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     if options.new:
         verdict, at_place = shadow_verdict(
             entry, status, output, source,
-            mir.read_text(encoding="utf-8") if mir.exists() else None, options.need_count)
+            mir.read_text(encoding="utf-8") if mir.exists() else None)
     mir.unlink(missing_ok=True)
     if options.execute and verdict.kind == ACCEPT and entry.expect == ACCEPT:
         binary = work / name
@@ -297,7 +301,10 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
             verdict = classify_gti(status, output)
         # Otherwise today's checker refuses to build it, which says nothing about the
         # new one.
-    return Measured(result(entry, verdict, exit_status), verdict, at_place)
+    todays = options.new and verdict.kind == ICE and classify_gti(*invoke(
+        [part for part in command if part != region_check.ENVIRONMENT]
+        + ["--emit-mir", "-o", os.devnull], work)).kind == ICE
+    return Measured(result(entry, verdict, exit_status), verdict, at_place, todays)
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
@@ -321,7 +328,7 @@ def run(args: argparse.Namespace) -> int:
                    *([region_check.ENVIRONMENT] if new else [])]
     compiler = [*(["env", *environment] if environment else []),
                 str(args.compiler.resolve(strict=True)), *args.compiler_arg]
-    options = Options(compiler, new, not args.no_body_count, not args.no_run,
+    options = Options(compiler, new, not args.no_run,
                       re.compile(args.proof) if args.proof else None)
     with tempfile.TemporaryDirectory(prefix="gti-reports-") as folder:
         with ThreadPoolExecutor(args.jobs) as pool:
@@ -343,8 +350,8 @@ def run(args: argparse.Namespace) -> int:
         unplaced = sum(results[e.name] == e.expect == REJECT and not measured[e.name].placed
                        for e in entries)
         print(f"  {unplaced} of the right rejections: rejected, place not checked")
-        if args.no_body_count:
-            print("  the reports need not state how many bodies the program has")
+        todays = sum(measure.todays for measure in measured.values())
+        print(f"  {todays} of the internal errors happen without the new checker too")
     print(f"  {len(both)} of the rejections prove little: the valid pair is rejected too")
     if args.gaps:
         print("".join(f"  {name}: rejected together with its valid pair\n" for name in both),
@@ -430,9 +437,6 @@ def main(arguments: list[str] | None = None) -> int:
                              metavar="NAME=VALUE")
         command.add_argument("--proof", metavar="REGEX",
                              help="output every run must have, to show which checker ran")
-        command.add_argument("--no-body-count", action="store_true",
-                             help="accept a new-checker report that does not state how many "
-                             "bodies the program has")
         command.add_argument("--no-run", action="store_true",
                              help="do not execute accepted programs")
         command.add_argument("--gaps", action="store_true", help="list the known gaps too")

@@ -395,9 +395,9 @@ annotations. `--checker new` uses the second list.
 While the new checker runs beside today's, its verdict comes only from its own report.
 A report that is missing, incomplete, contradicts itself or leaves out a body of the
 program is `not judged`, which is a failure for every program. The outcome of the
-compilation belongs to today's checker and is never used instead. The total must state
-the number of bodies in the program as `program-bodies=N`; `--no-body-count` accepts a
-build that does not print it yet and still compares the bodies with the MIR.
+compilation belongs to today's checker and is never used instead. The bodies
+it checked are compared with its own count of the program's bodies, with the MIR and
+with the functions in the source.
 
 A rejection by the new checker counts only if its valid pair is not rejected too, and
 only at the `place` in the entry: the function and the lines where the rule is broken.

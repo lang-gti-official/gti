@@ -185,22 +185,25 @@ class RunTest(unittest.TestCase):
 
 SOURCE = "int helper(int x) {\n  return x;\n}\nint main() {\n  return helper(0);\n}\n"
 MIR = ("body kind=3 owner=1 x\n    i1 op\nbody kind=3 owner=2 x\n    term 1 value=v1 a\n"
-       "body kind=3 owner=3 x\n    term 1 value=- a\n")
+       "body kind=3 owner=3 x\n    term 1 value=- a\nbody kind=7 owner=3 x\n    i1 op\n")
 
 
 def report(bodies=(("helper", "accepted"), ("main", "accepted")), mir="yes", errors=(5,),
-           **changes):
+           file="a.gti", **changes):
     """What the new checker prints, with some numbers replaced."""
     verdicts = [verdict for _, verdict in bodies]
     counts = {name: verdicts.count(name) for name in tool.region_check.VERDICTS}
-    numbers = {"bodies": len(bodies), **counts, "program-bodies": len(bodies),
+    skipped = 2 if bodies else 0  # an empty body and the start of the program
+    numbers = {"program": len(bodies) + skipped, "bodies": len(bodies), **counts,
+               "skipped-empty": skipped // 2, "skipped-startup": skipped // 2,
                "verify-us": "1.5", **changes}
     lines = [f"region-check summary: mir={mir} checked={len(bodies)} "
              + " ".join(f"{name}={count}" for name, count in counts.items())]
     for number, (name, verdict) in enumerate(bodies, 1):
         lines.append(f"region-check body {name} [3 {number}]: {verdict} points=1")
         if verdict == "rejected":
-            lines += ["  error" + (f" at line {line}" if line else "") + ": x" for line in errors]
+            lines += [f"region-check reject: kind=x function={name} line={line or 0} column=0 "
+                      f"borrow-line=0 borrow-column=0 file={file}" for line in errors]
     total = " ".join(f"{name}={count}" for name, count in numbers.items() if count is not None)
     return "\n".join([*lines, f"region-check total: {total}", ""])
 
@@ -210,8 +213,8 @@ class NewCheckerTest(unittest.TestCase):
 
     ENTRY = tool.Entry("a", "reject", "why", Path("a.gti"), place={"in": "main", "lines": [5]})
 
-    def verdict(self, output, status=0, mir=MIR, entry=ENTRY, **options):
-        found, at_place = tool.shadow_verdict(entry, status, output, SOURCE, mir, **options)
+    def verdict(self, output, status=0, mir=MIR, entry=ENTRY):
+        found, at_place = tool.shadow_verdict(entry, status, output, SOURCE, mir)
         return found.kind, at_place
 
     def got(self, output, **options):
@@ -248,9 +251,9 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(self.got(only_main), tool.NOT_JUDGED)
         # Without MIR the functions of the source are known.
         self.assertEqual(self.got(only_main, mir=None), tool.NOT_JUDGED)
-        self.assertEqual(self.got(report(**{"program-bodies": 3})), tool.NOT_JUDGED)
-        self.assertEqual(self.got(report(**{"program-bodies": None})), tool.NOT_JUDGED)
-        self.assertEqual(self.got(report(**{"program-bodies": None}), need_count=False), "accept")
+        self.assertEqual(self.got(report(program=5)), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(program=None)), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(**{"skipped-empty": None})), tool.NOT_JUDGED)
         self.assertEqual(self.got(report(), mir=MIR + "body kind=4 owner=9 x\n    i1 op\n"),
                          tool.NOT_JUDGED)
         self.assertEqual(self.got(report((), mir="no")), tool.NOT_JUDGED)
@@ -265,6 +268,8 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(self.verdict(self.rejected(errors=(4,))), (tool.WRONG_PLACE, False))
         self.assertEqual(self.verdict(self.rejected(errors=(4, 5))), ("reject", True))
         self.assertEqual(self.verdict(self.rejected(errors=(None,))), ("reject", False))
+        self.assertEqual(self.got(self.rejected(file="/lib/std/vector.gti")), tool.WRONG_PLACE)
+        self.assertEqual(self.got(self.rejected(errors=())), tool.NOT_JUDGED)
         helper = report((("helper", "rejected"), ("main", "accepted")))
         self.assertEqual(self.got(helper), tool.WRONG_PLACE)
         unknown = tool.Entry("reviewer/a", "reject", "why", Path("a.gti"))
