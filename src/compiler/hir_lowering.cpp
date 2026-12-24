@@ -1809,7 +1809,8 @@ private:
                       return baseModel->containsProceduralSyntax(type);
                     }))
       return;
-    if (!owner || !owner->genericParameters.empty() || !declaration.body() ||
+    if (!owner || !owner->genericParameters.empty() ||
+        !owner->genericArgumentPatterns.empty() || !declaration.body() ||
         info.compilerPrivate || info.parameterPack ||
         !info.genericParameters.empty())
       return;
