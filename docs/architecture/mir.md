@@ -2491,6 +2491,10 @@ from the formal's initially active drop obligation through exact lifecycle
 transfers; an unrelated same-typed local or parameter cannot supply this proof.
 The program verifier checks this history independently of the loan's carrier
 summary, and the flow verifier still checks active ownership at each operation.
+A cleanup-bound object's destructor may write what the object's exclusive
+references reach. An escaping loan made through such a reference, like a view a
+function returns, names that referent and no part of the object, so the drop
+rejects it separately. References the object holds as shared are not affected.
 A newly constructed cleanup-bound owner can retain a copied passive view's
 shared dependency as a distinct child loan. Its cleanup obligation does not
 merge with that view's ordinary last-use endpoint. Mapped reference returns
