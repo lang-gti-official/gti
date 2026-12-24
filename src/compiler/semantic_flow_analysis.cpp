@@ -14994,8 +14994,13 @@ auto SemanticVisitor::Impl::requireNumeric(SemanticType left,
 auto SemanticVisitor::Impl::requireOrdered(SemanticType left,
                                            SemanticType right,
                                            const Token &token) -> void {
-  if (left != SemanticType::Unknown && right != SemanticType::Unknown &&
-      (!isOrdered(left) || !isOrdered(right))) {
+  if (left == SemanticType::Unknown || right == SemanticType::Unknown)
+    return;
+  // Code units are ordered only against one another. They never participate
+  // in numeric promotion, including contextual integer literal conversion.
+  if (left == SemanticType::Char && right == SemanticType::Char)
+    return;
+  if (!isOrdered(left) || !isOrdered(right)) {
     report(token,
            "Operator '" + token.lexeme +
                "' requires ordered operands but found '" + typeSpelling(left) +

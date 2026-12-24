@@ -1,0 +1,11 @@
+// A package's copy does not stand in for a function that cannot fail.
+env GTI_EDIT_COMPARE=1
+env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
+$ gti run
+? 56
+stderr: gti package source retry: complete
+$ python3 edit.py "int base = 1;" "int base = 2;"
+$ gti run --verbose
+? 57
+stderr: compiled only 1 edited function
+stderr: equal a whole build
