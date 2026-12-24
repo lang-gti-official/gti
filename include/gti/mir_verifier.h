@@ -83,6 +83,9 @@ struct MirBorrowRejection {
   // Conflict: that loan is read-only but was produced through exclusive
   // access, so it excludes reads as well (MirLoan::exclusiveSource).
   bool exclusiveLoan = false;
+  // Conflict: the access is a destructor's, which may write what an exclusive
+  // reference in its object reaches.
+  bool cleanupWrite = false;
   MirLoanId loan = 0;
   // Conflict: the rejected instruction's kind (a Borrow creates a loan).
   MirInstructionKind instruction = MirInstructionKind::Compute;

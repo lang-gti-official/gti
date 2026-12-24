@@ -1654,11 +1654,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           bodiesOf(error.body.kind, error.body.owner);
       (void)exitSource;
       const bool cleanupBoundResult =
-          exclusive != nullptr && exclusive->access == AccessMode::Mutable &&
-          exitBody != nullptr &&
-          exitBody->returnType.kind == SemanticType::Reference &&
-          std::any_of(exitBody->loans.begin(), exitBody->loans.end(),
-                      [](const MirLoan &loan) { return loan.lifecycleBound; });
+          error.borrow.cleanupWrite ||
+          (exclusive != nullptr && exclusive->access == AccessMode::Mutable &&
+           exitBody != nullptr &&
+           exitBody->returnType.kind == SemanticType::Reference &&
+           std::any_of(
+               exitBody->loans.begin(), exitBody->loans.end(),
+               [](const MirLoan &loan) { return loan.lifecycleBound; }));
       const auto shell =
           staticResult(error.body.kind, error.body.owner) || cleanupBoundResult
               ? std::nullopt
@@ -1721,7 +1723,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                                      dropped->binding) != loan.carriers.end();
                         });
         const std::size_t before = check.diagnostics.size();
-        if (cleanupBound)
+        if (error.borrow.cleanupWrite)
+          add(span,
+              "Cannot return a borrow of storage that a destructor may still "
+              "change as the function returns.");
+        else if (cleanupBound)
           add(span,
               "An exclusive borrow retained by a cleanup-bound carrier cannot "
               "escape through a reference return.");
@@ -1734,10 +1740,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
               {tokenSpan(*name),
                "'" + name->lexeme +
                    "' is destroyed when the function returns." +
-                   (cleanupBound ? " Its cleanup still uses the borrow."
-                                 : "")});
+                   (error.borrow.cleanupWrite
+                        ? " Its destructor can write through the 'mut' "
+                          "reference it holds."
+                    : cleanupBound ? " Its cleanup still uses the borrow."
+                                   : "")});
           diagnostic.hints.emplace_back(
-              cleanupBound
+              cleanupBound || error.borrow.cleanupWrite
                   ? "Keep the borrow within the carrier's lifetime, or return "
                     "an owned value."
                   : "Return an owned value, or return a borrow of storage the "
