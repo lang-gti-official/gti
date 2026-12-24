@@ -66,6 +66,109 @@ struct DocumentationTraits {
                          const DocumentationTraits &) = default;
 };
 
+// One nominal name inside a presented text. targetKey is the referenced
+// declaration's key, or empty when it is not part of the index.
+struct DocumentationReference {
+  std::size_t offset = 0;
+  std::size_t length = 0;
+  std::string targetKey;
+
+  friend bool operator==(const DocumentationReference &,
+                         const DocumentationReference &) = default;
+};
+
+struct DocumentationText {
+  std::string text;
+  std::vector<DocumentationReference> references;
+
+  friend bool operator==(const DocumentationText &,
+                         const DocumentationText &) = default;
+};
+
+// Facts recorded only for package indexes. The standard-library index and its
+// serialized form never carry them.
+struct DocumentationPackageFacts {
+  std::string packageIdentity;
+  // Declared module name; empty for a source unit without a module header.
+  std::string module;
+  // Key of the enclosing type, or of the enumerator for a payload field.
+  std::string ownerKey;
+  std::string access = "public";
+  // The signature as shown in package pages. Unlike the canonical signature it
+  // spells constexpr, initializers, default arguments, bases, and overriding.
+  DocumentationText presentation;
+  std::vector<DocumentationText> bases;
+  std::optional<std::string> value;
+  // Protocol concept members, in authored order.
+  std::vector<DocumentationText> associatedTypes;
+  std::vector<DocumentationText> operations;
+  bool constant = false;
+  bool virtualMember = false;
+  bool pureVirtual = false;
+  bool overriding = false;
+  bool abstractType = false;
+  // The type has members this index omits because they are not public.
+  bool hiddenMembers = false;
+
+  friend bool operator==(const DocumentationPackageFacts &,
+                         const DocumentationPackageFacts &) = default;
+};
+
+struct DocumentationPackage {
+  std::string identity;
+  std::string name;
+  std::string version;
+  std::string description;
+  std::string license;
+  // Selected package only; empty when it has no README.
+  std::string readmeMarkdown;
+  std::vector<std::string> dependencies; // identities
+  bool selected = false;
+
+  friend bool operator==(const DocumentationPackage &,
+                         const DocumentationPackage &) = default;
+};
+
+struct DocumentationModule {
+  std::string packageIdentity;
+  std::string name;
+  // Spelling a consumer imports; empty when the module is only re-exported.
+  std::string importName;
+  // Source units that make up the module, interface first.
+  std::vector<std::string> units;
+  std::optional<std::string> documentationMarkdown;
+  std::vector<std::string> reexports; // module names
+  bool executable = false;
+
+  friend bool operator==(const DocumentationModule &,
+                         const DocumentationModule &) = default;
+};
+
+// A `for concept` block, listed on both the concept and its nominal arguments.
+struct DocumentationConformance {
+  std::string packageIdentity;
+  std::string module;
+  std::string conceptKey; // empty when the concept is not indexed
+  std::vector<std::string> argumentKeys;
+  DocumentationText presentation;
+  std::optional<std::string> documentationMarkdown;
+  DocumentationSource source;
+
+  friend bool operator==(const DocumentationConformance &,
+                         const DocumentationConformance &) = default;
+};
+
+// Source text of the selected package, for source pages. Never serialized.
+struct DocumentationSourceFile {
+  std::string unit;
+  std::string packageIdentity;
+  std::string relativePath;
+  std::string text;
+
+  friend bool operator==(const DocumentationSourceFile &,
+                         const DocumentationSourceFile &) = default;
+};
+
 // Pointer-free, deterministic presentation data derived from one valid
 // frontend snapshot. key identifies one declaration/overload; groupKey
 // identifies the reference-page group that may contain several overloads.
@@ -83,6 +186,7 @@ struct DocumentationDeclaration {
   DocumentationSource source;
   bool mutableBinding = false;
   bool staticMember = false;
+  std::optional<DocumentationPackageFacts> package;
 
   friend bool operator==(const DocumentationDeclaration &,
                          const DocumentationDeclaration &) = default;
@@ -94,6 +198,11 @@ struct DocumentationIndex {
   std::string packageName;
   std::string packageVersion;
   std::vector<DocumentationDeclaration> declarations;
+  // Package indexes only.
+  std::vector<DocumentationPackage> packages;
+  std::vector<DocumentationModule> modules;
+  std::vector<DocumentationConformance> conformances;
+  std::vector<DocumentationSourceFile> sources;
 
   friend bool operator==(const DocumentationIndex &,
                          const DocumentationIndex &) = default;
