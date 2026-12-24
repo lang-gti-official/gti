@@ -395,9 +395,10 @@ annotations. `--checker new` uses the second list.
 While the new checker runs beside today's, its verdict comes only from its own report.
 A report that is missing, incomplete, contradicts itself or leaves out a body of the
 program is `not judged`, which is a failure for every program. The outcome of the
-compilation belongs to today's checker and is never used instead. The bodies
-it checked are compared with its own count of the program's bodies, with the MIR and
-with the functions in the source.
+compilation belongs to today's checker and is never used instead. The bodies it checked
+are compared with its own count of the program's bodies, with the MIR and with the
+functions in the source. There is no MIR for a program that today's checker refuses. An
+acceptance of such a program is `accepted, bodies not confirmed`, which is not right.
 
 A rejection by the new checker counts only if its valid pair is not rejected too, and
 only at the `place` in the entry: a function and the lines in it that an error may name.

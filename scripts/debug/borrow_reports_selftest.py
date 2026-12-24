@@ -262,10 +262,16 @@ class NewCheckerTest(unittest.TestCase):
 
     def test_a_complete_report_is_the_verdict(self):
         today = "error[GTI-S2017]: today's checker\n"
-        self.assertEqual(self.got(report() + today, status=1, mir=None), "accept")
+        # What today's checker says changes nothing, but it leaves no MIR to compare with.
+        self.assertEqual(self.got(report() + today, status=1), "accept")
+        self.assertEqual(self.got(report() + today, status=1, mir=None),
+                         "accepted, bodies not confirmed")
+        self.assertEqual(self.got(self.rejected() + today, status=1, mir=None), "reject")
         self.assertEqual(self.got(self.rejected()), "reject")
         self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted")))),
                          tool.UNSUPPORTED)
+        self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted"))),
+                                  mir=None), "unsupported, bodies not confirmed")
         self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
                          tool.NOT_REACHED)
 
@@ -326,6 +332,8 @@ assert os.environ["GTI_REGION_CHECK"] == "all"
 names = sorted({{"main", *region_check.FUNCTION.findall(source)}})
 if mode == "silent":
     print("region-check summary: mir=yes checked=1 accepted=1 rejected=0 unsupported=0")
+elif mode == "plain":  # it leaves out methods, constructors and lambdas, and writes no MIR
+    print(report([(name, "accepted") for name in names]))
 elif mode == "partial":
     print(report([("other", "accepted")]))
 elif mode != "nothing":
@@ -367,6 +375,13 @@ class NewCheckerRunTest(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertEqual(output.count("did not judge it"), self.count("i46_"), output)
             self.assertNotIn("1 right", output)
+
+    def test_an_acceptance_without_mir_is_right_for_no_program(self):
+        status, output = self.run_tool("plain", "--only", "i46_*")
+        self.assertEqual(status, 1)
+        self.assertEqual(output.count("got: accepted, bodies not confirmed"),
+                         self.count("i46_"), output)
+        self.assertEqual(output.count(": 0 right"), 2, output)
 
     def test_a_rejection_with_its_pair_proves_nothing(self):
         # Selecting the rejected program measures its valid pair as well.

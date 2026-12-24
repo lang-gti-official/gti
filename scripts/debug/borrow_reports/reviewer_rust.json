@@ -541,6 +541,29 @@
   },
   "place": {"in": "main", "lines": [12], "origin": "rewritten"}
  },
+ "lc8_erased_collector_dropck": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [22, 23, 24], "origin": "source"}
+ },
+ "lc8_erased_collector_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc8_erased_looker_ok": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "differs": "RFC 0021 (LC-8): destroying an erased callable needs only its own slot, which covers everything its target holds. Rust's drop check requires every lifetime in the type, also one that is only in the parameter types."
+ },
  "lc8_no_destructor_ok": {
   "rust": {
    "verdict": "accept"
@@ -618,6 +641,6 @@
     "E0597"
    ]
   },
-  "differs": "open question for the reviewer: `r` is destroyed after `s`, and rustc lets the destructor of the stored callable observe the borrow in its parameter types. LC-8 needs every slot a destructor may observe and does not say whether that includes them"
+  "differs": "RFC 0021 (LC-8): destroying an erased callable needs only its own slot, which covers everything its target holds. Rust's drop check requires every lifetime in the type, also one that is only in the parameter types."
  }
 }

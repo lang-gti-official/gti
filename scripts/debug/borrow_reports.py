@@ -31,14 +31,17 @@ never the outcome of the compilation, which is today's. `unsupported` means that
 could not judge a body, and `not reached` that an earlier error left it nothing to
 judge. Neither is right for any program. `not judged` means that the report is missing,
 incomplete or leaves out a body of the program. That always fails and cannot be listed.
+`bodies not confirmed` means that there is no MIR to compare the report with, because
+today's checker refused the program: a method, constructor, lambda or generic instance
+may be missing from the report. It is not right for any program either.
 An internal error of the compiler wins over any report.
 
 The new checker must also reject a program where its rule is broken: `place` names the
 function and the lines that a correct error may give. `wrong place` fails. An error
-without a line is `rejected without a place`, which is not right either. A program that is rejected together
-with its valid pair is `rejected with its pair`: such a checker has not shown that it
-sees the difference. For today's checker this is only counted; `gti-test` checks its
-places.
+without a line is `rejected without a place`, which is not right either. A program that
+is rejected together with its valid pair is `rejected with its pair`: such a checker has
+not shown that it sees the difference. For today's checker this is only counted;
+`gti-test` checks its places.
 
 A rejection counts only with a borrow diagnostic. An internal error never counts. A
 program that must be accepted is also run, and must exit with 0.
@@ -78,6 +81,7 @@ WRONG_RESULT = "wrong result"
 UNSUPPORTED = "unsupported"
 NOT_REACHED = "not reached"
 NOT_JUDGED = "not judged"
+UNCONFIRMED = "bodies not confirmed"
 WRONG_PLACE = "wrong place"
 NO_PLACE = "rejected without a place"
 WITH_PAIR = "rejected with its pair"
@@ -309,7 +313,12 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
         return Verdict(NOT_REACHED)
     if report.counts["rejected"]:
         return placed(entry, report.rejections)
-    return Verdict(UNSUPPORTED if report.counts["unsupported"] else ACCEPT)
+    kind = UNSUPPORTED if report.counts["unsupported"] else ACCEPT
+    # Without MIR nothing but the report says that every body was checked. A rejection
+    # needs no more, because it counts only at its place.
+    if mir is None:
+        kind = f"{'accepted' if kind == ACCEPT else kind}, {UNCONFIRMED}"
+    return Verdict(kind)
 
 
 def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:

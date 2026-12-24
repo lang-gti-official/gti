@@ -574,6 +574,16 @@
    "name": "reviewer/lc9_stored_callable_member_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc8_erased_collector_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc8_erased_looker_ok",
+   "got": "ice",
+   "report": "#1363"
   }
  ],
  "new": [
