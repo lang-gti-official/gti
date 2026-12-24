@@ -4272,6 +4272,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           unknownPublications.insert(loan.id);
       }
   }
+  // The places whose destructors can observe what their objects hold.
+  std::optional<std::set<MirPlaceId>> destroyedObjects;
   const auto plainSharedDependency = [&](MirLoanId id) {
     return mirPlainSharedDependency(body.findLoan(id));
   };
@@ -4286,8 +4288,6 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   const auto immutableDataLoan = [&](MirLoanId id) {
     return mir_detail::immutableStaticLoan(body, id, program);
   };
-  // The places whose destructors can observe what their objects hold.
-  std::optional<std::set<MirPlaceId>> destroyedObjects;
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> conditionalViewDependencies;
   for (const auto &block : body.blocks)
