@@ -1,3 +1,4 @@
+// Package archives preserve binary data, compression and modes and reject invalid input.
 //@ run-pass
 import std.package.archive;
 import std.string;
