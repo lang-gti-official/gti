@@ -945,6 +945,791 @@ The [archived contracts](../plans/archive/implementation-sequence.md#shared-cros
 record how the implementation evolved. Current execution profiles follow the
 verified lowering and admission rules below.
 
+### Procedural host libraries
+
+[RFC 0020 Phase 2](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md)
+provides an internal scalar execution path. `ProceduralLowering` retains one
+[verified unit](semantic-analysis.md#verified-procedural-host-units), checks
+that an explicit helper root is reachable from the macro and closes its
+static calls across all blocks before LLVM initialization. The entry accepts
+and returns `int`. Dependencies may use signed 32-bit integers and booleans.
+The profile rejects indirect, recursive, incomplete or runtime dependencies,
+nonlocal storage, capabilities, loans and active drops. Static call paths have
+at most 64 frames. An unrelated declaration cannot become a host export.
+
+Each LLVM session owns either the application seal or that procedural plan.
+Both expose immutable MIR to the same body, place, scalar, call and lifecycle
+lowering. The host path declares exactly the selected functions, keeps
+their definitions internal, and skips application storage and startup.
+It uses the host PIC target machine, verifies IR before and after the shared
+module pipeline, and emits one object. Application target facts remain in
+the producer. Application admission still requires procedural operations
+to be absent.
+
+For this profile every call returns a success bit and takes a result address
+and a request address. A source-infallible call can still exhaust its budget.
+`ProceduralFrame` emits checks at entry, each exact argument, each instruction
+and each normal terminator. A refused argument charge leaves the count
+unchanged. A refused dispatch counts the attempted step. The production
+checked branches write the authorized site and outcome into the request and
+use MIR propagation edges without charging unwinding. The caller trace is
+retained on failure. Scalar lifecycle markers use the normal schedule.
+No destructor execution is admitted in this phase.
+
+`ProceduralLibrary` accepts only a compiler-emitted object. The object
+symbol check allows one versioned producer-and-root entry and no undefined
+symbols. The driver links it in a private temporary directory with a fixed
+host command and an empty environment, so variables such as `SDKROOT` and
+`LD_RUN_PATH` cannot change an image. Darwin requires the system umbrella even with no imports.
+Emission therefore admits only operations every supported target expands
+inline: integer arithmetic to 64 bits, fixed-size copies and float conversions
+whose range check compares the value itself. A copy below 256 bytes is made
+`memcpy.inline`. Larger copies, copies between places that may overlap, zero
+fills and whole objects that are loaded only to be stored run in one internal
+loop, so the code and the time to compile it do not grow with an object's size.
+`llvm.trunc`, `frem` and wide division are library calls on some target, so
+they are refused on every host.
+Before loading, the worker checks the image as the system loader will read
+it. A Mach-O image's chained fixups import nothing, and the older dyld-info
+form is refused. An ELF image's dynamic and relocation tables are read through
+its program headers. They may hold only the host's relative relocations, each
+writing an address inside the image to a writable, non-executable segment
+outside the dynamic table. There are no needed libraries, PLT, init or fini
+tags, flags or packed relocations. Loaded segments ascend and share no page,
+none is both writable and executable, the stack is not executable, and only
+loaded, dynamic, stack and read-only-after-relocation headers appear. The
+symbol, string and hash tables lie in segments nothing writes.
+The loader checks the expected identity and version, resolves that one entry
+locally and removes the files after loading. Each invocation has fresh
+fixed-width storage. The caller validates status, result range, budget,
+failure site and call chain against the same unit. The entry checks the
+packet size and version. No application flags or manifest inputs participate.
+
+`gti_unit_tests --no-fork --test procedural_host -- <directory> [integers...]`
+retains IR, objects and libraries for inspection, compares results, locations
+and budgets against the interpreter and reports separate timings. The
+controlled in-process harness runs only these admitted helpers.
+
+### Native procedural macro worker
+
+[RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
+added a separate admission route for the verified macro root.
+The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
+is in progress. The version 12 syntax entry accepts both token and source
+grammars. The production emitter lowers integer operations, conversions,
+branches, direct calls, passive syntax cleanup and text comparisons. Each
+syntax call has a service number bound to the verified function, block,
+instruction and signature. Helpers can issue the same calls as the root.
+The scalar-only entry keeps its original ABI and admission rules.
+
+The syntax profile shares wrapping, saturating and overflow-predicate
+operations with application LLVM lowering. A receiver capability on a
+statically resolved call can describe consumption of an ordinary value,
+including a checked arithmetic result. The verified unit, interpreter and
+native profile agree on which of these edges are direct. Null pointers may
+be carried and compared. Pointer access requires separate admission.
+The internal constant-evaluation query selects the compile-time branch
+for macros and the runtime branch for applications.
+
+For scalar locals, address formation returns a worker-local identity for
+the live cell. Repeated address formation preserves equality. Reinitializing
+a binding or returning from the owning frame retires its identity. A later
+frame at the same depth cannot revive it. The worker resolves each raw
+access against the active request and scalar type before production LLVM
+code loads or stores. Storage callbacks use the reserved service number
+zero inside the process. They cannot issue syntax or input edges, and
+neither native addresses nor the cell table enter the wire response.
+
+The host profile also admits verified raw borrows and the checked object
+take, owned initialization, owned relocation and scalar default-construction
+operations. The production LLVM body handles typed movement. A worker service
+validates the logical source and destination before the body touches storage.
+Taking or destroying a local object retires its pointer identity, while a
+fresh address can designate the now vacant slot. A direct assignment or a
+checked construction can restore the slot without reviving older pointers.
+Fixed-array element pointers preserve their array index and projection work
+when borrowed through a helper. Indexed take is explicitly unsupported before
+native code reads the element. Indexed relocation checks live operands and an
+occupied destination first; a remaining indexed transfer is unsupported. An
+indexed destroy retires the containing array, as the current interpreter does;
+subsequent reads from any element fail. Construction over a live element fails
+with the occupied-slot result, and construction through the retired array fails
+without reviving it. Indexed raw borrow, load, store, equality and subtraction
+remain admitted. The interpreter rejects indexed take after 21 logical steps
+in the tested shape, while the worker rejects it at 19. Budgets around that
+boundary distinguish resource exhaustion from explicit unsupported behavior.
+Supported indexed destruction and its later read failures retain the same
+steps, failure site and diagnostics as the interpreter.
+
+References to region slots retain the slot generation in their checked path.
+Projection and helper return paths carry that generation, so later reads fail
+after a take, relocation or destruction even if a new object occupies the
+same native address. The compiler emits the generation check for reference
+reads. The worker keeps these identities within the bounded request and
+reports the failure at the original MIR instruction. The interpreter remains
+the reference for work charges and failure locations. Phase 4 parity and the
+complete Agency and Glazier workload gates are still in progress.
+
+Application code and native macros share the LLVM loop for reverse
+array destruction and the switch that retires a payload tag and visits
+the active fields. The macro profile accounts for each selected recipe
+and receiver projection. A fixed array's summary destructor is never a
+second source call.
+
+For unique owners the worker reserves request-local storage before
+construction. The interpreter and host check the same constructor field
+schedule. A missing schedule fails at constructor entry, before its body
+runs. The worker accounts for live aggregate nodes and text bytes, including
+changes through mutable borrows. Moves and swaps transfer the allocation
+identity. Cleanup visits the live pointee before retiring its allocation.
+Retired addresses remain reserved within the bounded request and cannot
+alias a later allocation: a small object's memory is kept, and an object of
+64 KiB or more has a mapping of its own, whose memory goes back when the object
+ends while its address range stays reserved and inaccessible. A failed
+constructor or destructor ends the request and discards its private storage
+without publishing a result.
+
+A fixed-array element pointer names an array cell and a logical index.
+The worker interns these pairs within the request. Equality, subtraction
+and movement use the designators. A one-past endpoint can be subtracted
+but cannot be read. A load or store checks the cell lifetime, access,
+element type and index before forming a native address. Static array
+cells survive calls and retire at the request root. This storage protocol
+also covers raw indexing without using a host pointer as the GTI index.
+
+For constant byte allocations the worker assigns a fresh region number.
+A typed view checks the selected target's element size and alignment and
+charges the number of logical slots before reserving host storage. The
+worker keeps scalar values and records in typed slots. Live records use
+the host layout and alignment. Relocation transfers the slot and retires
+the source. Element destruction calls the same verified destructor and
+field cleanup sequence as local destruction, before retiring the slot.
+Releasing a region with live active elements fails. The worker distinguishes
+a valid one-past pointer from a readable slot and checks construction,
+access, relocation, destruction and release. Completion rejects surviving
+allocations. An earlier failure retains its original site and charges.
+Fixed-size aggregate copies in the procedural profile use inline LLVM
+memory intrinsics to keep the private image free of external imports.
+
+In the procedural profile, a reference field holds its checked address
+followed by the request-local path used to account for the referent.
+The ordinary constructor publishes the address through its stored loan.
+The accounting code retains the path selected by that same loan across
+record copies and moves. Selecting through a reference charges for the
+field and resumes at the referent. These extra words are private to
+native macro execution and do not affect the application layout.
+
+Read-only erased references retain the original projection, an exact
+type identifier from the verified unit and the cost of the live value.
+That information follows the same argument, result and stored-field
+paths as a typed loan. The native restore checks the type before making
+the result available. Equal layout is insufficient.
+
+Floating-point arithmetic uses the application scalar lowering, including
+the checked conversion to integers. An unused address selecting an array
+element performs the same early bounds check in both engines, without
+creating a pointer in the worker. Fixed arrays of scalars and records
+retain their concrete length in native layouts and in
+the path that a checked loan returns to its caller. Constructing an array
+charges its width in bulk, then each omitted default element. Nested default arrays pay these
+charges in element order through a native loop. The checked
+index must succeed before a loan is published or a write pays for rebuilding
+its enclosing arrays. A failed write leaves the old value intact.
+
+A projected write pays for locating its destination, descending through
+the aggregate and rebuilding each enclosing record in reverse order.
+The worker interns the sequence of enclosing field counts, so a receiver
+or loan can carry this information through nested calls and replacement
+cleanup. The native code updates the actual field in place. An individual
+bulk charge that exceeds the remaining limit consumes none of that charge.
+
+The worker derives syntax using the 26 operations in `std.syntax`.
+A text view in emitted code borrows private constant bytes or a stable
+worker-local service result. Creating a counted view from owned character
+storage charges the entire read, resolves live typed slots and snapshots
+the bytes into stable worker storage. Only that verified construction
+site can introduce a byte payload. A byte string grants no syntax or
+filesystem authority. The parent checks the count, budget and typed
+result on the query prefix and on final publication. Other text arguments
+refer to a producer literal or a preceding result. A narrowed view retains its
+original backing. Before emitting the pointer offset, the procedural path
+checks the range against that backing and charges the entire byte count.
+The worker records the source text reference, offset and count as one
+derivation. The parent checks the same range and work before accepting its
+use in subsequent syntax. No native text address leaves the worker. Scratch binding identities avoid all input contexts. After
+validation the parent allocates fresh identities from the caller's registry,
+rebinds the tokens and reparses the sealed expression. Passive records
+use the ordinary record layout, constructor, reference, field and drop
+paths. The private frame ID maps to a verified callable body, so a constructor
+and function with the same instance number remain distinguishable during
+failure propagation. The emitter charges validation of each selected value
+and field path. A refused bulk field append leaves its entire cost unspent.
+
+Each host module contains an internal native budget routine for its
+checked step updates and source records. It never runs a MIR instruction.
+Successive dispatch charges can share one check only on the private
+success continuation, with consecutive instruction IDs in one block and
+no intervening call or side effect. Exhaustion reports the first unpaid
+instruction and preserves the reference engine's attempted step. A bulk
+charge uses its own failure rule. The production parameter mapping
+transports each concrete pack element while accounting once for binding
+the declaration's pack.
+
+Live records use the ordinary MIR obligation and live flag. The emitter
+disarms the flag and walks the verified field cleanup schedule in order.
+Application and procedural code share field projection, destructor
+activation, the direct call ABI and retirement. The procedural path
+charges one step and one depth level per active recipe, plus the work of
+reading the receiver and calling the body. The parent checks implicit
+levels and destructor identity against the drop and records a single caller. Constant execution stops on the first failure, including
+during cleanup. A request already in failure skips application unwinding.
+
+For passive payload enums, the production tag and field layout select the
+live case for both execution and cost accounting. The entry allocates
+private scratch for the receiver, reference return, reference arguments and
+first access to immutable program data. Path lengths and interned aggregate widths follow references through calls. A refused path copy leaves the steps unspent, while projecting
+individual fields consumes available steps in order. The scratch address is
+cleared before returning and never enters the wire format. These operations
+support the optional records returned by the public file API. Active cleanup,
+heap accounting and checked raw storage still require additional support.
+
+A layout query returns the verified application target's size or alignment.
+Its production LLVM lowering reads the sealed fact in the procedural profile.
+The reply records the index of an observed native layout only on executed
+paths. The parent checks that index before updating the semantic model.
+Constant integer tables use private immutable data and the ordinary checked
+array projection. A negative index fails during location, before projection
+work is charged. Storage materialization is charged once per request.
+
+Transport version 5 gives the parent sole authority over package roots,
+dependency aliases and tracked reads. Each query carries a request digest,
+the previous receipt and only the new derivation edges. The parent checks
+that prefix once, including the pending service site and typed arguments,
+and invokes the same snapshot service as the interpreter. The worker
+receives the package name, a boolean, file bytes or a reference to bytes
+already issued. It has no package root or file descriptor for source input.
+File and package accessors use the projected handle locally. The parent
+reconstructs source paths for diagnostic spans from its own snapshot.
+
+The snapshot retains immutable bytes and conservative process input stamps
+even after a cancellation. The broker stages the invocation observations
+and build dependency set. A later cache hit records the dependency even
+if the first request was abandoned. Publication requires the same checked
+prefix, receipt chain and observation count in the final reply. A malformed
+exchange consumes the transaction. This adds no expansion or library reuse.
+
+The compiler-private `procedural_services.h` defines the signature of each
+syntax and tracked input intrinsic in terms of trusted declaration slots.
+The interpreter and the LLVM admission pass check the same signatures.
+The interpreter, worker and parent validation use the same arena operations
+and bulk charges, with separate value adapters and independent control flow.
+A signature alone grants neither worker admission nor access to files.
+
+A direct method on a handle uses the production receiver channel and
+the verified class identity. Its exact-value check consumes work before
+the body depth check, matching the interpreter. Exhaustion there identifies
+the callee without attributing the error to its first block.
+
+The production body emitter stores each handle in a 64-bit slot and
+uses the ordinary argument, destination, copy, passive drop and return
+paths. The only additional indirect call is a local worker service on
+the versioned request. The service checks the active packet and site,
+then resolves typed indices under that request and generation. Native
+helpers call each other directly. Admission visits each reachable body
+once, including mutually recursive helpers. The packet holds one call-site
+triple per permitted caller, bounded by the maximum configured constexpr
+depth. Callee entry checks the remaining depth before allowing further
+calls. A failed invocation returns the live prefix and the parent validates
+every edge before reducing it to the diagnostic call chain. The fixed
+scalar-only interface keeps its original acyclic graph bound.
+A static call to a signature that cannot execute at compile time retains
+its evaluated arguments and a checked refusal at the call site. The
+runtime-only callee has no host definition or import. The parent verifies
+the failed edge and resolves its declaration from the original unit.
+The entry increments the invocation counter. Scalar failures retain their checked site and call chain.
+Syntax failures stop at the first error and never unwind across LLVM.
+A terminal operation stops at its own dispatch. The parent validates the
+retained native call chain before applying the same `track_caller` rules
+as the interpreter, including when the panic message is empty. A budget
+failure on that instruction keeps its own location and takes priority.
+
+For each forced invocation the compiler restores or stages a verified
+producer. The driver checks for a replayable expansion before looking up
+a saved native library. A library miss requires fresh host emission and linking.
+The only permitted external definition is the versioned producer entry.
+The driver and worker inspect the linked image, including dynamic
+dependencies and initializers. Darwin permits the system umbrella.
+Linux uses a dependency-free ELF shared object. The driver starts its
+own executable via `posix_spawn` with an empty environment, null stdio,
+a private socket and a read-only library descriptor. The worker checks
+the parent executable and peer PID. It verifies the image digest and
+loads via that descriptor. No project-provided path, callback, environment
+variable or application linker setting selects the library.
+
+Frames are length limited to 32 MiB and integrity checked with SHA-256.
+A request binds the wire and service versions, host, producer symbol,
+linked bytes, fresh identity, generation, limits, charged input and
+service table. The syntax archive carries spelling, text ranges, origins
+and lookup identities together. The response binds to the entire request.
+It carries a bounded derivation graph (at most 262144 edges), live failure
+frames, charges, observation count and the last service receipt. Each edge references only
+earlier nodes and permitted sites. The parent validates the derivation
+against its own input in a scratch arena, including syntax work and the
+first error. This deliberately repeats syntax validation and parsing.
+Scalar control flow and arithmetic run only in the library. The parent
+checks step and depth bounds and maps native failures through the
+verified unit. Only after successful protocol validation, process exit
+and a final cancellation and generation check can the shared budget and
+sealed result or diagnostic be published. Malformed data and worker
+termination abort the request. The driver polls for cancellation and
+bounds worker lifetime to 30 seconds. Each new request starts fresh.
+
+#### Native limits
+
+A macro meets the interpreter's limits first: steps, call depth, 1,024
+allocations, 65,536 value nodes and the syntax limits. Native execution has
+five limits of its own. Each is a fixed number, the same on every host, and
+none is charged to a budget or changes one. A program past one of them
+completes in the interpreter, so the diagnostic gives the limit and the size
+that passed it and names `GTI_MACRO_ENGINE=interpreter`. It is never saved.
+
+| Limit | Constant | Decided |
+| --- | --- | --- |
+| One value, local, owned object or vector element: less than 8 MiB (8,388,608 bytes) | `objectLimit` | before any of the macro is lowered (`checkProceduralSizes`) |
+| The frames of the calls in progress: 1 GiB together | `stackLimit` | by a count, before the call that would pass it runs |
+| Live objects: 1 GiB together (owned objects, constant allocations' records, constants' copies, and the host's tables of element pointers and erased references) | `memoryLimit` | by a count, before the allocation |
+| Calls of the syntax, macro input and text services: 262,144 | `maxEdges` | by a count, before the call |
+| The bytes of those calls: 31 MiB, at 64 bytes each and the text the macro built and passed to them | `maxDerivation` | by a count, before the call |
+
+The first is reported as a macro the engine does not support, the others as a
+macro it could not run. Reaching one is deterministic: it depends on the macro,
+its input and the compiler, never on the host.
+
+The first limit is a choice, not something the machine imposes: it is the size
+at which a Rust procedural macro, whose locals share one 8 MiB stack, stops
+working, and a copy of a larger value costs much native code or time. It counts
+a whole object in the host layout, wherever it is: a local, a temporary, an
+argument, an owned object, a vector's element. An array, a class or a payload
+enum counts with all it holds, the unused variants included. A vector is not
+one value: its elements are. A constant that is only read in place is not
+counted: it stays in the image. Of objects just under the limit, 128 fit in the
+live objects' limit; all 1,024 allocations fit there at up to 1 MiB each.
+
+The last two bound the derivation in the reply, which must fit in one frame;
+the number of calls is a property of the reply's format, not of native code,
+and is temporary. The interpreter has no such count. It stops a macro that
+makes a syntax value in each round at 65,536 nodes or tokens (the default
+`syntax-nodes` and `syntax-tokens`), long before native does, so only a macro
+that asks more than 262,144 questions of values it already has (`size`, `kind`,
+`adjacent`, `text`) differs. Text the macro builds costs a step for each byte
+in both engines, so 31 MiB of it needs nearly the whole default step budget.
+
+`constexpr-depth` bounds the calls, not the size of their frames, so frames are
+counted. A macro's body is two native functions. The gate has the body's
+symbol. It makes the checks the evaluator makes before it enters a body (the
+receiver, a refused construction, the call depth), adds the body's count to
+`StackBytes` in the packet or stops the request, calls the function that holds
+the body, and gives the count back when that completes (`emitProceduralGate`).
+The check must be outside the body: a function's prologue moves the stack
+pointer over its whole frame before any of its code runs. So no frame exists
+before it is counted, whatever its size, and a single frame larger than the
+limit is refused in the same way.
+
+A count covers the gate, the body and the generated helpers the body calls
+(`boundProceduralFrames`). It is taken from the module as it is emitted, after
+large copies are expanded and before code generation: the stack slots, twice
+the values that are used in another block or after a call, the arguments of the
+largest call, and 1 KiB for each function. Every slot is in its function's
+entry block. The count is an upper bound of the machine frame: code generation
+compares every real frame with it (`warn-stack-size`) and ends the emission if
+one is larger. It depends on the compiler version and the target's data layout,
+never on the host, so the first program past the limit may differ between two
+targets.
+
+The worker runs each request on a thread of its own whose stack is `stackLimit`
+and 64 MiB, committed only where touched. The 64 MiB hold what is not counted:
+the entry, one gate (at most 1 MiB) and one host service. The deepest service,
+the parser over nested groups, uses 0.7 MiB. So no admitted program reaches the
+end of the stack. The guard page below it is only a net; reaching it is a
+compiler defect and ends as a worker that died. The largest count in Agency,
+Glazier and std is about 0.3 MB.
+
+If the system refuses the stack or memory for an object below the limits, the
+service fails, the macro's code stops there, and the engine reports that it
+could not run the macro on this host. That is no limit and is not saved either.
+
+This is a restricted compiler profile, not an OS sandbox for arbitrary
+native libraries. The system compiler, linker, compiler installation and
+private temporary storage are trusted. The POSIX path targets Darwin and
+Linux with descriptor-closing spawn support. Each replay miss starts a new worker.
+
+Native execution is the default macro engine on these hosts, by owner decision
+on 2026-12-23. `GTI_MACRO_ENGINE` selects it for the whole process: unset or
+`aot` is native, `interpreter` is the interpreter, and any other value,
+including an empty one, is an error. One rule in the driver
+(`worker::configure`) makes the choice at startup. A host without the worker
+(neither macOS nor Linux, or a Linux glibc older than 2.34) uses the
+interpreter, and there `aot` is an error. A program that links the compiler
+libraries without the driver's startup runs macros in the interpreter.
+
+Nothing falls back from native to the interpreter. A macro without a native
+result fails its call in one of three ways, each with its own diagnostic:
+
+- The native engine does not support the macro: its lowering has no form for
+  something the macro uses. The macro may be a correct program this engine
+  cannot run yet, or an ill-formed one. Nothing ran and nothing is saved.
+- The native engine could not run the macro here: no temporary directory or
+  linker, a failed link, a worker that could not start, was killed, crashed or
+  answered wrongly, or a deadline.
+- The macro used up a limit. The text is the interpreter's.
+
+The first two name the macro, give the reason and say that
+`GTI_MACRO_ENGINE=interpreter` selects the interpreter. The engine is part of
+the frontend, project and artifact identities, so changing it rebuilds instead
+of reusing a result the other engine made. A build of the compiler itself works
+with either setting. Its precompiled standard library is built with macro
+storage disabled, so the build saves nothing in the account.
+
+`GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
+exercises the native path. Run the output and check for exit status 20.
+The CLI and in-process source test runner share engine selection.
+Set `GTI_MACRO_DISABLE_REPLAY=1` to force execution in the selected engine.
+AOT can still reuse a verified producer and native library in this mode.
+Match `macro-request` and `macro-outcome` against `macro-worker` and
+`macro-native` or a single `macro-replay` by request ID and producer. `GTI_TRACE_MACRO_INVENTORY=1`
+reports instruction, operation and intrinsic counts in each verified unit.
+The inventory includes dormant branches and is independent of execution. Timings in microseconds cover emission, linking,
+launch and send, time to readiness (including loading), loading,
+execution, receipt and total process/transport overhead excluding load
+and execution. The intervals overlap.
+
+#### Results of one engine
+
+Both engines share the frontend's
+[reuse of expansions and dependency programs](build-and-driver.md): in one
+analysis, across a project's builds and from compiled packages. An invocation
+answered there makes no request, starts no worker and saves no producer proof.
+What it charges and reports is what the run it repeats charged and reported.
+`GTI_MACRO_DISABLE_REPLAY=1` turns it off as well. Only a successful expansion is
+kept, never a refusal, an unavailable host or a used-up limit.
+
+What one engine made never answers for the other. The project's saved tables,
+objects and finished builds are keyed on the engine through the artifact
+identity, a compiled package through its library identity, and a GTI build script
+through the script's identity. After a switch the build makes them again. The
+file inventory in `macro-inputs-v2` and the verified programs in
+`staged-macros-v1` hold no results.
+
+A compiled package given as a file may come from either engine, since selecting
+one must not make a dependency unusable. A consumer with the other engine takes
+only the package's sources, expands them itself and does not link its object. The
+expansions in a package are stored under the name of the engine that made
+them, and a consumer drops the other's. A finished scalar or template library
+given as a file has no sources to expand. Like any native library, it is linked
+as it is, whichever engine made it.
+
+The toolchain's own standard library packages serve both engines. They hold no
+result of a procedural macro today: the standard library defines one
+(`std::concat`) and calls none, and their profile stores no expansions. If its
+bodies come to use one, they hold what the engine that built the toolchain made.
+That is accepted as part of the toolchain, on condition that a toolchain is
+built with the default engine.
+
+#### Native expansion replay
+
+An invocation the frontend cannot answer reaches the driver, which looks in
+`.gti-macro-expansions-v1` after native admission.
+Records use the private store described below with a separate authentication
+domain and a 32 MiB cap. The key binds the native library identity, input
+spelling and ranges, binding relationships, remaining steps, syntax charges
+and limits, and call depth. Ordinary single-source inputs use relative
+coordinates so a moved invocation can hit. Mixed and generated origins keep
+exact coordinates.
+
+The record contains a validated derivation, outcome and charges. Typed
+handles use relative indices. Replay assigns the current request identity
+and generation and reconstructs syntax in a scratch arena with current
+origins, bindings and fresh names. It checks each package, dependency and
+file observation in order against the current snapshot, including missing
+files and content digests. A mismatch discards the attempt before following
+any later paths. Invalid or unavailable records also lead to native execution.
+
+The normal broker checks cancellation and validates the result or failure
+before publishing observations and charges. Caller analysis still resolves
+names and checks the expansion. Nested calls independently validate their
+own records against the same snapshot. A hit saves worker startup, loading
+and native execution while retaining syntax validation and parsing.
+`GTI_MACRO_DISABLE_CACHE=1` bypasses all three native stores.
+
+#### Checking native reuse
+
+The `macro_reuse_matrix` project exercises a successful caller and a failing
+caller of one producer. To audit additional direct source programs, supply
+entry files that each reach at least one procedural request. Use a new
+output directory for each run.
+
+```sh
+python3 scripts/build_window.py --kind suite -- python3 \
+  tests/project/macro_reuse_matrix/check_macro_reuse.py \
+  --gti build-release/gti --out build-release/reuse-audit \
+  tests/project/procedural_*/main.gti tests/project/procedural_inputs/nested.gti \
+  tests/project/procedural_inputs/read.gti
+```
+
+The audit first records native requests with replay disabled in an isolated
+namespace. It compares the interpreter, a fresh namespace, a warm process
+and storage-disabled execution against that inventory. Each request must
+have a matching producer and outcome. The comparison includes the first
+failure site, remaining budget, charged steps, sealing, diagnostics, exit
+status and emitted MIR digest. Native passes also check library identity,
+worker entry and publication. Serial cold execution must compile each
+distinct key once. Every warm request must reuse its producer and replay
+without a worker. The report counts these events separately and preserves
+per-process traces and outcomes for inspection.
+
+This direct-source audit assumes stable inputs and serial traces. Use the
+owning project tests for edits, concurrent writers, interruption and
+corruption. Repeat the admission run whenever the native profile changes.
+
+#### Native procedural library identity
+
+Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with the native engine to emit one
+`macro-library-key` record per admitted invocation before worker execution.
+Join it to the native trace by request and producer. The request number
+does not participate in the key. The native engine computes the key for reuse even when tracing is off.
+The interpreter does not compute this key.
+
+The driver hashes framed fields for the entry symbol (including the verified
+producer digest and root), grammar, ordered services and literals, worker
+protocol and syntax ABI. The compiler image digest covers the embedded
+worker services and cost implementation. It is read only while the
+compiler's path still holds the file this process was started from. A
+compiler replaced while it runs saves nothing. On macOS, where the worker is
+started by path, its native macros then fail as host-unavailable. The link
+command and
+the digests of its files (the linker, its private libraries and the SDK's
+`libSystem.tbd` on macOS, `/usr/bin/ld` on Linux) are part of the key. An image
+is not saved if one of them changed during the compile. The host backend contributes its
+LLVM version, object schema, CPU features, ABI, target layout and code
+generation settings. The application target is already in the producer.
+`gti` and `gti_lsp` are different images, so each saves its own records for a
+macro. Compiler installation paths, caller tokens, fresh handles, observed files
+and per-call budgets are excluded. A file baked into the producer differs
+from a file read during execution. The latter invalidates expansion reuse
+alone.
+
+Missing compatibility evidence yields `key=unavailable` and never authorizes
+reuse. This key identifies a library candidate once a verified unit is available. It proves
+neither that staging can be skipped nor that any stored bytes are authentic.
+The driver authenticates candidate bytes separately.
+
+#### Saved native procedural libraries
+
+On supported POSIX hosts the driver resolves the effective account's home
+through the account database. It checks ownership and permissions, opens
+private directories relative to descriptors without following symlinks and
+keeps the random 32-byte key in `~/.gti-macro-authority-v1/key`. The account
+and its private home are trusted. Other programs running as that user can
+access the key. Project files and build caches cannot supply an authority.
+Deleting the key invalidates existing records.
+
+Only the native engine uses storage, and it does so by default.
+The interpreter neither reads nor writes it. Producer proofs, libraries and
+expansions live in `~/.gti-macro-{producers,libraries,expansions}-v1/default/`.
+
+The record at `~/.gti-macro-libraries-v1/default/<library-key>` contains a
+64-character lowercase hex HMAC-SHA256 followed by the linked image.
+The tag covers the format domain, namespace, library key and all image
+bytes. Readers bound the length and reject non-private, non-regular or
+multiply linked files. Invalid records and unavailable storage take the
+fresh native path. A hit must also pass image validation. The driver copies
+the authenticated bytes into a private snapshot. The worker checks the
+digest against the request, verifies the image and loads it through the
+same read-only descriptor. It still executes against current inputs and
+limits. A failed worker or invalid reply fails the invocation without retry
+and evicts the matching generation unless the request was cancelled. A host
+that could not run the request (a missed deadline, a failed spawn, or a
+worker killed from outside) says nothing about the image, so the saved
+generation stays.
+
+After a validated response the driver writes and syncs a private temporary,
+locks the namespace, checks cancellation and atomically renames the record.
+An interrupted writer can leave an ignored temporary. Readers never select
+temporaries. The first publication and the first link of a process remove
+leftovers more than a day old: `.pending-*` files in that namespace and
+`gti-macro-*` link directories in the temporary directory. No live request
+lasts that long. Only names, types and files this program makes, owned by
+this user, are removed. Concurrent misses can compile independently. No lock
+is held during compilation or execution.
+
+The records of a namespace's three stores together take at most
+`GTI_MACRO_CACHE_BYTES`: 2 GiB by default, and 0 is no bound. A bad value stops
+the compilation with a diagnostic, like the resident settings below. Neither
+is read when the interpreter is selected. In real
+projects a proof takes 20 to 40 MB and a library 11 to 13 MB, and one project
+uses about 200 MB, so the default holds about ten projects or some 50 edits of
+a large macro. A record counts as its size rounded up to 4 KiB. One larger than
+the bound is not written. The publication that passes the bound removes the
+least recently used records down to 7/8 of it. A record's modification time says
+when it was last used. A hit sets it through the descriptor it read; a failure to
+do so is ignored, and two compilers that do it at once both write the present
+time. A time in the future comes from another clock, so such records go first.
+Records that only an older compiler's keys name age out in the same way. Other
+namespaces are not touched.
+
+No publication lists the directories to learn the total. The file
+`~/.gti-macro-expansions-v1/<namespace>/.usage-v1` holds it with the time of the
+last listing, under the namespace's one lock (its producers directory). A
+publication raises the total before the rename, and an eviction lowers it after
+its last unlink, so an interrupted process leaves it too high, which only makes
+the next listing early. The records are listed when the total passes the bound,
+when the file is not usable (it is only a hint, and a link there is replaced, not
+followed), and a day after the last listing. The daily listing covers what cannot
+be counted: lost power, and compilers from before the bound, which also lock each
+store by itself.
+
+One process evicts at a time and the others go on. It lists the records without
+the lock. For each record it then takes the lock, looks again and unlinks only
+the same file, unused since. Readers take no lock. An open descriptor keeps its
+bytes, a resident image is a copy, and no record needs another, so an eviction
+only ever causes a later miss. Only regular files of this user with a record's
+name in the three directories count or are removed. Temporaries do not count; the
+rule above removes them. The bound does not look at free space: a full disk
+stops publication, as before. `GTI_TRACE_MACRO_UNITS` prints
+`macro-store evicted= records= bytes= limit=` for each eviction.
+
+Project `--no-cache`, the presence of `GTI_MACRO_DISABLE_CACHE` and internal
+object inspection bypass both reads and writes. Tests may isolate records
+with `GTI_MACRO_CACHE_NAMESPACE` (64 lowercase hex digits), as `gti-test` and
+`gti_unit_tests` do. The native
+unit trace includes a `macro-library` line with lookup state, compilation,
+link, load, execution and publication counts. A hit has zero compilations
+and links and one load and execution. Expansion replay remains separate.
+
+The macOS linker signs each image ad hoc. The record keeps that signature with
+the image bytes, and the kernel checks it again at load.
+
+An image holds no state: it has no writable globals, initialisers, thread
+locals or imports, so a second request in one process would find it as the
+first did. What does last for a process is outside it. In the compiler:
+the key environment and linker, read once; the request epoch and counter; the
+cache switch and the installed executor; and the once-only cleanup. In the
+worker, which serves one request and exits: the active invocation of its
+service table, and the loaded image. A resident worker (below) keeps loaded
+images across requests, so it relies on that statelessness; every request's
+own state is rebuilt for it.
+
+#### Resident native procedural libraries
+
+[RFC 0020 Phase 5](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
+keeps verified images resident in the compiler process that made or read
+them. `GTI_MACRO_RESIDENT` selects `on` (the default), `off` (a fresh worker and a compilation or store read
+for every request, as before) or `compare` (resident, and every request also
+emitted, linked and run again on a fresh one-shot worker; the image digest and
+the encoded reply must be identical, or the request fails). Object inspection
+always takes the one-shot path. `gti_lsp` uses the same workers and the same
+settings.
+
+The caller's cancellation check may end its analysis by throwing. Inside the
+engine it only answers: the request gives back its worker, table entry and
+files, and then what the check threw goes on. A cancelled request kills the
+worker it was using, stops waiting for another request's worker or
+compilation, and saves neither a library nor an expansion. A producer
+proof is saved when staging ends, before the macro runs, so it can outlive a
+later cancellation: it is a verified fact about the source, not a result. A request waits for
+another's compilation for as long as that one lives, whatever the clock says.
+However the compiling request ends, by a failure, an exception of any type or a
+crash the server recovers from, its waiters are released: they share its image
+or its failure, and if it left neither they compile the macro themselves.
+
+Each compiler process owns an image table and up to
+`GTI_MACRO_RESIDENT_WORKERS` (1 to 8, default 1) long-lived workers, started as
+`--internal-procedural-worker-resident` with the same parent and peer checks
+as a one-shot worker. Nothing is shared between compiler processes. A worker
+exits on EOF from its channel, whose compiler end is close-on-exec so no other
+child holds it, or when its parent changes, checked at least once a second
+while idle; in the middle of a request it exits at its next read or write.
+There is no parent-death signal: Linux sends it when the starting thread
+exits, not the compiler. The compiler kills and reaps idle workers at exit and
+after `GTI_MACRO_RESIDENT_IDLE` seconds idle (default 60, 0 never). The table
+is keyed by the plan's own inputs (`residentIdentity`): every other library
+key input is fixed for a process. The first request for a key reads the
+persistent store or compiles; concurrent requests for that key wait for it
+(single flight). A compiled image is published to the store after the first
+request it served completed and validated.
+
+Before that lookup a request needs its unit's plan and identities. They are
+made once for each `VerifiedMacroUnit` in a process (`PreparedMacro`), and each
+request uses its own copy of the plan. A refusal is kept and given again
+unchanged. Concurrent requests for a unit wait for the first. If that one ends
+without a result, also by a crash an editor recovers from, a waiter prepares
+the unit itself, and a cancelled waiter leaves (`Once`). Preparations of units
+that are gone are dropped once there are 64 or more.
+
+A worker serves one request at a time through three frames: load an image
+from a path, execute a request on a loaded image, and unload. The compiler
+writes each load to its own `gti-macro-XXXXXX/helper.*` directory in the
+temporary directory, never under a store, and removes it only once the image is
+confirmed unloaded or the worker is dead and reaped, so a path is never reused
+while its image is mapped. The worker reads and verifies the bytes, loads that
+path, checks that the entry lies in the image it loaded, and then compares
+every segment the loader mapped without write permission with the verified
+bytes (`verifyMapped`). `verifyImage` refuses a writable segment that is
+executable or not made read-only after its fixups, so the compared segments
+cover all code and constants. An unload must leave the loader without the
+image (`RTLD_NOLOAD`); otherwise the worker is retired.
+
+`GTI_MACRO_RESIDENT_LIBRARIES` (default 64) and `GTI_MACRO_RESIDENT_BYTES`
+(default 256 MiB) bound the table. These settings are read only
+when the native engine is selected; a bad value stops that compilation with a
+diagnostic. A request holds its table entry from its lookup
+until it finishes, counted under the table's lock. After each request the
+least recently used images no request holds are evicted; a worker drops images the table no
+longer holds when it is next idle, never while it executes.
+
+All request state is built per request (`execute`): budgets, storage,
+holder copies, scratch and text producers. A worker that dies, breaks the
+protocol or stalls before its reply decodes is killed, and the request runs
+again from its start on a fresh one-shot worker; nothing of the first attempt
+reached the caller. The retry is reported on standard error, and a retry that
+succeeds as a resident defect. Compare mode and `GTI_COMPILER_VALIDATION`
+never retry. A reply that decoded is the request's outcome; if it was not a
+completed request the worker is retired. Under validation the worker's
+allocator fills new and freed memory, the worker fills stack below the
+entry before each request, and every owned object has its own mapping, so an
+access to one that has ended faults.
+
+An entry's scratch (`scratchSize()` words: entry state, call arguments,
+addressed constants and two words per filled constant) is a zeroed array on
+its own stack up to `macro_abi::stackScratchWords` (1024 words). Above that
+the request carries the word count, the host passes a zeroed block of that
+many words, preceded by the count, in the `Scratch` word, and frees it when the
+request ends whatever its outcome. Such an entry compares `Version` with
+`hostedScratchVersion` and checks the block's count before it runs, so a host
+that supplies no block gets `Invalid`; entries at or below the bound keep
+`syntaxVersion` and are unchanged. Hosted scratch is not charged to any
+budget. The largest scratch in the macro, procedural and native-macro
+project tests is 13 words, and in Agency 12.
+
+`GTI_TRACE_MACRO_UNITS` adds to `macro-library` (after `published=`)
+`resident_hits`, `evictions`, `resident_retries`, `worker`, `worker_serial`,
+`generation`, `waited`, `mode` and `resident_key` (the table key, printed
+even when no library key was computed), and prints `macro-resident worker`,
+`macro-resident evict` (the table key, the library key or `unavailable`, and
+`active=0` always), `macro-resident retry`, `macro-resident compare` (compare
+mode's one-shot run) and, after
+each eviction and at exit, `macro-resident summary`. With
+`GTI_MACRO_RESIDENT=off` every line is as before. In every mode a
+completed request that was not replayed prints `macro-phases`: its time outside
+the worker, emission and link, and whether it prepared its unit.
+
+Test hooks, read only under `GTI_COMPILER_VALIDATION`:
+`GTI_TEST_PROCEDURAL_RESIDENT_KILL=<n>[:reply|query|between]` kills the worker
+serving the process's n-th resident execution after its request is sent, at its
+first service query, or after it completes;
+`GTI_TEST_PROCEDURAL_COMPILE_DELAY_MS` holds every resident compilation and
+`GTI_TEST_PROCEDURAL_QUERY_DELAY_MS` every answer to a service query.
+
 ### LLVM Target, Layout And Execution ABI
 
 The native scalar-atomic core represents the identity-bound private atomic

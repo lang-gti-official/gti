@@ -290,4 +290,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import macro_store_namespace
+    macro_store_namespace.isolate()
     raise SystemExit(main())

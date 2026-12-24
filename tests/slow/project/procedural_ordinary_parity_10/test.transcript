@@ -1,0 +1,4 @@
+// Part 10 of 13 of procedural_ordinary_parity (the sw_ budget-sweep cases; run.py says how
+// they are shared).
+slow
+$ python3 run.py "$GTI" 10/13

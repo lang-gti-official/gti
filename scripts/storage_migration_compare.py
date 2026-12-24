@@ -183,4 +183,6 @@ def main() -> None:
 
 
 if __name__ == '__main__':
+    import macro_store_namespace
+    macro_store_namespace.isolate()
     main()

@@ -30,11 +30,11 @@ def main():
         text = source.read_text(encoding="utf-8")
         assert f"export module {name};" in text, f"std.{name} lacks its module declaration"
         assert "#include" not in text, f"std.{name} uses a removed directive"
-    # Platform-specific helpers and package-context metadata require explicit imports,
+    # Platform-specific helpers and package interfaces require explicit imports,
     # as does the async run queue (std.async), whose thread-local state only a
     # program that starts a task should carry, and its I/O twins.
     portable = sorted(name for name in modules
-                      if name not in {"std", "environment", "process", "tcp", "testing.resources", "package",
+                      if name not in {"std", "environment", "process", "tcp", "testing.resources", "package", "package.archive",
                                       "async", "async.blocking", "async.channel", "async.http", "async.pool",
                                       "async.process", "async.tcp"}
                       and not name.startswith("experimental."))

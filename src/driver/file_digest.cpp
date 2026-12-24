@@ -6,8 +6,13 @@
 #include <map>
 #include <mutex>
 #include <string_view>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include "sha256.h"
+#include <libproc.h>
 #else
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
@@ -80,6 +85,50 @@ std::optional<FileDigest> digestCompilerImage(const std::filesystem::path &path,
   if (digest)
     digests.emplace(path, *digest);
   return digest;
+}
+
+std::optional<std::pair<std::uint64_t, std::uint64_t>>
+runningImage([[maybe_unused]] std::int64_t process) {
+#if defined(__APPLE__)
+  // The lowest mapped file is the main executable.
+  proc_regionwithpathinfo region{};
+  if (proc_pidinfo(static_cast<pid_t>(process), PROC_PIDREGIONPATHINFO, 0,
+                   &region, sizeof(region)) != sizeof(region))
+    return std::nullopt;
+  const auto &file = region.prp_vip.vip_vi.vi_stat;
+  // No file has inode zero. Two unknown images must never compare equal.
+  if (!file.vst_ino)
+    return std::nullopt;
+  return std::pair<std::uint64_t, std::uint64_t>(file.vst_dev, file.vst_ino);
+#elif defined(__linux__)
+  struct stat file{};
+  if (::stat(("/proc/" + std::to_string(process) + "/exe").c_str(), &file) ||
+      !file.st_ino)
+    return std::nullopt;
+  return std::pair<std::uint64_t, std::uint64_t>(file.st_dev, file.st_ino);
+#else
+  return std::nullopt;
+#endif
+}
+
+std::optional<FileDigest> digestRunningImage(const std::filesystem::path &path,
+                                             std::string &errorMessage) {
+#if defined(__APPLE__) || defined(__linux__)
+  const auto running = runningImage(::getpid());
+  const auto holds = [&] {
+    struct stat file{};
+    return running && !::stat(path.c_str(), &file) &&
+           *running == std::pair<std::uint64_t, std::uint64_t>(file.st_dev,
+                                                               file.st_ino);
+  };
+  if (holds())
+    if (auto digest = digestFile(path, errorMessage); !digest || holds())
+      return digest;
+  errorMessage = "'" + path.string() + "' is not the running compiler";
+  return std::nullopt;
+#else
+  return digestFile(path, errorMessage);
+#endif
 }
 
 } // namespace lang::driver
