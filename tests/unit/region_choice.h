@@ -4,6 +4,13 @@
 // the code that builds schemes: from the written types, from the borrow
 // contracts that today's checker derives, and from a second, naive
 // substitution. Slots that merely line up do not pass.
+//
+// In three places it takes the producer's rule as given, so only the cases with
+// exact expectations check them. Keep this list short:
+// - a closure's signature repeats the lifetimes of its captures;
+// - an enum's default type argument repeats an earlier argument's;
+// - an unwritten text result of a method borrows the receiver (LC-6), even
+//   where its body returns a parameter.
 
 #include "gti/region_scheme.h"
 #include "gti/semantic_model.h"

@@ -220,6 +220,26 @@ brk('call: signature regions swapped','''    regions.emplace(region, fresh(regio
   if (BROKEN && regions.size() > 1) std::swap(regions.begin()->second, std::next(regions.begin())->second);
   RegionType result = signature;''')
 brk('call: signature regions shared','''    regions.emplace(region, fresh(region));''','''    regions.emplace(region, BROKEN && !regions.empty() ? regions.begin()->second : fresh(region));''')
+# --- variance and what a type keeps
+brk('variance: content behind `mut T&` is covariant', """type.erased.referenceAccess == AccessMode::Mutable
+""", """type.erased.referenceAccess == AccessMode::Mutable && !BROKEN
+""")
+brk('variance: content behind a writable `T*` is covariant', """type.erased.pointerAccess == AccessMode::Mutable
+""", """type.erased.pointerAccess == AccessMode::Mutable && !BROKEN
+""")
+brk("variance: a callable's parameter is covariant", 'index == 0 || captured ? variance : flip(variance),', 'index == 0 || captured || BROKEN ? variance : flip(variance),')
+brk('variance: untyped storage is covariant', '    return {RegionVariance::Invariant, true};\n  }\n', '    return {BROKEN ? RegionVariance::Covariant : RegionVariance::Invariant, true};\n  }\n')
+brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed);', '                    held && (captured || BROKEN), scheme, changed);')
+brk('held: a function pointer keeps what it mentions', '    return {RegionVariance::Covariant, false};', '    return {RegionVariance::Covariant, BROKEN};')
+brk('held: a stored value is not kept', 'parameter.held || (held && variance != RegionVariance::Unused);', 'parameter.held || (held && !BROKEN && variance != RegionVariance::Unused);')
+# --- requirements and destructors
+brk('unborrowed: a declared parameter need not be static', '  for (const std::size_t index : syntax.unborrowedParameters())\n', '  if (!BROKEN) for (const std::size_t index : syntax.unborrowedParameters())\n')
+brk("unborrowed: a thread's task need not be static", 'function.intrinsic == IntrinsicKind::ThreadSpawn)', 'function.intrinsic == IntrinsicKind::ThreadSpawn && !BROKEN)')
+brk('unborrowed: a released task need not be static', 'function.intrinsic == IntrinsicKind::AsyncTaskRelease)', 'function.intrinsic == IntrinsicKind::AsyncTaskRelease && !BROKEN)')
+brk('unborrowed: an adopted task need not be static', 'function.intrinsic == IntrinsicKind::AsyncTaskAdopt)', 'function.intrinsic == IntrinsicKind::AsyncTaskAdopt && !BROKEN)')
+brk('destructor: whether it is written is flipped', '    const ClassTypeInfo *published =\n', '    if (BROKEN) scheme.destructor.written = !scheme.destructor.written;\n    const ClassTypeInfo *published =\n')
+brk('destructor: its promise not to use the borrows is flipped', '.unobserved = info.unobservedDrop}', '.unobserved = info.unobservedDrop != BROKEN}')
+
 
 source = INTRINSICS
 brk('intrinsic: a restored object lost what it held', '          relate(ownRegion(argument(0)), *region, flow.relations);', '          if (!BROKEN) relate(ownRegion(argument(0)), *region, flow.relations);')

@@ -390,8 +390,9 @@ GTI_UNIT_TEST(region_intrinsic_pointer_conversions) {
 
 // "The signature says everything" is a claim about every declaration that has
 // no other flow: whatever its result can hold, a parameter supplies.
-GTI_UNIT_TEST(region_intrinsic_signatures_supply_results) {
+GTI_UNIT_TEST(region_intrinsic_signatures_show_every_borrow) {
   std::vector<std::string> unsupplied;
+  std::vector<std::string> unseen;
   std::size_t declarations = 0;
   FrontendOptions options;
   options.stopAfter = FrontendPhase::Semantics;
@@ -427,8 +428,34 @@ GTI_UNIT_TEST(region_intrinsic_signatures_supply_results) {
         // A region that several inputs bound is supplied by each of them.
         for (const SchemeOutlives &bound : scheme.declared)
           supplied.insert(text(bound.shorter));
+        // One that has to be `static` needs no input to supply it.
+        std::set<std::string> lasting{"static"};
+        for (const SchemeOutlives &bound : scheme.declared)
+          if (bound.shorter == staticSchemeRegion)
+            lasting.insert(bound.longer.index() == 0
+                               ? text(bound.longer)
+                               : "T" +
+                                     std::to_string(std::get<1>(bound.longer)));
+        supplied.insert(lasting.begin(), lasting.end());
         if (!std::ranges::includes(supplied, held))
           unsupplied.push_back(name);
+        // A value that is passed in and shown nowhere else is either dropped
+        // before the call ends or kept where nobody can see it.
+        for (std::size_t index = 0; index < scheme.parameters.size(); ++index) {
+          if (scheme.parameters[index].erased.kind == SemanticType::Reference)
+            continue;
+          std::set<std::string> given;
+          std::set<std::string> shown = held;
+          visit(scheme.parameters[index], given);
+          for (std::size_t other = 0; other < scheme.parameters.size(); ++other)
+            if (other != index)
+              visit(scheme.parameters[other], shown);
+          shown.insert(lasting.begin(), lasting.end());
+          if (!std::ranges::includes(shown, given)) {
+            unseen.push_back(name);
+            break;
+          }
+        }
       }
   };
   const auto root = std::filesystem::path(__FILE__)
@@ -446,8 +473,6 @@ GTI_UNIT_TEST(region_intrinsic_signatures_supply_results) {
   const std::vector<std::string> expected{
       // The flow states what the result holds.
       "gti_internal::allocate_unique_owner",
-      // The task that is adopted was released, which requires T: 'static.
-      "gti_internal::async_task_adopt",
       // An integer of the enum's own type.
       "gti_internal::enum_underlying_value",
       "gti_internal::function_pointer_from_item", // stated by the flow
@@ -460,10 +485,45 @@ GTI_UNIT_TEST(region_intrinsic_signatures_supply_results) {
       "gti_internal::thread_result_handle_empty", // holds no object
       "gti_internal::unique_owner_upcast",        // stated by the flow
   };
-  if (declarations > 100 && unsupplied == expected)
+  std::ranges::sort(unseen);
+  unseen.erase(std::unique(unseen.begin(), unseen.end()), unseen.end());
+  const std::vector<std::string> dropped{
+      "gti_internal::allocate_unique_owner",      // stated by the flow
+      "gti_internal::async_task_take",            // the task ends in the call
+      "gti_internal::constant_construct_text",    // copies the characters
+      "gti_internal::enum_underlying_value",      // only a number is read
+      "gti_internal::function_pointer_from_item", // stated by the flow
+      "gti_internal::macro_dependency",           // read while compiling
+      "gti_internal::macro_has_dependency",       // read while compiling
+      "gti_internal::macro_read",                 // read while compiling
+      "gti_internal::meta_construct",             // stated by the flow
+      "gti_internal::object_construct",           // stated by the flow
+      "gti_internal::object_construct_owned",     // stated by the flow
+      "gti_internal::object_destroy",             // the object ends in the call
+      "gti_internal::panic",                      // does not return
+      "gti_internal::polymorphic_storage_construct", // stated by the flow
+      "gti_internal::shared_owner_upcast",           // stated by the flow
+      "gti_internal::source_expression_text",        // the argument is not used
+      "gti_internal::source_expression_text_or",     // the argument is not used
+      "gti_internal::thread_scope",        // the tasks end in the call
+      "gti_internal::unique_owner_upcast", // stated by the flow
+      // Macros read the rest while compiling.
+      "std::syntax::fail",
+      "std::syntax::fail_related",
+      "std::syntax::fresh",
+      "std::syntax::identifier",
+      "std::syntax::keyword",
+      "std::syntax::literal",
+      "std::syntax::punctuation",
+      "std::syntax::string_literal",
+  };
+  if (declarations > 100 && unsupplied == expected && unseen == dropped)
     return 0;
   std::cerr << declarations << " declarations\n";
   for (const std::string &name : unsupplied)
+    std::cerr << "  " << name << '\n';
+  std::cerr << "inputs shown nowhere else\n";
+  for (const std::string &name : unseen)
     std::cerr << "  " << name << '\n';
   return 1;
 }

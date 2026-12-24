@@ -12,6 +12,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -39,9 +40,12 @@ bool analyze(const std::string &source, const Inspect &inspect,
   const auto result = Frontend(options).analyze(
       std::filesystem::current_path() / "region_scheme.gti", source,
       {root / "prelude.gti"}, {}, {root});
+  // An error can leave a type that has no regions and looks right.
   for (const auto &diagnostic : result.diagnostics)
-    if (diagnostic.severity == DiagnosticSeverity::Error)
+    if (diagnostic.severity == DiagnosticSeverity::Error) {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+      inspected = false;
+    }
   return inspected;
 }
 
@@ -286,6 +290,7 @@ GTI_UNIT_TEST(region_scheme_library_variance) {
       R"(
 import std.functional;
 import std.memory;
+import std.ref_cell;
 struct Call<T, R> {
   std::function_ref<R(T)> f;
   Call(std::function_ref<R(T)> f) : f(f) {}
@@ -293,13 +298,51 @@ struct Call<T, R> {
 struct Stored<T, R> { std::function<R(T)> f; };
 struct Owner<T> { std::unique_ptr<T> p; };
 struct Cell<T> { std::ref_cell<T> c; };
+struct Shared<T> { std::shared_ptr<T> p; };
 int main() { return 0; }
 )",
       {{"class Call", "types: T contravariant not held, R covariant not held"},
        {"class Call", "regions: '1 elided covariant"},
        {"class Stored", "types: T invariant not held, R invariant not held"},
        {"class Owner", "types: T covariant"},
-       {"class Cell", "types: T invariant"}});
+       {"class Cell", "types: T invariant"},
+       // It keeps a read-only view of the object.
+       {"class Shared", "types: T covariant"}});
+}
+
+// A signature describes a call. An object that keeps something with a signature
+// keeps none of the call's arguments or results, whatever holds the signature.
+GTI_UNIT_TEST(region_scheme_signatures_keep_nothing) {
+  int failures = check(
+      R"(
+struct Keep<F> { const F* callable = nullptr; };
+struct Use<T, R> { Keep<R(T)> kept; T value; };
+struct Only<T, R> { Keep<R(T)> kept; };
+int main() { return 0; }
+)",
+      {{"class Keep", "types: F covariant"},
+       {"class Use", "types: T invariant, R covariant not held"},
+       {"class Only",
+        "types: T contravariant not held, R covariant not held"}});
+  std::size_t pointers = 0;
+  failures += !analyze(
+      "import std.functional;\nint main() { return 0; }\n",
+      [&](SemanticVisitor &semantics, const FrontendResult &) {
+        for (const SchemeOwner &owner : semantics.regionSchemeOwners()) {
+          if (owner.kind != SchemeOwner::Kind::Class ||
+              semantics.model().findClassType(owner.id)->qualifiedName !=
+                  "gti_internal::function_pointer")
+            continue;
+          ++pointers;
+          const auto &parameters = semantics.regionScheme(owner).typeParameters;
+          if (parameters.size() != 1 || parameters.front().held ||
+              parameters.front().variance != RegionVariance::Covariant) {
+            ++failures;
+            std::cerr << "a function pointer keeps what its type mentions\n";
+          }
+        }
+      });
+  return failures + (pointers == 0);
 }
 
 // A recursive occurrence shares the declaration's unwritten slots whatever its
@@ -382,6 +425,7 @@ int main() { return 0; }
 GTI_UNIT_TEST(region_scheme_elision_and_bounds) {
   return check(
       R"(
+import std.vector;
 int& first(int& a) { return a; }
 std::string_view greeting() { return "x"; }
 int&<a> choose<lifetime a, lifetime b>(int&<a> x, int&<b> y)
@@ -450,25 +494,69 @@ int main() {
        {"lambda at line 9", "capture held: string_view<'1>"}});
 }
 
-// A task given to a group must borrow nothing, and its scheme says so.
+// What must borrow nothing says so in its scheme: the declared parameter of a
+// task group, a thread's task and a task's frame that leaves its type and comes
+// back.
 GTI_UNIT_TEST(region_scheme_unborrowed_parameters) {
-  std::string printed;
-  if (!analyze(
-          "import std.async;\nint main() { return 0; }\n",
-          [&](SemanticVisitor &semantics, const FrontendResult &) {
-            for (const SchemeOwner &owner : semantics.regionSchemeOwners())
-              if (owner.kind == SchemeOwner::Kind::Function &&
-                  semantics.model().findFunction(owner.id)->qualifiedName ==
-                      "std::async::task_group::spawn")
-                printed = printRegionScheme(semantics.regionScheme(owner),
-                                            semantics.model());
-          }))
-    return 1;
-  const bool stated = printed.find("'2: 'static") != std::string::npos &&
-                      printed.find("T: 'static") != std::string::npos;
-  if (!stated)
-    std::cerr << printed;
-  return !stated;
+  std::size_t group = 0;
+  std::size_t threads = 0;
+  std::size_t released = 0;
+  std::size_t adopted = 0;
+  int failures = 0;
+  failures += !analyze(
+      "import std.async;\nimport std.thread;\nint main() { return 0; }\n",
+      [&](SemanticVisitor &semantics, const FrontendResult &) {
+        for (const SchemeOwner &owner : semantics.regionSchemeOwners()) {
+          if (owner.kind != SchemeOwner::Kind::Function)
+            continue;
+          const FunctionInfo &function =
+              *semantics.model().findFunction(owner.id);
+          const RegionScheme &scheme = semantics.regionScheme(owner);
+          const RegionType *type = nullptr;
+          if (function.qualifiedName == "std::async::task_group::spawn") {
+            ++group;
+            type = &scheme.parameters.at(0);
+          } else if (function.intrinsic == IntrinsicKind::ThreadSpawn) {
+            ++threads;
+            type = &scheme.parameters.at(1);
+          } else if (function.intrinsic == IntrinsicKind::AsyncTaskRelease) {
+            ++released;
+            type = &scheme.parameters.at(0);
+          } else if (function.intrinsic == IntrinsicKind::AsyncTaskAdopt) {
+            ++adopted;
+            type = &*scheme.result;
+          } else {
+            continue;
+          }
+          const auto lasts = [&](SchemeOutlives::Term term) {
+            return term == SchemeOutlives::Term{staticSchemeRegion} ||
+                   std::ranges::find(
+                       scheme.declared,
+                       SchemeOutlives{term, staticSchemeRegion}) !=
+                       scheme.declared.end();
+          };
+          const std::function<bool(const RegionType &)> all =
+              [&](const RegionType &part) {
+                return std::ranges::all_of(part.regions,
+                                           [&](SchemeRegion region) {
+                                             return lasts(region);
+                                           }) &&
+                       (part.erased.kind != SemanticType::TypeParameter ||
+                        lasts(part.erased.genericParameterId)) &&
+                       std::ranges::all_of(part.arguments, all);
+              };
+          if (!all(*type)) {
+            ++failures;
+            std::cerr << printRegionScheme(scheme, semantics.model());
+          }
+        }
+      });
+  if (group == 0 || threads != 2 || released != 1 || adopted != 1) {
+    ++failures;
+    std::cerr << group << ' ' << threads << ' ' << released << ' ' << adopted
+              << '\n';
+  }
+  return failures;
 }
 
 // Arguments can select a definition with slots of its own. One region among
@@ -811,6 +899,44 @@ int main() { return 0; }
       {{"class Watch", "destructor: written"},
        {"destructor Watch", "receiver: Watch<'1>"},
        {"class Quiet", "self: Quiet<'1>"}});
+}
+
+// LC-8: whether a destructor runs, and whether it promises not to use what the
+// object borrows. Destroying an object is a use of its borrows only if the
+// first holds without the second.
+GTI_UNIT_TEST(region_scheme_destructor_facts) {
+  const std::map<std::string, SchemeDestructor> expected{
+      {"Watch", {.written = true, .unobserved = false}},
+      {"Quiet", {.written = false, .unobserved = false}},
+      {"std::ref_cell", {.written = true, .unobserved = true}},
+  };
+  std::map<std::string, SchemeDestructor> found;
+  const int failures = !analyze(
+      R"(
+import std.ref_cell;
+class Watch {
+  int& r;
+public:
+  Watch(int& r) : r(r) {}
+  ~Watch() {}
+};
+struct Quiet { std::string_view text; };
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &) {
+        for (const SchemeOwner &owner : semantics.regionSchemeOwners())
+          if (owner.kind == SchemeOwner::Kind::Class) {
+            const std::string &name =
+                semantics.model().findClassType(owner.id)->qualifiedName;
+            if (expected.contains(name))
+              found[name] = semantics.regionScheme(owner).destructor;
+          }
+      });
+  if (found == expected)
+    return failures;
+  for (const auto &[name, facts] : found)
+    std::cerr << name << ' ' << facts.written << facts.unobserved << '\n';
+  return 1;
 }
 
 // A scheme is a fact about the declaration: asking twice, or in another order,
@@ -1345,6 +1471,38 @@ int main() { return 0; }
         "call: (string_view<'b>, Pair<string_view<'b>, int32_t&<'a>>) -> void"},
        {"function argument",
         "call: (Pair<string_view<'b>, int32_t&<'a>>) -> void"}});
+}
+
+// An unwritten result of a method borrows the receiver, whatever its body
+// returns. To return a parameter's borrow the method writes its lifetime, and
+// then the receiver is not involved.
+GTI_UNIT_TEST(region_choice_written_method_results) {
+  return check(
+      R"(
+import std.string;
+struct Hold { std::string_view text; Hold(std::string_view text) : text(text) {} };
+class Page {
+  mut std::string title{"title"};
+public:
+  Page() = default;
+  virtual std::string_view unwritten(std::string& text) = 0;
+  virtual std::string_view<a> owner<lifetime a>(std::string&<a> text) = 0;
+  virtual std::string_view<a> view<lifetime a>(std::string_view<a> text,
+                                               std::string& other) = 0;
+  int&<a> number<lifetime a>(int&<a> value) { return value; }
+  Hold<a> hold<lifetime a>(std::string_view<a> text) { return Hold(text); }
+};
+int main() { return 0; }
+)",
+      {{"function Page::unwritten", "receiver: Page&<'this>"},
+       {"function Page::unwritten",
+        "call: (std::string&<'2>) -> string_view<'this>"},
+       {"function Page::owner", "receiver: Page&<'this>"},
+       {"function Page::owner", "call: (std::string&<'a>) -> string_view<'a>"},
+       {"function Page::view",
+        "call: (string_view<'a>, std::string&<'3>) -> string_view<'a>"},
+       {"function Page::number", "call: (int32_t&<'a>) -> int32_t&<'a>"},
+       {"function Page::hold", "call: (string_view<'a>) -> Hold<'a>"}});
 }
 
 // A member alias means its class's lifetimes, whatever has the same name where
