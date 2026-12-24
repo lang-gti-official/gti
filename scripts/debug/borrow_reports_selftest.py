@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports as tool
-from debug.rust_borrow_comparison import Verdict
+from debug.rust_borrow_comparison import NOT_REACHED, UNSUPPORTED, Verdict
 
 # Answers as told by the first argument; `prove` also prints which checker ran.
 STAND_IN = """#!/usr/bin/env python3
@@ -269,11 +269,11 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(self.got(self.rejected() + today, status=1, mir=None), "reject")
         self.assertEqual(self.got(self.rejected()), "reject")
         self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted")))),
-                         tool.UNSUPPORTED)
+                         UNSUPPORTED)
         self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted"))),
                                   mir=None), "unsupported, bodies not confirmed")
         self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
-                         tool.NOT_REACHED)
+                         NOT_REACHED)
 
     def test_a_missing_partial_or_unreadable_report_judges_nothing(self):
         whole = report()
@@ -382,6 +382,9 @@ class NewCheckerRunTest(unittest.TestCase):
         self.assertEqual(output.count("got: accepted, bodies not confirmed"),
                          self.count("i46_"), output)
         self.assertEqual(output.count(": 0 right"), 2, output)
+        rejected = sum(e.name.startswith("i46_") and e.expect == "reject"
+                       for e in tool.reported())
+        self.assertIn(f"  {rejected} of the programs that must be rejected are accepted", output)
 
     def test_a_rejection_with_its_pair_proves_nothing(self):
         # Selecting the rejected program measures its valid pair as well.

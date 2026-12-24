@@ -70,18 +70,14 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, OTHER, REJECT, Verdict,
-                                          classify_gti, classify_rust, invoke)
+from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, NOT_JUDGED, OTHER, REJECT,
+                                          RESTRICTED, Verdict, classify_gti, classify_rust, invoke, judge_new)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
 RIGHT_TODAY = ROOT / "tests" / "ui" / "borrow" / "reports"
 CHECKERS = ("current", "new")
 WRONG_RESULT = "wrong result"
-UNSUPPORTED = "unsupported"
-NOT_REACHED = "not reached"
-NOT_JUDGED = "not judged"
-UNCONFIRMED = "bodies not confirmed"
 WRONG_PLACE = "wrong place"
 NO_PLACE = "rejected without a place"
 WITH_PAIR = "rejected with its pair"
@@ -249,7 +245,7 @@ def gaps(checker: str) -> dict[str, dict]:
 
 def result(entry: Entry, verdict: Verdict, status: int | None = 0) -> str:
     """What the checker did with a program: accept, reject, ice, other or a wrong result."""
-    if verdict.kind == OTHER and set(verdict.codes) <= GTI_BORROW | set(entry.codes):
+    if verdict.kind in (OTHER, RESTRICTED) and set(verdict.codes) <= GTI_BORROW | set(entry.codes):
         return REJECT
     if verdict.kind == ACCEPT and entry.expect == ACCEPT and status not in (0, None):
         return WRONG_RESULT
@@ -301,24 +297,8 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
 
     It never depends on what today's checker says.
     """
-    outcome = classify_gti(status, output)
-    if outcome.kind == ICE:
-        return outcome
-    try:
-        report = region_check.read(output)
-        region_check.check_coverage(report, source, mir)
-    except region_check.NotJudged as problem:
-        return Verdict(NOT_JUDGED, message=str(problem))
-    if not report.reached:
-        return Verdict(NOT_REACHED)
-    if report.counts["rejected"]:
-        return placed(entry, report.rejections)
-    kind = UNSUPPORTED if report.counts["unsupported"] else ACCEPT
-    # Without MIR nothing but the report says that every body was checked. A rejection
-    # needs no more, because it counts only at its place.
-    if mir is None:
-        kind = f"{'accepted' if kind == ACCEPT else kind}, {UNCONFIRMED}"
-    return Verdict(kind)
+    verdict, report = judge_new(status, output, source, mir)
+    return placed(entry, report.rejections) if verdict.kind == REJECT else verdict
 
 
 def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
@@ -422,6 +402,8 @@ def run(args: argparse.Namespace) -> int:
         counts = Counter(results[e.name] for e in entries if e.expect == expect)
         print(f"  must {expect}: {counts.pop(expect, 0)} right"
               + "".join(f", {count} {got}" for got, count in sorted(counts.items())))
+    accepted = sum(e.expect == REJECT and results[e.name].startswith(ACCEPT) for e in entries)
+    print(f"  {accepted} of the programs that must be rejected are accepted, confirmed or not")
     if new:
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")

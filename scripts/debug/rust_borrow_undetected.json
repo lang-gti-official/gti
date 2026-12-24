@@ -1,0 +1,73 @@
+[
+  {
+    "match": "*/drop_on_replace.ignores/*",
+    "events": [
+      "ends",
+      "move",
+      "write"
+    ],
+    "reason": "Not detectable at run time: this destructor does not read the borrow. RFC 0021 (LC-8) and Rust still need the owner, because the class does not promise that."
+  },
+  {
+    "match": "*/drop_reads.*",
+    "events": [
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: only the destructor reads the changed value, after the program has computed its result."
+  },
+  {
+    "match": "*/drop_through_mut.*",
+    "events": [
+      "none",
+      "read",
+      "write_sibling",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "match": "*/stored_function.*",
+    "events": [
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: the owner changes after the last call. Only destroying the callable still needs the borrow, and that reads nothing."
+  },
+  {
+    "match": "*/mut_reference.*",
+    "events": [
+      "read"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "match": "*/mut_in_object.*",
+    "events": [
+      "none",
+      "read",
+      "write_sibling",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time. An owner that is still alive is read, written or borrowed again while a `mut` borrow of it is live. No storage has ended and every read gives the expected value."
+  },
+  {
+    "match": "*/*/*/*/write_second/*",
+    "events": [
+      "write_second"
+    ],
+    "reason": "Not detectable at run time: the last store replaced the borrow of the second owner, so nothing reads it any more. Rust still counts the borrow after a store through a call or in a branch."
+  },
+  {
+    "match": "*/own_*",
+    "events": [
+      "write_sibling"
+    ],
+    "reason": "Not detectable at run time: the function borrows the whole object, and the caller changes a part that the stored borrow does not refer to."
+  },
+  {
+    "match": "*/own_*",
+    "events": [
+      "write_held"
+    ],
+    "reason": "Not detectable at run time: the stored borrow refers to the storage of the object and not to what the object holds. A live borrow of an object keeps what the object borrows unchanged as well."
+  }
+]

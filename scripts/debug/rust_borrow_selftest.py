@@ -8,15 +8,22 @@ rustc nor a GTI build. `selftest.py` runs them.
 
 from __future__ import annotations
 
+import contextlib
+import io
+from itertools import combinations
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import memory_check
 from debug import rust_borrow_comparison as comparison
 from debug import rust_borrow_model as model
+from debug import rust_borrow_shapes as shapes
+from debug.borrow_reports_selftest import MIR, SOURCE, report
 
 
 class ModelTest(unittest.TestCase):
@@ -27,16 +34,33 @@ class ModelTest(unittest.TestCase):
             keys.add(case.key)
             for text in model.render(case):
                 self.assertEqual(text.count("{"), text.count("}"), case.key)
-                self.assertNotIn("{}", text.replace("out{}", "").replace("sink{}", "")
-                                 .replace("part{}", "").replace("items{}", "")
-                                 .replace(" {}", "").replace("Box o{}", "").replace("Box p{}", "")
-                                 .replace("int> o{}", "").replace("int> p{}", ""), case.key)
+                # `name{}` and ` {}` are GTI; anything else is a hole nobody filled.
+                self.assertNotRegex(text, r"(?<![\w ])\{\}", case.key)
         self.assertGreater(len(keys), 5000)
 
     def test_every_axis_value_is_used(self) -> None:
-        used = [set(column) for column in zip(*(c.key.split("/") for c in model.cases()))]
+        crossed = [c for c in model.cases() if c.route in model.ROUTES]
+        used = [set(column) for column in zip(*(c.key.split("/") for c in crossed))]
         self.assertEqual(used, [set(model.OWNERS), set(model.HOLDERS), set(model.ROUTES),
                                 set(model.CONTROLS), set(model.EVENTS), set(model.USES)])
+
+    def test_every_shape_is_covered_in_pairs(self) -> None:
+        chosen = list(model.shape_cases())
+        self.assertEqual(len(chosen), len(set(chosen)))
+        self.assertEqual({case.route for case in chosen}, set(shapes.VARIANTS))
+        for name in ("drop_reads", "store_into_capture", "mut_in_object"):
+            variants = [v for v in shapes.VARIANTS if v.startswith(name + ".")
+                        and not shapes.VARIANTS[v].never]
+            pairs = lambda cases: {pair for case in cases for pair in
+                                   combinations(enumerate(case.key.split("/")), 2)}
+            wanted = pairs(model._choices(variants))
+            self.assertLessEqual(wanted, pairs(chosen))
+
+    def test_a_raw_twin_has_no_borrow(self) -> None:
+        for case in model.shape_cases():
+            if twin := model.render_raw(case):
+                self.assertIn("raw_", twin, case.key)
+                self.assertNotIn("string_view text", twin, case.key)
 
     def test_unknown_and_inadmissible_keys_are_refused(self) -> None:
         for key in ("int/class/push/once/none", "int/class/push/once/none/other",
@@ -85,9 +109,113 @@ class VerdictTest(unittest.TestCase):
             ("accept", "reject"): "UNSOUND?", ("reject", "accept"): "too strict",
             ("ice", "accept"): "ICE", ("ice", "reject"): "ICE",
             ("other", "accept"): "invalid", ("accept", "other"): "invalid",
-            ("ice", "other"): "invalid"}
+            ("ice", "other"): "invalid", ("restricted", "reject"): "restricted",
+            ("unsupported", "accept"): "no verdict", ("not judged", "reject"): "no verdict",
+            ("accepted, bodies not confirmed", "accept"): "no verdict",
+            ("accepted, bodies not confirmed", "reject"): "UNSOUND?"}
         for (gti, rust), outcome in expected.items():
             self.assertEqual(comparison.outcome(verdict(gti), verdict(rust)), outcome)
+
+
+    def test_a_type_that_may_hold_no_borrow_is_restricted(self) -> None:
+        text = "t.gti:1:1: error[GTI-S2018]: " + comparison.RESTRICTIONS[0] + " because\n"
+        self.assertEqual(comparison.classify_gti(65, text).kind, "restricted")
+        other = "t.gti:1:1: error[GTI-S2003]: Cannot initialize\n"
+        self.assertEqual(comparison.classify_gti(65, text + other).kind, "other")
+
+    def test_the_new_checker_is_judged_by_its_own_report(self) -> None:
+        def kind(output: str, status: int = 0, mir: str | None = MIR) -> str:
+            return comparison.judge_new(status, output, SOURCE, mir)[0].kind
+        today = "t.gti:1:1: error[GTI-S2017]: x\n"
+        self.assertEqual(kind(report() + today, 65), "accept")
+        self.assertEqual(kind(report() + today, 65, None), "accepted, bodies not confirmed")
+        self.assertEqual(kind(today, 65), "not judged")
+        self.assertEqual(kind(report() + "t.gti:1:1: error[GTI-B0001]: x\n", 65), "ice")
+        self.assertEqual(kind(report((("helper", "accepted"), ("main", "rejected")))), "reject")
+
+
+class MemoryCheckTest(unittest.TestCase):
+    """What the check writes into a program. Whether it then sees a fault is measured by
+    the raw twins of every comparison."""
+
+    def watch(self, body: str) -> str:
+        return memory_check.watch(f"import std.vector;\nint main() {{\n{body}\n}}\n", ["o"])
+
+    def test_the_end_of_a_block_and_a_move(self) -> None:
+        text = self.watch("  { mut int o = 1; }")
+        self.assertIn("mut WatchedScope<int> scope_1{1}; mut int o = 1; scope_1.at = &o;", text)
+        text = self.watch("  mut Box o{};\n  take(std::move(o));")
+        self.assertIn("take(std::move(o)); scope_1.end();", text)
+        # An assignment gives the storage a value again.
+        text = self.watch("  mut Box o{};\n  take(std::move(o));\n  o = Box();")
+        self.assertNotIn("scope_1.end();", text)
+        self.assertNotIn("WatchedScope", self.watch("  int other = 1;"))
+
+    def test_a_reported_access_and_a_wrong_result_are_faults(self) -> None:
+        for kind in (memory_check.BAD_ACCESS, memory_check.WRONG_VALUE):
+            self.assertTrue(comparison.wrong(memory_check.Finding(kind)))
+        for kind in (memory_check.CLEAN, memory_check.NOT_RUN):
+            self.assertFalse(comparison.wrong(memory_check.Finding(kind)))
+
+
+class ReviewedListTest(unittest.TestCase):
+    """A shape with one kind of program, or a fault nobody sees, needs a reason."""
+
+    def result(self, key: str, gti: str, rust: str, twin: str = "") -> comparison.Result:
+        gti, rust = comparison.Verdict(gti), comparison.Verdict(rust)
+        return comparison.Result(key, comparison.outcome(gti, rust), gti, rust,
+                                 twin=memory_check.Finding(twin) if twin else None)
+
+    def failures(self, check, constant: str, entries: list[dict], *arguments) -> list[str]:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "list.json")
+            path.write_text(json.dumps(entries), encoding="utf-8")
+            with mock.patch.object(comparison, constant, path):
+                return check(*arguments)
+
+    KEYS = ("int/class/mut_reference.local/once/none/value",
+            "int/class/mut_reference.local/once/write/value")
+
+    def test_one_kind_only(self) -> None:
+        def kinds(gti: str, rust: str, entries=()) -> list[str]:
+            results = [self.result(self.KEYS[0], "accept", "accept"),
+                       self.result(self.KEYS[1], gti, rust)]
+            return self.failures(comparison.check_kinds, "ONE_SIDED", list(entries), results,
+                                 [comparison.CURRENT], True)
+        self.assertEqual(kinds("reject", "reject"), [])
+        self.assertTrue(any("mut_reference: no program that rustc reject" in failure
+                            for failure in kinds("accept", "accept")))
+        # Rust has both kinds and GTI accepts everything.
+        self.assertTrue(any("today's checker and rustc both reject" in failure
+                            for failure in kinds("accept", "reject")))
+        entry = {"where": "mut_reference", "checker": comparison.CURRENT, "missing": "reject",
+                 "reason": "why"}
+        self.assertEqual(len(kinds("accept", "reject")) - 1,
+                         len(kinds("accept", "reject", [entry])))
+        self.assertTrue(any("stale" in failure for failure in kinds("reject", "reject", [entry])))
+        with self.assertRaises(ValueError):
+            kinds("reject", "reject", [{**entry, "reason": " "}])
+
+    def test_a_missed_fault(self) -> None:
+        def missed(twin: str, entries=()) -> list[str]:
+            return self.failures(comparison.check_undetected, "UNDETECTED", list(entries),
+                                 [self.result(self.KEYS[1], "reject", "reject", twin)], True)
+        entry = {"match": "*/mut_reference.local/*", "events": ["write"], "reason": "why"}
+        self.assertEqual(missed("bad access"), [])
+        self.assertEqual(len(missed("clean")), 1)
+        self.assertEqual(missed("clean", [entry]), [])
+        self.assertEqual(len(missed("clean", [{**entry, "events": ["move"]}])), 2)
+        self.assertEqual(len(missed("bad access", [entry])), 1)
+
+    def test_the_recorded_lists_are_valid(self) -> None:
+        keys = [case.key for case in model.shape_cases()]
+        for entry in json.loads(comparison.UNDETECTED.read_text(encoding="utf-8")):
+            self.assertTrue(entry["reason"].strip())
+            self.assertLessEqual(set(entry["events"]), set(model.SHAPE_EVENTS))
+            self.assertTrue(any(comparison.fnmatchcase(key, entry["match"]) for key in keys),
+                            f"{entry['match']} matches no case")
+        entries = comparison.load_one_sided(comparison.ONE_SIDED)
+        self.assertEqual(len(entries), len({(e.where, e.checker, e.missing) for e in entries}))
 
 
 class LimitTest(unittest.TestCase):
@@ -151,13 +279,62 @@ class RunTest(unittest.TestCase):
 
     def compare(self, compiler: str, rustc: str) -> comparison.Result:
         return comparison.compare(model.parse_key("int/class/push/once/none/value"),
-                                  compiler, rustc, self.root)
+                                  comparison.Tools(compiler, rustc, self.root))
 
     def test_unsound_program_is_run(self) -> None:
         result = self.compare(self.builds, self.rust_reject)
         self.assertEqual(result.outcome, "UNSOUND?")
         self.assertEqual(result.runs, {"-O0": 3, "-O3": 3})
         self.assertTrue(result.misbehaves)
+
+    def test_a_missing_relation_is_not_an_unsafe_program(self) -> None:
+        source = "fn keep() {\n  store();\n}\nfn main() {\n  let o = 1;\n}\n"
+        lifetime = "error: lifetime may not live long enough\n --> p.rs:2:3\n"
+        dies = "error[E0597]: `{}` does not live long enough\n  --> p.rs:5:3\n"
+        missing = comparison.classify_rust(1, lifetime, source)
+        self.assertTrue(missing.relation)
+        accept, reject = comparison.Verdict(comparison.ACCEPT), comparison.Verdict(comparison.REJECT)
+        self.assertEqual(comparison.outcome(accept, missing), comparison.RELATION)
+        self.assertEqual(comparison.outcome(reject, missing), comparison.NO_RELATION)
+        # A caller that is wrong, or a function that is wrong in itself, is unsafe.
+        for output in (dies.format("o"), lifetime + dies.format("o"),
+                       dies.format("local").replace(":5:", ":2:")):
+            verdict = comparison.classify_rust(1, output, source)
+            self.assertFalse(verdict.relation, output)
+            self.assertEqual(comparison.outcome(accept, verdict), comparison.UNSOUND)
+        self.assertEqual(
+            comparison.classify_rust(1, dies.format("o") + dies.format("p"), source).blamed,
+            ["o", "p"])
+
+    def test_each_unsafe_caller_ends_one_owner(self) -> None:
+        by_route: dict[str, set[str]] = {}
+        for case in model.cases():
+            by_route.setdefault(case.route, set()).add(case.event)
+        for name, events in by_route.items():
+            route = model.find_route(name)
+            if route.inner or (route.unrelated and route.second):  # its own fault is the only one
+                self.assertEqual(events, {"none", "write_after_use"}, name)
+                continue
+            self.assertEqual("write_second" in events, bool(route.second), name)
+            self.assertEqual("ends_second" in events,
+                             route.second == "keeps" and route.whole is not None, name)
+
+    def test_the_new_checker_may_accept_nothing_unsound(self) -> None:
+        # It names a program without MIR, as it does when today's checker rejects.
+        new = self.script("new", "cat <<'END'\n"
+                          + report([(name, "accepted") for name in ("main", "read", "yes")])
+                          + "END\necho 't.gti:1:1: error[GTI-S2017]: x'; exit 65")
+        arguments = comparison.argparse.Namespace(
+            rustc=self.rust_reject, compiler=self.reject, jobs=1, keep=None, json=None, all=False,
+            only=["int/class/push/once/none/value"], check=None, new=new, memory="none",
+            clang=None, kinds=False, sample=False)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(comparison.run(arguments), 1, output.getvalue())
+        self.assertIn("UNSOUND? the new checker accepts int/class/push", output.getvalue())
+        arguments.rustc = self.accept
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(comparison.run(arguments), 0)
 
     def test_agreement_and_strictness(self) -> None:
         self.assertEqual(self.compare(self.accept, self.accept).outcome, "agree")
@@ -175,7 +352,8 @@ class RunTest(unittest.TestCase):
             reviewed.write_text(json.dumps(entries), encoding="utf-8")
             arguments = comparison.argparse.Namespace(
                 rustc=rustc or self.accept, compiler=compiler or self.reject, only=only,
-                jobs=4, keep=None, json=None, all=False, check=kind)
+                jobs=4, keep=None, json=None, all=False, check=kind, new=None, memory="none",
+                clang=None, kinds=False, sample=False)
             with open("/dev/null", "w", encoding="utf-8") as sink:
                 stdout, sys.stdout = sys.stdout, sink
                 try:
@@ -206,7 +384,7 @@ class RunTest(unittest.TestCase):
         comparison.cases = lambda: [model.parse_key("int/class/push/once/none/value")]
         arguments = comparison.argparse.Namespace(
             rustc=self.accept, compiler=self.accept, only=["*"], jobs=1, keep=None, json=None,
-            all=False, check="unsound")
+            all=False, check="unsound", new=None, memory="none", clang=None, kinds=False, sample=False)
         with open("/dev/null", "w", encoding="utf-8") as sink:
             stdout, sys.stdout = sys.stdout, sink
             try:

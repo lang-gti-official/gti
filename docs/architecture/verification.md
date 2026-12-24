@@ -351,20 +351,55 @@ store, what then happens to the owner, and how the holder is last used. Each
 fragment is written once for both languages. Lifetimes GTI elides or infers are
 written out in the Rust text.
 
+`rust_borrow_shapes.py` adds destructors, closures and callables, inheritance, `mut`
+borrows, and functions that store a borrow of an object they get by reference. Its cases cover each pair of choices once instead of every combination.
+Each group says how its GTI constructs are written in Rust. Where the Rust program has
+another structure, the shape is marked `approximate`, and agreement there is no evidence
+that GTI is right.
+
 ```sh
 python3 scripts/debug/rust_borrow_comparison.py run --compiler build-release/gti
 python3 scripts/debug/rust_borrow_comparison.py run --check unsound
+python3 scripts/debug/rust_borrow_comparison.py run --sample --check unsound
+python3 scripts/debug/rust_borrow_comparison.py run --new ../checker/build-release/gti
 python3 scripts/debug/rust_borrow_comparison.py run --only '*/enum/kept*'
+python3 scripts/debug/rust_borrow_comparison.py run --only '*/drop_reads.*' --kinds
 python3 scripts/debug/rust_borrow_comparison.py show int/enum/kept_local/once/none/whole
 ```
 
-It needs `rustc` on `PATH` and is run by hand; the full set takes several minutes. A
+It needs `rustc` on `PATH` and is run by hand; the full set takes hours,
+and `--sample`, with every new shape and few cases of the first set, less than one. A
 program GTI accepts and Rust rejects is also run at `-O0` and `-O3`, since a wrong
 result proves the problem. `--check unsound` fails unless
 `rust_borrow_reviewed.json` explains every such program, by an open issue or by the
 reason GTI is right to differ, and fails when an entry no longer matches anything.
 False rejections and internal errors are counted and grouped; `--check all` would
 require reviewing those as well.
+
+`--new` names a build with the checker of RFC 0021. It gets its own table, from its own
+report. An acceptance of a program Rust rejects counts against it even if nothing
+confirms that it checked every body.
+
+Every function that stores is called, by a caller that rustc accepts and by one that it
+rejects. A rejected program has one fault. If a store involves several owners, a separate
+caller ends or changes each while the others stay alive, and rustc judges each caller. The
+Rust text writes every relation a store needs. A few routes leave one out on purpose; Rust
+rejects those functions for any caller, which is reported as `no relation` and never as
+unsafe. A run fails if a program breaks one of these rules.
+
+Every shape needs a program that both compilers accept and one that both reject, and so
+does every choice within a group. Otherwise a checker could pass by never looking.
+`rust_borrow_one_sided.json` explains each exception.
+
+A sample of the accepted programs, which includes every new shape, also runs under
+AddressSanitizer (`memory_check.py`). Any finding is an unsound program, whatever Rust
+says. The end of a block and a move do not show in the IR, so the check writes them into
+its copy of the program. To measure what it can see, it also runs a twin of each rejected
+program with raw pointers in place of the borrows. The table gives the detection rate for
+each shape. `rust_borrow_undetected.json` says why each missed kind cannot be seen at run
+time, for example a read beside a live `mut` borrow of an owner that is still alive. For
+those only Rust's verdict and the reason stand. The check needs the `clang` of the LLVM
+that built the compiler; `--memory none` skips it.
 
 `rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
 model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
