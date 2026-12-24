@@ -1,0 +1,26 @@
+// Nested containers of borrowing elements keep their supplier borrowed while live.
+import std.utility;
+import std.vector;
+
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() {}
+  int get() { return this.value; }
+};
+
+std::vector<std::vector<Guard<a>>> nested<lifetime a>(int&<a> x) {
+  mut std::vector<Guard<a>> inner{};
+  inner.push_back(Guard<a>(x));
+  mut std::vector<std::vector<Guard<a>>> outer{};
+  outer.push_back(std::move(inner));
+  return outer;
+}
+
+int main() {
+  mut int n = 41;
+  auto items = nested(n);
+  n = 2;  //~ ERROR GTI-S2017
+  return items[0u64][0u64].get() - 41;
+}

@@ -1,0 +1,30 @@
+// An override may fill each part of its result from fewer of the base's
+// suppliers for that part, as long as the parts together borrow all of them:
+// a call through `Factory` keeps both `x` and `y` borrowed for either part.
+// Rust accepts the same impl.
+//@ run-pass
+//@ exit-code: 0
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+interface Factory {
+  Pair<a, a> make<lifetime a>(int&<a> x, int&<a> y);
+};
+class Crossed : public Factory {
+public:
+  Crossed() = default;
+  Pair<b, a> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {
+    return Pair<b, a>(y, x);
+  }
+};
+int main() {
+  int x = 1;
+  int y = 2;
+  Crossed crossed{};
+  Factory& factory = crossed;
+  Pair<_, _> made = factory.make(x, y);
+  return made.first == 2 && made.second == 1 ? 0 : 1;
+}

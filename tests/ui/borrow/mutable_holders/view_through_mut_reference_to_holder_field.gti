@@ -1,0 +1,56 @@
+// Read a view made through a local `mut` reference to a field behind a holder's `mut` reference.
+//@ run-pass
+import std.string;
+import std.vector;
+
+struct Store {
+  mut std::vector<std::string> flat{};
+  mut int n = 0;
+  Store() = default;
+};
+struct Keep<lifetime a> {
+  std::vector<std::string>&<a> v;
+  Keep(std::vector<std::string>&<a> v) : v(v) {}
+};
+struct Mut<lifetime a> {
+  mut Store&<a> r;
+  Mut(mut Store&<a> r) : r(r) {}
+};
+struct View<lifetime a> {
+  std::string&<a> value;
+  View(std::string&<a> value) : value(value) {}
+  int get() { return int(this.value.size()); }
+};
+View<a> wrap<lifetime a>(std::string&<a> x) { return View<a>(x); }
+
+int direct() {
+  mut Store l{};
+  l.flat.push_back(std::string("a heap allocated element name"));
+  mut Mut<_> c{l};
+  mut std::vector<std::string>& m = c.r.flat;
+  Keep b{m};
+  std::string& e = b.v[0u64];
+  c.r.n = 3;
+  return int(e.size());
+}
+
+int carried() {
+  mut Store l{};
+  l.flat.push_back(std::string("a heap allocated element name"));
+  mut Mut<_> c{l};
+  mut std::vector<std::string>& m = c.r.flat;
+  Keep b{m};
+  std::string other{"x"};
+  mut View v = View(other);
+  mut int sum = 0;
+  for (mut int i = 0; i < 2; i += 1) {
+    if (i > 0) {
+      sum += v.get();
+    } else {
+      v = wrap(b.v[0u64]);
+    }
+  }
+  return sum;
+}
+
+int main() { return direct() == 29 && carried() == 29 ? 0 : 1; }

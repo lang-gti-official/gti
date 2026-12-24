@@ -1,0 +1,34 @@
+// Records whose cleanup reads a borrow, moved from a branch into an older local, keep their owner borrowed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+class Owner {
+public:
+  mut std::vector<int> items;
+  Owner() : items(std::vector<int>()) { this.items.push_back(3); }
+  void wipe() mut { this.items.clear(); }
+};
+
+int wiped(int count) {
+  mut std::vector<std::vector<Guard>> outer{};
+  mut Owner owner{};
+  if (count > 0) {
+    mut std::vector<Guard> inner{};
+    inner.push_back(Guard(owner.items[0u64]));  //~ ERROR GTI-S2017
+    outer.push_back(std::move(inner));
+  }
+  owner.wipe();
+  return int(outer.size());
+}
+
+int main() { return wiped(2); }

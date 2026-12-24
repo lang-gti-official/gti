@@ -973,6 +973,7 @@ private:
          .parameterTypes = std::move(parameterTypes),
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
+         .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -1830,6 +1831,7 @@ private:
     if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
+      construction.borrowAccess = AccessMode::ReadOnly;
       if (referents.size() > 1)
         construction.borrowArguments = std::move(referents);
     }

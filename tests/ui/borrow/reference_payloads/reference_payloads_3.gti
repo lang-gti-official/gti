@@ -10,4 +10,4 @@ int inspect(mut Reading input) {
   case Reading::empty: return 0;
   }
 }
-int main() { mut int x = 7; return inspect(Reading::item(x)) - 7; }  //~ WARN GTI-S2096
+int main() { mut int x = 7; return inspect(Reading::item(x)) - 7; }

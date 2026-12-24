@@ -1,0 +1,30 @@
+// A method's elided container result relays what the receiver holds, not the receiver.
+//@ run-pass
+import std.vector;
+
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(std::move(reading)); }
+  std::vector<Reading> copy() { return this.items.clone(); }
+};
+
+int main() {
+  int n = 41;
+  mut std::vector<Reading> kept{};
+  {
+    mut Shelf shelf{};
+    shelf.add(Reading(n));
+    kept = shelf.copy();
+    shelf.add(Reading(n));
+  }
+  return kept[0u64].read() - 41;
+}

@@ -965,7 +965,7 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
           valid;
   const auto receiver = loanPlace(call.callee());
   if (access == AccessMode::Mutable)
-    recordMutableBindingUse(receiver.root);
+    recordMutableAccess(semanticPlace(call.callee()), std::span(&receiver, 1));
   const CallableParameterContract *contract =
       callableParameterContract(call.callee());
   const std::optional<CallableBoundary> boundary =
@@ -6150,10 +6150,14 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
                                    dependency.place, dependency.access, true);
     }
   }
-  if (receiverPlace && callReceiverAccess == AccessMode::Mutable) {
-    for (const auto &origin : receiverOrigins)
-      recordMutableBindingUse(origin.root);
-  }
+  if (receiverPlace && callReceiverAccess == AccessMode::Mutable)
+    // `->` reaches its object through a pointer or an operator, whose own
+    // access already decided whether the binding needs `mut`.
+    recordMutableAccess(member != nullptr &&
+                                member->access().kind != TokenKind::ARROW
+                            ? semanticPlace(member->object())
+                            : SemanticPlace{},
+                        receiverOrigins);
 
   if (function.staticMember) {
     // Object-qualified static access is diagnosed while resolving Get.
@@ -6991,10 +6995,10 @@ auto SemanticVisitor::Impl::resolveSymbolicOperator(
   validateCallPlaceExclusivity(selected.parameterTypes, arguments, token,
                                receiverPlace, receiverAccess, false,
                                receiverOrigins);
-  if (receiverAccess == AccessMode::Mutable) {
-    for (const auto &origin : receiverOrigins)
-      recordMutableBindingUse(origin.root);
-  }
+  if (receiverAccess == AccessMode::Mutable)
+    recordMutableAccess(receiverState ? receiverState->place
+                                      : semanticPlace(receiver),
+                        receiverOrigins);
 
   ResolvedOperatorInfo resolved{
       .kind = kind,
@@ -7605,10 +7609,10 @@ auto SemanticVisitor::Impl::resolveOperator(
   validateCallPlaceExclusivityImpl(
       ordinaryParameters, ordinaryArguments, token, receiverPlace,
       callReceiverAccess, receiverProduction.has_value(), receiverOrigins);
-  if (receiverPlace && callReceiverAccess == AccessMode::Mutable) {
-    for (const auto &origin : receiverOrigins)
-      recordMutableBindingUse(origin.root);
-  }
+  if (receiverPlace && callReceiverAccess == AccessMode::Mutable)
+    recordMutableAccess(receiverState ? receiverState->place
+                                      : semanticPlace(receiver),
+                        receiverOrigins);
 
   // A generic-result operator with an explicit result-region contract
   // resolves its origin per substitution, exactly as its instance records.
@@ -8694,7 +8698,8 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       function.returnType, function.parameterTypes, function.ownerClass,
       function.staticMember, function.record().intrinsic,
       declarationInfo == nullptr ? std::nullopt
-                                 : exactMovedReturnParameter(*declarationInfo));
+                                 : exactMovedReturnParameter(*declarationInfo),
+      false, function.declaration);
   // A generic-result declaration with an explicit contract (attribute or
   // result region) decides its origin per substitution; the selected instance's
   // contract binds this call exactly as its own reanalysis records it.
@@ -8735,15 +8740,17 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       declarationOwnsBorrow ? declarationInfo->returnBorrowParameters
       : candidateOwnsBorrow ? function.returnBorrowParameters
                             : concreteBorrow.parameters;
-  // RFC 0004: a bare type-parameter result binds only the inputs written in
-  // that parameter, as the selected instance's own contract does.
+  // RFC 0004: a result borrowing only through type parameters binds only the
+  // inputs written in them, as the selected instance's own contract does.
   if (declarationInfo != nullptr && !genericContract &&
-      returnBorrowOrigin == BorrowOriginKind::Argument) {
+      (returnBorrowOrigin == BorrowOriginKind::Argument ||
+       returnBorrowOrigin == BorrowOriginKind::Receiver)) {
     FunctionInfo narrowed = *declarationInfo;
+    narrowed.returnType = function.returnType;
     narrowed.returnBorrowOrigin = returnBorrowOrigin;
     narrowed.returnBorrowParameter = returnBorrowParameter;
     narrowed.returnBorrowParameters = returnBorrowParameters;
-    narrowToTypeParameterSuppliers(narrowed);
+    narrowToTypeParameterSuppliers(narrowed, *declarationInfo);
     returnBorrowOrigin = narrowed.returnBorrowOrigin;
     returnBorrowParameter = narrowed.returnBorrowParameter;
     returnBorrowParameters = std::move(narrowed.returnBorrowParameters);

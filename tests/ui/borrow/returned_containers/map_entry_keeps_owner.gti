@@ -1,0 +1,24 @@
+// A map entry whose container borrows does not outlive a change to the owner.
+import std.map;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  mut std::map<int, std::vector<View>> entries{};
+  entries.insert(1, std::move(inner));
+  owner.clear();
+  owner.shrink_to_fit();
+  return entries.get_or_insert(1)[0].get() - 41;
+}
+//~? ERROR GTI-S2017

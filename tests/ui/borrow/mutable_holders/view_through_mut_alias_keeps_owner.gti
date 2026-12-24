@@ -1,0 +1,72 @@
+// A view of an object made through a `mut` reference to its owner keeps the owner borrowed, so the reference cannot be lent for writing while the view is used.
+import std.utility;
+import std.vector;
+
+struct Store {
+  mut std::vector<int> items{};
+  Store() = default;
+};
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+
+void wipe(mut Store& s) {
+  s.items.clear();
+  s.items.shrink_to_fit();
+}
+
+void consume<lifetime a>(Keep<a> k) { int n = int(k.v.size()); }
+
+int element_through_view() {
+  mut Store l{};
+  l.items.push_back(41);
+  mut Store& q = l;
+  Keep k{q.items};
+  int& e = k.v[0u64];
+  wipe(q);  //~ ERROR GTI-S2017
+  return e - 41;
+}
+
+int element_through_packed_view() {
+  mut Store l{};
+  l.items.push_back(41);
+  mut Store& q = l;
+  Pack p{Keep(q.items)};
+  int& e = p.inner.v[0u64];
+  wipe(q);  //~ ERROR GTI-S2017
+  return e - 41;
+}
+
+int element_after_view_is_moved() {
+  mut Store l{};
+  l.items.push_back(41);
+  mut Store& q = l;
+  Keep k{q.items};
+  int& e = k.v[0u64];
+  consume(std::move(k));
+  wipe(q);  //~ ERROR GTI-S2017
+  return e - 41;
+}
+
+int element_through_view_of_view() {
+  mut Store l{};
+  l.items.push_back(41);
+  mut Store& q = l;
+  Keep k{q.items};
+  Keep b{k.v};
+  int& e = b.v[0u64];
+  wipe(q);  //~ ERROR GTI-S2017
+  return e - 41;
+}
+
+int main() {
+  return element_through_view() + element_through_packed_view() +
+         element_after_view_is_moved() + element_through_view_of_view();
+}

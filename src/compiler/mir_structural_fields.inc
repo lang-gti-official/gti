@@ -9,7 +9,7 @@ MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
                    unknownReadsAfterEnd, requiresClassInventory,
                    receiverReads, argumentReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
-                   stores, storeInputs, storeTargets, storeInputsByTarget,
+                   stores, storeInputs, storeTargets, storeInputsByTarget, ownReachSites,
                    hiddenStores, unknownResults, retainingInputs, mappedVirtualStores, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,
                    complete, effectsComplete, incompleteEffectInstructions)
@@ -331,9 +331,9 @@ MIR_RECEIPT_FIELDS(MirConstructorInstance, codegenAttributes, id, owner,
                    constexprConstructor, requiresUnsafe, generatedDefault,
                    typeArguments, valueArguments, parameterTypes,
                    parameterBindings, borrowOrigin, borrowParameter,
-                   borrowAccess, borrowParameters, completeBorrow,
-                   definitionKind, mayRaiseDefinedFailure, effectSummary,
-                   initializers, dispatchState, body)
+                   borrowAccess, borrowParameters, declaredStores,
+                   completeBorrow, definitionKind, mayRaiseDefinedFailure,
+                   effectSummary, initializers, dispatchState, body)
 MIR_RECEIPT_FIELDS(MirDestructorDispatchState, activeClass)
 MIR_RECEIPT_FIELDS(MirDestructorInstance, codegenAttributes, id, owner,
                    definitionKind, mayRaiseDefinedFailure, effectSummary,
@@ -352,7 +352,8 @@ MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
     MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
     returnType, parameterTypes,
-    publishedTextFields, declaredStores, dependentTextReturn, parameterBindings,
+    publishedTextFields, declaredStores, storedOnlyResultParameters,
+    dependentTextReturn, parameterBindings,
     entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,
     overloadedOperator, constexprFunction, proceduralFunction, requiresUnsafe,

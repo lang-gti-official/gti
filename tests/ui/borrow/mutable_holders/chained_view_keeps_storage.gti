@@ -1,0 +1,68 @@
+// A borrow made through several objects in turn keeps the storage borrowed through the first of them.
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+};
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> items;
+  Keep(std::vector<int>&<a> items) : items(items) {}
+};
+
+struct Shelf<lifetime a> {
+  Keep<a> inner;
+  Shelf(Keep<a> inner) : inner(inner) {}
+};
+
+int method_after_two_objects() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  Shelf<_> shelf{Keep<_>(holder.items)};
+  Keep<_> keep{shelf.inner.items};
+  int& first = keep.items[0u64];
+  holder.drop_all();  //~ ERROR GTI-S2017
+  return first - 41;
+}
+
+int write_after_two_objects() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  Shelf<_> shelf{Keep<_>(holder.items)};
+  Keep<_> keep{shelf.inner.items};
+  int& first = keep.items[0u64];
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return first - 41;
+}
+
+int view_assigned_to_a_local() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  Keep<_> keep{holder.items};
+  view = View<_>(keep.items[0u64]);
+  holder.drop_all();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int main() { return method_after_two_objects() + write_after_two_objects() + view_assigned_to_a_local(); }

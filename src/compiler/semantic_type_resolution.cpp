@@ -1190,7 +1190,7 @@ auto SemanticVisitor::Impl::ephemeralBorrowResultSupported(
     const auto summary = functionReturnBorrowSummary(
         function.returnType, function.parameterTypes, function.ownerClass,
         function.staticMember, function.record().intrinsic,
-        exactMovedReturnParameter(*declaration));
+        exactMovedReturnParameter(*declaration), false, function.declaration);
     if (summary.origin == BorrowOriginKind::None)
       return false;
     CallableCandidate concrete = function;
@@ -2941,9 +2941,8 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       continue;
     }
     const SemanticLoanPlace place = transientLoanPlace(*argument.expression);
-    recordMutableBindingUse(place.root);
-    if (place.root != 0 || place.receiver) {
-    }
+    recordMutableAccess(semanticPlace(*argument.expression),
+                        std::span(&place, 1));
   }
   std::vector<SemanticType> concreteParameterTypes;
   std::vector<const ExprPtr *> concreteArguments;

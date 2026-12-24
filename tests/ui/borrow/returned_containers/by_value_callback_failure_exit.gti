@@ -1,0 +1,50 @@
+// A by-value callback that captures by reference has nothing to destroy, so
+// it reads none of its borrows when its scope ends, even when its signature
+// names a type whose cleanup reads a borrow (`Win` destroys guards). A
+// construction that can fail before the callback runs then still ends the
+// callback's borrow on its failure edge; it used to stay active there and
+// stop lowering with an internal error. This is the shape of glazier's
+// `edit_input<F>(PointerInput, mut Window&, mut F)`.
+//@ run-pass
+//@ exit-code: 0
+import std.string;
+import std.vector;
+import std.format;
+
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { std::println("[{}]", this.value.view()); }
+};
+
+struct Win {
+  mut std::vector<Guard> guards{};
+  Win() = default;
+};
+
+enum class EditKind { Place, Insert };
+struct TE { EditKind kind; mut std::string text{}; mut bool extend = false; TE(EditKind kind) : kind(kind) {} };
+struct EB { uint64_t frame = 0; bool controlled = false; EB() = default; };
+
+bool edit_input<F>(int input, mut Win& window, mut F deliver)
+    requires requires(mut F& callback, EB binding, TE& edit, mut Win& target) { { callback(binding, edit, target) } -> bool; } {
+  mut TE edit{EditKind::Place};
+  mut EB binding{};
+  return deliver(binding, edit, window);
+}
+
+struct Holder {
+  mut int n = 0;
+  Holder() = default;
+  bool go(int input, mut Win& w) mut {
+    return edit_input(input, w, [mut &this](EB b, TE& edit, mut Win& t) -> bool { this.n = this.n + 1; return true; });
+  }
+};
+
+int main() {
+  mut Win w{};
+  mut Holder h{};
+  bool delivered = h.go(1, w);
+  return delivered && h.n == 1 ? 0 : 1;
+}
