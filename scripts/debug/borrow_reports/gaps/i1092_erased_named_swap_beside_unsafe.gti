@@ -1,0 +1,19 @@
+// #1092: An erased callable has a function swap two lists and makes an unrelated unsafe call.
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+void do_swap(mut List& a, mut List& b) { a.swap(b); }
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { do_swap(a, b); unsafe { free(nullptr); } }};
+  mut List out{};
+  {
+    std::string owner{"text"};
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}

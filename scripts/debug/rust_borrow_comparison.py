@@ -80,8 +80,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
 from debug import region_check
 from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
-from debug.rust_borrow_model import (CALLED, FIRST_SET, ROUTES, Case, cases, find_route,
-                                     group_of, parse_key, render, render_raw, sample, shape_of, shapes)
+from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, Case,
+                                     beside_unsafe, cases, find_route, group_of, parse_key,
+                                     render, render_raw, sample, shape_of, shapes)
 
 ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
@@ -167,6 +168,9 @@ class Result:
     new_flat: Verdict | None = None
     # rustc's verdict on the same words, for a route with a named difference.
     direct: Verdict | None = None
+    # The verdicts on the program with an unrelated `unsafe` block in every body.
+    beside: Verdict | None = None
+    new_beside: Verdict | None = None
     # Why the Rust program seems to have more than one fault.
     second_fault: str = ""
 
@@ -411,6 +415,9 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
         result.flat, result.new_flat = judge_gti(f"{name}-flat", render(case, route=flat).gti, tools)
     if direct := find_route(case.route).direct:
         result.direct = judge_rust(f"{name}-direct", render(case, route=direct).rust, tools)
+    if shape_of(case) in BESIDE_UNSAFE:
+        result.beside, result.new_beside = judge_gti(
+            f"{name}-unsafe", beside_unsafe(program.gti), tools)
     # A program that leaves out bodies is judged, and the one that has them is run.
     whole, runs_file = program.gti, work / f"{name}.gti"
     if linked := find_route(case.route).linked:
@@ -575,6 +582,16 @@ def flat_differences(results: list[Result]) -> list[str]:
     return failures
 
 
+def unsafe_blocks(results: list[Result], checker: str) -> tuple[str, list[str]]:
+    """How many verdicts an unrelated `unsafe` block left alone, and the keys of the others."""
+    pairs = [(r.key, r.gti, r.beside) if checker == CURRENT else (r.key, r.new, r.new_beside)
+             for r in results if r.beside]
+    both = [(key, a.kind == b.kind) for key, a, b in pairs if {a.kind, b.kind} <= {ACCEPT, REJECT}]
+    changed = [key for key, same in both if not same]
+    return (f"{len(both) - len(changed)} of {len(both)} judged, "
+            f"{len(pairs) - len(both)} not judged"), changed
+
+
 def unjudged(results: list[Result]) -> list[str]:
     """Lines that say why the new checker did not judge programs, by rustc's verdict."""
     counts: dict[str, Counter[str]] = defaultdict(Counter)
@@ -675,6 +692,9 @@ def found_now(result: Result) -> str:
         found.append(UNCHECKED)
     if result.new_outcome == TAKEN_BACK and result.rust.kind == REJECT:
         found.append(f"{NEW} accepts it but for today's error, and rustc does not")
+    for checker in (CURRENT, NEW) if result.new else (CURRENT,):
+        if result.beside and unsafe_blocks([result], checker)[1]:
+            found.append(f"an unrelated unsafe block changes the verdict of {checker}")
     if result.second_fault:
         found.append(f"two faults: {result.second_fault}")
     return "; ".join(found)
@@ -822,6 +842,13 @@ def run(args: argparse.Namespace) -> int:
                   f"{acceptances(without, checker)}")
             print(f"  the same verdict without inheritance from {checker}: {same} of {both}"
                   f" judged, {len(pairs) - both} not judged")
+    unsafe_failures = []
+    for checker in checkers:
+        if any(r.beside for r in results):
+            line, changed = unsafe_blocks(results, checker)
+            print(f"  the same verdict beside an unrelated unsafe block from {checker}: {line}")
+            unsafe_failures += [f"an unrelated unsafe block changes the verdict of {checker}: "
+                                f"{key}" for key in changed]
     proven = sum(r.misbehaves for r in results)
     print(f"  {proven} accepted programs misbehave when they run")
     for checker in checkers:
@@ -891,7 +918,7 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"{UNCHECKED}: {r.key}" for r in results if r.new_outcome == UNCHECKED]
     # A checker that sees only one of two faults would still be right about the program.
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
-    kinds += flat_differences(results) + wrongly_named
+    kinds += flat_differences(results) + wrongly_named + unsafe_failures
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated]
     if kinds:

@@ -749,6 +749,41 @@
    "name": "i1417_base_arguments_conflict_ok",
    "got": "other",
    "report": "#1417"
+  },
+  {
+   "name": "i1422_constructor_calls_interface",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_calls_itself",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
   }
  ],
  "new": [

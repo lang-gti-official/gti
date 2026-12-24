@@ -120,6 +120,25 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.rust(1, "error[E0597]: `x`", "error[E0308]: mismatched"), "other")
         self.assertEqual(self.rust(1), "other")
 
+    def test_an_unsafe_block_must_not_change_a_verdict(self) -> None:
+        text = model.beside_unsafe(
+            "import std.vector;\nclass A { public: A(int v) : v(v) {} int get() && { return 1; } };\n"
+            "int main() { for (mut int i = 0; i < 2; ++i) { } f{[](int x) -> int { return x; }}; }\n")
+        block = " " + model.UNRELATED
+        self.assertEqual(text, "import std.vector;\nextern \"C\" { void free(void* p); }\n"
+                         f"class A {{ public: A(int v) : v(v) {{{block}}} int get() && {{{block} "
+                         f"return 1; }} }};\nint main() {{{block} for (mut int i = 0; i < 2; ++i) "
+                         f"{{ }} f{{[](int x) -> int {{{block} return x; }}}}; }}\n")
+        verdict = comparison.Verdict
+        result = comparison.Result("k", "agree", verdict("reject"), verdict("reject"),
+                                   new=verdict("reject"), beside=verdict("accept"),
+                                   new_beside=verdict("unsupported"))
+        self.assertEqual(comparison.unsafe_blocks([result], comparison.CURRENT),
+                         ("0 of 1 judged, 0 not judged", ["k"]))
+        self.assertEqual(comparison.unsafe_blocks([result], comparison.NEW),
+                         ("0 of 0 judged, 1 not judged", []))
+        self.assertIn("changes the verdict of today", comparison.found_now(result))
+
     def test_reasons_and_rules_are_counted_apart(self) -> None:
         verdict = comparison.Verdict
 

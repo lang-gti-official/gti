@@ -909,6 +909,39 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     return Pair(gti, rust)
 
 
+# The shapes whose bodies are closures, stored callables, methods or overrides.
+BESIDE_UNSAFE = frozenset((
+    "capture_copy", "capture_reference", "store_into_capture", "initialized_capture",
+    "stored_function", "called_through_value", "interface_owner", "erased_reference",
+    "virtual_store", "override_keeps", "override_returns", "method_result", "held_or_own",
+    "own_name", "late_receiver", "in_object", "base_field", "construct"))
+UNRELATED = "unsafe { free(nullptr); }"
+
+
+def beside_unsafe(source: str) -> str:
+    """The program with an `unsafe` block that touches nothing at the start of every body.
+
+    Such a block must never change what a checker says about the code outside it.
+    """
+    parts, start = [], 0
+    for at, sign in enumerate(source):
+        if sign != "{":
+            continue
+        header = re.split(r"[;{}]", source[start:at])[-1].strip()
+        header = re.sub(r"^(?:\w+:\s+)?(?://[^\n]*\s+)*", "", header)
+        body = (header.count("(") == header.count(")")
+                and re.search(r"\)(?:\s*(?:mut|override|const|&&?))*(?:\s*->\s*[^()]+)?"
+                              r"(?:\s*requires\s.*)?$", header, re.S)
+                and not re.match(r"(?:else\s+)?(?:if|for|while|switch|case|constexpr)\b", header))
+        parts.append(source[start:at + 1] + (f" {UNRELATED}" if body else ""))
+        start = at + 1
+    text = "".join(parts) + source[start:]
+    if "void free(" in text:
+        return text
+    imports = re.match(r"(?:(?://[^\n]*|import [^\n]*|)\n)*", text).end()
+    return f'{text[:imports]}extern "C" {{ void free(void* p); }}\n{text[imports:]}'
+
+
 def cases() -> Iterator[Case]:
     yield from with_calls(_product())
     yield from shape_cases()
