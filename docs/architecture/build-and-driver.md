@@ -829,6 +829,11 @@ Publishing  executable and build cache
   Finished  tea (2.81s)
 ```
 
+A package's `Building` row appears with its first work. A compiled package whose
+inputs all match its last build has none, so it gets one `Fresh  <name>` row
+with the time of that comparison instead. A live terminal shows `Building` for
+it only while the comparison runs.
+
 HIR/MIR lowering, backend emission, native compilation and linking, and native
 dependency preparation are backend detail. They are still observed, but they
 get rows only under `--verbose`, which restores `Lowering`, `Emitting` and
@@ -3519,13 +3524,15 @@ still uses the project's own `build/gti` directory and cache.
 `gti build`, `gti run`, and `gti test` use a workspace-local,
 content-addressed whole-program cache by default. Declared native C and C++
 sources, declared native include directories, declared native library search
-directories, content-complete exact link files (regular non-thin archives and
-relocatable objects), and `-l` names that resolve to exactly one
+directories, content-complete exact link files (regular non-thin archives,
+relocatable objects, and universal files made only of those), and `-l` names that resolve to exactly one
 content-complete file inside a declared search directory participate in cache
 identity exactly and no longer force a bypass. On Apple hosts, named frameworks
 also participate when a bounded probe through the selected compiler, target,
 and SDK policy produces a linker map naming one exact framework text stub or
-binary; that selected file joins by canonical path and content. A dependency
+binary; that selected file joins by canonical path and content. The same probe
+answers a `-l` name that no declared directory holds, such as `icucore`, when
+the linker selects a text stub from the SDK. A dependency
 package's composed native group participates on the same terms as the selected
 package's own native inputs. The remaining conservative bypasses are opaque
 native argument vectors, frameworks for which an exact Apple linker trace is
@@ -3751,6 +3758,11 @@ daily sanitizer run (`sanitizers.yml`, job `runtime-identity`) runs all three
 against that system LLVM. Release builds bundle LLVM without a Clang binary or
 compiler-rt, so the full-validation integration shards do not register them.
 
+When only a native input changed, the build compiles the native sources and
+links them with the GTI objects of the earlier entry, whose GTI inputs were the
+same. A small `object-entry-v1` row names that entry. Programs with warnings
+are compiled again so that the warnings are shown.
+
 Three narrowings hold by an exact-identity argument, stated here because each
 one moved an input out of the bypass list.
 
@@ -3767,8 +3779,10 @@ one moved an input out of the bypass list.
   file's own content identity then joins the key. Resolution deliberately
   refuses more than it accepts. A directory holding two modeled candidates, or
   any `lib<name>.*` spelling outside the modeled set, is ambiguous rather than
-  guessed; a name with no candidate in any declared directory would resolve
-  through implicit system directories and bypasses; a `-l:file` exact-name
+  guessed; a name with no candidate in any declared directory resolves through
+  implicit system directories, so it bypasses unless Apple's linker map names a
+  text stub for it. That answer is kept while the compiler, the SDK and every
+  directory the linker reports searching are unchanged; a `-l:file` exact-name
   selection or a path-bearing spelling means different things to different
   linkers and is never resolved; a search directory that cannot be enumerated
   bypasses rather than being reported as empty. A resolved file still passes

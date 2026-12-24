@@ -52,6 +52,46 @@ The general repository `examples/` directory is not a content database for
 the reference. It remains broad executable language coverage. Reference
 examples instead belong to the exact page that teaches them.
 
+## Package documentation
+
+Run `gti doc` in a package or give it a project directory. The default output
+is a self-contained, searchable `build/doc/index.html` under the current
+working directory. Use `--open` on macOS or Linux to launch the generated page.
+Use `--output PATH` to choose a file, or `--output -` to stream the result.
+
+```sh
+gti doc --no-deps --open
+gti doc ./library --format json --output api.json
+gti doc --include-private --output build/internal.html
+```
+
+The driver resolves the project offline and analyzes its modules through
+semantics. Materialize locked dependencies before generating docs.
+`--no-deps` limits the index to the selected package. Imports must still
+resolve. By default, reachable dependency APIs can appear alongside exported
+declarations. Use `--include-private` for internal review only. No examples,
+tests or build scripts are run by this command.
+
+Attach `///` comments directly to declarations. The HTML renderer supports
+headings, paragraphs, emphasis, lists, quotes, fenced code, inline code and
+links. Reference a declaration with `[Widget]` or its qualified name.
+Raw HTML is escaped. Search runs locally without a server.
+
+```gti
+export module example;
+
+/// A helper used by [answer].
+export int defaultNumber() { return 42; }
+
+/// Return the **default** value.
+export int answer() { return defaultNumber(); }
+```
+
+`--format json` writes `build/doc/index.json` by default. Package indexes
+share the declaration schema below and add `packageName` and `packageVersion`.
+Each source unit uses a package identity and package-relative path.
+The standalone standard-library projection retains its existing JSON shape.
+
 ## Compiler Projection
 
 `DocumentationQueries::standardLibraryIndex`, declared in
