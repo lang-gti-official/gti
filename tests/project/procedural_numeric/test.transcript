@@ -1,0 +1,2 @@
+// Direct consuming calls on checked arithmetic results preserve overflow and caller attribution.
+$ python3 arithmetic.py "$GTI"

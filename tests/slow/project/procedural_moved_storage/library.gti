@@ -1,0 +1,79 @@
+export module library;
+import std.syntax;
+import std.utility;
+import std.memory;
+import std.optional;
+import std.vector;
+// Four classes of one size. A destructor's only effect is its count: no
+// owner in the object would show a cleanup that was skipped or ran twice.
+export class Plain { public: mut uint64_t* out = nullptr; mut uint64_t b = 2; mut uint64_t c = 3; mut uint64_t d = 4; mut uint64_t e = 5;
+  constexpr Plain(uint64_t* p) : out(p) {} };
+export class Loud { public: mut uint64_t* out = nullptr; mut uint64_t b = 2; mut uint64_t c = 3; mut uint64_t d = 4;
+  constexpr Loud(uint64_t* p) : out(p) {} ~Loud() { unsafe { *this.out += 1; } }
+  constexpr Loud whole() && { return std::move(this); } };
+export class Shout { public: mut uint64_t* out = nullptr; mut uint64_t b = 2; mut uint64_t c = 3; mut uint64_t d = 4;
+  constexpr Shout(uint64_t* p) : out(p) {} ~Shout() { unsafe { *this.out += 100; } } };
+export class Box { public: mut Loud held; mut uint64_t tail = 1;
+  constexpr Box(uint64_t* p) : held(Loud(p)) {}
+  constexpr Loud take() && { return std::move(this.held); } };
+export class Pair<T> { public: mut T a; mut T b;
+  constexpr Pair(uint64_t* p) : a(T(p)), b(T(p)) {}
+  constexpr T take_a() && { return std::move(this.a); }
+  constexpr T take_b() && { return std::move(this.b); }
+  constexpr Pair<T> whole() && { return std::move(this); } };
+export class Owner<T> { public: mut T a; mut T b; mut T c; mut T d;
+  constexpr Owner(uint64_t* p) : a(T(p)), b(T(p)), c(T(p)), d(T(p)) {}
+  constexpr T take_a() && { return std::move(this.a); }
+  constexpr T take_b() && { return std::move(this.b); }
+  constexpr T take_c() && { return std::move(this.c); }
+  constexpr T take_d() && { return std::move(this.d); } };
+export enum class Cell { none, held(Loud x), both(Loud x, Loud y), owned(std::unique_ptr<Loud> x) };
+constexpr void round<T>(uint64_t* p, bool take) {
+  mut Owner<T> x = Owner<T>(p);
+  if (take) { T part = std::move(x).take_a(); }
+  mut Owner<T> y = Owner<T>(p);
+  if (take) { T part = std::move(y).take_b(); }
+  mut Owner<T> z = Owner<T>(p);
+  if (take) { T part = std::move(z).take_c(); }
+  mut Owner<T> w = Owner<T>(p);
+  if (take) { T part = std::move(w).take_d(); }
+}
+constexpr void shift1(uint64_t* p, uint64_t at) { mut uint64_t[2] room = {1, 1}; round<Plain>(p, true); room[at] = 2; }
+constexpr void shift2(uint64_t* p, uint64_t at) { mut uint64_t[4] room = {1, 1, 1, 1}; round<Plain>(p, true); room[at] = 2; }
+constexpr void shift3(uint64_t* p, uint64_t at) { mut uint64_t[6] room = {1, 1, 1, 1, 1, 1}; round<Plain>(p, true); room[at] = 2; }
+constexpr void shift4(uint64_t* p, uint64_t at) { mut uint64_t[8] room = {1, 1, 1, 1, 1, 1, 1, 1}; round<Plain>(p, true); room[at] = 2; }
+constexpr void one<T>(uint64_t* p, bool take, uint64_t leave) {
+  mut Pair<T> x = Pair<T>(p);
+  if (take) { T part = std::move(x).take_b(); if (leave == 1u64) return; }
+  if (leave == 2u64) return;
+  mut Pair<T> y = Pair<T>(p);
+  if (take) { T part = std::move(y).take_a(); }
+}
+constexpr void deep<T>(uint64_t* p, bool take, uint64_t level) {
+  if (level == 0u64) { one<T>(p, take, 0); return; }
+  mut uint64_t[2] room = {level, level};
+  deep<T>(p, take, level - 1u64);
+  room[level % 2u64] = 3;
+}
+constexpr uint64_t divide(uint64_t left, uint64_t right) { return left / right; }
+constexpr void work(uint64_t* p) {
+  return;
+}
+constexpr void work1(uint64_t* p, uint64_t at) { mut uint64_t[1] room = {1}; work(p); room[at] = 2; }
+constexpr void work2(uint64_t* p, uint64_t at) { mut uint64_t[2] room = {1, 1}; work(p); room[at] = 2; }
+constexpr void work3(uint64_t* p, uint64_t at) { mut uint64_t[3] room = {1, 1, 1}; work(p); room[at] = 2; }
+constexpr void work4(uint64_t* p, uint64_t at) { mut uint64_t[4] room = {1, 1, 1, 1}; work(p); room[at] = 2; }
+constexpr void work5(uint64_t* p, uint64_t at) { mut uint64_t[5] room = {1, 1, 1, 1, 1}; work(p); room[at] = 2; }
+constexpr uint64_t helper() {
+  mut uint64_t ended = 0;
+  unsafe {
+    uint64_t* p = &ended;
+    work(p);
+    if (OFFSETS) { work1(p, 0); work2(p, 0); work3(p, 0); work4(p, 0); work5(p, 0); }
+  }
+  return ended;
+}
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (helper() == WANTEDu64) return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "A destructor was missed.");
+}

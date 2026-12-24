@@ -1,0 +1,3 @@
+// The same with a fresh worker for every request.
+slow
+$ python3 check.py "$GTI" off

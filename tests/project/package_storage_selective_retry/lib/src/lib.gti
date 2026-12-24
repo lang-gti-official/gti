@@ -10,12 +10,12 @@ export namespace numbers {
 
     mut Pair slots{};
 
-    int identity(int value) {
-        return value;
+    int minus_one(int value) {
+        return value - 1;
     }
 
-    int read_right() {
-        return slots.right;
+    int read_right_twice() {
+        return slots.right * 2;
     }
 
     int read_right_plus_one() {

@@ -1,0 +1,2 @@
+import "slice.gti";
+int main() { return pick!({1234}); }

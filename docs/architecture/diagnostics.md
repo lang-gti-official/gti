@@ -1321,8 +1321,11 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   written, addressed mutably, passed by mutable reference, or used as a mutable
   receiver. Mutable-reference parameters of the selected constructor count as
   uses just as ordinary function parameters do, including when the constructor
-  stores that reference in a carrier. Read-only constructor parameters do not
-  suppress the warning. An explicit `std::move` of a field or constant-index
+  stores that reference in a carrier. A `mut T&` enum payload counts the same
+  way. Mutable access through a stored `mut` reference counts for the binding
+  that holds the reference, because the access needs `mut` there, as well as
+  for the owner it reaches. Read-only constructor parameters and payloads do not suppress the
+  warning. An explicit `std::move` of a field or constant-index
   element place and a reflected `get_mut` access require a writable owning
   binding (`GTI-S2018` and `GTI-S2112`), so each counts as a use of that
   binding even when the access only reads; moving a whole binding needs no

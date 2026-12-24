@@ -27,6 +27,7 @@
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
+#include "verified_macro_unit.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1389,6 +1390,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
             MirBorrowRejectionKind::ContainedConstructorStore ||
         error.borrow.kind ==
             MirBorrowRejectionKind::ConstructorStoreElementBorrow ||
+        error.borrow.kind == MirBorrowRejectionKind::PayloadUnresolvedBorrows ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
@@ -1472,6 +1474,20 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           check.diagnostics.back().hints.emplace_back(
               "Read the element's value, such as `items[0].get()`, instead "
               "of a reference from it.");
+        continue;
+      }
+      if (span && error.borrow.kind ==
+                      MirBorrowRejectionKind::PayloadUnresolvedBorrows) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "An enum payload cannot hold this object, because the borrow "
+            "checker cannot follow all of its borrows into the enum.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "This happens when an object that stores a reference is later "
+              "given a text view or another borrow. Store owned text, such as "
+              "a std::string, or keep the object outside the enum.");
         continue;
       }
       if (span && error.borrow.kind ==
@@ -2531,6 +2547,8 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                    });
           }))
     macroStore = nullptr;
+  const bool proofInputs =
+      macroProofAccess() && options.reuseConstantEvaluations;
   const auto parseStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-parse");
@@ -2553,7 +2571,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       if (!source)
         return;
       auto &row = kept[index];
-      if (macroStore)
+      if (macroStore || proofInputs)
         row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
       if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
           unit->embeddedFiles.empty() && unit->tokens &&
@@ -2565,7 +2583,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             row.parsed = readParsedBodies(*bytes, *unit, *source);
       }
     };
-    if (macroStore || (options.bodyStore && !options.cache))
+    if (macroStore || proofInputs || (options.bodyStore && !options.cache))
       MirBodyWorkers::run(
           std::min<unsigned>(
               {static_cast<unsigned>(std::max<std::size_t>(order.size(), 1)),
@@ -2597,7 +2615,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               : std::nullopt;
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
-      if (macroStore && bodySource)
+      if ((macroStore || proofInputs) && bodySource)
         unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
       if (!cached) {
         bodyKey = std::move(kept[at].bodyKey);
@@ -2899,6 +2917,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   std::string frontendCacheContext =
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
+      "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       "\nsource-owners:" +
@@ -3149,6 +3168,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
+    semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,

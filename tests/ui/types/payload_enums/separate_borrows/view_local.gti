@@ -1,0 +1,22 @@
+// A view held in a local is the same borrow as its owner.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe broken(int& value) {
+  std::string owner = std::string("abc");
+  std::string_view view = owner.view();
+  mut auto held = Hold(value, "static");
+  held.text = view;
+  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 cannot follow all of its borrows
+}
+int main() {
+  int owner = 2;
+  auto result = broken(owner);
+  return 0;
+}

@@ -1,0 +1,2 @@
+// Macros run natively by default, nothing falls back, and the engines never share a result.
+$ python3 check.py "$GTI"

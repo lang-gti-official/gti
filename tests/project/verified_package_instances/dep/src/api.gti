@@ -3,7 +3,7 @@ export namespace ui {
   struct Box<T> {
     int number;
     Box(int n) : number(n) {}
-    int get() { return this.number; }
+    int get() { return this.number * 2; }
   };
   int read<T>(Box<T>& b) { int value = b.get(); return value; }
   int library() { Box<int> local{5}; return read<int>(local); }

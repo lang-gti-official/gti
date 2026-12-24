@@ -1,0 +1,15 @@
+import kit;
+import std.string;
+
+int show(mut kit::Slot& slot, std::string_view title) {
+    mut kit::Surface surface{};
+    surface.slot = &slot;
+    surface.label = title;
+    return kit::size(std::move(surface), 1);
+}
+
+int main() {
+    mut kit::Slot slot{};
+    std::string title{"title"};
+    return show(slot, title.view()) + int(slot.label.size());
+}

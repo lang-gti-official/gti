@@ -99,7 +99,7 @@ int main() {
       return 6;
     break;
   }
-  mut int target = 1;  //~ WARN GTI-S2096
+  mut int target = 1;
   write(hand_over(Cursor::at(target)), 7);
   return target == 7 ? 0 : 7;
 }

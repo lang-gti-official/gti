@@ -155,7 +155,7 @@ int main(int argc, std::vector<std::string> argv) {
       Report<int, std::string>(Outcome<int&, std::string>::ready(other));
   Report<int, std::string> refused = Report<int, std::string>(
       Outcome<int&, std::string>::failed(std::string("refused")));
-  mut int target = 1;  //~ WARN GTI-S2096
+  mut int target = 1;
   {
     mut Writer writer = Writer(Cursor::at(target));
     writer.write(7);
@@ -171,4 +171,4 @@ int main(int argc, std::vector<std::string> argv) {
   return target == 7 ? 0 : 4;
 }
 
-int exclusive() { mut int value = 3; mut Writer writer = Writer(Cursor::at(value)); int seen = value; writer.write(5); return seen; }  //~ WARN GTI-S2096 //~ ERROR GTI-S2017
+int exclusive() { mut int value = 3; mut Writer writer = Writer(Cursor::at(value)); int seen = value; writer.write(5); return seen; } //~ ERROR GTI-S2017

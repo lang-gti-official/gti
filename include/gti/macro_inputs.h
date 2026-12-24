@@ -116,7 +116,11 @@ public:
   // root with case-exact component matching. Symbolic links are followed,
   // including to targets outside the package.
   [[nodiscard]] MacroFileRead read(const MacroPackage &package,
-                                   std::string_view path);
+                                   std::string_view path,
+                                   std::set<MacroHostInput> *pending = nullptr);
+  // A worker shares snapshot bytes but commits dependencies only after
+  // validation of its complete invocation.
+  void commit(std::set<MacroHostInput> pending);
 
   // Recheck a saved invocation in its original observation order. A hit
   // records the ordinary host inputs and consumes the same shared byte
@@ -140,8 +144,11 @@ public:
   [[nodiscard]] std::vector<MacroHostInput> hostInputs() const;
 
 private:
+  // Records into `pending` when given (a worker's uncommitted set), else
+  // into the snapshot, appending new entries to `recorded`.
   MacroFileRead readLocked(const MacroPackage &, std::string_view,
-                           std::vector<MacroHostInput> *recorded = nullptr);
+                           std::vector<MacroHostInput> *recorded = nullptr,
+                           std::set<MacroHostInput> *pending = nullptr);
   mutable std::mutex mutex_;
   std::vector<std::shared_ptr<const MacroPackage>> packages_;
   std::map<std::string, std::shared_ptr<const MacroPackage>, std::less<>>
@@ -164,6 +171,7 @@ struct MacroInputAccess {
 
   // False when the per-invocation observation limit is exhausted.
   bool observe(MacroObservation observation);
+  std::set<MacroHostInput> *pending = nullptr;
 };
 
 } // namespace lang
