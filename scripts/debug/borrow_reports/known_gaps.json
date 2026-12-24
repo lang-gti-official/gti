@@ -518,7 +518,7 @@
   {
    "name": "reviewer/lc2_payload_caller_ok",
    "got": "ice",
-   "report": "#1294"
+   "report": "#1294, #1171"
   },
   {
    "name": "reviewer/lc3_array_param_ok",
