@@ -1473,6 +1473,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     expressionModel.emplace(semanticModel);
     expressionModel->setFunctionDemandSink(nullptr);
     expressionModel->setCallJournal(nullptr);
+    // The function made here has no source of its own to debug, and running it
+    // needs no such facts.
+    expressionModel->setSourceDebugProfile(SourceDebugProfile::None);
     const auto type =
         constexprType(semanticModel.typeOf(*expressionRoot), context);
     // A published borrow must pass the ordinary MIR proof of a static
