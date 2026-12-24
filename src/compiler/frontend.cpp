@@ -2878,7 +2878,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
-      (options.inspectSemantics ? "\nlambda-schemes" : "") +
+      (options.inspectSemantics || options.inspectMir ? "\nlambda-schemes"
+                                                      : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
@@ -2994,7 +2995,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .limits = options.limits,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
-                    .recordsLambdaSchemes = bool(options.inspectSemantics),
+                    .recordsLambdaSchemes =
+                        options.inspectSemantics || options.inspectMir,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3127,7 +3129,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
-    semantic.setLambdaSchemeRecording(bool(options.inspectSemantics));
+    semantic.setLambdaSchemeRecording(options.inspectSemantics ||
+                                      options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
@@ -3468,8 +3471,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         primaryDiagnostics = result.diagnostics;
       const bool cleanSemantics = result.diagnostics.empty();
       std::unordered_set<const FunctionDecl *> candidates;
-      verifyLowering(entryPath, result, hir, semantic.model(), reuse,
-                     candidates);
+      verifyLowering(entryPath, result, hir, semantic, reuse, candidates);
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
@@ -3651,6 +3653,8 @@ HirLoweringResult Frontend::lowerHir(
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
+    // The RFC 0021 check judges constructors that nothing calls (gti#1187).
+    scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||
@@ -3770,8 +3774,9 @@ HirLoweringResult Frontend::lowerHir(
 
 void Frontend::verifyLowering(
     const std::filesystem::path &entryPath, FrontendResult &result,
-    HirLoweringResult &hir, const SemanticModel &model, LoweringReuse *reuse,
+    HirLoweringResult &hir, SemanticVisitor &semantics, LoweringReuse *reuse,
     std::unordered_set<const FunctionDecl *> &retrySources) const {
+  const SemanticModel &model = semantics.model();
   result.hirValid = hir.valid();
   if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
       trace && std::string_view(trace) == "1") {
@@ -4038,6 +4043,7 @@ void Frontend::verifyLowering(
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
+  bool inspected = false;
   if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -4052,6 +4058,10 @@ void Frontend::verifyLowering(
                                              completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
+      if (options.inspectMir) {
+        options.inspectMir(semantics, checked, complete.program);
+        inspected = true;
+      }
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))
@@ -4160,6 +4170,8 @@ void Frontend::verifyLowering(
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();
+  if (options.inspectMir && !inspected)
+    options.inspectMir(semantics, result.hir, mir.program);
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :
          mirRawAuditDiagnostics(mir.program, result.hir, entryPath.string()))

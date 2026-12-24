@@ -43,6 +43,7 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
+        uncalledConstructors(scope.uncalledConstructors),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -1789,7 +1790,7 @@ private:
         for (const SemanticType &parameter : info->parameterTypes) {
           seedConcreteDeclarationType(parameter);
         }
-        if (packageConstructors)
+        if (packageConstructors || uncalledConstructors)
           seedPackageConstructor(*constructor, *info);
       }
       return;
@@ -1809,14 +1810,17 @@ private:
                     }))
       return;
     if (!owner || !owner->genericParameters.empty() || !declaration.body() ||
-        info.kind != ConstructorKind::Ordinary || info.compilerPrivate ||
-        info.parameterPack || !info.genericParameters.empty() ||
-        info.borrowParameter || !info.borrowParameters.empty() ||
-        info.completeBorrow)
+        info.compilerPrivate || info.parameterPack ||
+        !info.genericParameters.empty())
+      return;
+    if (!uncalledConstructors &&
+        (info.kind != ConstructorKind::Ordinary || info.borrowParameter ||
+         !info.borrowParameters.empty() || info.completeBorrow))
       return;
     const SemanticType type = SemanticType::classType(info.owner);
     const auto instance = enqueueClass(type);
-    if (!instance || output.program.classes[*instance - 1].polymorphic)
+    if (!instance || (!uncalledConstructors &&
+                      output.program.classes[*instance - 1].polymorphic))
       return;
     // Package and edited bodies can be checked before any construction
     // reaches them. Use the same declared suppliers as a source call.
@@ -9359,6 +9363,7 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
+  bool uncalledConstructors = false;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

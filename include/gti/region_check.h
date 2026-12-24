@@ -1,0 +1,114 @@
+#pragma once
+
+// The RFC 0021 borrow check. It runs beside today's checker only when a
+// developer asks for it, and never changes what the compiler accepts.
+
+#include "gti/diagnostic.h"
+#include "gti/frontend.h"
+#include "gti/mir.h"
+#include "gti/region_scheme.h"
+
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace lang {
+
+enum class RegionVerdict : std::uint8_t { Accepted, Rejected, Unsupported };
+
+struct RegionCheckError {
+  // A stable name for tools; see formatRegionReport.
+  std::string_view kind;
+  std::string message;
+  MirInstructionId instruction = 0;
+  // Where the error shows: the conflicting use, or the borrow when a scope
+  // ends without source of its own, or the declaration.
+  std::optional<SourceSpan> source;
+  // Where the borrow was made, for a conflict.
+  std::optional<SourceSpan> borrow;
+  // The steps that carry the borrow to where it is needed.
+  std::vector<std::string> path;
+};
+
+inline constexpr std::size_t staticSlotPosition =
+    std::numeric_limits<std::size_t>::max();
+
+struct RegionBodyReport {
+  MirBodyAddress address;
+  std::string name;
+  RegionVerdict verdict = RegionVerdict::Accepted;
+  std::vector<RegionCheckError> errors;
+  // Why the body could not be checked, with how often.
+  std::map<std::string, std::size_t> unsupported;
+  // Set when the independent verifier refuses the solver's answer.
+  std::optional<std::string> verification;
+  // Relations callers must satisfy (LC-7), between positions in the
+  // signature's list of slots.
+  // The second is `staticSlotPosition` when a type argument must be static.
+  std::vector<std::pair<std::size_t, std::size_t>> inferred;
+
+  std::size_t instructions = 0;
+  std::size_t points = 0;
+  std::size_t regions = 0;
+  std::size_t flows = 0;
+  std::size_t loans = 0;
+  std::size_t accesses = 0;
+  std::uint64_t nodeVisits = 0;
+  // How often the fixed point over recursive functions checked the body.
+  std::size_t rounds = 0;
+  double generateMicroseconds = 0;
+  double solveMicroseconds = 0;
+  double verifyMicroseconds = 0;
+};
+
+struct RegionCheckReport {
+  std::vector<RegionBodyReport> bodies;
+  // The bodies the program has, counted from its tables and not by the check:
+  // every one is in `bodies` or in `skipped`, which says why it was not
+  // judged. A declaration without code here is no body.
+  std::size_t programBodies = 0;
+  std::map<std::string, std::size_t> skipped;
+  // False when the program was rejected before it had MIR.
+  bool hasMir = false;
+  // All of the check, its shared tables included.
+  double microseconds = 0;
+};
+
+[[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
+                                             const MirProgram &mir,
+                                             RegionSchemeProvider &schemes);
+
+// One line that shows the check ran, whatever it found. Tools read it, so its
+// fields keep their names and order.
+[[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
+
+// The summary, then what was found. Two more kinds of line are read by tools:
+//
+//   region-check total: program=N bodies=N accepted=N rejected=N ...
+//       skipped-empty=N skipped-startup=N skipped-omitted=N unaccounted=N
+//   region-check reject: kind=KIND function=NAME line=N column=N
+//       borrow-line=N borrow-column=N file=PATH
+//
+// each on one line. `unaccounted` is 0 unless a body was neither judged nor
+// skipped for a named reason. A line or column that is not known is 0. KIND is
+// moved-while-borrowed, destroyed-while-borrowed, written-while-borrowed,
+// borrowed-while-mutably-borrowed, mutably-borrowed-while-borrowed,
+// lifetime-too-short, not-static or relation-missing.
+[[nodiscard]] std::string
+formatRegionReport(const RegionCheckReport &report, bool everyBody,
+                   const SourceManager *sources = nullptr);
+
+// For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
+// `analyze` once more with its own options, checks that program and prints the
+// report to standard error. `all` lists accepted bodies too. Nothing is shared
+// with the caller's analysis, so its result cannot change. Without the
+// variable this does nothing.
+void printRegionCheck(
+    FrontendOptions options,
+    const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+
+} // namespace lang

@@ -1,0 +1,179 @@
+#pragma once
+
+// Lifetime slots of concrete types (RFC 0021 LC-1, LC-2, LC-4, LC-8).
+//
+// A type's slots are one flat list: those its outermost constructor adds,
+// then those of each type argument in order. The slots of a callable's
+// signature are fresh at each call (LC-9) and are not in the list.
+//
+// Schemes are applied once for each concrete type or declaration instance,
+// with slot numbers in place of regions; each use renames the numbers.
+
+#include "gti/mir.h"
+#include "gti/region_check.h"
+#include "problem.h"
+
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace lang::regions {
+
+// A concrete type and the region in each of its slots.
+struct Typed {
+  SemanticType type = SemanticType::Unknown;
+  std::vector<Region> regions;
+};
+
+// The parts of a class or enum value. Two different parts are disjoint.
+[[nodiscard]] inline Projection fieldPart(SymbolId symbol) {
+  return {Projection::Kind::Part, std::uint64_t{symbol} * 4};
+}
+[[nodiscard]] inline Projection basePart(std::size_t position) {
+  return {Projection::Kind::Part, std::uint64_t{position} * 4 + 1};
+}
+[[nodiscard]] inline Projection payloadPart(std::size_t variant,
+                                            std::size_t element) {
+  return {Projection::Kind::Part,
+          (std::uint64_t{variant} << 20 | element) * 4 + 2};
+}
+
+struct TypeLayout {
+  // Slots the constructor itself adds.
+  std::size_t own = 0;
+  std::size_t count = 0;
+  // LC-4, composed through the type, for each slot.
+  std::vector<RegionVariance> variance;
+  // Where each argument's slots start; for a closure, each capture's own.
+  std::vector<std::size_t> offsets;
+};
+
+// A declaration's signature with a number for each lifetime, for one instance.
+// Number 0 is `static`; number n is position n - 1.
+struct SignatureShape {
+  std::optional<Typed> receiver;
+  std::vector<Typed> parameters;
+  std::optional<Typed> result;
+  // The signature's lifetimes in a fixed order: the scheme's own, then the
+  // slots of each type argument. Inferred relations name them by position.
+  // LC-7: whether nothing written names the lifetime.
+  std::vector<bool> unwritten;
+  // The scheme's own come first, with the names they are written with.
+  std::vector<std::string> names;
+  std::vector<std::pair<Region, Region>> declared;
+  // The parameters that come from a pack: the first, and how many.
+  std::optional<std::pair<std::size_t, std::size_t>> pack;
+  // A method that takes its parameters from an erased callable's signature.
+  bool callable = false;
+};
+
+class TypeTable {
+public:
+  // `report` receives why a type or scheme is not supported (LC-10).
+  using Report = std::function<void(std::string)>;
+
+  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes);
+
+  void setReport(Report value) { report = std::move(value); }
+
+  [[nodiscard]] const RegionScheme *scheme(SchemeOwner::Kind kind,
+                                           std::size_t id);
+  [[nodiscard]] const TypeLayout &layout(const SemanticType &type);
+  [[nodiscard]] std::size_t slots(const SemanticType &type) {
+    return layout(type).count;
+  }
+
+  // The signature of one instance; null when it cannot be described.
+  [[nodiscard]] const SignatureShape *
+  signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
+            const SemanticType *object,
+            const std::vector<SemanticType> &typeArguments,
+            const std::vector<SemanticType> &parameters,
+            const SemanticType *result);
+
+  [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
+  [[nodiscard]] Typed referent(const Typed &reference) {
+    return argument(reference, 0);
+  }
+  [[nodiscard]] Typed field(const Typed &object, SymbolId symbol);
+  [[nodiscard]] Typed payload(const Typed &object, std::size_t variant,
+                              std::size_t element);
+  // The payload element a pattern or projection symbol names.
+  [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>>
+  payloadOf(SymbolId symbol) const;
+  [[nodiscard]] Typed base(const Typed &object, std::size_t position);
+  [[nodiscard]] std::vector<std::pair<SchemeMember, Typed>>
+  members(const Typed &object);
+
+  // What a closure keeps for capture `index`: the value, or a reference.
+  [[nodiscard]] std::size_t captures(const SemanticType &closure) const;
+  [[nodiscard]] Typed capture(const Typed &closure, std::size_t index);
+
+  // The slots a value's destruction may observe (LC-8).
+  [[nodiscard]] const std::vector<bool> &observed(const SemanticType &type);
+  // The parts of a value whose own destructor may write through references
+  // the part holds, as paths from the value.
+  [[nodiscard]] const std::vector<std::vector<Projection>> &
+  writingParts(const SemanticType &type);
+  [[nodiscard]] bool destroys(const SemanticType &type) {
+    return !writingParts(type).empty();
+  }
+
+private:
+  struct TypeHash {
+    std::size_t operator()(const SemanticType &type) const;
+  };
+  template <class Value>
+  using ByType = std::unordered_map<SemanticType, Value, TypeHash>;
+
+  using Members = std::vector<std::pair<SchemeMember, Typed>>;
+
+  const MirProgram &program;
+  RegionSchemeProvider &schemes;
+  Report report;
+  ByType<TypeLayout> layouts;
+  // Members with slot numbers, counted from 1, for regions.
+  ByType<Members> memberShapes;
+  ByType<std::vector<bool>> observations;
+  ByType<std::vector<std::vector<Projection>>> writers;
+  std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
+  std::map<std::pair<MirBodyKind, std::size_t>, std::optional<SignatureShape>>
+      signatures;
+  // Why a cached signature or member list is not supported.
+  std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
+      signatureFailures;
+  ByType<std::set<std::string>> typeFailures;
+
+  void fail(std::string reason) {
+    if (report)
+      report(std::move(reason));
+  }
+  [[nodiscard]] TypeLayout makeLayout(const SemanticType &type);
+  [[nodiscard]] const RegionScheme *declaration(const SemanticType &type);
+  [[nodiscard]] const Members &memberShape(const SemanticType &type);
+  [[nodiscard]] Members makeMembers(const SemanticType &type);
+  [[nodiscard]] std::optional<SignatureShape>
+  makeSignature(const RegionScheme &scheme, const SemanticType *object,
+                const std::vector<SemanticType> &typeArguments,
+                const std::vector<SemanticType> &parameters,
+                const SemanticType *result);
+  // The regions of `type` in slot order.
+  void flatten(const RegionType &type, std::vector<Region> &regions) const;
+  [[nodiscard]] std::optional<Typed> concrete(const RegionType &type,
+                                              const SemanticType &actual);
+  void observe(const Typed &value, const std::function<void(Region)> &mark,
+               std::vector<std::size_t> &path);
+  void findWriters(const Typed &value, std::vector<Projection> &path,
+                   std::vector<std::size_t> &classes,
+                   std::vector<std::vector<Projection>> &found);
+};
+
+[[nodiscard]] bool sameShape(const SemanticType &a, const SemanticType &b);
+[[nodiscard]] Typed renamed(const Typed &shape,
+                            const std::vector<Region> &regions);
+
+} // namespace lang::regions

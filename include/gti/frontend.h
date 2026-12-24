@@ -34,6 +34,7 @@
 
 namespace lang {
 
+class RegionSchemeProvider;
 class SemanticVisitor;
 
 enum class FrontendPhase {
@@ -89,6 +90,11 @@ struct FrontendOptions {
   // only when it is set.
   std::function<void(SemanticVisitor &, const FrontendResult &)>
       inspectSemantics;
+  // The same for MIR, with the program's lifetime schemes still available. It
+  // sees MIR that the borrow checker rejected too.
+  std::function<void(RegionSchemeProvider &, const HirProgram &,
+                     const MirProgram &)>
+      inspectMir;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;
@@ -438,7 +444,7 @@ private:
            LoweringReuse *reuse) const;
   void
   verifyLowering(const std::filesystem::path &entryPath, FrontendResult &result,
-                 HirLoweringResult &hir, const SemanticModel &model,
+                 HirLoweringResult &hir, SemanticVisitor &semantics,
                  LoweringReuse *reuse,
                  std::unordered_set<const FunctionDecl *> &retrySources) const;
 

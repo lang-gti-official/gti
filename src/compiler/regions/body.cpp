@@ -1,0 +1,2574 @@
+#include "body.h"
+
+#include "gti/hir.h"
+#include "gti/mir_effects.h"
+
+#include <algorithm>
+#include <set>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lang::regions {
+namespace {
+
+using Kind = SemanticType::Kind;
+
+const char *kindName(Kind kind) {
+  switch (kind) {
+  case Kind::StringView:
+    return "text view";
+  case Kind::CString:
+    return "C string";
+  case Kind::RawPointer:
+    return "raw pointer";
+  case Kind::Array:
+    return "array";
+  case Kind::Class:
+    return "class";
+  case Kind::Enum:
+    return "enum";
+  case Kind::Reference:
+    return "reference";
+  case Kind::UniqueOwner:
+    return "unique owner";
+  case Kind::SharedPointer:
+    return "shared pointer";
+  case Kind::Lambda:
+    return "closure";
+  case Kind::TypePack:
+    return "pack";
+  case Kind::Unknown:
+    return "unknown type";
+  default:
+    return "scalar";
+  }
+}
+
+class Generator {
+public:
+  Generator(const HirProgram &hir, const MirProgram &program, TypeTable &types,
+            MirBodyAddress address, const MirBody &body,
+            const InferredTable &inferred)
+      : hir(hir), program(program), types(types), address(address), body(body),
+        inferred(inferred) {
+    types.setReport([this](std::string reason) { unsupported(reason); });
+    output.problem.regions.push_back({.universal = true});
+  }
+  ~Generator() { types.setReport({}); }
+
+  GeneratedBody run() {
+    if (body.async)
+      unsupported("an async body");
+    if (body.kind == MirBodyKind::Lambda)
+      unsupported("a closure body");
+    if (body.kind == MirBodyKind::HostedStartup)
+      return std::move(output);
+    index();
+    enterSignature();
+    constexpr std::uint32_t unreached = ~std::uint32_t{0};
+    std::vector<std::uint32_t> blockOf(body.blocks.size() + 1, unreached);
+    std::vector<const MirBlock *> order;
+    for (const MirBlock &block : body.blocks)
+      if (block.reachable || block.id == body.entry) {
+        blockOf[block.id] = static_cast<std::uint32_t>(order.size());
+        order.push_back(&block);
+      }
+    for (const MirBlock *block : order) {
+      Block made;
+      made.first = nextPoint();
+      if (block->id == body.entry) {
+        output.problem.entry = blockOf[block->id];
+        enterBody(made.first);
+      }
+      endBindings(block->id, 0);
+      for (const MirInstruction &instruction : block->instructions) {
+        if (!instruction.tombstone) {
+          current = instruction.id;
+          generate(instruction, nextPoint());
+        }
+        endBindings(block->id, instruction.id);
+      }
+      current = 0;
+      generate(block->terminator);
+      made.last = output.problem.pointCount - 1;
+      for (const MirBlockId after : successors(block->terminator))
+        if (after != 0 && after <= body.blocks.size() &&
+            blockOf[after] != unreached &&
+            std::find(made.successors.begin(), made.successors.end(),
+                      blockOf[after]) == made.successors.end())
+          made.successors.push_back(blockOf[after]);
+      output.problem.blocks.push_back(std::move(made));
+    }
+    finish();
+    return std::move(output);
+  }
+
+private:
+  enum class Root : std::uint8_t {
+    Binding,
+    Temporary,
+    Value,
+    This,
+    Loan,
+    Symbol,
+    Scratch
+  };
+  struct Storage {
+    Root root;
+    std::size_t id = 0;
+    Typed typed;
+    VariableIndex variable = noVariable;
+    // MIR gives the referent's type to a value that is a reference.
+    bool implicit = false;
+    // Loans on the storage itself, not on something it refers to.
+    bool borrowed = false;
+  };
+  struct Resolved {
+    std::uint32_t storage = 0;
+    Place place;
+    Typed typed;
+    // The references on the path: how many projections come before the step
+    // through each, and its own region.
+    std::vector<std::pair<std::size_t, Region>> references;
+  };
+  // A two-phase borrow that has been reserved but not used.
+  struct Reservation {
+    Resolved source;
+    LoanIndex loan = 0;
+    Region region = 0;
+  };
+
+  const HirProgram &hir;
+  const MirProgram &program;
+  TypeTable &types;
+  MirBodyAddress address;
+  const MirBody &body;
+  const InferredTable &inferred;
+  GeneratedBody output;
+  MirInstructionId current = 0;
+
+  std::vector<Storage> storages;
+  std::map<std::pair<Root, std::size_t>, std::uint32_t> storageIndex;
+  std::unordered_map<MirPlaceId, Resolved> places;
+  std::unordered_map<HirBindingId, SemanticType> bindingTypes;
+  std::unordered_map<MirTemporaryId, SemanticType> temporaryTypes;
+  // The instruction that defines each value and produces each loan.
+  std::vector<const MirInstruction *> definitions;
+  std::vector<const MirInstruction *> producers;
+  std::unordered_set<MirLoanId> namedLoans;
+  std::map<std::pair<MirBlockId, MirInstructionId>, std::vector<HirBindingId>>
+      endsAfter;
+  // Temporaries wait for the end of the full expression that made them.
+  std::vector<std::pair<MirInstructionId, std::uint32_t>> temporaries;
+  std::vector<std::pair<MirInstructionId, Point>> fullEnds;
+  std::vector<Point> exits;
+  std::unordered_map<MirValueId, Reservation> reservations;
+  std::unordered_map<MirLoanId, Reservation> loanReservations;
+  Typed declaredResult;
+  bool hasResult = false;
+  std::unordered_set<SymbolId> initializedFields;
+
+  void unsupported(std::string reason) {
+    ++output.unsupported[std::move(reason)];
+  }
+
+  // ---- The problem under construction ----
+
+  Point nextPoint() { return output.problem.pointCount++; }
+
+  Region temporaryRegion() {
+    output.problem.regions.push_back({});
+    return static_cast<Region>(output.problem.regions.size() - 1);
+  }
+  Region callerRegion() {
+    output.problem.regions.push_back({.universal = true});
+    return static_cast<Region>(output.problem.regions.size() - 1);
+  }
+
+  void flow(Point at, Region longer, Region shorter, std::string_view what) {
+    // `static` holds no loan, and a region always outlives itself.
+    if (longer == shorter || longer == staticRegion)
+      return;
+    output.problem.flows.push_back({at, longer, shorter});
+    output.flows.push_back({current, what});
+  }
+
+  std::uint32_t addStorage(Root root, std::size_t id, SemanticType type,
+                           bool implicit) {
+    const auto index = static_cast<std::uint32_t>(storages.size());
+    Storage storage{.root = root, .id = id, .implicit = implicit};
+    const TypeLayout layout = types.layout(type);
+    if (layout.count != 0 && root == Root::Symbol) {
+      storage.typed.regions.assign(layout.count, staticRegion);
+    } else if (layout.count != 0) {
+      storage.variable =
+          static_cast<VariableIndex>(output.problem.variables.size());
+      Variable variable;
+      const std::vector<bool> &observed = types.observed(type);
+      for (std::size_t i = 0; i < layout.count; ++i) {
+        const auto region = static_cast<Region>(output.problem.regions.size());
+        output.problem.regions.push_back(
+            {.variable = storage.variable,
+             .writable = layout.variance[i] != RegionVariance::Covariant});
+        variable.regions.push_back(region);
+        if (observed[i])
+          variable.observed.push_back(region);
+      }
+      storage.typed.regions = variable.regions;
+      output.problem.variables.push_back(std::move(variable));
+    }
+    storage.typed.type = std::move(type);
+    storages.push_back(std::move(storage));
+    storageIndex.emplace(std::pair{root, id}, index);
+    if ((root == Root::Temporary || root == Root::Value) && current != 0)
+      temporaries.emplace_back(current, index);
+    return index;
+  }
+
+  void use(std::uint32_t storage, Point at) {
+    if (storages[storage].variable != noVariable)
+      output.problem.variables[storages[storage].variable].uses.push_back(at);
+  }
+
+  // Values and types MIR leaves implicit.
+
+  static bool borrows(HirCallInputKind kind) {
+    switch (kind) {
+    case HirCallInputKind::ReadBorrow:
+    case HirCallInputKind::MutableBorrow:
+    case HirCallInputKind::ReadTemporaryBorrow:
+    case HirCallInputKind::MutableTemporaryBorrow:
+      return true;
+    case HirCallInputKind::Value:
+    case HirCallInputKind::CopyValue:
+    case HirCallInputKind::MoveValue:
+    case HirCallInputKind::MoveBorrowedTemporary:
+    case HirCallInputKind::RetainedReceiver:
+      return false;
+    }
+    return false;
+  }
+  static bool mutates(HirCallInputKind kind) {
+    return kind == HirCallInputKind::MutableBorrow ||
+           kind == HirCallInputKind::MutableTemporaryBorrow;
+  }
+
+  // Which intrinsic results are references although MIR types them as the
+  // object.
+  static std::optional<AccessMode> intrinsicReference(IntrinsicKind kind) {
+    switch (kind) {
+    case IntrinsicKind::UniqueOwnerBorrow:
+    case IntrinsicKind::SharedOwnerBorrow:
+    case IntrinsicKind::OptionalStorageRead:
+    case IntrinsicKind::PolymorphicStorageRead:
+    case IntrinsicKind::MutexGuardRead:
+    case IntrinsicKind::RawBorrow:
+    case IntrinsicKind::MetaFieldGet:
+    case IntrinsicKind::ObjectBorrowOwned:
+    case IntrinsicKind::RestoreReference:
+      return AccessMode::ReadOnly;
+    case IntrinsicKind::UniqueOwnerBorrowMut:
+    case IntrinsicKind::OptionalStorageReadMut:
+    case IntrinsicKind::PolymorphicStorageReadMut:
+    case IntrinsicKind::MutexGuardReadMut:
+    case IntrinsicKind::RawBorrowMut:
+    case IntrinsicKind::MetaFieldGetMut:
+    case IntrinsicKind::ObjectBorrowOwnedMut:
+    case IntrinsicKind::RestoreReferenceMut:
+      return AccessMode::Mutable;
+    default:
+      return std::nullopt;
+    }
+  }
+
+  // The type a value has in the check, and whether MIR hid its reference.
+  std::pair<SemanticType, bool> valueType(MirValueId id) const {
+    const MirValue *value = body.findValue(id);
+    if (!value)
+      return {SemanticType::Unknown, false};
+    const SemanticType &plain = value->info.type;
+    const MirInstruction *definition =
+        id < definitions.size() ? definitions[id] : nullptr;
+    if (!definition || plain.kind == Kind::Reference)
+      return {plain, false};
+    const auto reference = [&](AccessMode access) {
+      return std::pair{SemanticType::referenceTo(plain, access), true};
+    };
+    if (definition->kind == MirInstructionKind::CallInput &&
+        borrows(definition->callInputKind))
+      return reference(mutates(definition->callInputKind)
+                           ? AccessMode::Mutable
+                           : AccessMode::ReadOnly);
+    if (definition->kind == MirInstructionKind::Call) {
+      if (definition->intrinsic != IntrinsicKind::None) {
+        if (const auto access = intrinsicReference(definition->intrinsic))
+          return reference(*access);
+        return {plain, false};
+      }
+      if (const auto *callee =
+              definition->functionTarget
+                  ? program.findFunctionInstance(*definition->functionTarget)
+                  : nullptr;
+          callee && callee->returnType.kind == Kind::Reference)
+        return {callee->returnType, true};
+      if (const auto *lambda =
+              definition->lambdaTarget
+                  ? program.findLambda(*definition->lambdaTarget)
+                  : nullptr;
+          lambda && lambda->returnType.kind == Kind::Reference)
+        return {lambda->returnType, true};
+    }
+    if (definition->operation == MirOperation::PayloadExtract &&
+        definition->payloadExtractionKind) {
+      const PayloadExtractionKind kind = *definition->payloadExtractionKind;
+      if (kind == PayloadExtractionKind::BorrowValue ||
+          isStoredReferenceExtraction(kind))
+        return reference(value->info.access);
+    }
+    return {plain, false};
+  }
+
+  std::uint32_t valueStorage(MirValueId id) {
+    const auto found = storageIndex.find({Root::Value, id});
+    if (found != storageIndex.end())
+      return found->second;
+    auto [type, implicit] = valueType(id);
+    // A use can be listed before its definition; the definition's
+    // instruction decides when the temporary ends.
+    const MirInstructionId now = current;
+    if (id < definitions.size() && definitions[id])
+      current = definitions[id]->id;
+    const std::uint32_t made =
+        addStorage(Root::Value, id, std::move(type), implicit);
+    current = now;
+    return made;
+  }
+
+  // Once a reference variable keeps a loan's reference, MIR may go on naming
+  // the loan where the source names the variable.
+  std::unordered_map<MirLoanId, std::uint32_t> keptLoans;
+  std::unordered_map<MirLoanId, std::vector<MirPlaceId>> loanPlaces;
+  // Loans used without a place of their own, and those a store names with one.
+  std::unordered_set<MirLoanId> unplacedLoans;
+  std::unordered_set<MirLoanId> restatedLoans;
+  void keepLoan(const MirInstruction &store) {
+    const MirOperand &operand = store.operands.front();
+    const MirPlace *target = body.findPlace(*store.destination);
+    const MirLoan *loan = operand.kind == MirOperandKind::Loan
+                              ? body.findLoan(operand.loan)
+                              : nullptr;
+    if (!loan || loan->entry || !target || !target->projections.empty() ||
+        target->root != MirPlaceRootKind::Binding ||
+        target->type.kind != Kind::Reference)
+      return;
+    keptLoans.insert_or_assign(loan->id, rootStorage(*target));
+    if (const auto rooted = loanPlaces.find(loan->id);
+        rooted != loanPlaces.end())
+      for (const MirPlaceId place : rooted->second)
+        places.erase(place);
+  }
+
+  // A Borrow of a loan whose holder is a class or view, not a reference,
+  // makes no reference: it only passes today's loan record on.
+  std::optional<std::uint32_t> carrierStorage(const MirInstruction &borrow) {
+    if (borrow.kind != MirInstructionKind::Borrow ||
+        borrow.operands.size() != 1 ||
+        borrow.operands.front().kind != MirOperandKind::Loan ||
+        borrow.operands.front().place != 0)
+      return std::nullopt;
+    const MirOperand &operand = borrow.operands.front();
+    const std::uint32_t storage = operand.value != 0
+                                      ? valueStorage(operand.value)
+                                      : loanStorage(operand.loan);
+    if (storages[storage].typed.type.kind == Kind::Reference)
+      return std::nullopt;
+    return storage;
+  }
+
+  // The storage that keeps the reference a loan stands for.
+  std::uint32_t loanStorage(MirLoanId id) {
+    if (const auto kept = keptLoans.find(id); kept != keptLoans.end())
+      return kept->second;
+    const MirInstruction *producer =
+        id < producers.size() ? producers[id] : nullptr;
+    if (producer && producer->kind != MirInstructionKind::Borrow &&
+        producer->result)
+      return valueStorage(*producer->result);
+    const auto found = storageIndex.find({Root::Loan, id});
+    if (found != storageIndex.end())
+      return found->second;
+    const MirLoan *loan = body.findLoan(id);
+    if (loan && loan->entry)
+      // The reference is the parameter itself.
+      if (const MirPlace *source = body.findPlace(loan->source);
+          source && source->projections.empty())
+        return rootStorage(*source);
+    if (!producer || !loan) {
+      unsupported("a loan without the instruction that makes it");
+      return addStorage(Root::Loan, id, SemanticType::Unknown, false);
+    }
+    if (const auto carrier = carrierStorage(*producer))
+      return *carrier;
+    SemanticType type = producer->info.type;
+    if (type.kind != Kind::Reference)
+      type = SemanticType::referenceTo(std::move(type), loan->access);
+    return addStorage(Root::Loan, id, std::move(type), true);
+  }
+
+  std::uint32_t rootStorage(const MirPlace &place) {
+    const auto existing = [&](Root root, std::size_t id,
+                              const auto &type) -> std::uint32_t {
+      const auto found = storageIndex.find({root, id});
+      return found != storageIndex.end() ? found->second
+                                         : addStorage(root, id, type(), false);
+    };
+    switch (place.root) {
+    case MirPlaceRootKind::Binding:
+      return existing(Root::Binding, place.binding, [&] {
+        const auto type = bindingTypes.find(place.binding);
+        if (type != bindingTypes.end())
+          return type->second;
+        unsupported("a variable without a type");
+        return SemanticType(Kind::Unknown);
+      });
+    case MirPlaceRootKind::Temporary:
+      return existing(Root::Temporary, place.temporary, [&] {
+        const auto type = temporaryTypes.find(place.temporary);
+        if (type != temporaryTypes.end())
+          return type->second;
+        unsupported("a temporary without a type");
+        return SemanticType(Kind::Unknown);
+      });
+    case MirPlaceRootKind::Symbol:
+      return existing(Root::Symbol, place.symbol, [&] {
+        if (place.capture != 0)
+          unsupported("a captured variable");
+        for (const MirPlace &other : body.places)
+          if (other.root == MirPlaceRootKind::Symbol &&
+              other.symbol == place.symbol && other.projections.empty())
+            return other.type;
+        if (const RegionScheme *scheme =
+                types.scheme(SchemeOwner::Kind::Variable, place.symbol);
+            scheme && scheme->variable)
+          return scheme->variable->erased;
+        return SemanticType(Kind::Unknown);
+      });
+    case MirPlaceRootKind::This: {
+      const auto found = storageIndex.find({Root::This, 0});
+      if (found != storageIndex.end())
+        return found->second;
+      unsupported("a receiver its scheme does not describe");
+      return addStorage(Root::This, 0, place.type, false);
+    }
+    case MirPlaceRootKind::Value:
+      return valueStorage(place.value);
+    case MirPlaceRootKind::Loan:
+      return loanStorage(place.loan);
+    }
+    return 0;
+  }
+
+  // ---- Places ----
+
+  void stepThrough(Resolved &at) {
+    Projection::Kind kind = Projection::Kind::Raw;
+    switch (at.typed.type.kind) {
+    case Kind::Reference:
+      kind = at.typed.type.referenceAccess == AccessMode::Mutable
+                 ? Projection::Kind::MutableReference
+                 : Projection::Kind::SharedReference;
+      if (!at.typed.regions.empty())
+        at.references.emplace_back(at.place.projections.size(),
+                                   at.typed.regions.front());
+      break;
+    case Kind::UniqueOwner:
+      kind = Projection::Kind::Owner;
+      break;
+    case Kind::SharedPointer:
+      kind = Projection::Kind::SharedReference;
+      break;
+    case Kind::RawPointer:
+      break;
+    default:
+      unsupported(std::string("a dereference of a ") +
+                  kindName(at.typed.type.kind));
+      at.typed = {};
+      return;
+    }
+    at.place.projections.push_back({.kind = kind});
+    at.typed = types.referent(at.typed);
+  }
+
+  const Resolved &resolve(MirPlaceId id) {
+    const auto known = places.find(id);
+    if (known != places.end())
+      return known->second;
+    Resolved at;
+    const MirPlace *found = body.findPlace(id);
+    if (!found) {
+      unsupported("an operand without a place");
+      return places.emplace(id, std::move(at)).first->second;
+    }
+    const MirPlace &place = *found;
+    at.storage = rootStorage(place);
+    at.place.root = at.storage;
+    at.typed = storages[at.storage].typed;
+    if (storages[at.storage].implicit || place.root == MirPlaceRootKind::Loan ||
+        (place.root == MirPlaceRootKind::This &&
+         at.typed.type.kind == Kind::Reference))
+      if (at.typed.type.kind == Kind::Reference)
+        stepThrough(at);
+    for (const MirPlaceProjection &step : place.projections) {
+      if (step.kind != MirProjectionKind::Dereference)
+        while (at.typed.type.kind == Kind::Reference)
+          stepThrough(at);
+      switch (step.kind) {
+      case MirProjectionKind::Dereference:
+      case MirProjectionKind::RawDereference:
+        stepThrough(at);
+        break;
+      case MirProjectionKind::Field: {
+        const auto payload = at.typed.type.kind == Kind::Enum
+                                 ? types.payloadOf(step.field)
+                                 : std::nullopt;
+        const bool any = !at.typed.regions.empty();
+        Typed inner = types.field(at.typed, step.field);
+        if (any && inner.type.kind == Kind::Unknown)
+          unsupported("a field its class's scheme does not list");
+        at.typed = std::move(inner);
+        at.place.projections.push_back(
+            payload ? payloadPart(payload->first, payload->second)
+                    : fieldPart(step.field));
+        break;
+      }
+      case MirProjectionKind::Base: {
+        const auto owner = program.findClassByType(at.typed.type);
+        std::size_t position = 0;
+        if (owner != program.classInstances().end())
+          while (position < owner->bases.size() &&
+                 owner->bases[position].instance != step.selection)
+            ++position;
+        if (owner == program.classInstances().end() ||
+            position == owner->bases.size()) {
+          unsupported("a base its class does not list");
+          at.typed = {};
+          break;
+        }
+        at.typed = types.base(at.typed, position);
+        at.place.projections.push_back(basePart(position));
+        break;
+      }
+      case MirProjectionKind::Index:
+      case MirProjectionKind::RawIndex: {
+        if (at.typed.type.kind == Kind::StringView ||
+            at.typed.type.kind == Kind::CString)
+          at.typed = {.type = SemanticType::Char};
+        else if (at.typed.type.kind == Kind::RawPointer)
+          stepThrough(at);
+        else if (at.typed.type.kind == Kind::Array)
+          at.typed = types.argument(at.typed, 0);
+        else {
+          unsupported(std::string("an index into a ") +
+                      kindName(at.typed.type.kind));
+          at.typed = {};
+        }
+        at.place.projections.push_back(
+            step.constantIndex
+                ? Projection{Projection::Kind::ConstantElement,
+                             *step.constantIndex}
+                : Projection{Projection::Kind::Element, step.index});
+        break;
+      }
+      case MirProjectionKind::PackElement: {
+        const std::size_t element =
+            step.constantIndex ? static_cast<std::size_t>(*step.constantIndex)
+                               : 0;
+        if (!step.constantIndex)
+          unsupported("a pack element without its position");
+        at.typed = types.argument(at.typed, element);
+        at.place.projections.push_back(
+            {Projection::Kind::Part, element * 4 + 3});
+        break;
+      }
+      }
+    }
+    if (place.type.kind != Kind::Reference)
+      while (at.typed.type.kind == Kind::Reference)
+        stepThrough(at);
+    if (!sameShape(at.typed.type, place.type)) {
+      if (!at.typed.regions.empty() || types.slots(place.type) != 0)
+        unsupported("a place whose type differs from its declaration");
+      at.typed = {.type = place.type,
+                  .regions = std::vector<Region>(types.slots(place.type),
+                                                 staticRegion)};
+    }
+    at.typed.type = place.type;
+    return places.emplace(id, std::move(at)).first->second;
+  }
+
+  // Whether the place lies behind a reference or pointer. A write there does
+  // not replace what the root holds: it needs the reference or pointer, whose
+  // slots carry what is stored back to the object it came from.
+  static bool leavesObject(const Resolved &place) {
+    return std::any_of(
+        place.place.projections.begin(), place.place.projections.end(),
+        [](const Projection &step) {
+          return step.kind == Projection::Kind::SharedReference ||
+                 step.kind == Projection::Kind::MutableReference ||
+                 step.kind == Projection::Kind::Raw;
+        });
+  }
+
+  void access(Point at, const Resolved &place, AccessKind kind,
+              std::string_view what,
+              std::optional<LoanIndex> through = std::nullopt) {
+    const bool replaces = !leavesObject(place) && (kind == AccessKind::Write ||
+                                                   kind == AccessKind::End);
+    if (!replaces)
+      use(place.storage, at);
+    // Nothing in this body borrows a global without being reported.
+    if (storages[place.storage].root == Root::Symbol)
+      return;
+    if (!through && kind == AccessKind::Read)
+      if (const auto range = rangeReads.find(current);
+          range != rangeReads.end())
+        if (const auto loan = exclusiveLoans.find(range->second);
+            loan != exclusiveLoans.end())
+          through = loan->second;
+    output.problem.accesses.push_back({at, place.place, kind, through});
+    output.accesses.push_back({current, what});
+  }
+
+  LoanIndex addLoan(Point at, const Resolved &place, Region region,
+                    bool exclusive) {
+    if (place.references.empty())
+      storages[place.storage].borrowed = true;
+    const Root root = storages[place.storage].root;
+    output.problem.loans.push_back(
+        {.region = region,
+         .issued = at,
+         .place = place.place,
+         .exclusive = exclusive,
+         .local = root != Root::This && root != Root::Symbol});
+    output.loans.push_back(current);
+    if (exclusive)
+      exclusiveLoans[current] =
+          static_cast<LoanIndex>(output.problem.loans.size() - 1);
+    return static_cast<LoanIndex>(output.problem.loans.size() - 1);
+  }
+
+  // A new reference to `place`. The slots behind it are the place's own.
+  Typed borrow(Point at, const Resolved &place, AccessMode mode,
+               std::optional<Reservation> *reserve = nullptr) {
+    const bool exclusive = mode == AccessMode::Mutable;
+    access(at, place,
+           exclusive && !reserve ? AccessKind::Exclusive : AccessKind::Read,
+           exclusive ? "a mutable borrow" : "a borrow");
+    const Region own = temporaryRegion();
+    Typed result{.type = SemanticType::referenceTo(place.typed.type, mode)};
+    result.regions.push_back(own);
+    result.regions.insert(result.regions.end(), place.typed.regions.begin(),
+                          place.typed.regions.end());
+    // What was borrowed through a reference stays borrowed for as long as
+    // the new one is needed, up to the first read-only reference.
+    bool loaned = true;
+    std::size_t next = place.references.size();
+    for (std::size_t i = place.place.projections.size(); i-- > 0;) {
+      const Projection::Kind kind = place.place.projections[i].kind;
+      if (kind == Projection::Kind::Raw) {
+        // Unsafe code vouches for references made from a pointer.
+        loaned = false;
+        break;
+      }
+      const bool shared = kind == Projection::Kind::SharedReference;
+      if (next != 0 && place.references[next - 1].first == i) {
+        flow(at, place.references[--next].second, own, "a borrow through it");
+        if (shared) {
+          loaned = false;
+          break;
+        }
+      } else if (shared) {
+        loaned = false;
+        break;
+      }
+    }
+    const Storage &storage = storages[place.storage];
+    if (storage.root == Root::Symbol) {
+      const MirPlace *mutablePlace = nullptr;
+      for (const MirPlace &other : body.places)
+        if (other.root == MirPlaceRootKind::Symbol &&
+            other.symbol == storage.id && other.access == AccessMode::Mutable)
+          mutablePlace = &other;
+      if (loaned && mutablePlace)
+        unsupported("a borrow of a mutable global");
+      return result;
+    }
+    if (loaned) {
+      const LoanIndex loan = addLoan(at, place, own, exclusive && !reserve);
+      if (reserve)
+        *reserve = Reservation{place, loan, own};
+    }
+    return result;
+  }
+
+  void activate(Point at, const Reservation &reservation, Region region) {
+    access(at, reservation.source, AccessKind::Exclusive,
+           "the first use of a mutable borrow", reservation.loan);
+    addLoan(at, reservation.source, region, true);
+  }
+
+  // ---- Flows ----
+
+  void relate(Point at, const Typed &from, const Typed &to,
+              std::string_view what) {
+    const TypeLayout &layout = types.layout(to.type);
+    if (from.regions.size() != to.regions.size() ||
+        layout.count != to.regions.size()) {
+      unsupported("a flow between types with different slots");
+      return;
+    }
+    for (std::size_t i = 0; i < to.regions.size(); ++i) {
+      const RegionVariance variance = layout.variance[i];
+      if (variance != RegionVariance::Contravariant)
+        flow(at, from.regions[i], to.regions[i], what);
+      if (variance != RegionVariance::Covariant)
+        flow(at, to.regions[i], from.regions[i], what);
+    }
+  }
+
+  // A class value seen as one of its bases. The slots that disappear from
+  // the type must outlive `hidden`.
+  std::optional<Typed> asBase(Point at, const Typed &object,
+                              const SemanticType &target, Region hidden,
+                              std::string_view what) {
+    if (sameShape(object.type, target))
+      return Typed{.type = target, .regions = object.regions};
+    if (object.type.kind != Kind::Class)
+      return std::nullopt;
+    const auto owner = program.findClassByType(object.type);
+    if (owner == program.classInstances().end())
+      return std::nullopt;
+    for (std::size_t i = 0; i < owner->bases.size(); ++i) {
+      const std::vector<std::pair<SchemeMember, Typed>> members =
+          types.members(object);
+      for (const auto &[member, inner] : members)
+        if (member.kind == SchemeMember::Kind::Base && member.selection == i)
+          if (auto found = asBase(at, inner, target, hidden, what)) {
+            for (const Region region : object.regions)
+              if (std::find(found->regions.begin(), found->regions.end(),
+                            region) == found->regions.end())
+                flow(at, region, hidden, what);
+            return found;
+          }
+    }
+    return std::nullopt;
+  }
+
+  void assign(Point at, const Typed &to, Typed from, std::string_view what) {
+    if (from.type.kind == Kind::NullPtr)
+      return;
+    if (from.type.kind == Kind::Reference && to.type.kind != Kind::Reference)
+      // The value behind the reference is read.
+      from = types.referent(from);
+    // Only a type that names no lifetime on either side is done here: an
+    // interface can hide what its object borrows.
+    if (from.regions.empty() && to.regions.empty() &&
+        to.type.kind != Kind::Reference)
+      return;
+    if (sameShape(from.type, to.type)) {
+      relate(at, from, to, what);
+      return;
+    }
+    const auto text = [](Kind kind) {
+      return kind == Kind::StringView || kind == Kind::CString;
+    };
+    if (text(from.type.kind) && text(to.type.kind)) {
+      relate(at, {to.type, from.regions}, to, what);
+      return;
+    }
+    if (to.type.kind == from.type.kind && !to.type.arguments.empty() &&
+        !from.type.arguments.empty()) {
+      const Kind kind = to.type.kind;
+      const SemanticType &target = to.type.arguments.front();
+      if (kind == Kind::Reference && !from.regions.empty() &&
+          !to.regions.empty()) {
+        if (auto base = asBase(at, types.referent(from), target,
+                               to.regions.front(), what)) {
+          Typed seen{.type = to.type, .regions = {from.regions.front()}};
+          seen.regions.insert(seen.regions.end(), base->regions.begin(),
+                              base->regions.end());
+          relate(at, seen, to, what);
+          return;
+        }
+      } else if (kind == Kind::UniqueOwner || kind == Kind::SharedPointer) {
+        if (auto base = asBase(at, types.argument(from, 0), target,
+                               staticRegion, what)) {
+          relate(at, {to.type, std::move(base->regions)}, to, what);
+          return;
+        }
+      } else if (kind == Kind::RawPointer) {
+        // An untyped pointer names no slots, and none are checked through
+        // a pointer.
+        return;
+      }
+    }
+    if (auto base = asBase(at, from, to.type, staticRegion, what)) {
+      relate(at, *base, to, what);
+      return;
+    }
+    unsupported(std::string("a conversion from a ") + kindName(from.type.kind) +
+                " to a " + kindName(to.type.kind));
+  }
+
+  // A value that borrows nothing from the body. A slot that allows changes
+  // must stay open to later stores.
+  Typed constant(const SemanticType &type) {
+    Typed value{.type = type};
+    const std::vector<RegionVariance> variances = types.layout(type).variance;
+    for (const RegionVariance variance : variances)
+      value.regions.push_back(variance == RegionVariance::Covariant
+                                  ? staticRegion
+                                  : temporaryRegion());
+    return value;
+  }
+
+  Typed evaluate(const MirOperand &operand, Point at,
+                 std::optional<Reservation> *reserve = nullptr) {
+    switch (operand.kind) {
+    case MirOperandKind::Value: {
+      const std::uint32_t storage = valueStorage(operand.value);
+      use(storage, at);
+      return storages[storage].typed;
+    }
+    case MirOperandKind::Constant:
+      return constant(operand.type);
+    case MirOperandKind::Address: {
+      const Resolved &place = resolve(operand.place);
+      use(place.storage, at);
+      Typed result{.type = operand.type, .regions = place.typed.regions};
+      if (operand.type.kind != Kind::RawPointer)
+        result.type = SemanticType::rawPointerTo(place.typed.type);
+      return result;
+    }
+    case MirOperandKind::Copy: {
+      const Resolved place = resolve(operand.place);
+      if (place.typed.type.kind == Kind::Reference &&
+          place.typed.type.referenceAccess == AccessMode::Mutable) {
+        // A copy of a `mut` reference borrows through it.
+        Resolved inner = place;
+        stepThrough(inner);
+        return borrow(at, inner, AccessMode::Mutable);
+      }
+      access(at, place, AccessKind::Read, "a read");
+      return place.typed;
+    }
+    case MirOperandKind::Move: {
+      const Resolved &place = resolve(operand.place);
+      access(at, place, AccessKind::Exclusive, "a move");
+      const Storage &storage = storages[place.storage];
+      if (place.place.projections.empty() && storage.variable != noVariable)
+        output.problem.variables[storage.variable].moves.push_back(at);
+      return place.typed;
+    }
+    case MirOperandKind::BorrowRead:
+    case MirOperandKind::BorrowWrite: {
+      Resolved place = resolve(operand.place);
+      while (place.typed.type.kind == Kind::Reference)
+        stepThrough(place);
+      const AccessMode mode = operand.kind == MirOperandKind::BorrowWrite
+                                  ? AccessMode::Mutable
+                                  : AccessMode::ReadOnly;
+      return borrow(at, place, mode,
+                    mode == AccessMode::Mutable ? reserve : nullptr);
+    }
+    case MirOperandKind::Loan: {
+      const MirLoan *loan = body.findLoan(operand.loan);
+      AccessMode mode = loan ? loan->access : AccessMode::ReadOnly;
+      if (operand.type.kind == Kind::Reference)
+        mode = operand.type.referenceAccess;
+      if (mode != AccessMode::Mutable)
+        reserve = nullptr;
+      if (operand.place != 0) {
+        Resolved place = resolve(operand.place);
+        while (place.typed.type.kind == Kind::Reference)
+          stepThrough(place);
+        return borrow(at, place, mode, reserve);
+      }
+      if (loan && loan->entry)
+        if (const MirPlace *source = body.findPlace(loan->source);
+            source && !source->projections.empty()) {
+          // A reference inside a parameter, such as an element of a pack.
+          Resolved place = resolve(loan->source);
+          if (place.typed.type.kind != Kind::Reference) {
+            use(place.storage, at);
+            return place.typed;
+          }
+          stepThrough(place);
+          return borrow(at, place, mode, reserve);
+        }
+      const std::uint32_t storage = loanStorage(operand.loan);
+      if (storages[storage].root == Root::Loan) {
+        // The reference is handed on, not borrowed from again.
+        use(storage, at);
+        return storages[storage].typed;
+      }
+      Resolved place{.storage = storage,
+                     .place = {.root = storage},
+                     .typed = storages[storage].typed};
+      if (place.typed.type.kind != Kind::Reference) {
+        // The holder itself is handed on.
+        use(storage, at);
+        return place.typed;
+      }
+      stepThrough(place);
+      return borrow(at, place, mode, reserve);
+    }
+    }
+    return {};
+  }
+
+  // Keeps an operand from one point to the next.
+  Typed park(Typed value, Point at, Point until) {
+    if (value.regions.empty())
+      return value;
+    const std::uint32_t storage =
+        addStorage(Root::Scratch, storages.size(), value.type, false);
+    relate(at, value, storages[storage].typed, "a value");
+    output.problem.variables[storages[storage].variable].definitions.push_back(
+        at);
+    use(storage, until);
+    return storages[storage].typed;
+  }
+
+  void define(std::uint32_t storage, Point at) {
+    if (storages[storage].variable != noVariable)
+      output.problem.variables[storages[storage].variable]
+          .definitions.push_back(at);
+  }
+
+  void defineResult(const MirInstruction &instruction, Point at, Typed value,
+                    std::string_view what) {
+    if (instruction.result) {
+      const std::uint32_t storage = valueStorage(*instruction.result);
+      define(storage, at);
+      assign(at, storages[storage].typed, value, what);
+    }
+  }
+
+  void store(MirPlaceId destination, Typed value, Point at, bool replaces,
+             std::string_view what) {
+    const Resolved target = resolve(destination);
+    if (replaces) {
+      access(at, target, AccessKind::Write, "an assignment");
+      if (types.destroys(target.typed.type))
+        destroyPart(target, at);
+    } else if (leavesObject(target)) {
+      use(target.storage, at);
+    }
+    if (target.place.projections.empty())
+      define(target.storage, at);
+    if (storages[target.storage].root == Root::This)
+      noteInitialized(destination);
+    assign(at, target.typed, std::move(value), what);
+  }
+
+  void noteInitialized(MirPlaceId id) {
+    const MirPlace *place = body.findPlace(id);
+    if (place && !place->projections.empty() &&
+        place->projections.front().kind == MirProjectionKind::Field)
+      initializedFields.insert(place->projections.front().field);
+  }
+
+  // The accesses and needs of destroying what `place` holds (LC-8).
+  void destroyPart(const Resolved &place, Point at) {
+    if (place.place.projections.empty()) {
+      const Storage &storage = storages[place.storage];
+      if (storage.variable != noVariable)
+        output.problem.variables[storage.variable].drops.push_back(at);
+    } else {
+      use(place.storage, at);
+    }
+    for (const std::vector<Projection> &path :
+         types.writingParts(place.typed.type)) {
+      Place part = place.place;
+      part.projections.insert(part.projections.end(), path.begin(), path.end());
+      if (storages[place.storage].root == Root::Symbol)
+        return;
+      output.problem.accesses.push_back(
+          {at, std::move(part), AccessKind::Exclusive, std::nullopt});
+      output.accesses.push_back({current, "a destructor"});
+    }
+  }
+
+  // ---- The signature ----
+
+  void index() {
+    definitions.assign(body.values.size() + 1, nullptr);
+    producers.assign(body.loans.size() + 1, nullptr);
+    const auto named = [&](const MirOperand &operand) {
+      if (operand.kind == MirOperandKind::Loan && operand.place == 0) {
+        namedLoans.insert(operand.loan);
+        unplacedLoans.insert(operand.loan);
+      }
+    };
+    for (const MirBlock &block : body.blocks) {
+      for (const MirInstruction &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        if (instruction.result && *instruction.result < definitions.size())
+          definitions[*instruction.result] = &instruction;
+        if (instruction.loan && *instruction.loan < producers.size() &&
+            (instruction.kind == MirInstructionKind::Borrow ||
+             instruction.result)) {
+          const MirInstruction *&producer = producers[*instruction.loan];
+          if (instruction.kind != MirInstructionKind::ActivateBorrow &&
+              instruction.kind != MirInstructionKind::EndBorrow && !producer)
+            producer = &instruction;
+        }
+        if (instruction.receiver)
+          named(*instruction.receiver);
+        if (instruction.kind == MirInstructionKind::Initialize &&
+            instruction.operands.size() == 1 && instruction.destination &&
+            instruction.operands.front().kind == MirOperandKind::Loan &&
+            instruction.operands.front().place != 0)
+          if (const MirPlace *target = body.findPlace(*instruction.destination);
+              target && target->root == MirPlaceRootKind::Binding &&
+              target->projections.empty() &&
+              target->type.kind == Kind::Reference)
+            restatedLoans.insert(instruction.operands.front().loan);
+        for (const MirOperand &operand : instruction.operands)
+          named(operand);
+      }
+      if (block.terminator.value)
+        named(*block.terminator.value);
+    }
+    for (const MirPlace &place : body.places) {
+      if (place.root == MirPlaceRootKind::Loan) {
+        namedLoans.insert(place.loan);
+        loanPlaces[place.loan].push_back(place.id);
+      }
+      if (!place.projections.empty())
+        continue;
+      if (place.root == MirPlaceRootKind::Binding)
+        bindingTypes.try_emplace(place.binding, place.type);
+      if (place.root == MirPlaceRootKind::Temporary)
+        temporaryTypes.try_emplace(place.temporary, place.type);
+    }
+    findDormantLoans();
+    findRangeReads();
+    if (!body.sourceDebug.tables) {
+      if (bindingTypes.empty())
+        return;
+      unsupported("a body without its variables' scopes");
+      return;
+    }
+    std::unordered_map<SourceLocalId, HirBindingId> locals;
+    for (const MirSourceLocal &local : body.sourceDebug.tables->locals) {
+      locals.emplace(local.declaration.id, local.declaration.binding);
+      if (local.declaration.binding != 0)
+        bindingTypes.try_emplace(local.declaration.binding,
+                                 local.declaration.type);
+    }
+    std::map<std::pair<MirBlockId, MirInstructionId>, std::vector<HirBindingId>>
+        scopes;
+    for (const MirSourceLocalEnd &end : body.sourceDebug.tables->localEnds)
+      if (const auto local = locals.find(end.local); local != locals.end())
+        scopes[{end.point.block, end.point.instruction}].push_back(
+            local->second);
+    std::unordered_set<HirBindingId> dropped;
+    for (const MirDropObligation &drop : body.dropObligations)
+      if (drop.binding != 0)
+        dropped.insert(drop.binding);
+    for (auto &[after, bindings] : scopes) {
+      std::sort(bindings.begin(), bindings.end());
+      placeEnds(after.first, after.second, bindings, dropped);
+    }
+  }
+
+  // `grid[0][1] = value` evaluates `grid[0]` for a reference that is only used
+  // to make the assigned one. Both wait for the assignment: until then
+  // nothing goes through them, and reading what they borrow is harmless.
+  std::map<MirLoanId, MirLoanId> dormantLoans;
+  void findDormantLoans() {
+    for (const MirLoan &assigned : body.loans) {
+      if (!assigned.twoPhase)
+        continue;
+      const MirInstruction *made =
+          assigned.id < producers.size() ? producers[assigned.id] : nullptr;
+      while (made && made->kind == MirInstructionKind::Call && made->receiver) {
+        const MirOperand *receiver = &*made->receiver;
+        if (receiver->kind == MirOperandKind::Value) {
+          const MirInstruction *input = definitionOf(receiver->value);
+          if (!input || input->kind != MirInstructionKind::CallInput ||
+              input->operands.size() != 1)
+            break;
+          receiver = &input->operands.front();
+        }
+        const MirPlace *place = body.findPlace(receiver->place);
+        if (!place || place->root != MirPlaceRootKind::Loan ||
+            loanPlaces[place->loan].size() != 1 ||
+            unplacedLoans.contains(place->loan) ||
+            !body.findLoan(place->loan) ||
+            body.findLoan(place->loan)->access != AccessMode::Mutable)
+          break;
+        dormantLoans.emplace(place->loan, assigned.id);
+        made =
+            place->loan < producers.size() ? producers[place->loan] : nullptr;
+      }
+    }
+  }
+
+  // A range loop asks for its end right after its iterator, which may borrow
+  // the range mutably but has not been used yet. The question may look at
+  // the range if its answer keeps nothing of it.
+  std::unordered_map<MirInstructionId, MirInstructionId> rangeReads;
+  std::unordered_map<MirInstructionId, LoanIndex> exclusiveLoans;
+  void findRangeReads() {
+    if (body.rangeIterations.empty())
+      return;
+    std::unordered_map<MirPlaceId, const MirInstruction *> stored;
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (!instruction.tombstone && instruction.destination &&
+            instruction.kind == MirInstructionKind::Initialize &&
+            instruction.operands.size() == 1 &&
+            instruction.operands.front().kind == MirOperandKind::Value)
+          stored.emplace(*instruction.destination,
+                         definitionOf(instruction.operands.front().value));
+    for (const MirRangeIteration &range : body.rangeIterations) {
+      const auto begin = stored.find(range.iterator);
+      const auto end = stored.find(range.sentinel);
+      if (begin == stored.end() || end == stored.end() || !begin->second ||
+          !end->second || types.slots(range.sentinelType) != 0 ||
+          end->second->kind != MirInstructionKind::Call ||
+          !end->second->receiver)
+        continue;
+      MirInstructionId reads = end->second->id;
+      if (end->second->receiver->kind == MirOperandKind::Value)
+        if (const MirInstruction *input =
+                definitionOf(end->second->receiver->value))
+          reads = input->id;
+      rangeReads.emplace(reads, begin->second->id);
+    }
+  }
+
+  // The debug tables end a scope's variables together, before its drops run.
+  // In the language they end one by one, the last declared first, so a
+  // variable ends after the drops of those declared after it (LC-8).
+  std::set<std::tuple<MirBlockId, MirInstructionId, HirBindingId>> placedEnds;
+  // Paths that enter a block with the same variables left go on alike.
+  std::set<std::pair<MirBlockId, std::vector<HirBindingId>>> placedPaths;
+  void placeEnds(MirBlockId block, MirInstructionId after,
+                 std::vector<HirBindingId> pending,
+                 const std::unordered_set<HirBindingId> &dropped) {
+    struct Path {
+      MirBlockId block;
+      MirInstructionId after;
+      std::vector<HirBindingId> pending;
+    };
+    std::vector<Path> paths{{block, after, std::move(pending)}};
+    while (!paths.empty()) {
+      Path path = std::move(paths.back());
+      paths.pop_back();
+      const auto end = [&](std::size_t from) {
+        std::vector<HirBindingId> &ends = endsAfter[{path.block, path.after}];
+        // Paths that share their drops share these ends.
+        for (std::size_t i = from; i < path.pending.size(); ++i)
+          if (placedEnds.emplace(path.block, path.after, path.pending[i])
+                  .second)
+            ends.push_back(path.pending[i]);
+        path.pending.resize(from);
+      };
+      auto waiting = std::count_if(
+          path.pending.begin(), path.pending.end(),
+          [&](HirBindingId binding) { return dropped.contains(binding); });
+      const MirBlock *at = body.findBlock(path.block);
+      if (!at)
+        continue;
+      auto next = at->instructions.begin();
+      if (path.after != 0) {
+        next = std::find_if(next, at->instructions.end(),
+                            [&](const MirInstruction &instruction) {
+                              return instruction.id == path.after;
+                            });
+        if (next != at->instructions.end())
+          ++next;
+      }
+      for (; next != at->instructions.end() && waiting != 0; ++next) {
+        if (next->tombstone)
+          continue;
+        if (next->kind == MirInstructionKind::Drop && next->destination) {
+          const MirPlace *place = body.findPlace(*next->destination);
+          const auto found = place && place->projections.empty() &&
+                                     place->root == MirPlaceRootKind::Binding
+                                 ? std::find(path.pending.begin(),
+                                             path.pending.end(), place->binding)
+                                 : path.pending.end();
+          if (found != path.pending.end()) {
+            waiting -= std::count_if(found, path.pending.end(),
+                                     [&](HirBindingId binding) {
+                                       return dropped.contains(binding);
+                                     });
+            end(static_cast<std::size_t>(found - path.pending.begin()) + 1);
+            path.after = next->id;
+            end(path.pending.size() - 1);
+          }
+          path.after = next->id;
+          continue;
+        }
+        if (next->kind != MirInstructionKind::EndBorrow &&
+            next->kind != MirInstructionKind::Lifecycle)
+          break;
+        path.after = next->id;
+      }
+      if (next != at->instructions.end() || waiting == 0) {
+        end(0);
+        continue;
+      }
+      // At an exit every variable ends in any case.
+      for (const MirBlockId target : successors(at->terminator))
+        if (placedPaths.emplace(target, path.pending).second)
+          paths.push_back({target, 0, path.pending});
+    }
+  }
+
+  void enterSignature() {
+    SchemeOwner scheme;
+    const SemanticType *owner = nullptr;
+    const std::vector<SemanticType> *parameters = nullptr;
+    const std::vector<HirBindingId> *bindings = nullptr;
+    const SemanticType *result = nullptr;
+    static const std::vector<SemanticType> noTypes;
+    const std::vector<SemanticType> *typeArguments = &noTypes;
+    static const std::vector<HirBindingId> noBindings;
+    const auto ownerType = [&](HirClassInstanceId id) -> const SemanticType * {
+      const MirClassInstance *instance = program.findClassInstance(id);
+      return instance ? &instance->type : nullptr;
+    };
+    switch (address.kind) {
+    case MirBodyKind::Function: {
+      const MirFunctionInstance *function =
+          program.findFunctionInstance(address.owner);
+      if (!function)
+        return;
+      scheme = {SchemeOwner::Kind::Function, function->declaration};
+      if (function->owner)
+        owner = ownerType(*function->owner);
+      typeArguments = &function->typeArguments;
+      parameters = &function->parameterTypes;
+      bindings = &function->parameterBindings;
+      result = &function->returnType;
+      break;
+    }
+    case MirBodyKind::Constructor: {
+      const MirConstructorInstance *constructor =
+          program.findConstructorInstance(address.owner);
+      const HirConstructorInstance *declared =
+          hir.findConstructorInstance(address.owner);
+      if (!constructor || !declared)
+        return;
+      owner = ownerType(constructor->owner);
+      if (declared->declaration == 0) {
+        enterObject(owner);
+        return;
+      }
+      scheme = {SchemeOwner::Kind::Constructor, declared->declaration};
+      typeArguments = &constructor->typeArguments;
+      parameters = &constructor->parameterTypes;
+      bindings = &constructor->parameterBindings;
+      break;
+    }
+    case MirBodyKind::Destructor: {
+      const MirDestructorInstance *destructor =
+          program.findDestructorInstance(address.owner);
+      if (!destructor)
+        return;
+      owner = ownerType(destructor->owner);
+      if (const MirClassInstance *instance =
+              program.findClassInstance(destructor->owner))
+        scheme = {SchemeOwner::Kind::Destructor, instance->declaration};
+      break;
+    }
+    case MirBodyKind::FieldInitializers:
+      enterObject(ownerType(address.owner));
+      return;
+    case MirBodyKind::StaticFieldInitializers:
+    case MirBodyKind::Module:
+    case MirBodyKind::ThreadLocalInitializer:
+    case MirBodyKind::HostedStartup:
+      return;
+    case MirBodyKind::Lambda:
+      return;
+    }
+    const SignatureShape *shape = types.signature(
+        scheme, address.kind, address.owner, owner, *typeArguments,
+        parameters ? *parameters : noTypes, result);
+    if (!shape)
+      return;
+    output.signature = shape;
+    std::vector<Region> positions;
+    for (std::size_t i = 0; i < shape->unwritten.size(); ++i) {
+      positions.push_back(callerRegion());
+      output.positionOf.emplace(positions.back(), i);
+    }
+    const auto region = [&](Region number) {
+      return number == staticRegion ? staticRegion : positions[number - 1];
+    };
+    for (const auto &[longer, shorter] : shape->declared)
+      output.problem.known.emplace_back(region(longer), region(shorter));
+
+    if (shape->receiver)
+      enterReceiver(renamed(*shape->receiver, positions));
+    std::size_t next = 0;
+    bool packed = false;
+    for (std::size_t i = 0; bindings && i < bindings->size(); ++i) {
+      Typed declared;
+      if (!packed && shape->pack && shape->pack->first == next) {
+        packed = true;
+        // One variable holds every element of a pack.
+        std::vector<SemanticType> elements;
+        for (std::size_t j = 0; j < shape->pack->second; ++j) {
+          const Typed element = renamed(shape->parameters[next++], positions);
+          elements.push_back(element.type);
+          declared.regions.insert(declared.regions.end(),
+                                  element.regions.begin(),
+                                  element.regions.end());
+        }
+        const auto known = bindingTypes.find((*bindings)[i]);
+        if (known == bindingTypes.end())
+          continue;
+        declared.type = known->second;
+        if (types.slots(declared.type) != declared.regions.size()) {
+          unsupported("a pack parameter that differs from its elements");
+          continue;
+        }
+      } else if (next < shape->parameters.size()) {
+        declared = renamed(shape->parameters[next++], positions);
+      } else {
+        unsupported("a parameter its scheme does not describe");
+        break;
+      }
+      if ((*bindings)[i] == 0)
+        continue;
+      bindingTypes[(*bindings)[i]] = declared.type;
+      entries.emplace_back(
+          addStorage(Root::Binding, (*bindings)[i], declared.type, false),
+          declared);
+    }
+    if (shape->result) {
+      // The result has its own copy of each lifetime, so a missing relation
+      // that only `return` needs is told apart from one a store needs.
+      declaredResult = renamed(*shape->result, positions);
+      hasResult = true;
+      const TypeLayout layout = types.layout(declaredResult.type);
+      for (std::size_t i = 0; i < declaredResult.regions.size(); ++i) {
+        Region &region = declaredResult.regions[i];
+        // A slot of a type argument is the caller's choice wherever it
+        // occurs, so its relations are inferred.
+        if (region == staticRegion ||
+            output.positionOf.at(region) >= shape->names.size())
+          continue;
+        const Region copy = callerRegion();
+        if (layout.variance[i] != RegionVariance::Contravariant)
+          output.problem.known.emplace_back(region, copy);
+        if (layout.variance[i] != RegionVariance::Covariant)
+          output.problem.known.emplace_back(copy, region);
+        region = copy;
+      }
+    }
+  }
+  // Storage that starts with a caller's value.
+  std::vector<std::pair<std::uint32_t, Typed>> entries;
+
+  void enterReceiver(const Typed &declared) {
+    Typed receiver = declared;
+    if (receiver.type.kind != Kind::Reference) {
+      // The object is the caller's storage in every kind of member.
+      receiver.type =
+          SemanticType::referenceTo(declared.type, AccessMode::Mutable);
+      receiver.regions.insert(receiver.regions.begin(), callerRegion());
+    }
+    entries.emplace_back(addStorage(Root::This, 0, receiver.type, true),
+                         receiver);
+  }
+
+  void enterObject(const SemanticType *type) {
+    if (!type)
+      return;
+    Typed object{.type = *type};
+    for (std::size_t i = types.slots(*type); i > 0; --i)
+      object.regions.push_back(callerRegion());
+    enterReceiver(object);
+  }
+
+  void enterBody(Point at) {
+    for (const auto &[storage, value] : entries) {
+      define(storage, at);
+      relate(at, value, storages[storage].typed, "a parameter");
+    }
+    if (body.kind != MirBodyKind::Constructor)
+      return;
+    // A field that keeps a parameter's own reference has no store: the
+    // parameter's loan names the field, and at most a read whose result is
+    // unused marks where the initializer runs.
+    std::unordered_set<MirInstructionId> taken;
+    for (const MirLoan &loan : body.loans) {
+      const MirPlace *source = body.findPlace(loan.source);
+      if (!loan.entry || loan.storedField == 0 || !source ||
+          source->type.kind != Kind::Reference)
+        continue;
+      const MirInstruction *mark = nullptr;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions) {
+          if (mark || instruction.tombstone ||
+              instruction.kind != MirInstructionKind::Load ||
+              instruction.operands.size() != 1 ||
+              instruction.operands.front().kind != MirOperandKind::Copy ||
+              taken.contains(instruction.id))
+            continue;
+          const MirPlace *read =
+              body.findPlace(instruction.operands.front().place);
+          if (read && read->root == source->root &&
+              read->binding == source->binding &&
+              read->projections.size() == 1 &&
+              read->projections.front().kind == MirProjectionKind::Dereference)
+            mark = &instruction;
+        }
+      if (mark) {
+        taken.insert(mark->id);
+        storedAfter[mark->id] = loan.id;
+      } else {
+        storeParameter(loan, nextPoint());
+      }
+    }
+  }
+  std::unordered_map<MirInstructionId, MirLoanId> storedAfter;
+
+  void storeParameter(const MirLoan &loan, Point at) {
+    const auto receiver = storageIndex.find({Root::This, 0});
+    if (receiver == storageIndex.end())
+      return;
+    const Typed field = types.field(
+        types.referent(storages[receiver->second].typed), loan.storedField);
+    if (field.type.kind != Kind::Reference)
+      return;
+    Resolved place = resolve(loan.source);
+    if (place.typed.type.kind == Kind::Reference)
+      stepThrough(place);
+    initializedFields.insert(loan.storedField);
+    use(receiver->second, at);
+    assign(at, field, borrow(at, place, field.type.referenceAccess),
+           "a field initializer");
+  }
+
+  // ---- Ends of storage ----
+
+  void endStorage(std::uint32_t storage, Point at) {
+    output.problem.accesses.push_back(
+        {at, {.root = storage}, AccessKind::End, std::nullopt});
+    output.accesses.push_back({current, "the end of its storage"});
+  }
+
+  // The variables whose scope ends right after an instruction, or at the
+  // start of a block for instruction 0.
+  void endBindings(MirBlockId block, MirInstructionId after) {
+    const auto found = endsAfter.find({block, after});
+    if (found == endsAfter.end())
+      return;
+    const Point at = nextPoint();
+    for (const HirBindingId binding : found->second)
+      if (const auto storage = storageIndex.find({Root::Binding, binding});
+          storage != storageIndex.end())
+        endStorage(storage->second, at);
+      else
+        lateEnds.emplace_back(binding, at);
+  }
+  std::vector<std::pair<HirBindingId, Point>> lateEnds;
+
+  void finish() {
+    current = 0;
+    for (const auto &[binding, at] : lateEnds)
+      if (const auto storage = storageIndex.find({Root::Binding, binding});
+          storage != storageIndex.end())
+        endStorage(storage->second, at);
+    // A temporary ends with the first full expression that ends after it was
+    // made. MIR numbers instructions in the order it lowers expressions.
+    std::sort(fullEnds.begin(), fullEnds.end());
+    for (const auto &[made, storage] : temporaries) {
+      if (!storages[storage].borrowed)
+        continue;
+      const auto end = std::upper_bound(fullEnds.begin(), fullEnds.end(),
+                                        std::pair{made, ~Point{0}});
+      if (end != fullEnds.end())
+        endStorage(storage, end->second);
+    }
+    for (const Point at : exits) {
+      output.problem.accesses.push_back(
+          {at, {}, AccessKind::EndBody, std::nullopt});
+      output.accesses.push_back({current, "the end of its storage"});
+    }
+    if (body.kind == MirBodyKind::Constructor)
+      checkInitializers();
+  }
+
+  void checkInitializers() {
+    const MirConstructorInstance *constructor =
+        program.findConstructorInstance(address.owner);
+    for (const MirConstructorInitializer &initializer :
+         constructor->initializers)
+      if (initializer.kind == ConstructorInitializerTargetKind::Field &&
+          !initializer.generatedDefault && initializer.field != 0 &&
+          !initializedFields.contains(initializer.field) &&
+          types.slots(initializer.targetType) != 0)
+        unsupported("a field initializer without its instruction");
+  }
+
+  // ---- Instructions ----
+
+  // An operation this check does not know may keep whatever enters it, so it
+  // may take and give nothing borrowed.
+  bool borrowsNothing(const std::vector<Typed> &arguments,
+                      const MirInstruction &instruction) {
+    if (instruction.result &&
+        types.slots(valueType(*instruction.result).first) != 0)
+      return false;
+    return std::all_of(
+        arguments.begin(), arguments.end(),
+        [](const Typed &argument) { return argument.regions.empty(); });
+  }
+
+  std::vector<Typed> arguments(const MirInstruction &instruction, Point at,
+                               std::optional<Reservation> *reserve) {
+    std::vector<Typed> result;
+    const auto add = [&](const MirOperand &operand,
+                         std::optional<Reservation> *reserved) {
+      Typed value = evaluate(operand, at, reserved);
+      if (operand.kind == MirOperandKind::Value)
+        if (const auto pending = reservations.find(operand.value);
+            pending != reservations.end())
+          activate(at, pending->second, value.regions.front());
+      result.push_back(std::move(value));
+    };
+    if (instruction.receiver)
+      add(*instruction.receiver, reserve);
+    for (const MirOperand &operand : instruction.operands)
+      add(operand, nullptr);
+    return result;
+  }
+
+  // Fresh lifetimes for one call, with what the callee requires of them.
+  std::vector<Region> applySignature(const SignatureShape &shape,
+                                     std::pair<MirBodyKind, std::size_t> callee,
+                                     Point at) {
+    std::vector<Region> positions;
+    for (std::size_t i = 0; i < shape.unwritten.size(); ++i)
+      positions.push_back(temporaryRegion());
+    const auto region = [&](Region number) {
+      return number == staticRegion ? staticRegion : positions[number - 1];
+    };
+    for (const auto &[longer, shorter] : shape.declared)
+      flow(at, region(longer), region(shorter),
+           "a relation the callee declares");
+    if (const auto found = inferred.find(callee); found != inferred.end())
+      for (const auto &[longer, shorter] : found->second)
+        flow(at, positions[longer],
+             shorter == staticSlotPosition ? staticRegion : positions[shorter],
+             "a store in the callee");
+    return positions;
+  }
+
+  void call(const MirInstruction &instruction, Point at) {
+    const MirLoan *made =
+        instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
+    std::optional<Reservation> reservation;
+    const bool twoPhase =
+        made && (made->twoPhase || dormantLoans.contains(made->id));
+    std::vector<Typed> values =
+        arguments(instruction, at, twoPhase ? &reservation : nullptr);
+    if (instruction.intrinsic != IntrinsicKind::None) {
+      intrinsic(instruction, values, at);
+      return;
+    }
+    const MirFunctionInstance *callee =
+        instruction.functionTarget
+            ? program.findFunctionInstance(*instruction.functionTarget)
+            : nullptr;
+    if (!callee) {
+      if (!borrowsNothing(values, instruction))
+        unsupported(instruction.lambdaTarget ? "a call of a closure"
+                                             : "a call through a callable");
+      return;
+    }
+    if (callee->async) {
+      unsupported("a call of an async function");
+      return;
+    }
+    const MirClassInstance *owner =
+        callee->owner ? program.findClassInstance(*callee->owner) : nullptr;
+    const SignatureShape *signature = types.signature(
+        {SchemeOwner::Kind::Function, callee->declaration},
+        MirBodyKind::Function, callee->id, owner ? &owner->type : nullptr,
+        callee->typeArguments, callee->parameterTypes, &callee->returnType);
+    if (!signature)
+      return;
+    if (signature->callable) {
+      unsupported("a call through a callable");
+      return;
+    }
+    const std::vector<Region> positions =
+        applySignature(*signature, {MirBodyKind::Function, callee->id}, at);
+    std::size_t next = 0;
+    if (instruction.receiver) {
+      if (signature->receiver)
+        pass(at, renamed(*signature->receiver, positions), values[0]);
+      else if (!values[0].regions.empty() && !callee->staticMember)
+        unsupported("a receiver its scheme does not describe");
+      next = 1;
+    }
+    if (values.size() - next != signature->parameters.size()) {
+      unsupported("a call with a different number of arguments");
+      return;
+    }
+    for (std::size_t i = 0; i < signature->parameters.size(); ++i)
+      pass(at, renamed(signature->parameters[i], positions), values[next + i]);
+    if (!signature->result)
+      return;
+    finishResult(instruction, renamed(*signature->result, positions), at);
+    if (twoPhase && reservation && instruction.result)
+      loanReservations.insert_or_assign(*instruction.loan, *reservation);
+  }
+
+  void finishResult(const MirInstruction &instruction, const Typed &value,
+                    Point at) {
+    defineResult(instruction, at, value, "the result of a call");
+    if (instruction.destination)
+      store(*instruction.destination, value, at, false, "the result of a call");
+    else if (instruction.successResultDestination)
+      store(*instruction.successResultDestination, value, at, false,
+            "the result of a call");
+  }
+
+  void pass(Point at, const Typed &parameter, const Typed &argument) {
+    if (parameter.type.kind == Kind::Reference &&
+        argument.type.kind != Kind::Reference &&
+        argument.type.kind != Kind::NullPtr) {
+      // A consumed receiver is passed as the object itself.
+      Typed inner = types.referent(parameter);
+      assign(at, inner, argument, "an argument");
+      return;
+    }
+    assign(at, parameter, argument, "an argument");
+  }
+
+  void construct(const MirInstruction &instruction, Point at) {
+    if (const auto made = make(instruction, arguments(instruction, at, nullptr),
+                               instruction.info.type, at))
+      finishResult(instruction, *made, at);
+  }
+
+  // The object an instruction's constructor makes from `values`.
+  std::optional<Typed> make(const MirInstruction &instruction,
+                            const std::vector<Typed> &values,
+                            const SemanticType &type, Point at) {
+    const MirConstructorInstance *callee =
+        instruction.constructorTarget
+            ? program.findConstructorInstance(*instruction.constructorTarget)
+            : nullptr;
+    const HirConstructorInstance *declared =
+        callee ? hir.findConstructorInstance(callee->id) : nullptr;
+    if (!declared || declared->declaration == 0) {
+      if (values.size() == 1) {
+        Typed whole = values.front();
+        while (whole.type.kind == Kind::Reference &&
+               type.kind != Kind::Reference)
+          whole = types.referent(whole);
+        if (sameShape(whole.type, type))
+          return whole;
+      }
+      if (std::all_of(values.begin(), values.end(),
+                      [](const Typed &value) { return value.regions.empty(); }))
+        // Nothing borrowed goes in.
+        return constant(type);
+      unsupported("a construction without a declared constructor");
+      return std::nullopt;
+    }
+    const MirClassInstance *owner = program.findClassInstance(callee->owner);
+    if (!owner)
+      return std::nullopt;
+    const SignatureShape *signature =
+        types.signature({SchemeOwner::Kind::Constructor, declared->declaration},
+                        MirBodyKind::Constructor, callee->id, &owner->type,
+                        callee->typeArguments, callee->parameterTypes, nullptr);
+    if (!signature)
+      return std::nullopt;
+    if (values.size() != signature->parameters.size()) {
+      unsupported("a call with a different number of arguments");
+      return std::nullopt;
+    }
+    const std::vector<Region> positions =
+        applySignature(*signature, {MirBodyKind::Constructor, callee->id}, at);
+    for (std::size_t i = 0; i < values.size(); ++i)
+      pass(at, renamed(signature->parameters[i], positions), values[i]);
+    if (!signature->receiver) {
+      if (types.slots(owner->type) != 0)
+        unsupported("a constructor without its object");
+      return constant(owner->type);
+    }
+    const Typed made = renamed(*signature->receiver, positions);
+    return made.type.kind == Kind::Reference ? types.referent(made) : made;
+  }
+
+  // The place of an owner or storage class that an intrinsic reads or changes.
+  std::optional<Resolved> holderPlace(const MirInstruction &instruction) {
+    if (instruction.operands.empty() ||
+        instruction.operands.front().kind != MirOperandKind::Value)
+      return std::nullopt;
+    MirValueId id = instruction.operands.front().value;
+    for (const MirInstruction *made = definitionOf(id);
+         made && made->operands.size() == 1 &&
+         (made->kind == MirInstructionKind::Load ||
+          made->kind == MirInstructionKind::CallInput);
+         made = definitionOf(id)) {
+      const MirOperand &from = made->operands.front();
+      if (from.kind == MirOperandKind::Value) {
+        id = from.value;
+        continue;
+      }
+      if (from.kind != MirOperandKind::Copy &&
+          from.kind != MirOperandKind::BorrowRead &&
+          from.kind != MirOperandKind::BorrowWrite)
+        break;
+      Resolved place = resolve(from.place);
+      while (place.typed.type.kind == Kind::Reference)
+        stepThrough(place);
+      return place;
+    }
+    const std::uint32_t storage = valueStorage(id);
+    Resolved place{.storage = storage,
+                   .place = {.root = storage},
+                   .typed = storages[storage].typed};
+    while (place.typed.type.kind == Kind::Reference)
+      stepThrough(place);
+    return place;
+  }
+  const MirInstruction *definitionOf(MirValueId id) const {
+    return id < definitions.size() ? definitions[id] : nullptr;
+  }
+  // Steps from a holder to the object it keeps.
+  void inside(Resolved &holder) {
+    if (holder.typed.type.kind == Kind::UniqueOwner ||
+        holder.typed.type.kind == Kind::SharedPointer) {
+      stepThrough(holder);
+      return;
+    }
+    holder.typed = types.argument(holder.typed, 0);
+    holder.place.projections.push_back({.kind = Projection::Kind::Owner});
+  }
+
+  void intrinsic(const MirInstruction &instruction,
+                 const std::vector<Typed> &values, Point at) {
+    const IntrinsicKind kind = instruction.intrinsic;
+    const auto stored = [](const Typed &pointer) {
+      return pointer.type.kind == Kind::RawPointer &&
+             !pointer.type.arguments.empty();
+    };
+    switch (kind) {
+    case IntrinsicKind::Move:
+      if (values.size() == 1) {
+        finishResult(instruction, values[0], at);
+        return;
+      }
+      break;
+    case IntrinsicKind::AllocateUniqueOwner:
+      if (const SemanticType &type = instruction.info.type;
+          type.kind == Kind::UniqueOwner && !type.arguments.empty()) {
+        if (auto made = make(instruction, values, type.arguments[0], at)) {
+          made->type = type;
+          finishResult(instruction, *made, at);
+        }
+        return;
+      }
+      break;
+    // Raw storage: the slots of the pointer's pointee stand for those of what
+    // is kept there. The address itself is the unsafe caller's obligation.
+    case IntrinsicKind::ObjectConstruct:
+    case IntrinsicKind::ObjectConstructOwned: {
+      const std::ptrdiff_t first =
+          kind == IntrinsicKind::ObjectConstructOwned ? 2 : 1;
+      if (values.size() < static_cast<std::size_t>(first) || !stored(values[0]))
+        break;
+      const Typed object = types.argument(values[0], 0);
+      if (const auto made =
+              make(instruction, {values.begin() + first, values.end()},
+                   object.type, at))
+        assign(at, object, *made, "a construction in raw storage");
+      return;
+    }
+    case IntrinsicKind::ObjectInitializeOwned:
+      if (values.size() != 3 || !stored(values[0]))
+        break;
+      assign(at, types.argument(values[0], 0), values[2],
+             "a store in raw storage");
+      return;
+    case IntrinsicKind::ObjectRelocate:
+    case IntrinsicKind::ObjectRelocateRange:
+    case IntrinsicKind::ObjectRelocateOwned: {
+      const std::size_t source =
+          kind == IntrinsicKind::ObjectRelocateOwned ? 2 : 1;
+      if (values.size() <= source || !stored(values[0]) ||
+          !stored(values[source]))
+        break;
+      assign(at, types.argument(values[0], 0),
+             types.argument(values[source], 0), "a move in raw storage");
+      return;
+    }
+    case IntrinsicKind::ObjectTake:
+      if (values.size() != 1 || !stored(values[0]))
+        break;
+      finishResult(instruction, types.argument(values[0], 0), at);
+      return;
+    case IntrinsicKind::ObjectDestroy:
+      if (values.size() == 1 && stored(values[0]))
+        return;
+      break;
+    case IntrinsicKind::ObjectBorrowOwned:
+    case IntrinsicKind::ObjectBorrowOwnedMut: {
+      // The library states that the owner's borrow keeps the object.
+      if (values.size() != 2 || !stored(values[0]) ||
+          values[1].type.kind != Kind::Reference)
+        break;
+      const Typed object = types.argument(values[0], 0);
+      Typed result{.type = SemanticType::referenceTo(object.type,
+                                                     *intrinsicReference(kind)),
+                   .regions = {values[1].regions.front()}};
+      result.regions.insert(result.regions.end(), object.regions.begin(),
+                            object.regions.end());
+      finishResult(instruction, result, at);
+      return;
+    }
+    case IntrinsicKind::TextViewNarrow:
+      if (!values.empty()) {
+        Typed view = values[0];
+        if (view.type.kind == Kind::Reference)
+          view = types.referent(view);
+        finishResult(instruction, view, at);
+        return;
+      }
+      break;
+    case IntrinsicKind::TextViewFromAddress:
+    case IntrinsicKind::CStringFromAddress:
+      if (!values.empty() && values.back().type.kind == Kind::Reference &&
+          instruction.result) {
+        finishResult(instruction,
+                     {.type = valueType(*instruction.result).first,
+                      .regions = {values.back().regions.front()}},
+                     at);
+        return;
+      }
+      break;
+    case IntrinsicKind::UniqueOwnerBorrow:
+    case IntrinsicKind::UniqueOwnerBorrowMut:
+    case IntrinsicKind::SharedOwnerBorrow:
+    case IntrinsicKind::OptionalStorageRead:
+    case IntrinsicKind::OptionalStorageReadMut:
+    case IntrinsicKind::PolymorphicStorageRead:
+    case IntrinsicKind::PolymorphicStorageReadMut:
+      // MIR passes the holder by value; the object is borrowed from the place
+      // it was read from.
+      if (auto holder = holderPlace(instruction)) {
+        inside(*holder);
+        finishResult(instruction,
+                     borrow(at, *holder, *intrinsicReference(kind)), at);
+        return;
+      }
+      break;
+    case IntrinsicKind::OptionalStorageHasValue:
+    case IntrinsicKind::PolymorphicStorageHasValue:
+    case IntrinsicKind::UniqueOwnerIsNull:
+    case IntrinsicKind::SharedOwnerIsNull:
+    case IntrinsicKind::SharedOwnerUseCount:
+      return;
+    case IntrinsicKind::OptionalStorageReset:
+    case IntrinsicKind::PolymorphicStorageReset:
+      if (const auto holder = holderPlace(instruction)) {
+        access(at, *holder, AccessKind::Exclusive, "a reset");
+        destroyPart(*holder, at);
+        return;
+      }
+      break;
+    case IntrinsicKind::OptionalStorageConstruct:
+    case IntrinsicKind::PolymorphicStorageConstruct:
+      if (auto holder = holderPlace(instruction)) {
+        access(at, *holder, AccessKind::Exclusive, "a construction");
+        inside(*holder);
+        const std::vector<Typed> inputs(values.begin() + 1, values.end());
+        if (kind == IntrinsicKind::OptionalStorageConstruct) {
+          if (const auto made =
+                  make(instruction, inputs, holder->typed.type, at))
+            assign(at, holder->typed, *made, "a construction");
+          return;
+        }
+        if (inputs.size() == 1) {
+          assign(at, holder->typed, inputs.front(), "a construction");
+          return;
+        }
+      }
+      break;
+    case IntrinsicKind::UniqueOwnerUpcast:
+    case IntrinsicKind::SharedOwnerUpcast:
+    case IntrinsicKind::SharedOwnerFromUnique:
+    case IntrinsicKind::SharedOwnerClone:
+      if (values.size() == 1 && instruction.result) {
+        Typed owner = values[0];
+        if (owner.type.kind == Kind::Reference)
+          owner = types.referent(owner);
+        const SemanticType result = valueType(*instruction.result).first;
+        if ((owner.type.kind != Kind::UniqueOwner &&
+             owner.type.kind != Kind::SharedPointer) ||
+            (result.kind != Kind::UniqueOwner &&
+             result.kind != Kind::SharedPointer))
+          break;
+        // Both owners list the slots of their object.
+        owner.type.kind = result.kind;
+        finishResult(instruction, owner, at);
+        return;
+      }
+      break;
+    case IntrinsicKind::RawBorrow:
+    case IntrinsicKind::RawBorrowMut:
+      if (!values.empty() && values[0].type.kind == Kind::RawPointer) {
+        // Unsafe code vouches for the lifetime; the slots of the object are
+        // still known.
+        const Typed object = types.argument(values[0], 0);
+        Typed result{.type = SemanticType::referenceTo(
+                         object.type, *intrinsicReference(kind))};
+        result.regions.push_back(staticRegion);
+        result.regions.insert(result.regions.end(), object.regions.begin(),
+                              object.regions.end());
+        finishResult(instruction, result, at);
+        return;
+      }
+      break;
+    case IntrinsicKind::RawPointerConversion:
+      if (values.size() == 1 && instruction.result) {
+        const auto [type, implicit] = valueType(*instruction.result);
+        if (types.slots(type) == 0 || sameShape(type, values[0].type)) {
+          finishResult(instruction, values[0], at);
+          return;
+        }
+      }
+      break;
+    // These read their inputs and keep nothing.
+    case IntrinsicKind::StringViewSize:
+    case IntrinsicKind::StringViewEmpty:
+    case IntrinsicKind::ArraySize:
+    // The first index of a fixed array, not a pointer to it.
+    case IntrinsicKind::ArrayRangeBegin:
+    // Copies the text into storage of its own.
+    case IntrinsicKind::ConstantConstructText:
+    case IntrinsicKind::Panic:
+      if (!instruction.result ||
+          types.slots(valueType(*instruction.result).first) == 0)
+        return;
+      break;
+    // These read or change objects behind references, and do not keep the
+    // references. What the objects borrow would have to be related.
+    case IntrinsicKind::AtomicLoad:
+    case IntrinsicKind::AtomicStore:
+    case IntrinsicKind::AtomicExchange:
+    case IntrinsicKind::AtomicCompareExchange:
+    case IntrinsicKind::AtomicFetchAddWrapping:
+    case IntrinsicKind::AtomicFetchSubWrapping:
+    case IntrinsicKind::RestoringExchange:
+    case IntrinsicKind::RestoringSwap:
+    case IntrinsicKind::RestoringIndexedSwap: {
+      std::vector<Typed> objects;
+      for (const Typed &value : values)
+        objects.push_back(
+            value.type.kind == Kind::Reference ? types.referent(value) : value);
+      if (borrowsNothing(objects, instruction))
+        return;
+      break;
+    }
+    default:
+      break;
+    }
+    if (!borrowsNothing(values, instruction))
+      unsupported("the intrinsic " + std::string(name(kind)));
+  }
+
+  void compute(const MirInstruction &instruction, Point at) {
+    std::vector<Typed> values;
+    const auto evaluateAll = [&] {
+      for (const MirOperand &operand : instruction.operands)
+        values.push_back(evaluate(operand, at));
+    };
+    const std::size_t resultSlots =
+        instruction.result ? types.slots(valueType(*instruction.result).first)
+                           : 0;
+    switch (instruction.operation) {
+    case MirOperation::Literal:
+    case MirOperation::EnumConstant:
+    case MirOperation::FunctionItem:
+    case MirOperation::NativeCallback:
+      evaluateAll();
+      if (instruction.result)
+        defineResult(instruction, at, constant(instruction.info.type),
+                     "a constant");
+      return;
+    case MirOperation::Identity:
+    case MirOperation::Convert:
+    case MirOperation::PointerAdd:
+    case MirOperation::PointerSubtract:
+      evaluateAll();
+      if (!values.empty())
+        defineResult(instruction, at, values[0], "a conversion");
+      return;
+    case MirOperation::Comma:
+      evaluateAll();
+      if (!values.empty())
+        defineResult(instruction, at, values.back(), "a value");
+      return;
+    case MirOperation::Aggregate: {
+      evaluateAll();
+      if (resultSlots == 0)
+        return;
+      const std::uint32_t storage = valueStorage(*instruction.result);
+      const Typed whole = storages[storage].typed;
+      define(storage, at);
+      if (whole.type.kind == Kind::Array) {
+        for (const Typed &value : values)
+          assign(at, types.argument(whole, 0), value, "an element");
+        return;
+      }
+      if (whole.type.kind == Kind::TypePack &&
+          values.size() == whole.type.arguments.size()) {
+        for (std::size_t i = 0; i < values.size(); ++i)
+          assign(at, types.argument(whole, i), values[i], "an element");
+        return;
+      }
+      unsupported(std::string("an aggregate ") + kindName(whole.type.kind));
+      return;
+    }
+    case MirOperation::Index:
+      evaluateAll();
+      if (resultSlots == 0)
+        return;
+      if (!values.empty() && values[0].type.kind == Kind::Array) {
+        defineResult(instruction, at, types.argument(values[0], 0),
+                     "an element");
+        return;
+      }
+      unsupported("an index of a value");
+      return;
+    case MirOperation::Closure: {
+      if (resultSlots == 0) {
+        evaluateAll();
+        return;
+      }
+      closure(instruction, at);
+      return;
+    }
+    case MirOperation::PayloadConstruct: {
+      evaluateAll();
+      if (resultSlots == 0)
+        return;
+      const std::uint32_t storage = valueStorage(*instruction.result);
+      define(storage, at);
+      const Typed whole = storages[storage].typed;
+      if (!instruction.enumVariant) {
+        unsupported("an enum construction without its variant");
+        return;
+      }
+      for (std::size_t i = 0; i < values.size(); ++i)
+        assign(at, types.payload(whole, *instruction.enumVariant, i), values[i],
+               "a payload");
+      return;
+    }
+    case MirOperation::PayloadExtract:
+      extract(instruction, at);
+      return;
+    case MirOperation::AddressOf:
+      evaluateAll();
+      if (!values.empty())
+        defineResult(instruction, at, values[0], "an address");
+      return;
+    case MirOperation::None:
+    case MirOperation::PointerDifference:
+    case MirOperation::Add:
+    case MirOperation::Subtract:
+    case MirOperation::Multiply:
+    case MirOperation::Divide:
+    case MirOperation::Remainder:
+    case MirOperation::BitwiseAnd:
+    case MirOperation::BitwiseOr:
+    case MirOperation::BitwiseXor:
+    case MirOperation::ShiftLeft:
+    case MirOperation::ShiftRight:
+    case MirOperation::Equal:
+    case MirOperation::NotEqual:
+    case MirOperation::Less:
+    case MirOperation::LessEqual:
+    case MirOperation::Greater:
+    case MirOperation::GreaterEqual:
+    case MirOperation::Positive:
+    case MirOperation::Negate:
+    case MirOperation::LogicalNot:
+    case MirOperation::BitwiseNot:
+    case MirOperation::Assign:
+    case MirOperation::AddAssign:
+    case MirOperation::SubtractAssign:
+    case MirOperation::MultiplyAssign:
+    case MirOperation::DivideAssign:
+    case MirOperation::RemainderAssign:
+    case MirOperation::BitwiseAndAssign:
+    case MirOperation::BitwiseOrAssign:
+    case MirOperation::BitwiseXorAssign:
+    case MirOperation::ShiftLeftAssign:
+    case MirOperation::ShiftRightAssign:
+    case MirOperation::PreIncrement:
+    case MirOperation::PreDecrement:
+    case MirOperation::PostIncrement:
+    case MirOperation::PostDecrement:
+      evaluateAll();
+      if (resultSlots != 0)
+        unsupported("the operation " +
+                    std::string(name(instruction.operation)) +
+                    " with a borrowed result");
+      return;
+    case MirOperation::Count:
+      break;
+    }
+    unsupported("an operation the check does not know");
+  }
+
+  void closure(const MirInstruction &instruction, Point at) {
+    const std::uint32_t storage = valueStorage(*instruction.result);
+    define(storage, at);
+    const Typed whole = storages[storage].typed;
+    if (instruction.operands.size() != types.captures(whole.type)) {
+      unsupported("a closure whose captures do not match its operands");
+      return;
+    }
+    for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+      assign(at, types.capture(whole, i), evaluate(instruction.operands[i], at),
+             "a capture");
+  }
+
+  void extract(const MirInstruction &instruction, Point at) {
+    if (instruction.operands.empty() || !instruction.enumVariant ||
+        !instruction.payloadIndex || !instruction.payloadExtractionKind) {
+      unsupported("a payload extraction without its payload");
+      return;
+    }
+    const MirOperand &subject = instruction.operands.front();
+    Resolved place;
+    if (subject.place != 0) {
+      place = resolve(subject.place);
+    } else if (subject.kind == MirOperandKind::Value) {
+      place.storage = valueStorage(subject.value);
+      place.place.root = place.storage;
+      place.typed = storages[place.storage].typed;
+    } else {
+      place.storage = loanStorage(subject.loan);
+      place.place.root = place.storage;
+      place.typed = storages[place.storage].typed;
+    }
+    while (place.typed.type.kind == Kind::Reference)
+      stepThrough(place);
+    place.typed = types.payload(place.typed, *instruction.enumVariant,
+                                *instruction.payloadIndex);
+    place.place.projections.push_back(
+        payloadPart(*instruction.enumVariant, *instruction.payloadIndex));
+    switch (*instruction.payloadExtractionKind) {
+    case PayloadExtractionKind::CopyValue:
+    case PayloadExtractionKind::CopyReference:
+      access(at, place, AccessKind::Read, "a read");
+      defineResult(instruction, at, place.typed, "a payload");
+      return;
+    case PayloadExtractionKind::MoveValue:
+    case PayloadExtractionKind::TransferReference:
+      access(at, place, AccessKind::Exclusive, "a move");
+      defineResult(instruction, at, place.typed, "a payload");
+      return;
+    case PayloadExtractionKind::BorrowValue:
+    case PayloadExtractionKind::ReborrowReference: {
+      while (place.typed.type.kind == Kind::Reference)
+        stepThrough(place);
+      const MirValue *value =
+          instruction.result ? body.findValue(*instruction.result) : nullptr;
+      defineResult(
+          instruction, at,
+          borrow(at, place, value ? value->info.access : AccessMode::ReadOnly),
+          "a payload");
+      return;
+    }
+    }
+  }
+
+  void callInput(const MirInstruction &instruction, Point at) {
+    if (instruction.operands.size() != 1) {
+      unsupported("a call input without its operand");
+      return;
+    }
+    const MirOperand &operand = instruction.operands.front();
+    Typed value;
+    if (borrows(instruction.callInputKind)) {
+      const bool exclusive = mutates(instruction.callInputKind);
+      std::optional<Reservation> reservation;
+      if (operand.kind == MirOperandKind::Value) {
+        const std::uint32_t storage = valueStorage(operand.value);
+        value = storages[storage].typed;
+        if (value.type.kind == Kind::Reference) {
+          use(storage, at);
+        } else {
+          value = borrow(
+              at,
+              {.storage = storage, .place = {.root = storage}, .typed = value},
+              exclusive ? AccessMode::Mutable : AccessMode::ReadOnly);
+        }
+      } else {
+        value = evaluate(operand, at, &reservation);
+      }
+      if (instruction.destination) {
+        // The operand moved into a temporary the reference names.
+        unsupported("a borrowed call input with a destination");
+      }
+      if (value.type.kind != Kind::Reference)
+        unsupported("a borrowed call input that is not a reference");
+      defineResult(instruction, at, value, "an argument");
+      if (reservation && instruction.result)
+        reservations.insert_or_assign(*instruction.result, *reservation);
+      return;
+    }
+    value = evaluate(operand, at);
+    defineResult(instruction, at, value, "an argument");
+    if (instruction.destination)
+      store(*instruction.destination, value, at, false, "an argument");
+  }
+
+  void borrowInstruction(const MirInstruction &instruction, Point at) {
+    if (instruction.operands.empty() || !instruction.loan) {
+      unsupported("a borrow without its place");
+      return;
+    }
+    if (carrierStorage(instruction) && !instruction.result)
+      return;
+    // The store that follows names the borrowed place and makes the borrow.
+    if (restatedLoans.contains(*instruction.loan) && !instruction.result)
+      return;
+    const MirLoan *loan = body.findLoan(*instruction.loan);
+    const bool constructorField =
+        body.kind == MirBodyKind::Constructor && loan && loan->storedField != 0;
+    const bool named = namedLoans.contains(*instruction.loan) ||
+                       instruction.result.has_value() || constructorField;
+    if (!named)
+      return;
+    const Typed value = evaluate(instruction.operands.front(), at);
+    if (instruction.result)
+      defineResult(instruction, at, value, "a borrow");
+    if (namedLoans.contains(*instruction.loan) && !instruction.result) {
+      const std::uint32_t storage = loanStorage(*instruction.loan);
+      define(storage, at);
+      assign(at, storages[storage].typed, value, "a borrow");
+    }
+    if (constructorField)
+      if (const auto receiver = storageIndex.find({Root::This, 0});
+          receiver != storageIndex.end()) {
+        const Typed object = types.referent(storages[receiver->second].typed);
+        initializedFields.insert(loan->storedField);
+        use(receiver->second, at);
+        assign(at, types.field(object, loan->storedField), value,
+               "a field initializer");
+      }
+  }
+
+  void generate(const MirInstruction &instruction, Point at) {
+    switch (instruction.kind) {
+    case MirInstructionKind::Compute:
+      compute(instruction, at);
+      break;
+    case MirInstructionKind::Load:
+      for (const MirOperand &operand : instruction.operands)
+        defineResult(instruction, at, evaluate(operand, at), "a read");
+      if (const auto stored = storedAfter.find(instruction.id);
+          stored != storedAfter.end())
+        storeParameter(*body.findLoan(stored->second), nextPoint());
+      break;
+    case MirInstructionKind::Move:
+      for (const MirOperand &operand : instruction.operands) {
+        const Typed value = evaluate(operand, at);
+        defineResult(instruction, at, value, "a move");
+        if (instruction.destination)
+          store(*instruction.destination, value, at, false, "a move");
+      }
+      break;
+    case MirInstructionKind::Initialize:
+    case MirInstructionKind::Assign: {
+      if (instruction.destination && instruction.operands.empty() &&
+          (body.kind == MirBodyKind::FieldInitializers ||
+           types.slots(resolve(*instruction.destination).typed.type) == 0))
+        // A field without a default, or a constant kept outside MIR.
+        break;
+      if (!instruction.destination || instruction.operands.size() != 1) {
+        unsupported("a store without its place and value");
+        break;
+      }
+      const MirOperand &operand = instruction.operands.front();
+      Typed value = evaluate(operand, at);
+      if (operand.kind == MirOperandKind::Loan &&
+          resolve(*instruction.destination).typed.type.kind !=
+              Kind::Reference &&
+          types.slots(value.type) != 0 &&
+          body.findPlace(*instruction.destination)->root ==
+              MirPlaceRootKind::Temporary)
+        unsupported("a reference kept in a temporary of its object's type");
+      Point stored = at;
+      if (operand.place != 0 && !value.regions.empty() &&
+          resolve(operand.place).storage ==
+              resolve(*instruction.destination).storage) {
+        stored = nextPoint();
+        value = park(std::move(value), at, stored);
+      }
+      store(*instruction.destination, value, stored,
+            instruction.kind == MirInstructionKind::Assign, "a store");
+      defineResult(instruction, stored, value, "a store");
+      keepLoan(instruction);
+      break;
+    }
+    case MirInstructionKind::Modify: {
+      for (const MirOperand &operand : instruction.operands)
+        (void)evaluate(operand, at);
+      if (!instruction.destination)
+        break;
+      const Resolved place = resolve(*instruction.destination);
+      access(at, place, AccessKind::Read, "a read");
+      access(at, place, AccessKind::Write, "an assignment");
+      if (!place.typed.regions.empty() &&
+          place.typed.type.kind != Kind::RawPointer)
+        unsupported("an update of a borrowed value");
+      if (instruction.result)
+        defineResult(instruction, at, place.typed, "an update");
+      break;
+    }
+    case MirInstructionKind::Borrow:
+      borrowInstruction(instruction, at);
+      break;
+    case MirInstructionKind::ActivateBorrow:
+      if (instruction.loan)
+        if (const auto pending = loanReservations.find(*instruction.loan);
+            pending != loanReservations.end()) {
+          const auto wake = [&](MirLoanId loan, const Reservation &reserved) {
+            const Typed kept = storages[loanStorage(loan)].typed;
+            if (!kept.regions.empty())
+              activate(at, reserved, kept.regions.front());
+          };
+          wake(*instruction.loan, pending->second);
+          for (const auto &[inner, outer] : dormantLoans)
+            if (outer == *instruction.loan)
+              if (const auto also = loanReservations.find(inner);
+                  also != loanReservations.end())
+                wake(inner, also->second);
+          break;
+        }
+      unsupported("an activation without its borrow");
+      break;
+    case MirInstructionKind::CallInput:
+      callInput(instruction, at);
+      break;
+    case MirInstructionKind::Call:
+      call(instruction, at);
+      break;
+    case MirInstructionKind::Construct:
+      construct(instruction, at);
+      break;
+    case MirInstructionKind::InitializeBase:
+      if (!instruction.destination) {
+        unsupported("a base without its place");
+        break;
+      }
+      {
+        const Resolved base = resolve(*instruction.destination);
+        use(base.storage, at);
+        if (const auto made =
+                make(instruction, arguments(instruction, at, nullptr),
+                     base.typed.type, at))
+          assign(at, base.typed, *made, "a base");
+      }
+      break;
+    case MirInstructionKind::Drop:
+    case MirInstructionKind::CleanupBeforeAssign:
+      if (!instruction.destination) {
+        unsupported("a drop without its place");
+        break;
+      }
+      {
+        const Resolved place = resolve(*instruction.destination);
+        access(at, place, AccessKind::End, "the end of its value");
+        if (types.destroys(place.typed.type))
+          destroyPart(place, at);
+      }
+      break;
+    case MirInstructionKind::Lifecycle:
+      if (instruction.fullExpressionEnd != 0)
+        fullEnds.emplace_back(instruction.id, at);
+      break;
+    // A conclusion of the older analysis.
+    case MirInstructionKind::EndBorrow:
+      break;
+    // Runs initializers that take no borrowed input.
+    case MirInstructionKind::CallBody:
+      break;
+    case MirInstructionKind::AllocateObject:
+      if (instruction.result)
+        defineResult(instruction, at, constant(instruction.info.type),
+                     "an allocation");
+      break;
+    case MirInstructionKind::EnsureThreadLocal:
+    case MirInstructionKind::DrainThreadLocals:
+    case MirInstructionKind::BeginThreadLocals:
+    case MirInstructionKind::RetireProgramStorage:
+    case MirInstructionKind::CleanupProgramStorage:
+      break;
+    case MirInstructionKind::ParkRangeCursor:
+    case MirInstructionKind::RestoreRangeCursor:
+      unsupported("a parked range cursor");
+      break;
+    case MirInstructionKind::AsyncCurrentWaker:
+    case MirInstructionKind::AsyncLoadState:
+    case MirInstructionKind::AsyncStoreState:
+    case MirInstructionKind::AsyncComplete:
+      unsupported("an async instruction");
+      break;
+    case MirInstructionKind::Count:
+      unsupported("an instruction the check does not know");
+      break;
+    }
+    if (body.kind == MirBodyKind::Constructor && instruction.result)
+      if (const MirConstructorInitializer *initializer =
+              mirRecordPublishedConstructorInitializer(
+                  program, body, address.owner, instruction))
+        publishInitializer(*initializer, *instruction.result, at);
+  }
+
+  // MIR states some field initializers only as the instruction that computes
+  // the value.
+  void publishInitializer(const MirConstructorInitializer &initializer,
+                          MirValueId value, Point at) {
+    const auto receiver = storageIndex.find({Root::This, 0});
+    if (receiver == storageIndex.end())
+      return;
+    initializedFields.insert(initializer.field);
+    const Typed object = types.referent(storages[receiver->second].typed);
+    use(receiver->second, at);
+    assign(at, types.field(object, initializer.field),
+           storages[valueStorage(value)].typed, "a field initializer");
+  }
+
+  std::vector<MirBlockId> successors(const MirTerminator &terminator) {
+    switch (terminator.kind) {
+    case MirTerminatorKind::Goto:
+      return {terminator.target};
+    case MirTerminatorKind::Branch:
+    case MirTerminatorKind::Invoke:
+      return {terminator.target, terminator.elseTarget};
+    case MirTerminatorKind::Switch: {
+      std::vector<MirBlockId> result;
+      for (const MirSwitchTarget &target : terminator.switchTargets)
+        result.push_back(target.target);
+      result.push_back(terminator.target);
+      result.push_back(terminator.elseTarget);
+      return result;
+    }
+    case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::ContainFailure:
+      return {terminator.target, terminator.elseTarget};
+    case MirTerminatorKind::None:
+    case MirTerminatorKind::Return:
+    case MirTerminatorKind::PropagateFailure:
+    case MirTerminatorKind::Unreachable:
+    case MirTerminatorKind::Exit:
+    case MirTerminatorKind::TerminateCleanupFailure:
+      return {};
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
+      return {terminator.target, terminator.elseTarget};
+    }
+    return {};
+  }
+
+  void passTo(MirBlockId target, const std::vector<MirOperand> &values,
+              Point at) {
+    const MirBlock *block = body.findBlock(target);
+    if (!block || values.empty())
+      return;
+    for (std::size_t i = 0;
+         i < std::min(values.size(), block->parameters.size()); ++i) {
+      const Typed value = evaluate(values[i], at);
+      const std::uint32_t storage = valueStorage(block->parameters[i].value);
+      define(storage, at);
+      assign(at, storages[storage].typed, value, "a join");
+    }
+  }
+
+  void generate(const MirTerminator &terminator) {
+    Point at = nextPoint();
+    switch (terminator.kind) {
+    case MirTerminatorKind::Goto:
+    case MirTerminatorKind::Branch:
+    case MirTerminatorKind::Switch:
+      if (terminator.value)
+        (void)evaluate(*terminator.value, at);
+      break;
+    case MirTerminatorKind::Invoke:
+    case MirTerminatorKind::None:
+    case MirTerminatorKind::Unreachable:
+    case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::ContainFailure:
+    case MirTerminatorKind::TerminateCleanupFailure:
+      break;
+    case MirTerminatorKind::Return:
+      if (terminator.value) {
+        const Typed value = evaluate(*terminator.value, at);
+        if (hasResult)
+          assign(at, declaredResult, value, "a return");
+        else if (!value.regions.empty() && types.slots(body.returnType) != 0)
+          unsupported("a returned borrow without a declared result");
+      }
+      at = nextPoint();
+      exits.push_back(at);
+      break;
+    case MirTerminatorKind::PropagateFailure:
+    case MirTerminatorKind::Exit:
+      exits.push_back(at);
+      break;
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
+      unsupported("an async terminator");
+      break;
+    }
+    passTo(terminator.target, terminator.targetArguments, at);
+    passTo(terminator.elseTarget, terminator.elseArguments, at);
+    for (const MirSwitchTarget &target : terminator.switchTargets)
+      passTo(target.target, target.arguments, at);
+  }
+};
+
+} // namespace
+
+GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
+                           TypeTable &types, MirBodyAddress address,
+                           const InferredTable &inferred) {
+  const MirBody *body = findMirBody(program, address);
+  if (!body) {
+    GeneratedBody missing;
+    ++missing.unsupported["a body that does not exist"];
+    return missing;
+  }
+  return Generator(hir, program, types, address, *body, inferred).run();
+}
+
+} // namespace lang::regions
