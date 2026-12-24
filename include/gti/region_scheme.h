@@ -63,7 +63,9 @@ enum class SchemeRegionKind : std::uint8_t {
   // Written by the declaration or its enclosing class.
   Declared,
   // Not written; elision or an unnamed stored reference introduced it. Only
-  // these can receive an inferred relation (LC-7).
+  // these and slots
+  // that arrive through a type argument can receive an inferred relation
+  // (LC-7).
   Elided,
   // Bound by a callable signature inside the declaration; see
   // RegionType::binder.
