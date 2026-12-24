@@ -497,5 +497,38 @@
     "missing": "accept",
     "issue": 1294,
     "reason": "Internal errors when a function returns a payload enum with a borrowing object from one of two places."
+  },
+  {
+    "where": "library owners: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "ending holders: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "ending holders: holder nested",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1410,
+    "reason": "Internal errors when a borrow leaves through an object without a destructor."
+  },
+  {
+    "where": "ending holders: holder enum",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1410,
+    "reason": "Internal errors when a borrow leaves through an object without a destructor."
+  },
+  {
+    "where": "ending holders: holder enum_class",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1410,
+    "reason": "Internal errors when a borrow leaves through an object without a destructor."
   }
 ]
