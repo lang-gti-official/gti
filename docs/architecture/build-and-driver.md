@@ -3115,6 +3115,61 @@ overwrite any loaded source. When capture is not requested, ordinary driver
 callers retain no optimizer dump/report strings and compilation output is
 unchanged.
 
+
+### Shelf registry
+
+Shelf uses an explicit publisher in every package identity. A bare package
+continues to use the configured official registry. For private deployment,
+connect to the tailnet and choose **Continue with Tailscale** on Shelf. Create
+an organization or ask a publisher to grant access. No email verification
+or GitHub app is needed for an approved Tailscale account.
+
+```sh
+gti login
+gti whoami
+gti publish --publisher acme --dry-run
+gti publish --publisher acme --public
+gti logout
+```
+
+Compare the device code shown in the terminal with the request in Shelf,
+then approve it. Use `gti login --no-browser` to open the link manually on
+another trusted device. The CLI stores the device session under the user's
+private XDG configuration directory in `gti/shelf-sessions` with file mode
+0600 and directory mode 0700. The session is scoped to the HTTPS origin.
+Revoke sessions in the dashboard or use `gti logout`.
+
+Use `GTI_SHELF_PUBLISHER` to set a default organization for `gti publish`.
+An explicit `--registry official` still selects Gitea. The package name and
+version come from the manifest. Shelf previews the tracked file list, byte
+count and checksum before asking for confirmation. Publication is private by
+default. Use `--public` on every public release. Visibility is fixed on first
+publication. An existing version cannot be replaced.
+
+For automation, create a read or publish token in the dashboard, optionally
+limited to one package and an expiry date. Pass it via `GTI_SHELF_TOKEN` in
+a trusted job and use `--yes` to skip interactive confirmation. Keep tokens
+out of project files and command lines. A supplied token takes precedence
+over the device session. Public downloads are attempted anonymously.
+The private deployment uses `https://gitea.tailbddbd2.ts.net:8443`.
+Override with `GTI_SHELF_URL` for another HTTPS installation. Set
+`GTI_SHELF_TOKEN_ORIGIN` to the matching origin before using an automation
+token on that installation. Use a separate `GTI_PACKAGE_CACHE` for staging.
+
+```sh
+gti add acme/http
+gti add acme/json@=1.2.3 --as json_parser
+gti fetch --locked
+gti build --offline
+```
+
+The manifest uses a local alias and an explicit source, for example
+`http = { registry = "shelf", package = "acme/http", version = "^1.0.0" }`.
+Registry metadata, lock entries and cache keys preserve the publisher for
+direct and transitive dependencies. The existing one-canonical-name rule
+still applies to a resolved workspace. Named Shelf tags are not yet supported.
+
+
 ### Source Package Registries
 
 `gti add libc` queries the logical `official` registry, resolves a complete

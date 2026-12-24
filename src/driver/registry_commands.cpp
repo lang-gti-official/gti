@@ -2,6 +2,7 @@
 #include "gti/driver/manifest.h"
 #include "gti/driver/process.h"
 #include "gti/driver/registry.h"
+#include "gti/driver/registry_shelf.h"
 #include "gti/driver/workspace.h"
 #include "manifest_source.h"
 #include "package_license.h"
@@ -52,6 +53,11 @@ void fail(RegistryCommandResult &result, const std::filesystem::path &path,
                                    {path.string(), 0, 1, 1}, error.what());
   if (!error.hint.empty()) {
     diagnostic.hints.push_back(error.hint);
+  } else if (error.code == "GTI-B1713" &&
+             std::string_view(error.what()).find("Shelf") !=
+                 std::string_view::npos) {
+    diagnostic.hints.push_back("Use gti login or GTI_SHELF_TOKEN and check "
+                               "your Shelf publisher permissions.");
   } else if (error.code == "GTI-B1713") {
     diagnostic.hints.push_back(
         "Use `gti registry login <registry>` on macOS or set the configured "
@@ -263,7 +269,8 @@ RegistryCommandResult
 addRegistryDependency(const std::filesystem::path &start,
                       std::string_view package, std::string_view requirement,
                       std::string_view registry,
-                      const ReviewBuildScripts &reviewBuildScripts) {
+                      const ReviewBuildScripts &reviewBuildScripts,
+                      std::string_view requestedAlias) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -272,7 +279,8 @@ addRegistryDependency(const std::filesystem::path &start,
   }
   const auto path = *discovery.path;
   try {
-    if (!validRegistryName(package) || !validRegistryName(registry) ||
+    if (!validRegistryPackage(registry, package) ||
+        !validRegistryName(registry) ||
         (!requirement.empty() &&
          !PackageVersionRequirement::parse(requirement) &&
          !validRegistryTag(requirement))) {
@@ -287,7 +295,11 @@ addRegistryDependency(const std::filesystem::path &start,
       result.diagnostics = std::move(loaded.diagnostics);
       return result;
     }
-    std::string alias(package);
+    std::string alias(requestedAlias.empty()
+                          ? package.substr(package.find('/') + 1)
+                          : requestedAlias);
+    if (!validRegistryName(alias))
+      throw RegistryError("GTI-B1710", "Invalid dependency alias.");
     std::replace(alias.begin(), alias.end(), '-', '_');
     if (alias == "std") {
       throw RegistryError("GTI-B1710",
@@ -301,7 +313,8 @@ addRegistryDependency(const std::filesystem::path &start,
     auto existing = std::find_if(
         dependencies.begin(), dependencies.end(),
         [&](const auto &dependency) { return dependency.alias == alias; });
-    if (reviewBuildScripts && existing == dependencies.end()) {
+    if (reviewBuildScripts && requestedAlias.empty() &&
+        existing == dependencies.end()) {
       existing =
           std::find_if(dependencies.begin(), dependencies.end(), matchesSource);
       if (existing != dependencies.end() &&
@@ -614,7 +627,7 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
                                std::string_view publicName) {
   const auto name =
       publicName.empty() ? manifest.package().name : std::string(publicName);
-  if (!validRegistryName(name) || !validRegistryName(registry) ||
+  if (!validRegistryPackage(registry, name) || !validRegistryName(registry) ||
       !parsePackageVersion(manifest.package().version) ||
       manifest.workspace()) {
     throw RegistryError(
@@ -696,7 +709,9 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
 RegistryCommandResult
 publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view registry, std::string_view publicName,
-                       bool dryRun, const std::vector<std::string> &tags) {
+                       bool dryRun, const std::vector<std::string> &tags,
+                       std::string_view publisher, bool publicVisibility,
+                       const std::function<bool(std::string_view)> &confirm) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -717,20 +732,59 @@ publishRegistryPackage(const std::filesystem::path &start,
       result.diagnostics = std::move(loaded.diagnostics);
       return result;
     }
-    auto prepared = preparePackage(*loaded.manifest, registry, publicName);
+    std::string qualified(publicName);
+    if (registry == "shelf") {
+      if (!tags.empty())
+        throw RegistryError("GTI-B1710", "Shelf does not yet support tags.");
+      if (!publisher.empty()) {
+        if (!qualified.empty() || !validRegistryName(publisher))
+          throw RegistryError("GTI-B1710",
+                              "Use one publisher slug with --publisher.");
+        qualified =
+            std::string(publisher) + "/" + loaded.manifest->package().name;
+      }
+      if (!validRegistryPackage(registry, qualified) ||
+          qualified.substr(qualified.find('/') + 1) !=
+              loaded.manifest->package().name)
+        throw RegistryError("GTI-B1710",
+                            "Specify --publisher <organization> or --name "
+                            "<organization>/<manifest-name> for Shelf.");
+    }
+    auto prepared = preparePackage(*loaded.manifest, registry, qualified);
     const auto &metadata = prepared.metadata;
     const auto &archive = prepared.archive;
     const auto &text = prepared.metadataText;
     const auto &name = metadata.key.package;
     const auto files = prepared.files;
+    std::string preview;
+    if (registry == "shelf") {
+      preview = "Shelf " + name + "@" + metadata.version +
+                (publicVisibility ? " (public)" : " (private)") + ", " +
+                std::to_string(archive.size()) + " bytes, " +
+                metadata.checksum + "\n";
+      for (const auto &entry : decodePackageArchive(archive)) {
+        preview += "  ";
+        for (unsigned char c : entry.path)
+          preview += c < 32 || c == 127 ? '?' : static_cast<char>(c);
+        preview += "\n";
+      }
+      if (!dryRun && (!confirm || !confirm(preview)))
+        throw RegistryError("GTI-B1710",
+                            "Publication cancelled. Nothing uploaded.");
+    }
     if (dryRun) {
-      result.summary = "Validated " + name + "@" + metadata.version + " (" +
-                       std::to_string(files) + " tracked files, " +
+      result.summary = preview + "Validated " + name + "@" + metadata.version +
+                       " (" + std::to_string(files) + " tracked files, " +
                        std::to_string(archive.size()) + " archive bytes, " +
                        metadata.checksum + "); nothing uploaded.";
     } else {
       auto registries = configuredRegistries();
-      registries->get(registry).publish(name, metadata.version, archive, text);
+      auto &backend = registries->get(registry);
+      if (registry == "shelf")
+        publishShelf(backend, name, metadata.version, archive, text,
+                     publicVisibility);
+      else
+        backend.publish(name, metadata.version, archive, text);
       result.summary = "Published " + name + "@" + metadata.version + " to " +
                        std::string(registry) + " (" + metadata.checksum + ").";
       for (const auto &tag : tags) {

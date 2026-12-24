@@ -938,6 +938,7 @@ add_library(gti_project_services STATIC
   "src/driver/package_archive.cpp"
   "src/driver/registry_metadata.cpp"
   "src/driver/registry_gitea.cpp"
+  "src/driver/registry_shelf.cpp"
   "src/driver/registry_credentials.cpp"
   "src/driver/registry_cache.cpp"
   "src/driver/registry_resolver.cpp"
