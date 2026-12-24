@@ -9,6 +9,7 @@
 #include "body.h"
 
 #include "gti/hir.h"
+#include "gti/mir_printer.h"
 #include "gti/region_check.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <ctime>
 #include <deque>
 #include <iostream>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -693,6 +695,16 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
   return out.str();
 }
 
+namespace {
+std::mutex checkedMirMutex;
+std::string checkedMir;
+} // namespace
+
+std::string checkedMirText() {
+  const std::lock_guard lock(checkedMirMutex);
+  return checkedMir;
+}
+
 void printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
@@ -713,11 +725,17 @@ void printRegionCheck(
   options.preambleCache = nullptr;
   // One analysis can lower a program again; the last MIR counts.
   RegionCheckReport report;
+  std::string text;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
+    text = MirPrinter().print(mir);
     report = checkRegions(hir, mir, schemes);
   };
   const FrontendResult result = analyze(options);
+  {
+    const std::lock_guard lock(checkedMirMutex);
+    checkedMir = std::move(text);
+  }
   std::cerr << formatRegionReport(report, std::string_view(requested) == "all",
                                   &result.sources);
 }

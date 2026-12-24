@@ -111,4 +111,9 @@ void printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze);
 
+// The text of the last program `printRegionCheck` checked, printed by
+// `MirPrinter` without the check. `--emit-mir` writes it when today's checker
+// rejects the program. Empty without the variable, and without MIR.
+[[nodiscard]] std::string checkedMirText();
+
 } // namespace lang

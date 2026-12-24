@@ -522,7 +522,7 @@ public:
 };
 class Outer<lifetime a> : public Middle<a> {
 public:
-  Outer(int&<a> value) : Middle<a>(value) {}
+  Outer(int& value) : Middle<a>(value) {}
 };
 enum class Either { one(View<_> value), none };
 View<a> keep<lifetime a>(View<a> view) { return view; }
@@ -594,6 +594,90 @@ int main() {
                         {"text", rejected, "conflicts with a borrow"},
                         {"used", accepted}}) !=
          0;
+}
+
+// The same for unsafe code: a pointer's slots go where the pointer goes, and
+// a construction behind one is a flow by type.
+GTI_UNIT_TEST(region_check_raw_flows) {
+  return check("raw flows",
+               "import std.string;\nimport std.vector;\n" + classes + R"(
+class Name<lifetime a> {
+  std::string_view<a> text;
+public:
+  Name(std::string_view<a> text) : text(text) {}
+  int size() { return int(this.text.size()); }
+};
+int constructed() {
+  std::string y = "b"; mut std::string x = "a";
+  mut std::vector<Name<_>> all{};
+  all.emplace_back(x.view());
+  x = std::string("c");
+  return all[0u64].size();
+}
+int constructedOwn() {
+  std::string y = "b"; mut std::string x = "a";
+  mut std::vector<Name<_>> all{};
+  all.emplace_back(y.view());
+  x = std::string("c");
+  return all[0u64].size();
+}
+int moved() {
+  mut int x = 1; int y = 1;
+  mut View<_>[2] all = {View<_>(y), View<_>(y)};
+  unsafe {
+    *(&all[0] + 1) = View<_>(x);
+  }
+  x = 2;
+  return all[1].get();
+}
+int main() { return constructed() + constructedOwn() + moved(); }
+)",
+               {{"constructed", rejected, "conflicts with a borrow"},
+                {"constructedOwn", accepted},
+                {"moved", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// Relations through a value that has ended outlast it: what enters the last
+// handle later still reaches the box the first one was made for.
+GTI_UNIT_TEST(region_check_ended_links) {
+  return check("ended links", classes + R"(
+mut Box<View<b>>&<a> same<lifetime a, lifetime b>(mut Box<View<b>>&<a> to) {
+  return to;
+}
+class Handle<lifetime a, lifetime b> {
+  mut Box<View<b>>&<a> to;
+public:
+  Handle(mut Box<View<b>>&<a> to) : to(to) {}
+  mut Box<View<b>>&<a> target() mut { return this.to; }
+};
+int temporaries() {
+  int y = 1; mut int x = 1; mut Box<View<_>> box{View<_>(y)};
+  mut auto& last = same(same(same(box)));
+  last.set(View<_>(x));
+  x = 2;
+  return box.get().get();
+}
+int temporariesOwn() {
+  int y = 1; mut int x = 1; mut Box<View<_>> box{View<_>(y)};
+  mut auto& last = same(same(same(box)));
+  last.set(View<_>(y));
+  x = 2;
+  return box.get().get();
+}
+void fill<lifetime a>(mut Box<View<a>>& to, View<a> view) {
+  mut auto& last = same(same(to));
+  last.set(view);
+}
+void mixed<lifetime a, lifetime b>(mut Box<View<a>>& to, View<b> view) {
+  mut auto& last = same(same(to));
+  last.set(view);
+}
+int main() { return temporaries() + temporariesOwn(); }
+)",
+               {{"temporaries", rejected, "conflicts with a borrow"},
+                {"temporariesOwn", accepted},
+                {"fill", accepted},
+                {"mixed", rejected, "must outlive"}}) != 0;
 }
 
 // LC-5: what one pass round a loop stores is seen by the next, through as

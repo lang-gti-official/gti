@@ -23,6 +23,7 @@
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
 #include "gti/module_name.h"
+#include "gti/region_check.h"
 #include "gti/source_prefetch.h"
 #include "gti/support.h"
 #include "gti/target.h"
@@ -2975,6 +2976,12 @@ int runDirect(const Options &options, const char *driver) {
             : lang::driver::compileToCpp(request, progress.observer());
     progress.suspend();
     if (!compilation.succeeded()) {
+      // For compiler developers: the program the RFC 0021 check judged.
+      if (options.emitMir && !lang::checkedMirText().empty() &&
+          !lang::driver::findLoadedSourceCollision(options.output,
+                                                   compilation.sources) &&
+          !writeFile(options.output, lang::checkedMirText()))
+        return exitCode(ExitStatus::Io);
       return reportCompilationFailure(compilation, options.verbose);
     }
     reportDiagnostics(compilation.diagnostics, compilation.sources);

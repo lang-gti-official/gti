@@ -448,6 +448,34 @@ GTI_UNIT_TEST(region_solver_needs_several_passes) {
   return failures;
 }
 
+// first -> link -> last, where `link` ends before anything is stored through
+// `last`. The store still reaches `first`, and no other body's variable.
+GTI_UNIT_TEST(region_solver_ended_link) {
+  Builder b({8}, {});
+  const Region first = b.variable({7}, {0}, true);
+  const Region link = b.variable({2}, {1}, true);
+  const Region last = b.variable({4}, {2}, true);
+  const auto same = [&](Point at, Region one, Region other) {
+    b.flow(at, one, other);
+    b.flow(at, other, one);
+  };
+  same(1, first, link);
+  same(2, link, last);
+  b.borrow(last, 4, 1);
+  b.access(6, 1);
+  expect("through an ended link", b.conflicts(), 1);
+  // The same between caller lifetimes, with the link in the middle.
+  const Region in = b.caller();
+  const Region out = b.caller();
+  b.flow(4, in, last);
+  b.flow(7, first, out);
+  expect("a relation through an ended link", b.missing(), 1);
+  b.problem.flows.erase(b.problem.flows.begin() + 2,
+                        b.problem.flows.begin() + 4);
+  expect("not without the link", b.conflicts(), 0);
+  return failures;
+}
+
 GTI_UNIT_TEST(region_place_conflicts) {
   const auto place = [](std::vector<Projection> path) {
     return Place{.root = 1, .projections = std::move(path)};
