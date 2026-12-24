@@ -479,7 +479,7 @@ class RunTest(unittest.TestCase):
         new = self.script("new", "cat <<'END'\n"
                           + report([(name, "accepted") for name in ("main", "read", "yes")])
                           + "END\necho 't.gti:1:1: error[GTI-S2017]: x'; exit 65")
-        arguments = comparison.argparse.Namespace(first=None, 
+        arguments = comparison.argparse.Namespace(first=None,
             rustc=self.rust_reject, compiler=self.reject, jobs=1, keep=None, json=None, all=False,
             only=["int/class/push/once/none/value"], check=None, new=new, memory="none",
             clang=None, kinds=False, sample=False)
@@ -505,7 +505,7 @@ class RunTest(unittest.TestCase):
         def check(entries: list[dict], only: list[str], kind: str = "all",
                   compiler: str | None = None, rustc: str | None = None) -> int:
             reviewed.write_text(json.dumps(entries), encoding="utf-8")
-            arguments = comparison.argparse.Namespace(first=None, 
+            arguments = comparison.argparse.Namespace(first=None,
                 rustc=rustc or self.accept, compiler=compiler or self.reject, only=only,
                 jobs=4, keep=None, json=None, all=False, check=kind, new=None, memory="none",
                 clang=None, kinds=False, sample=False)
@@ -537,7 +537,7 @@ class RunTest(unittest.TestCase):
         comparison.REVIEWED.write_text(json.dumps(
             [{"match": "*", "outcome": "UNSOUND?", "reason": "fixed since"}]), encoding="utf-8")
         comparison.cases = lambda: [model.parse_key("int/class/push/once/none/value")]
-        arguments = comparison.argparse.Namespace(first=None, 
+        arguments = comparison.argparse.Namespace(first=None,
             rustc=self.accept, compiler=self.accept, only=["*"], jobs=1, keep=None, json=None,
             all=False, check="unsound", new=None, memory="none", clang=None, kinds=False, sample=False)
         with open("/dev/null", "w", encoding="utf-8") as sink:
