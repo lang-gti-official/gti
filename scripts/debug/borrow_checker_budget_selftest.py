@@ -152,6 +152,39 @@ class MeasurementTest(unittest.TestCase):
                 for p in (project.directory / "build/gti").rglob("*") if p.is_file()]
         self.assertEqual(left, ["native/deep/b"])
 
+    def test_the_editor_row_waits_for_its_own_version_and_refuses_errors(self) -> None:
+        # Replies first with the diagnostics of an older version, then late with its own.
+        (self.root / "gti_lsp").write_text(f"""#!{sys.executable}
+import json, sys, time
+def send(message):
+    body = json.dumps(message).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n%s" % (len(body), body))
+    sys.stdout.buffer.flush()
+while True:
+    size = int(sys.stdin.buffer.readline().split(b":")[1])
+    sys.stdin.buffer.readline()
+    message = json.loads(sys.stdin.buffer.read(size))
+    if "id" in message:
+        send({{"id": message["id"], "result": {{}}}})
+    if "textDocument" not in message.get("params", {{}}):
+        continue
+    document = message["params"]["textDocument"]
+    text = document.get("text") or message["params"]["contentChanges"][0]["text"]
+    found = [{{"severity": 1, "code": "GTI-S2017", "message": ""}}] if "9" in text else []
+    for version, wait in ((document["version"] - 1, 0), (document["version"], 0.2)):
+        time.sleep(wait)
+        send({{"method": "textDocument/publishDiagnostics", "params": {{
+            "uri": document["uri"], "version": version, "diagnostics": found}}}})
+""")
+        (self.root / "gti_lsp").chmod(0o755)
+        project = self.project(burn(self.root, "tool", ""))
+        server = budget.Server(project)
+        self.addCleanup(server.close)
+        self.assertGreater(server.diagnostics(project.original).wall_ms, 190)
+        self.assertGreater(server.diagnostics(project.text(1)).wall_ms, 190)
+        with self.assertRaisesRegex(budget.MeasurementError, "GTI-S2017"):
+            server.diagnostics(project.text(9))
+
     def test_a_slow_candidate_is_reported(self) -> None:
         tools = {label: burn(self.root, label, f"import sys\nif 'build' in sys.argv: "
                              f"sum(range({count}))")

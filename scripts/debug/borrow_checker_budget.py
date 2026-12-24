@@ -309,7 +309,8 @@ class Server:
     def close(self) -> None:
         self.process.kill()
         self.process.wait()
-        self.errors.close()
+        for stream in (self.process.stdin, self.process.stdout, self.errors):
+            stream.close()
 
 
 # ---------------------------------------------------------------------------
