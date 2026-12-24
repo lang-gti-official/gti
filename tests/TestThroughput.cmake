@@ -245,7 +245,7 @@ set(gti_tree_consistency_tests
   neovim_local_installer optimized_test_compiler_policy
   optimizer_coverage_growth plan_checks process_resource_policy_harness
   release_asset_sync release_train release_version_policy remote_runner
-  repository_hosting rollup semantic_header_boundary
+  repository_hosting rollup rust_borrow_comparison semantic_header_boundary
   single_body_scaling_measurement source_stdlib_ci
   stdlib_surface_context_controls stdlib_surface_manifest
   stdlib_surface_review_policy test_case_jobs test_ownership_map

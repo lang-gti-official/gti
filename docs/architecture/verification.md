@@ -342,6 +342,34 @@ Run a broad audit through the shared suite window when an acceptance plan
 calls for it. The [archived audit record](archive/verification.md#optional-local-language-audit)
 describes the model's coverage and retained failures.
 
+## Borrow comparison with Rust
+
+`scripts/debug/rust_borrow_comparison.py` compares GTI's borrow verdicts with
+`rustc` on generated pairs of programs. `rust_borrow_model.py` combines what is
+borrowed, what holds the borrow, how it gets there, the control flow around the
+store, what then happens to the owner, and how the holder is last used. Each
+fragment is written once for both languages. Lifetimes GTI elides or infers are
+written out in the Rust text.
+
+```sh
+python3 scripts/debug/rust_borrow_comparison.py run --compiler build-release/gti
+python3 scripts/debug/rust_borrow_comparison.py run --check unsound
+python3 scripts/debug/rust_borrow_comparison.py run --only '*/enum/kept*'
+python3 scripts/debug/rust_borrow_comparison.py show int/enum/kept_local/once/none/whole
+```
+
+It needs `rustc` on `PATH` and is run by hand; the full set takes several minutes. A
+program GTI accepts and Rust rejects is also run at `-O0` and `-O3`, since a wrong
+result proves the problem. `--check unsound` fails unless
+`rust_borrow_reviewed.json` explains every such program, by an open issue or by the
+reason GTI is right to differ, and fails when an entry no longer matches anything.
+False rejections and internal errors are counted and grouped; `--check all` would
+require reviewing those as well.
+
+`rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
+model covers only the shapes it builds. The CTest entry `rust_borrow_comparison`
+checks the tool's own decisions with stand-in compilers and needs no Rust.
+
 ## Failure capture and opt-in fuzzing
 
 `scripts/debug/capture_compiler_failure.py` retains a replayable direct-source
