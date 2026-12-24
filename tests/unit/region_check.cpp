@@ -703,6 +703,74 @@ int main() { return 0; }
                 {"Fine::constructor", accepted}}) != 0;
 }
 
+// Tools match these lines: every body of the program is accounted for, and a
+// rejection names its place and kind.
+GTI_UNIT_TEST(region_check_report_lines) {
+  const std::string source = R"(
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+};
+void escape(mut View& out) {
+  int y = 1;
+  out = View(y);
+}
+void none() {}
+int written() {
+  mut int x = 1;
+  int& seen = x;
+  x = 2;
+  return seen;
+}
+int main() {
+  int x = 1;
+  mut View view{x};
+  escape(view);
+  none();
+  return written() + view.value;
+}
+)";
+  std::string text;
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  SourceManager sources;
+  const std::filesystem::path path =
+      std::filesystem::current_path() / "regions.gti";
+  sources.set(path.string(), source);
+  RegionCheckReport report;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+    text = formatRegionReport(report, false, &sources);
+  };
+  (void)Frontend(options).analyze(path, source);
+  int failures = 0;
+  for (const std::string_view line :
+       {"region-check reject: kind=lifetime-too-short function=escape line=9 ",
+        "region-check reject: kind=written-while-borrowed function=written "
+        "line=15 column=3 borrow-line=14 borrow-column=3 file=",
+        " unaccounted=0 "})
+    if (text.find(line) == std::string::npos) {
+      std::cerr << "missing: " << line << '\n';
+      ++failures;
+    }
+  if (report.skipped["empty"] == 0)
+    ++failures;
+  if (report.bodies.empty()) {
+    std::cerr << "no MIR\n";
+    return failures + 1;
+  }
+  // A body the check misses must show.
+  report.bodies.pop_back();
+  if (formatRegionReport(report, false).find(" unaccounted=1 ") ==
+      std::string::npos)
+    ++failures;
+  if (failures)
+    std::cerr << text;
+  return failures;
+}
+
 // Measuring tools read this line, so its form is fixed.
 GTI_UNIT_TEST(region_check_summary) {
   RegionCheckReport report{.hasMir = true, .microseconds = 12.75};

@@ -333,13 +333,9 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
     fail("a type without lifetimes: " + *actual.incomplete);
     return result;
   }
-  if (!actual.bounds.empty()) {
-    fail("a specialization whose lifetimes have several sources");
-    return result;
-  }
   // The object's slots by the number `fresh` gave them. A specialization's
-  // own slot can repeat one of its argument's; every signature that takes or
-  // makes the object joins the two.
+  // own slot can repeat one of its argument's. Its constructors' signatures
+  // join the two, so either one stands for both here.
   std::vector<Region> numbers;
   flatten(actual.types.front(), numbers);
   if (numbers.size() != slots(type)) {
@@ -347,8 +343,14 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
     return result;
   }
   RegionSubstitution substitution;
-  if (!bindRegionType(*scheme->receiver, actual.types.front(), substitution)) {
+  RegionBindingRemainder remainder;
+  if (!bindRegionType(*scheme->receiver, actual.types.front(), substitution,
+                      remainder)) {
     fail("a class scheme that does not describe its application");
+    return result;
+  }
+  if (!remainder.bounds.empty()) {
+    fail("a class argument whose signature relates its own lifetimes");
     return result;
   }
   // A region only a signature mentions belongs to no slot.
@@ -365,10 +367,6 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
     if (applied.incomplete || applied.types.size() != 1) {
       fail("a member without lifetimes" +
            (applied.incomplete ? ": " + *applied.incomplete : std::string()));
-      continue;
-    }
-    if (!applied.bounds.empty()) {
-      fail("a field whose specialization has lifetimes of its own");
       continue;
     }
     Typed value{.type = applied.types.front().erased};
@@ -424,19 +422,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
   RegionSubstitution substitution;
-  // What the slots of a specialization that the arguments selected require.
+  // What binding the object's type leaves: slots that have to be one, and
+  // what callable signatures inside it require.
   std::vector<std::pair<Region, Region>> bounds;
-  const auto require = [&](const RegionTypes &types) {
-    for (const SchemeOutlives &bound : types.bounds) {
-      const auto *longer = std::get_if<SchemeRegion>(&bound.longer);
-      if (!longer) {
-        fail("a specialization bounded by a type parameter");
-        return false;
-      }
-      bounds.emplace_back(*longer, bound.shorter);
-    }
-    return true;
-  };
 
   // The instance says what the type parameters stand for: the class's first,
   // then the declaration's own. The object also says which of the class's
@@ -453,14 +441,28 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         fail("a type without lifetimes: " + *self.incomplete);
         return std::nullopt;
       }
-      if (!open || !bindRegionType(*open, self.types.front(), substitution)) {
+      RegionBindingRemainder remainder;
+      if (!open ||
+          !bindRegionType(*open, self.types.front(), substitution, remainder)) {
         fail("a class scheme that does not describe its application");
         return std::nullopt;
       }
-      if (!scheme.receiver)
+      if (!scheme.receiver) {
         substitution.regions.clear();
-      else if (!require(self))
-        return std::nullopt;
+      } else {
+        for (const auto &[first, second] : remainder.differing) {
+          bounds.emplace_back(first, second);
+          bounds.emplace_back(second, first);
+        }
+        for (const SchemeOutlives &bound : remainder.bounds) {
+          const auto *longer = std::get_if<SchemeRegion>(&bound.longer);
+          if (!longer) {
+            fail("a class argument bounded by a type parameter");
+            return std::nullopt;
+          }
+          bounds.emplace_back(*longer, bound.shorter);
+        }
+      }
     }
 
   // LC-7: a constructor's object is an input, and its lifetimes are written
@@ -541,8 +543,6 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       fail("a type without lifetimes: " + *numbered.incomplete);
       return std::nullopt;
     }
-    if (!require(numbered))
-      return std::nullopt;
     substitution.types.emplace(parameter.id, numbered.types.front());
   }
 
@@ -557,7 +557,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     RegionSubstitution matched{.regions = {},
                                .types = substitution.types,
                                .values = substitution.values};
-    if (bindRegionType(open, numbered.types.front(), matched))
+    RegionBindingRemainder unused;
+    if (bindRegionType(open, numbered.types.front(), matched, unused))
       substitution.values = std::move(matched.values);
     return true;
   };
@@ -633,13 +634,6 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       fail("a signature type without lifetimes: " + *applied.incomplete);
       return std::nullopt;
     }
-    if (!applied.bounds.empty() && !laneOrder.empty()) {
-      // `laneFresh` cannot tell these slots from the elements' own.
-      fail("a specialization whose lifetimes come from a parameter pack");
-      return std::nullopt;
-    }
-    if (!require(applied))
-      return std::nullopt;
     return std::move(applied.types);
   };
   if (receiver) {
@@ -719,9 +713,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   if (shape.result)
     finish(*shape.result);
   for (const auto &[longer, shorter] : bounds) {
-    if (positionOf[shorter] == staticRegion ||
+    if ((shorter != staticRegion && positionOf[shorter] == staticRegion) ||
         (longer != staticRegion && positionOf[longer] == staticRegion)) {
-      fail("a specialization bounded by a lifetime without a slot");
+      fail("an object's type that relates a lifetime without a slot");
       return std::nullopt;
     }
     shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);

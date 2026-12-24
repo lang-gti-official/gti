@@ -2878,7 +2878,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
-      (options.inspectSemantics ? "\nlambda-schemes" : "") +
+      (options.inspectSemantics || options.inspectMir ? "\nlambda-schemes"
+                                                      : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
@@ -2994,7 +2995,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .limits = options.limits,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
-                    .recordsLambdaSchemes = bool(options.inspectSemantics),
+                    .recordsLambdaSchemes =
+                        options.inspectSemantics || options.inspectMir,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3127,7 +3129,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
-    semantic.setLambdaSchemeRecording(bool(options.inspectSemantics));
+    semantic.setLambdaSchemeRecording(options.inspectSemantics ||
+                                      options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
