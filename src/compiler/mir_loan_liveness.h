@@ -27,6 +27,12 @@ struct MirDerivedLoanEnds {
   // Loans retired on entry to one switch arm.
   std::map<std::pair<HirStatementId, std::size_t>, std::vector<MirLoanId>>
       switchArmEntry;
+  // Loans retired once the first operand of a logical or conditional value
+  // completes, before it branches, with the statement that evaluates it. No
+  // operand it evaluates later uses them. They also keep the endpoint above,
+  // which then finds them already retired.
+  std::unordered_map<HirValueId, std::vector<MirLoanId>> afterFirstOperand;
+  std::unordered_map<MirLoanId, HirStatementId> retiredInOperand;
   // Development: loans left to their region's exit, with the statement whose
   // completion would otherwise have ended them.
   std::unordered_map<MirLoanId, HirStatementId> regionExit;

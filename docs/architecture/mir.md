@@ -3968,7 +3968,12 @@ verify the body immediately. Otherwise `deriveLoanEnds`
 (`mir_loan_liveness.cpp`) reads that pass's loans as `LoanFacts` (carriers,
 parent, stored and owner dependencies, entry, lifecycle binding, access,
 borrowed root) and plans each end over the body's statement tree. A second
-pass lowers the body with those ends materialized as `EndBorrow`. A loan whose carrier was moved away ends at
+pass lowers the body with those ends materialized as `EndBorrow`. Ends fall
+between statements, with one refinement: if every use in a loan's last statement
+lies in the first operand of a logical or conditional value, the loan ends when
+that operand completes, before the branch. A path that skips the operand ends the
+loan at the join. A loan's last statement in a loop that does not also create it
+gets no such end. A loan whose carrier was moved away ends at
 the move, since its authority went with it. Liveness also flows by type, as
 NLL's region liveness does: a binding that carries no loan of its own, whose
 type can hold a borrow (a reference, a text view, a lambda, or a value with
