@@ -1868,6 +1868,10 @@ paths = [
   "scripts/debug/lsp_probe.py",
   "scripts/debug/optimizer_differential.py",
   "scripts/debug/place_shape_matrix.py",
+  "scripts/debug/rust_borrow_comparison.py",
+  "scripts/debug/rust_borrow_model.py",
+  "scripts/debug/rust_borrow_reviewed.json",
+  "scripts/debug/rust_borrow_selftest.py",
   "scripts/debug/selftest.py",
   "scripts/debug/optimizer_invariants/",
 ]
