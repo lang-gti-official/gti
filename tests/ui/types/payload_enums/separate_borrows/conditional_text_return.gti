@@ -1,0 +1,32 @@
+// A function that returns its reference owner may store text under a condition.
+//@ run-pass
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Hold keep(int& value, bool flag) {
+  mut auto held = Hold(value, "static");
+  {
+    std::string owner = std::string("abc");
+    mut auto other = Hold(value, "static");
+    for (mut int i = 0; i < 2; ++i) {
+      if (flag) {
+        other.text = owner.view();
+      }
+    }
+    if (other.text.size() == 3) {
+      held.text = "seen";
+    }
+  }
+  return held;
+}
+int main() {
+  int owner = 2;
+  auto held = keep(owner, true);
+  return held.text == "seen" ? held.value - 2 : 1;
+}

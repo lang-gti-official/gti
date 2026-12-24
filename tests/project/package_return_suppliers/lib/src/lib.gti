@@ -1,12 +1,17 @@
 export module numbers;
+import std.panic;
 export namespace numbers {
-    int&<a> pick<lifetime a>(bool left, int&<a> a1, int&<a> a2) {
-        if (left) return a1;
+    int&<a> pick<lifetime a>(int index, int&<a> a1, int&<a> a2) {
+        if (index > 1) std::panic("no such input");
+        if (index == 0) return a1;
         return a2;
     }
     struct Box {
         mut int value = 13;
         Box() = default;
-        int& get() { return this.value; }
+        int& get() {
+            if (this.value == 0) std::panic("empty");
+            return this.value;
+        }
     };
 }

@@ -756,6 +756,28 @@ parent, access and path under the selected payload field and variant guard.
 The program verifier independently checks the complete ordered field mapping;
 this ancestry adapter supplies no proof for missing or unknown owners.
 
+Moving a named class into a payload hands over every dependency with its own
+source, parent and access. Independently supplied fields therefore keep
+separate parents, and body verification checks each source against its own
+parent. A local holding several separate groups, as after a store of text into
+a class that also stores a reference, has no single payload dependency set.
+Lowering rejects that payload as a borrow error
+(`PayloadUnresolvedBorrows`); it never picks one of the groups. It reports an
+argument whose owners it lost track of in the same way.
+
+Control-flow joins and loop exits keep every group a local may hold. A group
+may join when it is parentless or reborrows a formal's own entry loan, which
+lasts for the whole body. Any other parent makes the join unrepresentable.
+
+A class's reconstructed reference set survives a store to one of its fields,
+or an exclusive borrow of that field, only when neither can change a
+reference. Every step must be an ordinary field of one concrete record whose
+type can hold no borrow and has no tracked alternatives. A store of literal
+text also qualifies. Any other change makes the set unknown. When such a store
+reaches a payload construction without the whole object being replaced in
+between, verification reports the same borrow error. Other unknown payloads
+stay internal errors.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary
@@ -4487,11 +4509,29 @@ assignment. A by-value copy retains every known external group, while a
 reference binding retains the physical accessor loan. Function returns of such
 copies require a separate publication proof: actual returned SSA values must
 be typed copies with complete provenance, and each retained group must name a
-caller-owned shared reference formal admitted by the declared lifetime
-contract. Retiring the callee's bookkeeping capability does not end the caller's
-referent. This distinction applies only at the value-return boundary; ordinary
-reads and stores still require active dependencies. The return integration is
-under validation, including undeclared-supplier and local-owner rejection.
+caller-owned supplier admitted by the declared lifetime contract: the referent
+of a shared reference formal, what a by-value formal's stored references reach,
+or the receiver's own fields. Retiring the callee's bookkeeping capability does
+not end the caller's referent. This distinction applies only at the value-return
+boundary; ordinary reads and stores still require active dependencies.
+
+A returned record local that was given a new value leaves the function in one of
+two ways. If it holds one group, a Return loan takes that group over. Carrier
+flow then does not treat the group's end as expiring the returned value, because
+the Return loan protects the same owners until the body exits. Any other expired
+group in such a value rejects the return. If control flow left several groups in
+the local, no single loan can publish them: lowering asks the flow of the
+finished paths for the set, and the return carries no loan. Each such return is
+proved on its own by the copied-record rule above. A result with several
+reference paths also needs the complete per-path proof. Lowering joins two
+branch values by rooting their groups, as a replacement store does.
+
+Three cases stay rejected because the groups do not prove enough. A call,
+lambda or constructor that can write the local may leave a borrow of the local's
+own storage in it, which no group shows. A formal whose referent holds borrows
+may supply a result region with its own storage or with what it holds, and the
+supplier list does not say which. A by-value formal with a destructor may change
+what its references reach as the body returns.
 
 Retaining copies in an outer carrier extends demand for their dependencies;
 it does not extend directly borrowed local storage. Normal and failure cleanup

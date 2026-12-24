@@ -1,0 +1,6 @@
+// A package's copy of a function that cannot fail is not used: its caller would need a failure path, on which the borrow check rejects this program. The two that can fail are used.
+env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
+$ gti run --verbose
+? 42
+stderr: imported 2 checked package instances before body lowering
+!stderr: gti package source retry

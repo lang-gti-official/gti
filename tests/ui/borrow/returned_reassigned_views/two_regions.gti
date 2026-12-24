@@ -1,0 +1,46 @@
+// Each part of a returned local keeps its own region's owners on every path.
+//@ run-pass
+
+struct Pair<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Pair(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+
+Pair<a, b> plain<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Pair<_, _> t = Pair<_, _>(y, x);
+  t = Pair<_, _>(x, y);
+  return t;
+}
+
+Pair<a, b> branch<lifetime a, lifetime b>(int&<a> x, int&<b> y, int&<a> p,
+                                          int&<b> q, bool k) {
+  mut Pair<_, _> t = Pair<_, _>(p, q);
+  if (k) {
+    t = Pair<_, _>(x, y);
+  }
+  return t;
+}
+
+Pair<a, a> same<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Pair<_, _> t = Pair<_, _>(x, y);
+  if (k) {
+    t = Pair<_, _>(y, x);
+  }
+  return t;
+}
+
+int sum(Pair<_, _> t) { return t.x + t.y * 10; }
+
+int main() {
+  int a = 1;
+  int b = 2;
+  int c = 3;
+  int d = 4;
+  if (sum(plain(a, b)) != 21)
+    return 1;
+  if (sum(branch(a, b, c, d, true)) != 21 ||
+      sum(branch(a, b, c, d, false)) != 43)
+    return 2;
+  return sum(same(a, b, true)) == 12 && sum(same(a, b, false)) == 21 ? 0 : 3;
+}

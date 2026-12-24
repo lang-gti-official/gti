@@ -138,6 +138,203 @@ bool callerOwnedSharedContents(const MirBody &body, const MirLoan &loan) {
       });
 }
 
+std::optional<std::vector<MirCarrierRoot>>
+callerOwnedSharedSuppliers(const MirBody &body, const MirLoan &loan) {
+  if (loan.kind != MirLoanKind::Stored || loan.access != AccessMode::ReadOnly ||
+      loan.escapes || loan.parent || loan.storedDependency ||
+      loan.lifecycleBound || loan.twoPhase || loan.storedField ||
+      !loan.conditions.empty())
+    return std::nullopt;
+  std::vector<MirCarrierRoot> suppliers;
+  const auto supplied = [&](MirPlaceId id) {
+    const auto *source = body.findPlace(id);
+    if (!source || source->capture || source->foreignStorage)
+      return false;
+    // The caller owns what a by-value formal's references reach. The formal's
+    // own storage belongs to this body. A later group may name the entry
+    // contents only if nothing can have replaced them.
+    const auto carriedByValue = [&] {
+      const auto &path = source->projections;
+      if (source->root != MirPlaceRootKind::Binding ||
+          !source->initiallyAvailable || (path.empty() && !loan.entry) ||
+          (!path.empty() &&
+           (path.size() < 2 ||
+            path.back().kind != MirProjectionKind::Dereference ||
+            !std::all_of(path.begin(), path.end() - 1,
+                         [](const auto &projection) {
+                           return projection.kind == MirProjectionKind::Field;
+                         }))))
+        return false;
+      return std::any_of(
+          body.places.begin(), body.places.end(), [&](const MirPlace &whole) {
+            return whole.root == MirPlaceRootKind::Binding &&
+                   whole.binding == source->binding && !whole.capture &&
+                   whole.projections.empty() && whole.initiallyAvailable &&
+                   whole.type.kind == SemanticType::Class &&
+                   (loan.entry || whole.access == AccessMode::ReadOnly);
+          });
+    };
+    if (carriedByValue()) {
+      suppliers.push_back({MirPlaceRootKind::Binding, source->binding});
+      return true;
+    }
+    if (loan.entry)
+      return false;
+    if (source->root == MirPlaceRootKind::This) {
+      // Storage the receiver owns inline, never what its references reach.
+      if (body.kind != MirBodyKind::Function ||
+          !std::all_of(source->projections.begin(), source->projections.end(),
+                       [](const auto &projection) {
+                         return projection.kind == MirProjectionKind::Field;
+                       }))
+        return false;
+      suppliers.push_back({MirPlaceRootKind::This, 0});
+      return true;
+    }
+    const auto formal = mirReferentFormalPlace(body, id);
+    if (!formal ||
+        std::none_of(
+            body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
+              const auto *whole = body.findPlace(entry.source);
+              return entry.kind == MirLoanKind::Parameter && entry.entry &&
+                     whole && whole->root == MirPlaceRootKind::Binding &&
+                     whole->binding == *formal && whole->projections.empty() &&
+                     entry.access == AccessMode::ReadOnly && !entry.parent &&
+                     !entry.storedDependency && !entry.escapes &&
+                     std::find(entry.carriers.begin(), entry.carriers.end(),
+                               *formal) != entry.carriers.end();
+            }))
+      return false;
+    suppliers.push_back({MirPlaceRootKind::Binding, *formal});
+    return true;
+  };
+  if (!supplied(loan.source))
+    return std::nullopt;
+  for (const auto &dependency : loan.additionalDependencies)
+    if (dependency.parent || dependency.access != AccessMode::ReadOnly ||
+        !dependency.conditions.empty() ||
+        // An entry group's further fields come from the same formal.
+        (!(loan.entry && dependency.source == 0) &&
+         !supplied(dependency.source)))
+      return std::nullopt;
+  return suppliers;
+}
+
+CallWrittenContents callWrittenContents(const MirBody &body,
+                                        const MirCarrierFlow &flow) {
+  CallWrittenContents written;
+  // Every local whose storage a place may name, through any reference.
+  std::set<MirPlaceId> visited;
+  const auto write = [&](const auto &self, MirPlaceId id) -> void {
+    const auto *place = body.findPlace(id);
+    if (!place || !visited.insert(id).second)
+      return;
+    const auto through = [&](const MirLoan &loan) {
+      self(self, loan.source);
+      for (const auto &dependency : loan.additionalDependencies)
+        self(self, dependency.source);
+    };
+    if (place->root == MirPlaceRootKind::Loan) {
+      if (const auto *loan = body.findLoan(place->loan))
+        through(*loan);
+    } else if (place->root == MirPlaceRootKind::Binding && !place->capture) {
+      written.locals.insert(place->binding);
+      for (const auto &loan : body.loans)
+        if (std::find(loan.carriers.begin(), loan.carriers.end(),
+                      place->binding) != loan.carriers.end())
+          through(loan);
+    }
+  };
+  bool constructorWrites = false;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions) {
+      if (instruction.tombstone ||
+          instruction.kind == MirInstructionKind::Initialize ||
+          instruction.kind == MirInstructionKind::Assign)
+        continue;
+      if (const auto stores = flow.storeInputsByTarget.find(instruction.id);
+          stores != flow.storeInputsByTarget.end())
+        for (const auto &[root, held] : stores->second) {
+          if (root.kind == MirPlaceRootKind::Binding)
+            written.locals.insert(root.identity);
+          if (held)
+            written.groups.insert(held->begin(), held->end());
+        }
+      // Flow does not follow a constructor's stores into its arguments. One
+      // can write only through an exclusive reference: an argument's own, or
+      // one that an object passed by value holds, which makes it move-only.
+      if (instruction.kind != MirInstructionKind::Construct)
+        continue;
+      for (std::size_t index = 0; index < instruction.operands.size();
+           ++index) {
+        const auto &type = index < instruction.parameterTypes.size()
+                               ? instruction.parameterTypes[index]
+                               : instruction.operands[index].type;
+        const auto *value =
+            instruction.operands[index].kind == MirOperandKind::Value
+                ? body.findValue(instruction.operands[index].value)
+                : nullptr;
+        if (type.kind == SemanticType::Reference
+                ? type.referenceAccess != AccessMode::Mutable
+                : !value || value->info.traits.copyable ||
+                      !value->info.traits.containsBorrowedState)
+          continue;
+        constructorWrites = true;
+        const auto *input =
+            definitionFor(body, value ? value->id : MirValueId{0});
+        if (input && input->kind == MirInstructionKind::CallInput)
+          for (const auto &operand : input->operands)
+            write(write, operand.place);
+      }
+    }
+  if (constructorWrites)
+    for (const auto &loan : body.loans)
+      if (loan.access == AccessMode::Mutable) {
+        write(write, loan.source);
+        for (const auto &dependency : loan.additionalDependencies)
+          write(write, dependency.source);
+      }
+  // A copy of such a local holds what the local does.
+  for (bool changed = !written.locals.empty(); changed;) {
+    changed = false;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone || !instruction.destination ||
+            (instruction.kind != MirInstructionKind::Initialize &&
+             instruction.kind != MirInstructionKind::Assign) ||
+            instruction.operands.size() != 1)
+          continue;
+        const auto &operand = instruction.operands.front();
+        const auto *read = operand.kind == MirOperandKind::Value
+                               ? definitionFor(body, operand.value)
+                               : nullptr;
+        const auto *from = body.findPlace(read && read->operands.size() == 1
+                                              ? read->operands.front().place
+                                              : operand.place);
+        const auto *to = body.findPlace(*instruction.destination);
+        if (from && to && from->root == MirPlaceRootKind::Binding &&
+            to->root == MirPlaceRootKind::Binding &&
+            written.locals.contains(from->binding))
+          changed |= written.locals.insert(to->binding).second;
+      }
+  }
+  for (const auto &loan : body.loans)
+    if (std::any_of(loan.carriers.begin(), loan.carriers.end(),
+                    [&](auto id) { return written.locals.contains(id); }))
+      written.groups.insert(loan.id);
+  return written;
+}
+
+bool publishesWholeGroup(const MirLoan &published, const MirLoan &group) {
+  return published.kind == MirLoanKind::Return && published.escapes &&
+         !published.entry && group.kind == MirLoanKind::Stored &&
+         !group.escapes && published.source == group.source &&
+         published.access == group.access &&
+         published.storedDependency == group.storedDependency &&
+         published.conditions == group.conditions &&
+         published.additionalDependencies == group.additionalDependencies;
+}
+
 // Explicit failure intrinsics snapshot any message into the owned failure
 // record. They can trap and invoke the runtime, but cannot publish a borrowed
 // input into caller storage. Keep the exact failure-site contract

@@ -202,6 +202,23 @@ bool mirRootedGroup(const MirBody &body, const MirLoan &group,
   return true;
 }
 
+bool mirCoveredReference(const MirBody &body,
+                         const std::vector<MirLoanId> &held,
+                         MirLoanId reference) {
+  const auto *loan = body.findLoan(reference);
+  return loan &&
+         (loan->kind == MirLoanKind::CallResult ||
+          (loan->kind == MirLoanKind::Parameter && loan->entry)) &&
+         !loan->escapes && loan->access == AccessMode::ReadOnly &&
+         !loan->storedDependency && loan->additionalDependencies.empty() &&
+         std::any_of(held.begin(), held.end(), [&](MirLoanId id) {
+           const auto *group = body.findLoan(id);
+           return mirPlainSharedDependency(group) &&
+                  group->source == loan->source &&
+                  mirRootedGroup(body, *group, reference);
+         });
+}
+
 const MirLoan *
 mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
                       const ExpressionInfo &info, BorrowOriginKind origin,
@@ -3241,6 +3258,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                       : Fact{expired->second};
       }
     };
+    // Returning a record moves the group it holds into the Return loan, then
+    // ends the group. The Return loan protects the same owners until the
+    // caller takes over, so that end does not expire the returned value.
+    struct ReturnedGroup {
+      MirLoanId group = 0;
+      std::vector<MirValueId> values;
+    };
+    std::optional<ReturnedGroup> transferred;
     for (const auto &instruction : block->instructions) {
       if (wanted == FlowEffects::Complete && !result.effectsComplete)
         return {};
@@ -5888,6 +5913,33 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             state.roots[root] = empty();
             state.expiredRoots[root] = empty();
           }
+      if (!symbolicSummary && !instruction.tombstone &&
+          body.returnType.kind == SemanticType::Class &&
+          instruction.kind == MirInstructionKind::Borrow && instruction.loan &&
+          instruction.hirValue && instruction.operands.size() == 1 &&
+          instruction.operands.front().kind == MirOperandKind::Loan) {
+        const auto *published = body.findLoan(*instruction.loan);
+        const auto *group = body.findLoan(instruction.operands.front().loan);
+        if (published && group &&
+            published->producedBy == instruction.hirValue &&
+            mir_detail::publishesWholeGroup(*published, *group) &&
+            !state.unavailable.contains(group->id)) {
+          transferred = ReturnedGroup{.group = group->id};
+          for (const auto &value : body.values) {
+            if (value.sourceValue != instruction.hirValue)
+              continue;
+            const auto held = state.values.find(value.id);
+            const auto expired = state.expiredValues.find(value.id);
+            if (held != state.values.end() && held->second &&
+                std::find(held->second->begin(), held->second->end(),
+                          group->id) != held->second->end() &&
+                expired != state.expiredValues.end() && expired->second &&
+                std::find(expired->second->begin(), expired->second->end(),
+                          group->id) == expired->second->end())
+              transferred->values.push_back(value.id);
+          }
+        }
+      }
       if (instruction.kind == MirInstructionKind::EndBorrow &&
           instruction.loan) {
         const auto ended = *instruction.loan;
@@ -5957,6 +6009,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         };
         expire(state.roots, state.expiredRoots);
         expire(state.values, state.expiredValues);
+        if (transferred && transferred->group == ended)
+          for (const auto value : transferred->values)
+            std::erase(*state.expiredValues[value], ended);
       }
     }
     if (block->terminator.kind == MirTerminatorKind::Invoke && !beforeInvoke) {

@@ -82,6 +82,12 @@ mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
 [[nodiscard]] bool mirRootedGroup(const MirBody &body, const MirLoan &group,
                                   MirLoanId reference);
 
+// Whether `reference`, one of the loans a value holds, is a shared reference
+// that a group the value holds too stands for: both borrow the same place.
+[[nodiscard]] bool mirCoveredReference(const MirBody &body,
+                                       const std::vector<MirLoanId> &held,
+                                       MirLoanId reference);
+
 // Text copied through a reference mapped to a stored receiver field keeps
 // the owning storage loan as well as the independently tracked text owners.
 [[nodiscard]] const MirLoan *

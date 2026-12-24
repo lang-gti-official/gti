@@ -4233,6 +4233,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   const auto immutableDataLoan = [&](MirLoanId id) {
     return mir_detail::immutableStaticLoan(body, id, program);
   };
+  std::optional<mir_detail::CallWrittenContents> callWritten;
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> conditionalViewDependencies;
   for (const auto &block : body.blocks)
@@ -9609,12 +9610,25 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                        block.id);
     }
 
+    const auto *returnedValue =
+        block.terminator.value &&
+                block.terminator.value->kind == MirOperandKind::Value
+            ? body.findValue(block.terminator.value->value)
+            : nullptr;
+    const bool returnsBorrowedRecord =
+        returnedValue && returnedValue->info.traits.containsBorrowedState;
+    const auto returnedGroups = carried.returned.find(block.id);
+    const bool returnsReplacedRecord =
+        body.returnType.kind == SemanticType::Class &&
+        returnedGroups != carried.returned.end() && returnedGroups->second &&
+        std::any_of(
+            returnedGroups->second->begin(), returnedGroups->second->end(),
+            [&](MirLoanId id) { return replacedDependencies.contains(id); });
     if (const auto read = carried.unavailableExits.find(block.id);
         read != carried.unavailableExits.end() && read->second)
       for (const auto loan : *read->second) {
         // Initialization and aggregate construction retain dependencies too:
         // a return cannot erase their expiry merely by avoiding Assign.
-        // Explicit return-loan transfers keep their existing authority checks.
         // Ending a callee-local capability does not expire its caller-owned
         // referent. This exception is solely for value return publication;
         // all store/ordinary read checks still require active dependencies,
@@ -9625,10 +9639,18 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             body.findLoan(loan) &&
             (mir_detail::callerOwnedSharedContents(body,
                                                    *body.findLoan(loan)) ||
-             mir_detail::callerOwnedTextContents(body, *body.findLoan(loan))))
+             mir_detail::callerOwnedTextContents(body, *body.findLoan(loan)) ||
+             // Only a record with a visible borrow has a result contract
+             // that admits every one of these owners by name.
+             (returnsBorrowedRecord && mir_detail::callerOwnedSharedSuppliers(
+                                           body, *body.findLoan(loan)))))
           continue;
+        // The Return loan keeps only the group it took over, which has not
+        // expired. When a store replaced what the value holds, a group beside
+        // that one, as from another path, may borrow an unrelated owner that
+        // nothing protects any more.
         if (block.terminator.kind == MirTerminatorKind::Return &&
-            !block.terminator.returnLoan &&
+            (!block.terminator.returnLoan || returnsReplacedRecord) &&
             (plainStoredDependency(loan) ||
              mirBodyDependency(body, loan, true))) {
           auto rejected =
@@ -9651,6 +9673,40 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return rejected;
         }
       }
+    // A store replaced what the returned record holds, and a call wrote to it
+    // too. The groups flow knows of do not then show all it may refer to.
+    if (const auto returned = carried.returned.find(block.id);
+        block.terminator.kind == MirTerminatorKind::Return &&
+        body.returnType.kind == SemanticType::Class && returnsBorrowedRecord &&
+        returned != carried.returned.end() && returned->second) {
+      const auto &held = *returned->second;
+      const auto replaced =
+          std::find_if(held.begin(), held.end(), [&](MirLoanId id) {
+            return replacedDependencies.contains(id);
+          });
+      if (replaced != held.end()) {
+        if (!callWritten)
+          callWritten = mir_detail::callWrittenContents(body, carried);
+        const auto *read = mir_detail::definitionFor(body, returnedValue->id);
+        const auto *local = read && read->operands.size() == 1
+                                ? body.findPlace(read->operands.front().place)
+                                : nullptr;
+        if ((local && local->root == MirPlaceRootKind::Binding &&
+             callWritten->locals.contains(local->binding)) ||
+            (block.terminator.returnLoan &&
+             callWritten->groups.contains(*replaced))) {
+          auto rejected = failure(body, owner,
+                                  "returned value holds dependency loan " +
+                                      std::to_string(*replaced) +
+                                      " beside contents a call may have stored",
+                                  block.id);
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::ExpiredDependency,
+              .loan = *replaced};
+          return rejected;
+        }
+      }
+    }
     if (block.terminator.value) {
       if (auto invalid =
               checkOperand(*block.terminator.value, "a terminator")) {

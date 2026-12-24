@@ -2,8 +2,8 @@ import gears;
 import std.functional;
 int add_one(int value) { return value + 1; }
 int main() {
-    if (gears::teeth() != &gears::TEETH) return 1;
-    if (unsafe { *gears::teeth() } != 12) return 2;
+    if (gears::teeth(1) != &gears::TEETH) return 1;
+    if (unsafe { *gears::teeth(1) } != 12) return 2;
     if (gears::size(1) != 5) return 3;
     int last = unsafe { gears::size_unchecked(2) };
     if (last != 8) return 4;
