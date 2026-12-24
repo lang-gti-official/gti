@@ -379,6 +379,29 @@ public:
   Pick() = default;
   int get() { return 0; }
 };
+class Hold<T, K> {
+  T item;
+public:
+  Hold(T item) : item(item) {}
+};
+class Hold<T&, K> {
+  T& item;
+public:
+  Hold(T& item) : item(item) {}
+  T& value() { return this.item; }
+};
+int held() {
+  int x = 1;
+  Hold<int&, int> hold{x};
+  return hold.value();
+}
+int changed() {
+  mut int x = 1;
+  Hold<int&, int> hold{x};
+  int& seen = hold.value();
+  x = 2;
+  return seen;
+}
 int read<T, K>(Pick<T, K>& pick) { return 1; }
 class Lease<lifetime held> {
   View<held> view;
@@ -401,11 +424,46 @@ int leased() {
   x = 2;
   return lease.get();
 }
-int main() { return many() + leased(); }
+int main() { return many() + leased() + held() + changed(); }
 )",
                {{"many", accepted},
                 {"forward", accepted},
                 {"read", accepted},
+                {"Hold::value", accepted},
+                {"held", accepted},
+                {"changed", rejected, "conflicts with a borrow"},
                 {"Lease::constructor", accepted},
                 {"leased", rejected, "conflicts with a borrow"}}) != 0;
+}
+
+// A reference to an interface keeps what the object behind it borrows, though
+// the interface's own type names no lifetime.
+GTI_UNIT_TEST(region_check_bases) {
+  return check("bases", classes + R"(
+interface Shape { int get(); };
+class Seen<lifetime a> : public Shape {
+  View<a> view;
+public:
+  Seen(View<a> view) : view(view) {}
+  int get() override { return this.view.get(); }
+};
+int early() {
+  mut int x = 1;
+  Seen<_> seen{View<_>(x)};
+  Shape& shape = seen;
+  int got = shape.get();
+  x = 2;
+  return got;
+}
+int late() {
+  mut int x = 1;
+  Seen<_> seen{View<_>(x)};
+  Shape& shape = seen;
+  x = 2;
+  return shape.get();
+}
+int main() { return early() + late(); }
+)",
+               {{"early", accepted},
+                {"late", rejected, "conflicts with a borrow"}}) != 0;
 }

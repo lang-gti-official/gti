@@ -333,7 +333,13 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
     fail("a type without lifetimes: " + *actual.incomplete);
     return result;
   }
-  // The object's slots by the number `fresh` gave them.
+  if (!actual.bounds.empty()) {
+    fail("a specialization whose lifetimes have several sources");
+    return result;
+  }
+  // The object's slots by the number `fresh` gave them. A specialization's
+  // own slot can repeat one of its argument's; every signature that takes or
+  // makes the object joins the two.
   std::vector<Region> numbers;
   flatten(actual.types.front(), numbers);
   if (numbers.size() != slots(type)) {
@@ -418,57 +424,90 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
   RegionSubstitution substitution;
-  // Regions bound by a signature belong to no slot. The rest get a number
-  // here, so the first occurrence does not decide.
-  std::vector<Region> own;
-  std::vector<bool> written;
-  for (SchemeRegion region = 1; region < scheme.regions.size(); ++region) {
-    const SchemeRegionKind kind = scheme.regions[region].kind;
-    if (kind == SchemeRegionKind::Bound) {
-      substitution.regions[region] = staticRegion;
-      continue;
-    }
-    substitution.regions[region] = fresh();
-    own.push_back(next);
-    written.push_back(kind != SchemeRegionKind::Elided);
-  }
-
-  // LC-7: a constructor's object is an input, and its lifetimes are written
-  // only where a parameter names them.
-  if (scheme.owner.kind == SchemeOwner::Kind::Constructor) {
-    std::vector<bool> named(scheme.regions.size());
-    const std::function<void(const RegionType &)> name =
-        [&](const RegionType &type) {
-          for (const SchemeRegion region : type.regions)
-            named[region] = true;
-          for (const RegionType &argument : type.arguments)
-            name(argument);
-        };
-    for (const RegionType &parameter : scheme.parameters)
-      name(parameter);
-    std::size_t position = 0;
-    for (SchemeRegion region = 1; region < scheme.regions.size(); ++region)
-      if (scheme.regions[region].kind != SchemeRegionKind::Bound) {
-        if (!named[region])
-          written[position] = false;
-        ++position;
+  // What the slots of a specialization that the arguments selected require.
+  std::vector<std::pair<Region, Region>> bounds;
+  const auto require = [&](const RegionTypes &types) {
+    for (const SchemeOutlives &bound : types.bounds) {
+      const auto *longer = std::get_if<SchemeRegion>(&bound.longer);
+      if (!longer) {
+        fail("a specialization bounded by a type parameter");
+        return false;
       }
-  }
+      bounds.emplace_back(*longer, bound.shorter);
+    }
+    return true;
+  };
 
   // The instance says what the type parameters stand for: the class's first,
-  // then the declaration's own.
+  // then the declaration's own. The object also says which of the class's
+  // lifetimes are one: `Box<int&>` may name its argument's in its own slots.
   if (object)
     if (const RegionScheme *owner = declaration(*object)) {
+      const RegionType *open = owner->receiver ? &*owner->receiver : nullptr;
+      if (scheme.receiver)
+        open = scheme.receiver->erased.kind == Kind::Reference
+                   ? &scheme.receiver->arguments.front()
+                   : &*scheme.receiver;
       const RegionTypes self = schemes.freshRegionType(*object, fresh);
-      RegionSubstitution matched;
-      if (self.incomplete || !owner->receiver ||
-          !bindRegionType(*owner->receiver, self.types.front(), matched)) {
+      if (self.incomplete) {
+        fail("a type without lifetimes: " + *self.incomplete);
+        return std::nullopt;
+      }
+      if (!open || !bindRegionType(*open, self.types.front(), substitution)) {
         fail("a class scheme that does not describe its application");
         return std::nullopt;
       }
-      substitution.types = std::move(matched.types);
-      substitution.values = std::move(matched.values);
+      if (!scheme.receiver)
+        substitution.regions.clear();
+      else if (!require(self))
+        return std::nullopt;
     }
+
+  // LC-7: a constructor's object is an input, and its lifetimes are written
+  // only where a parameter names them.
+  std::unordered_set<SchemeRegion> named;
+  const std::function<void(const RegionType &)> name =
+      [&](const RegionType &type) {
+        named.insert(type.regions.begin(), type.regions.end());
+        for (const RegionType &argument : type.arguments)
+          name(argument);
+      };
+  for (const RegionType &parameter : scheme.parameters)
+    name(parameter);
+
+  // Regions bound by a signature belong to no slot. The rest have a number
+  // before any type is applied, so the first occurrence does not decide.
+  struct Own {
+    Region region = staticRegion;
+    bool written = false;
+    std::string name;
+  };
+  std::vector<Own> own;
+  for (SchemeRegion region = 1; region < scheme.regions.size(); ++region) {
+    const SchemeRegionInfo &info = scheme.regions[region];
+    if (info.kind == SchemeRegionKind::Bound) {
+      substitution.regions[region] = staticRegion;
+      continue;
+    }
+    const auto known = substitution.regions.find(region);
+    const Region number =
+        known == substitution.regions.end() ? fresh() : known->second;
+    substitution.regions[region] = number;
+    const bool written = info.kind != SchemeRegionKind::Elided &&
+                         (scheme.owner.kind != SchemeOwner::Kind::Constructor ||
+                          named.contains(region));
+    const auto same =
+        std::find_if(own.begin(), own.end(),
+                     [&](const Own &other) { return other.region == number; });
+    if (same == own.end()) {
+      own.push_back({number, written, info.name});
+      continue;
+    }
+    same->written |= written;
+    if (same->name.empty())
+      same->name = info.name;
+  }
+
   std::unordered_set<GenericParameterId> packIds;
   const std::function<void(const RegionType &)> findPacks =
       [&](const RegionType &part) {
@@ -502,19 +541,24 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       fail("a type without lifetimes: " + *numbered.incomplete);
       return std::nullopt;
     }
+    if (!require(numbered))
+      return std::nullopt;
     substitution.types.emplace(parameter.id, numbered.types.front());
   }
 
-  // Matching the concrete types adds the compile-time values.
+  // Matching the concrete types adds the compile-time values, and only them:
+  // the lifetimes and types are known.
   const auto bind = [&](const RegionType &open, const SemanticType &actual) {
     const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
     if (numbered.incomplete) {
       fail("a type without lifetimes: " + *numbered.incomplete);
       return false;
     }
-    RegionSubstitution matched = substitution;
+    RegionSubstitution matched{.regions = {},
+                               .types = substitution.types,
+                               .values = substitution.values};
     if (bindRegionType(open, numbered.types.front(), matched))
-      substitution = std::move(matched);
+      substitution.values = std::move(matched.values);
     return true;
   };
   std::optional<SemanticType> receiver;
@@ -576,14 +620,11 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const Region made = fresh();
     if (!laneOrder.empty())
       laneRegions[laneOrder[laneCalls++ % laneOrder.size()]].push_back(made);
-    own.push_back(made);
-    written.push_back(false);
+    own.push_back({made, false, {}});
     return made;
   };
 
   SignatureShape shape;
-  // What the slots of a specialization that the arguments selected require.
-  std::vector<std::pair<Region, Region>> bounds;
   const auto apply =
       [&](const RegionType &pattern) -> std::optional<std::vector<RegionType>> {
     RegionTypes applied = schemes.substituteRegionTypes({pattern}, substitution,
@@ -592,14 +633,13 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       fail("a signature type without lifetimes: " + *applied.incomplete);
       return std::nullopt;
     }
-    for (const SchemeOutlives &bound : applied.bounds) {
-      const auto *longer = std::get_if<SchemeRegion>(&bound.longer);
-      if (!longer || !laneOrder.empty()) {
-        fail("a specialization whose lifetimes come from a parameter pack");
-        return std::nullopt;
-      }
-      bounds.emplace_back(*longer, bound.shorter);
+    if (!applied.bounds.empty() && !laneOrder.empty()) {
+      // `laneFresh` cannot tell these slots from the elements' own.
+      fail("a specialization whose lifetimes come from a parameter pack");
+      return std::nullopt;
     }
+    if (!require(applied))
+      return std::nullopt;
     return std::move(applied.types);
   };
   if (receiver) {
@@ -648,12 +688,10 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     shape.unwritten.push_back(unwritten);
     positionOf[region] = static_cast<Region>(shape.unwritten.size());
   };
-  for (std::size_t i = 0; i < own.size(); ++i)
-    number(own[i], !written[i]);
-  for (SchemeRegion region = 1; region < scheme.regions.size(); ++region)
-    if (scheme.regions[region].kind != SchemeRegionKind::Bound)
-      shape.names.push_back(scheme.regions[region].name);
-  shape.names.resize(own.size());
+  for (const Own &one : own) {
+    number(one.region, !one.written);
+    shape.names.push_back(one.name);
+  }
   const auto slotsOf = [&](GenericParameterId id) {
     std::vector<Region> regions;
     if (const auto bound = substitution.types.find(id);
@@ -680,8 +718,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     finish(value);
   if (shape.result)
     finish(*shape.result);
-  for (const auto &[longer, shorter] : bounds)
+  for (const auto &[longer, shorter] : bounds) {
+    if (positionOf[shorter] == staticRegion ||
+        (longer != staticRegion && positionOf[longer] == staticRegion)) {
+      fail("a specialization bounded by a lifetime without a slot");
+      return std::nullopt;
+    }
     shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);
+  }
   for (const SchemeOutlives &relation : scheme.declared) {
     const auto regionsOf = [&](SchemeRegion region) -> std::vector<Region> {
       if (const auto lanes = laneRegions.find(region);

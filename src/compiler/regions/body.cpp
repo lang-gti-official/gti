@@ -754,13 +754,16 @@ private:
   }
 
   void assign(Point at, const Typed &to, Typed from, std::string_view what) {
-    if (to.regions.empty() && (to.type.kind != Kind::Reference))
-      return;
     if (from.type.kind == Kind::NullPtr)
       return;
     if (from.type.kind == Kind::Reference && to.type.kind != Kind::Reference)
       // The value behind the reference is read.
       from = types.referent(from);
+    // Only a type that names no lifetime on either side is done here: an
+    // interface can hide what its object borrows.
+    if (from.regions.empty() && to.regions.empty() &&
+        to.type.kind != Kind::Reference)
+      return;
     if (sameShape(from.type, to.type)) {
       relate(at, from, to, what);
       return;
