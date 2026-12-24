@@ -790,6 +790,15 @@ private:
             {}, underReadme || entry.level == 3));
   }
 
+  // Nested types are listed on the page of their type instead.
+  std::vector<std::size_t> topLevel(const DocNamespace &space) const {
+    std::vector<std::size_t> result;
+    for (const std::size_t item : space.items)
+      if (model.items[item].owner == noDocEntry)
+        result.push_back(item);
+    return result;
+  }
+
   std::string itemCounts(const std::vector<std::size_t> &items) const {
     std::string result;
     for (const Section &section : pageSections) {
@@ -823,8 +832,12 @@ private:
                         .selfType = {},
                         .package = space.package,
                         .module = noDocEntry});
-    if (text.empty())
-      text = itemCounts(space.items);
+    if (text.empty()) {
+      text = itemCounts(topLevel(space));
+      if (!space.children.empty())
+        text += (text.empty() ? "" : ", ") +
+                counted(space.children.size(), "namespace", "namespaces");
+    }
     return row("space", link(page, space.page, escapeHtml(shownName)), text);
   }
 
@@ -895,7 +908,7 @@ private:
         rows += moduleRow(page, model.modules[module]);
       section("modules", "Modules", package.modules.size(), rows);
     }
-    itemTables(page, model.namespaces[package.globalNamespace].items, false,
+    itemTables(page, topLevel(model.namespaces[package.globalNamespace]), false,
                contents);
     if (package.facts != nullptr && !package.facts->dependencies.empty()) {
       std::string rows;
@@ -1040,12 +1053,7 @@ private:
       contents.push_back(sidebarLink("#namespaces", "Namespaces", false,
                                      std::to_string(space.children.size())));
     }
-    // Nested types are listed on the page of their type.
-    std::vector<std::size_t> items;
-    for (const std::size_t item : space.items)
-      if (model.items[item].owner == noDocEntry)
-        items.push_back(item);
-    itemTables(page, items, false, contents);
+    itemTables(page, topLevel(space), false, contents);
     page.sidebar = onThisPage(contents) + namespaceList(page, id);
     finish(page,
            space.qualifiedName + " - " + model.packages[space.package].name);

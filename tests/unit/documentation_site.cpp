@@ -374,6 +374,11 @@ GTI_UNIT_TEST(documentation_site_pages) {
   const std::string conceptKey = measurable.key;
   fixture.add(Kind::GlobalVariable, "limit", "constexpr int32_t limit = 3")
       .package->constant = true;
+  const std::string outer =
+      fixture.add(Kind::Struct, "Outer", "struct Outer").key;
+  fixture.add(Kind::Struct, "Outer::Inner", "struct Inner", "app.shapes",
+              outer);
+  fixture.add(Kind::Function, "far::deep::go", "void go()");
   // Reopens the dependency's namespace without adding to it.
   fixture.add(Kind::Namespace, "dep", "namespace dep");
   fixture.add(Kind::Namespace, "ui", "namespace ui");
@@ -424,6 +429,11 @@ GTI_UNIT_TEST(documentation_site_pages) {
          "dependencies");
   expect(!contains(home, ">dep</a></dt><dd></dd>"), "reopened namespace");
   expect(contains(home, "id=\"constants\""), "global declarations");
+
+  expect(contains(home, "struct.Outer.html") && !contains(home, "Outer.Inner"),
+         "nested types belong to their type");
+  expect(contains(home, "far/index.html\">far</a></dt><dd>1 namespace</dd>"),
+         "namespace of namespaces");
 
   const std::string page = file(site, "app/ui/struct.Circle.html");
   const auto before = [&](std::string_view first, std::string_view second) {
