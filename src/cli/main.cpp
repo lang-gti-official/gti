@@ -1,4 +1,4 @@
-#include "../driver/native_macro.h"
+#include "../driver/procedural_worker.h"
 #include "build_progress.h"
 #include "compiler_heap.h"
 #include "gti/background_release.h"
@@ -14,11 +14,14 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/dependencies.h"
+#include "gti/driver/documentation_html.h"
 #include "gti/driver/install.h"
 #include "gti/driver/macos_bundle.h"
 #include "gti/driver/native_toolchain.h"
+#include "gti/driver/package_documentation.h"
 #include "gti/driver/process.h"
 #include "gti/driver/project.h"
+#include "gti/driver/project_records.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
@@ -38,6 +41,7 @@
 #include <charconv>
 #include <csignal>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -426,6 +430,8 @@ void printUsage(std::ostream &stream) {
          "       gti registry status [name]\n"
          "       gti clean\n"
          "       gti metadata [--format json] [--package <name>]\n"
+         "       gti doc [path] [--format html|json] [--output <path>] "
+         "[--open]\n"
          "       gti format [--check] [path...]\n"
          "       gti format init [directory]\n"
          "       gti bindgen <header.h> [-o <out.gti>] [--module <name>] "
@@ -523,6 +529,13 @@ void printUsage(std::ostream &stream) {
       << "\n"
          "Project build options:\n"
          "      --package <name> Select a package from the active workspace.\n"
+         "\nDoc options (gti doc only):\n"
+         "      --format <mode> html (default) or json.\n"
+         "      --output <path> Write to this path (default "
+         "build/doc/index.html or .json); - writes stdout.\n"
+         "      --include-private Include private declarations.\n"
+         "      --no-deps      Omit dependency declarations.\n"
+         "      --open         Open the generated HTML in a browser.\n"
          "      --profile <name> Select a manifest profile (default: dev).\n"
          "      --target <triple>\n"
          "                       Build for a target triple (default: host).\n"
@@ -3278,6 +3291,9 @@ int buildProjectPlan(
     std::filesystem::path *unsupportedLibrary = nullptr) {
   lang::driver::CompiledLibrarySnapshots localLibraries;
   auto &libraries = selectedLibraries ? *selectedLibraries : localLibraries;
+  if (options.useCache)
+    lang::driver::ProjectRecords::open(plan.workspaceRoot() /
+                                       "build/gti/cache");
   if (options.useCache && !capturedLibrary) {
     lang::driver::BuildMemo::open(plan.workspaceRoot() /
                                   "build/gti/cache/memo");
@@ -3506,7 +3522,8 @@ int buildProjectPlan(
                         result.compiledPackageProof};
   if (options.useCache && !capturedLibrary)
     lang::driver::BuildMemo::save();
-  progress.finish(status == exitCode(ExitStatus::Success));
+  progress.finish(status == exitCode(ExitStatus::Success),
+                  result.cache.status == lang::driver::BuildCacheStatus::Hit);
   return status;
 }
 
@@ -5132,11 +5149,114 @@ int runBindgen(int argc, char *argv[]) {
              : exitCode(ExitStatus::Io);
 }
 
+int runDocumentation(int argc, char *argv[]) {
+  std::filesystem::path start = ".";
+  std::optional<std::filesystem::path> output;
+  std::string format = "html";
+  bool includePrivate = false;
+  bool noDeps = false;
+  bool open = false;
+  bool hasPath = false;
+  for (int i = 2; i < argc; ++i) {
+    const std::string_view argument = argv[i];
+    if (argument == "--help" || argument == "-h") {
+      printUsage(std::cout);
+      return exitCode(ExitStatus::Success);
+    }
+    if (argument == "--format" || argument == "--output") {
+      if (i + 1 >= argc) {
+        std::cerr << "gti doc: " << argument << " requires a value\n";
+        return exitCode(ExitStatus::Usage);
+      }
+      if (argument == "--format")
+        format = argv[++i];
+      else
+        output = std::filesystem::path(argv[++i]);
+    } else if (argument == "--include-private") {
+      includePrivate = true;
+    } else if (argument == "--no-deps") {
+      noDeps = true;
+    } else if (argument == "--open") {
+      open = true;
+    } else if (!argument.empty() && argument.front() != '-' && !hasPath) {
+      start = argument;
+      hasPath = true;
+    } else {
+      std::cerr << "gti doc: unexpected argument '" << argument << "'\n";
+      return exitCode(ExitStatus::Usage);
+    }
+  }
+  if (format != "html" && format != "json") {
+    std::cerr << "gti doc: --format must be html or json\n";
+    return exitCode(ExitStatus::Usage);
+  }
+  if (open && (format != "html" || (output && *output == "-"))) {
+    std::cerr << "gti doc: --open requires an HTML file output\n";
+    return exitCode(ExitStatus::Usage);
+  }
+  const std::filesystem::path destination =
+      output.value_or(std::filesystem::path("build/doc") /
+                      (format == "html" ? "index.html" : "index.json"));
+  try {
+    const lang::DocumentationIndex index =
+        lang::driver::documentPackage(start, includePrivate, noDeps);
+    const std::string contents =
+        format == "html" ? lang::driver::renderDocumentationHtml(index)
+                         : lang::serializeDocumentationIndexJson(index);
+    if (destination == "-") {
+      std::cout << contents;
+      if (contents.empty() || contents.back() != '\n')
+        std::cout << '\n';
+      return std::cout ? exitCode(ExitStatus::Success)
+                       : exitCode(ExitStatus::Io);
+    }
+    std::error_code error;
+    if (!destination.parent_path().empty())
+      std::filesystem::create_directories(destination.parent_path(), error);
+    if (error) {
+      std::cerr << "gti doc: " << error.message() << '\n';
+      return exitCode(ExitStatus::Io);
+    }
+    if (!writeFile(destination, contents))
+      return exitCode(ExitStatus::Io);
+    std::cout << destination.string() << '\n';
+    if (open) {
+      const std::filesystem::path absoluteDestination =
+          std::filesystem::absolute(destination, error);
+      if (error) {
+        std::cerr << "gti doc: " << error.message() << '\n';
+        return exitCode(ExitStatus::Io);
+      }
+      std::string opener;
+#if defined(__APPLE__)
+      opener = "open";
+#elif defined(__linux__)
+      opener = "xdg-open";
+#else
+      std::cerr << "gti doc: --open is unsupported on this platform\n";
+      return exitCode(ExitStatus::Usage);
+#endif
+      const auto opened =
+          lang::driver::invokeProcess({opener, absoluteDestination.string()});
+      if (!opened.succeeded()) {
+        std::cerr << "gti doc: could not open " << destination << ": "
+                  << opened.output << '\n';
+        return exitCode(ExitStatus::Io);
+      }
+    }
+    return exitCode(ExitStatus::Success);
+  } catch (const std::exception &error) {
+    std::cerr << "gti doc: " << error.what() << '\n';
+    return exitCode(ExitStatus::Compilation);
+  }
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   lang::cli::startCompilerHeap();
-  lang::configureNativeMacros();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
   // Permit presentation options before a subcommand, without scanning through
   // operands (e.g. an output file literally named --progress=never).
@@ -5164,6 +5284,8 @@ int main(int argc, char *argv[]) {
   argv = arguments.data();
   const std::string_view command =
       argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+  if (command == "doc")
+    return runDocumentation(argc, argv);
   if (command == "build" || command == "check" || command == "run" ||
       command == "test" || command == "verify" || command == "install") {
     ProjectOptions options;
@@ -5181,6 +5303,8 @@ int main(int argc, char *argv[]) {
     if (argumentResult == ArgumentResult::ExitFailure) {
       return exitCode(ExitStatus::Usage);
     }
+    if (!options.useCache)
+      lang::driver::worker::disableLibraryCache();
     if (options.command == ProjectCommand::Verify) {
       return runProjectVerify(options, argv[0]);
     }

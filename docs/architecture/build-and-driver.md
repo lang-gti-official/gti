@@ -97,14 +97,19 @@ choice enters a compilation request, manifest, executable or cache key.
   facts, manifest/dependency/registry services and native argument policy. It
   links the compiler and small runtime transport support, without LLVM codegen,
   the C++ emitter or bindgen. The driver and LSP consume this same implementation.
+- `gti_macro_host` owns the [native macro engine](backend.md#native-procedural-macro-worker):
+  emission and linking of macro libraries, the worker process and saved records.
+  It links the LLVM backend, not the build driver or bindgen. The driver and
+  LSP choose the engine through its one entry point.
 - `gti_driver` in `include/gti/driver/` and `src/driver/` owns immutable
   compilation/build requests, resources, manifests, project plans, artifacts,
   native command construction, and process execution.
 - `src/cli/` owns argument routing, diagnostics/output presentation, and exit
   status. It constructs driver requests rather than reimplementing compilation.
 - `gti_lsp` is built whenever `GTI_BUILD_LSP` is enabled. It links `gti_project_services`
-  for canonical read-only manifest discovery and selected configuration, but
-  does not construct compilation, backend, or native-process requests. Its
+  for canonical read-only manifest discovery and selected configuration and
+  `gti_macro_host` to run procedural macros, but does not construct compilation,
+  backend, or native-process requests of its own. Its
   private JSON protocol machinery reuses the mandatory LLVM support dependency,
   so LSP availability no longer depends on discovering or bundling a separate
   json-c library.
@@ -413,7 +418,7 @@ for editor behavior and compatibility with earlier installations.
 The source remains in this repository. `gti_lsp` and its snapshot-state library
 can be rebuilt against an installed, full-CI-validated SDK using
 `GTI_REUSE_TOOLCHAIN=<prefix>` and `GTI_REBUILD_LSP=ON`. The SDK exports
-`GTI::project_services`, the compiler libraries and pinned LLVM support headers;
+`GTI::project_services`, `GTI::macro_host`, the compiler libraries and pinned LLVM support headers;
 this build does not compile the compiler, native runtime, bindgen or backends.
 
 Every new toolchain contains `share/gti/LSP_COMPATIBILITY.json`. Its identity
@@ -824,6 +829,11 @@ Publishing  executable and build cache
   Finished  tea (2.81s)
 ```
 
+A package's `Building` row appears with its first work. A compiled package whose
+inputs all match its last build has none, so it gets one `Fresh  <name>` row
+with the time of that comparison instead. A live terminal shows `Building` for
+it only while the comparison runs.
+
 HIR/MIR lowering, backend emission, native compilation and linking, and native
 dependency preparation are backend detail. They are still observed, but they
 get rows only under `--verbose`, which restores `Lowering`, `Emitting` and
@@ -1169,31 +1179,25 @@ releases its reservation. Replay still charges the original syntax and
 execution costs. Verbose output counts reused expansions separately from
 restored programs.
 
-When the invocation tokens change, the ordinary table can link a macro in
-a fixed dependency to its authenticated, verified interpreter program.
-An imported local module also qualifies for program reuse when the
-authenticated outline covers its full source and every transitive import,
-including implementation peers. The entry unit and units with omitted
-bodies cannot participate in program reuse. Only portable top-level calls can
-import a saved expansion. A generated or nested call can run a saved program
-with its own tokens. The record binds the definition, input grammar, limits, local
-symbols and staging cost. Both records must authenticate.
-The interpreter checks declaration ownership and reissues intrinsic
-contracts against the current model. Its private copy has no current
-failure metadata and cannot be emitted. The compiler runs it with fresh
-input and hygiene, charges the recorded staging cost, and checks the
-generated expression normally. Layout queries use the current frontend,
-including queries reached only by the new input. A diagnostic or failed
-execution discards the attempt and stages normally with the original
-budget and arena. Seal-validation mode always uses the ordinary path.
+When invocation tokens change, a fixed dependency can retain a reference
+to the authenticated program key and entry. An imported local module also
+qualifies for program reuse when the authenticated outline covers its full
+source and every transitive import, including implementation peers. The
+entry unit and units with omitted bodies cannot participate in program
+reuse. Only portable top-level calls can import a saved expansion. A
+generated or nested call can reuse the program with its own tokens.
+A reference is accounting evidence only. Even on a match, staging supplies
+current HIR, failure metadata, contracts and layouts and verifies the
+restored MIR before extracting a [procedural host unit](semantic-analysis.md#verified-procedural-host-units).
+The compiler counts a dependency program replay only when that entry
+actually runs successfully from a matching restored program. A damaged or
+missing program takes the ordinary lowering path. Staging charges come
+from the current preparation and execution receives a fresh input and arena.
 
-One frontend analysis keeps recently restored programs for repeated and
-alternating calls. It evicts the least recently used programs to stay
-within 16 entries and 128 MiB of estimated decoder allocations and
-reference bytes. Larger programs run without retention. Each use matches the exact
-authenticated invocation record, semantic snapshot and target, rechecks the
-root and fixed declarations, and runs a new interpreter. Verbose output
-counts actual restorations separately from invocations. When an edited
+Each use matches the exact authenticated invocation record and verifies
+the restored program against the current analysis before execution, so no
+frontend keeps an unverified program between calls. Verbose output counts
+actual restorations separately from invocations. When an edited
 build widens its set of callers or retries the whole program, each frontend
 pass starts again from the previous build's authenticated records. An
 abandoned pass cannot contribute results to its successor. The persisted
@@ -3532,13 +3536,15 @@ still uses the project's own `build/gti` directory and cache.
 `gti build`, `gti run`, and `gti test` use a workspace-local,
 content-addressed whole-program cache by default. Declared native C and C++
 sources, declared native include directories, declared native library search
-directories, content-complete exact link files (regular non-thin archives and
-relocatable objects), and `-l` names that resolve to exactly one
+directories, content-complete exact link files (regular non-thin archives,
+relocatable objects, and universal files made only of those), and `-l` names that resolve to exactly one
 content-complete file inside a declared search directory participate in cache
 identity exactly and no longer force a bypass. On Apple hosts, named frameworks
 also participate when a bounded probe through the selected compiler, target,
 and SDK policy produces a linker map naming one exact framework text stub or
-binary; that selected file joins by canonical path and content. A dependency
+binary; that selected file joins by canonical path and content. The same probe
+answers a `-l` name that no declared directory holds, such as `icucore`, when
+the linker selects a text stub from the SDK. A dependency
 package's composed native group participates on the same terms as the selected
 package's own native inputs. The remaining conservative bypasses are opaque
 native argument vectors, frameworks for which an exact Apple linker trace is
@@ -3764,6 +3770,11 @@ daily sanitizer run (`sanitizers.yml`, job `runtime-identity`) runs all three
 against that system LLVM. Release builds bundle LLVM without a Clang binary or
 compiler-rt, so the full-validation integration shards do not register them.
 
+When only a native input changed, the build compiles the native sources and
+links them with the GTI objects of the earlier entry, whose GTI inputs were the
+same. A small `object-entry-v1` row names that entry. Programs with warnings
+are compiled again so that the warnings are shown.
+
 Three narrowings hold by an exact-identity argument, stated here because each
 one moved an input out of the bypass list.
 
@@ -3780,8 +3791,10 @@ one moved an input out of the bypass list.
   file's own content identity then joins the key. Resolution deliberately
   refuses more than it accepts. A directory holding two modeled candidates, or
   any `lib<name>.*` spelling outside the modeled set, is ambiguous rather than
-  guessed; a name with no candidate in any declared directory would resolve
-  through implicit system directories and bypasses; a `-l:file` exact-name
+  guessed; a name with no candidate in any declared directory resolves through
+  implicit system directories, so it bypasses unless Apple's linker map names a
+  text stub for it. That answer is kept while the compiler, the SDK and every
+  directory the linker reports searching are unchanged; a `-l:file` exact-name
   selection or a path-bearing spelling means different things to different
   linkers and is never resolved; a search directory that cannot be enumerated
   bypasses rather than being reported as empty. A resolved file still passes

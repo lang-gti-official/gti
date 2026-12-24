@@ -25,7 +25,8 @@ struct MirProceduralRequest {
   // A successful top-level dependency invocation may leave a reference to
   // its checked program. No invocation tokens or arena handles go into it.
   std::string programReference;
-  // The caller's trace identity for this request, printed on its
+  // The caller's trace identity for this request: the id printed in its
+  // GTI_TRACE_MACRO_UNITS macro-request record and on its
   // GTI_TRACE_MACRO_STEPS lines; 0 when the caller assigns none.
   std::uint64_t traceRequest = 0;
 };
@@ -34,10 +35,17 @@ struct MirProceduralEvaluation {
   MirConstantEvaluation execution;
   std::optional<SealedSyntaxExpression> expression;
   std::optional<Diagnostic> diagnostic;
+  bool nativeObjectLayout = false;
+  // Why a native host could not run the request (a deadline, a lost or
+  // externally killed worker, a failed spawn or link). Empty when it ran.
+  // Never a result of the macro: the request still fails, untranslated.
+  std::string hostUnavailable;
+  // Native code was never made for the unit: its lowering has no form for
+  // something in the program. Nothing ran.
+  bool unsupportedProgram = false;
+  // The native host gave up on the request for a reason of its own, such as a
+  // crashed worker or a reply that fails its checks. Not a result either.
+  bool hostFailed = false;
 };
-
-[[nodiscard]] MirProceduralEvaluation evaluateMirProceduralFunction(
-    const MirProgram &program, HirFunctionInstanceId function,
-    MirProceduralRequest &request, MirConstantLimits limits = {});
 
 } // namespace lang

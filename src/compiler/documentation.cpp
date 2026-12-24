@@ -520,8 +520,12 @@ std::string_view documentationKindName(DocumentationKind kind) {
   return "global-variable";
 }
 
-DocumentationIndexResult DocumentationQueries::standardLibraryIndex(
-    const FrontendResult &snapshot) const {
+namespace {
+DocumentationIndexResult projectIndex(const FrontendResult &snapshot,
+                                      std::string_view selectedIdentity,
+                                      bool includePrivate,
+                                      bool includeDependencies,
+                                      bool standardLibrary) {
   DocumentationIndexResult result;
   if (!snapshot.sourceValid || !snapshot.syntaxValid ||
       !snapshot.semanticValid) {
@@ -537,12 +541,22 @@ DocumentationIndexResult DocumentationQueries::standardLibraryIndex(
                                conformanceOperations);
   std::unordered_set<std::string> seenKeys;
   for (const SymbolRecord &symbol : database.symbols()) {
-    if (!symbol.defaultLibrary || symbol.access != AccessModifier::Public ||
-        symbol.generated || symbol.compilerPrivate || symbol.internalLinkage) {
+    if ((standardLibrary && !symbol.defaultLibrary) ||
+        (!includePrivate && symbol.access != AccessModifier::Public) ||
+        symbol.generated || symbol.compilerPrivate ||
+        (symbol.internalLinkage && (standardLibrary || !includePrivate))) {
       continue;
     }
     const SourceUnit *unit = snapshot.sourceGraph.findUnit(symbol.sourceUnit);
-    if (unit == nullptr || !unit->standardLibraryName) {
+    if (unit == nullptr || (standardLibrary && !unit->standardLibraryName) ||
+        (!standardLibrary && (!unit->packageIdentity ||
+                              (!includeDependencies &&
+                               *unit->packageIdentity != selectedIdentity)))) {
+      continue;
+    }
+    if (!standardLibrary && !includePrivate &&
+        !snapshot.sourceGraph.isExported(symbol.sourceUnit,
+                                         symbol.nameSpan.start)) {
       continue;
     }
     const SemanticOccurrence *declaration =
@@ -563,6 +577,12 @@ DocumentationIndexResult DocumentationQueries::standardLibraryIndex(
           symbol.qualifiedName + "'.");
       continue;
     }
+    if (!standardLibrary && !unit->packageRelativePath) {
+      result.errors.emplace_back(
+          "Missing package-relative source identity for '" +
+          symbol.qualifiedName + "'.");
+      continue;
+    }
 
     DocumentationDeclaration entry;
     entry.kind = *kind;
@@ -578,7 +598,15 @@ DocumentationIndexResult DocumentationQueries::standardLibraryIndex(
           effectiveDocumentationTraits(symbol, declaration, semantics));
     }
     const SourceLocation location = snapshot.sources.locate(symbol.nameSpan);
-    entry.source = {.unit = *unit->standardLibraryName,
+    std::string sourceName;
+    if (standardLibrary) {
+      sourceName = *unit->standardLibraryName;
+    } else {
+      // The loader supplies a package-relative identity; never serialize the
+      // source unit's absolute path or its transient numeric ID.
+      sourceName = *unit->packageIdentity + "/" + *unit->packageRelativePath;
+    }
+    entry.source = {.unit = std::move(sourceName),
                     .line = location.line,
                     .start = symbol.nameSpan.start,
                     .end = symbol.nameSpan.end};
@@ -618,13 +646,32 @@ DocumentationIndexResult DocumentationQueries::standardLibraryIndex(
                       result.errors.end());
   return result;
 }
+} // namespace
+
+DocumentationIndexResult DocumentationQueries::standardLibraryIndex(
+    const FrontendResult &snapshot) const {
+  return projectIndex(snapshot, {}, false, false, true);
+}
+
+DocumentationIndexResult DocumentationQueries::packageIndex(
+    const FrontendResult &snapshot, std::string_view selectedIdentity,
+    bool includePrivate, bool includeDependencies) const {
+  return projectIndex(snapshot, selectedIdentity, includePrivate,
+                      includeDependencies, false);
+}
 
 std::string serializeDocumentationIndexJson(const DocumentationIndex &index) {
   std::string result;
   result += "{\n  \"schema\": ";
   appendEscapedJsonString(result, documentationIndexSchema);
-  result += ",\n  \"version\": " + std::to_string(index.version) +
-            ",\n  \"declarations\": [";
+  result += ",\n  \"version\": " + std::to_string(index.version);
+  if (!index.packageName.empty()) {
+    result += ",\n  \"packageName\": ";
+    appendEscapedJsonString(result, index.packageName);
+    result += ",\n  \"packageVersion\": ";
+    appendEscapedJsonString(result, index.packageVersion);
+  }
+  result += ",\n  \"declarations\": [";
   for (std::size_t declarationIndex = 0;
        declarationIndex < index.declarations.size(); ++declarationIndex) {
     const DocumentationDeclaration &entry =

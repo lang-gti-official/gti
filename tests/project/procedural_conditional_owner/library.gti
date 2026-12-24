@@ -1,0 +1,9 @@
+export module choice;
+import std.string;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  std::string text = std::syntax::size(input) > 3u64 ? std::string("several tokens in a long text") : std::string("one");
+  return std::syntax::parse(std::syntax::string_literal(text.view(), at));
+}

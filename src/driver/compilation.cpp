@@ -80,8 +80,10 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   struct ExpansionScope {
     MirVerificationCache *cache = nullptr;
     void clear() {
-      if (cache)
+      if (cache) {
         cache->packageExpansions.clear();
+        cache->packageRecords.clear();
+      }
       cache = nullptr;
     }
     ~ExpansionScope() { clear(); }
@@ -101,6 +103,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     auto &cache = *options.mirVerificationCache;
     expansions.cache = &cache;
     cache.packageExpansions = std::move(inputs.packageExpansions);
+    cache.packageRecords = std::move(inputs.packageRecords);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(

@@ -1,0 +1,5 @@
+// Saving macro producers, libraries and results never changes what a build
+// writes or reports: a build that loads saved libraries, or finds only the
+// proofs or only the libraries saved, equals a cold build of the same project.
+slow
+$ python3 check.py "$GTI" clean-late

@@ -963,7 +963,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
           return access.destructiveTransfer;
         }))
       continue;
-    auto retention = packageRetention(*function, effects);
+    auto retention = packageRetention(mir, *function, effects);
     // A caller inspects the body of a function that copies what an argument
     // holds or reads values that an owner holds.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||

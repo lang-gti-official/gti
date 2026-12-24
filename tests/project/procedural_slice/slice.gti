@@ -1,0 +1,10 @@
+export module slice;
+import std.string_view;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  auto token = std::syntax::text(std::syntax::slice(input, 1u64, 2u64));
+  auto selected = token.substr(1u64, 2u64);
+  return std::syntax::parse(std::syntax::literal(selected, origin));
+}

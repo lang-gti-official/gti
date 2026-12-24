@@ -35,6 +35,7 @@
 namespace lang {
 
 class SemanticVisitor;
+class VerifiedMacroUnit;
 
 enum class FrontendPhase {
   Parsing,
@@ -105,6 +106,9 @@ struct FrontendOptions {
   // Job budget for MIR lowering and verification. Embedders and editors
   // stay serial unless the caller has assigned this invocation a budget.
   unsigned mirLoweringJobs = 1;
+  // Synchronous on extraction only. A consumer can retain the verified
+  // producer independently of the frontend and the invocation's arena.
+  std::function<void(std::shared_ptr<const VerifiedMacroUnit>)> onMacroUnit;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;
