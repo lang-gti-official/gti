@@ -404,6 +404,31 @@ enum class ExitStatus : int {
 
 constexpr int exitCode(ExitStatus status) { return static_cast<int>(status); }
 
+constexpr std::string_view documentationOptions =
+    "Doc options (gti doc only):\n"
+    "      --package <name> Select a package from the active workspace.\n"
+    "      --format <mode>  html (default) writes a site; json writes the "
+    "index.\n"
+    "      --output <path>  Site directory (default: build/doc in the "
+    "package), or the\n"
+    "                       JSON file (default: build/doc/index.json; - writes "
+    "stdout).\n"
+    "      --include-private\n"
+    "                       Include the package's private declarations and "
+    "modules.\n"
+    "      --no-deps        Omit dependency declarations.\n"
+    "      --open           Open the generated site in a browser.\n";
+
+void printDocumentationUsage(std::ostream &stream) {
+  stream << "Usage: gti doc [path] [options]\n"
+            "\n"
+            "Generate reference documentation for the package at path "
+            "(default: the current\n"
+            "directory).\n"
+            "\n"
+         << documentationOptions << "  -h, --help           Show this help.\n";
+}
+
 void printUsage(std::ostream &stream) {
   stream
       << "Usage: gti <source.gti> [options] [-- <native compiler arguments>]\n"
@@ -433,8 +458,8 @@ void printUsage(std::ostream &stream) {
          "       gti registry status [name]\n"
          "       gti clean\n"
          "       gti metadata [--format json] [--package <name>]\n"
-         "       gti doc [path] [--format html|json] [--output <path>] "
-         "[--open]\n"
+         "       gti doc [path] [--package <name>] [--format html|json] "
+         "[--output <path>] [--open]\n"
          "       gti format [--check] [path...]\n"
          "       gti format init [directory]\n"
          "       gti bindgen <header.h> [-o <out.gti>] [--module <name>] "
@@ -532,13 +557,6 @@ void printUsage(std::ostream &stream) {
       << "\n"
          "Project build options:\n"
          "      --package <name> Select a package from the active workspace.\n"
-         "\nDoc options (gti doc only):\n"
-         "      --format <mode> html (default) or json.\n"
-         "      --output <path> Write to this path (default "
-         "build/doc/index.html or .json); - writes stdout.\n"
-         "      --include-private Include private declarations.\n"
-         "      --no-deps      Omit dependency declarations.\n"
-         "      --open         Open the generated HTML in a browser.\n"
          "      --profile <name> Select a manifest profile (default: dev).\n"
          "      --target <triple>\n"
          "                       Build for a target triple (default: host).\n"
@@ -551,17 +569,6 @@ void printUsage(std::ostream &stream) {
          "and test jobs.\n"
          "      --cxx <path>     Override the native compiler.\n"
          "      --cc <path>      Override the native C compiler.\n"
-         "\nTest options (gti test only):\n"
-         "      --filter <name> Select test names containing this text.\n"
-         "      --exact         Match the --filter name exactly.\n"
-         "      --skip <name>   Exclude names containing this text "
-         "(repeatable).\n"
-         "      --list          List selected tests without executing them.\n"
-         "      --allow-empty   Accept an empty test selection.\n"
-         "      --timeout <d>   Per-test deadline: Nms, Ns, Nm; default 5m; 0 "
-         "disables.\n"
-         "      --format <mode> Test results: human (default), json (JSON "
-         "Lines).\n"
          "      --std <version>  Override c++20 or c++23.\n"
          "      --codegen-units <N>  Split LLVM machine-code generation "
          "(explicit count overrides the default).\n"
@@ -612,7 +619,20 @@ void printUsage(std::ostream &stream) {
          "anything.\n"
          "  -v, --verbose        Print the native compiler command and "
          "output.\n"
-         "\n"
+         "\nTest options (gti test only):\n"
+         "      --filter <name> Select test names containing this text.\n"
+         "      --exact         Match the --filter name exactly.\n"
+         "      --skip <name>   Exclude names containing this text "
+         "(repeatable).\n"
+         "      --list          List selected tests without executing them.\n"
+         "      --allow-empty   Accept an empty test selection.\n"
+         "      --timeout <d>   Per-test deadline: Nms, Ns, Nm; default 5m; 0 "
+         "disables.\n"
+         "      --format <mode> Test results: human (default), json (JSON "
+         "Lines).\n"
+      << "\n"
+      << documentationOptions
+      << "\n"
          "Install options (macOS and Linux):\n"
          "      --path <dir>     Install from the project at <dir> (default: "
          "the current one).\n"
@@ -2538,21 +2558,22 @@ bool writeFile(const std::filesystem::path &path, std::string_view contents) {
 }
 
 bool writeFileAtomically(const std::filesystem::path &path,
-                         std::string_view contents) {
+                         std::string_view contents,
+                         std::string_view description = "build report") {
   const std::filesystem::path staged = lang::driver::stagedArtifactPath(path);
   lang::driver::TemporaryArtifact cleanup(staged, true);
   const lang::driver::ArtifactWriteStatus written =
       lang::driver::writeArtifact(staged, contents);
   if (written != lang::driver::ArtifactWriteStatus::Success) {
-    std::cerr << "gti: failed to write staged build report '" << staged.string()
-              << "'\n";
+    std::cerr << "gti: failed to write staged " << description << " '"
+              << staged.string() << "'\n";
     return false;
   }
   const lang::driver::ArtifactPublishResult published =
       lang::driver::publishArtifact(staged, path);
   if (!published.succeeded()) {
-    std::cerr << "gti: failed to publish build report '" << path.string()
-              << "': " << published.error.message() << '\n';
+    std::cerr << "gti: failed to publish " << description << " '"
+              << path.string() << "': " << published.error.message() << '\n';
     return false;
   }
   return true;
@@ -5155,105 +5176,144 @@ int runBindgen(int argc, char *argv[]) {
 }
 
 int runDocumentation(int argc, char *argv[]) {
-  std::filesystem::path start = ".";
+  lang::driver::PackageDocumentationRequest request;
   std::optional<std::filesystem::path> output;
   std::string format = "html";
-  bool includePrivate = false;
-  bool noDeps = false;
   bool open = false;
   bool hasPath = false;
+  const auto usageError = [](const std::string &message) {
+    std::cerr << "gti doc: " << message << '\n';
+    return exitCode(ExitStatus::Usage);
+  };
   for (int i = 2; i < argc; ++i) {
-    const std::string_view argument = argv[i];
+    const std::string argument = argv[i];
     if (argument == "--help" || argument == "-h") {
-      printUsage(std::cout);
+      printDocumentationUsage(std::cout);
       return exitCode(ExitStatus::Success);
     }
-    if (argument == "--format" || argument == "--output") {
-      if (i + 1 >= argc) {
-        std::cerr << "gti doc: " << argument << " requires a value\n";
-        return exitCode(ExitStatus::Usage);
-      }
+    if (argument == "--format" || argument == "--output" ||
+        argument == "--package") {
+      if (i + 1 >= argc)
+        return usageError(argument + " requires a value");
+      const char *value = argv[++i];
       if (argument == "--format")
-        format = argv[++i];
+        format = value;
+      else if (argument == "--output")
+        output = std::filesystem::path(value);
       else
-        output = std::filesystem::path(argv[++i]);
+        request.package = value;
     } else if (argument == "--include-private") {
-      includePrivate = true;
+      request.includePrivate = true;
     } else if (argument == "--no-deps") {
-      noDeps = true;
+      request.includeDependencies = false;
     } else if (argument == "--open") {
       open = true;
     } else if (!argument.empty() && argument.front() != '-' && !hasPath) {
-      start = argument;
+      request.start = argument;
       hasPath = true;
     } else {
-      std::cerr << "gti doc: unexpected argument '" << argument << "'\n";
-      return exitCode(ExitStatus::Usage);
+      return usageError("unexpected argument '" + argument + "'");
     }
   }
-  if (format != "html" && format != "json") {
-    std::cerr << "gti doc: --format must be html or json\n";
-    return exitCode(ExitStatus::Usage);
-  }
-  if (open && (format != "html" || (output && *output == "-"))) {
-    std::cerr << "gti doc: --open requires an HTML file output\n";
-    return exitCode(ExitStatus::Usage);
-  }
-  const std::filesystem::path destination =
-      output.value_or(std::filesystem::path("build/doc") /
-                      (format == "html" ? "index.html" : "index.json"));
+  if (format != "html" && format != "json")
+    return usageError("--format must be html or json");
+  const bool html = format == "html";
+  if (open && !html)
+    return usageError("--open requires the html format");
+  if (output && output->empty())
+    return usageError("--output requires a path");
+  if (html && output && *output == "-")
+    return usageError("a site cannot be written to stdout; use --format json");
+  if (html && output && output->extension() == ".html")
+    return usageError("--output names a directory for the html format");
+
+  lang::driver::PackageDocumentationResult documented;
   try {
-    const lang::DocumentationIndex index =
-        lang::driver::documentPackage(start, includePrivate, noDeps);
-    const std::string contents =
-        format == "html" ? lang::driver::renderDocumentationHtml(index)
-                         : lang::serializeDocumentationIndexJson(index);
+    documented = lang::driver::documentPackage(request);
+  } catch (const std::exception &error) {
+    documented.error = error.what();
+  }
+  if (!documented.index) {
+    reportDiagnostics(documented.diagnostics, documented.sources);
+    if (!documented.error.empty())
+      std::cerr << "gti doc: " << documented.error << '\n';
+    return exitCode(ExitStatus::Compilation);
+  }
+  const lang::DocumentationIndex &index = *documented.index;
+  const std::filesystem::path defaultDirectory =
+      documented.packageRoot / "build" / "doc";
+
+  if (!html) {
+    const std::string contents = lang::serializeDocumentationIndexJson(index);
+    const std::filesystem::path destination =
+        output.value_or(defaultDirectory / "index.json");
     if (destination == "-") {
-      std::cout << contents;
-      if (contents.empty() || contents.back() != '\n')
-        std::cout << '\n';
+      std::cout << contents << std::flush;
       return std::cout ? exitCode(ExitStatus::Success)
                        : exitCode(ExitStatus::Io);
     }
     std::error_code error;
-    if (!destination.parent_path().empty())
+    if (destination.has_parent_path())
       std::filesystem::create_directories(destination.parent_path(), error);
     if (error) {
-      std::cerr << "gti doc: " << error.message() << '\n';
+      std::cerr << "gti doc: cannot create '"
+                << destination.parent_path().string()
+                << "': " << error.message() << '\n';
       return exitCode(ExitStatus::Io);
     }
-    if (!writeFile(destination, contents))
+    if (!writeFileAtomically(destination, contents, "documentation index"))
       return exitCode(ExitStatus::Io);
     std::cout << destination.string() << '\n';
-    if (open) {
-      const std::filesystem::path absoluteDestination =
-          std::filesystem::absolute(destination, error);
-      if (error) {
-        std::cerr << "gti doc: " << error.message() << '\n';
-        return exitCode(ExitStatus::Io);
-      }
-      std::string opener;
-#if defined(__APPLE__)
-      opener = "open";
-#elif defined(__linux__)
-      opener = "xdg-open";
-#else
-      std::cerr << "gti doc: --open is unsupported on this platform\n";
-      return exitCode(ExitStatus::Usage);
-#endif
-      const auto opened =
-          lang::driver::invokeProcess({opener, absoluteDestination.string()});
-      if (!opened.succeeded()) {
-        std::cerr << "gti doc: could not open " << destination << ": "
-                  << opened.output << '\n';
-        return exitCode(ExitStatus::Io);
-      }
-    }
     return exitCode(ExitStatus::Success);
-  } catch (const std::exception &error) {
-    std::cerr << "gti doc: " << error.what() << '\n';
-    return exitCode(ExitStatus::Compilation);
   }
+
+  const lang::driver::DocumentationSite site =
+      lang::driver::renderDocumentationSite(index);
+  for (const lang::driver::DocumentationSiteWarning &warning : site.warnings) {
+    const auto source =
+        std::find_if(index.sources.begin(), index.sources.end(),
+                     [&](const lang::DocumentationSourceFile &file) {
+                       return file.unit == warning.unit;
+                     });
+    std::cerr
+        << (source == index.sources.end()
+                ? warning.unit
+                : (documented.packageRoot / source->relativePath).string());
+    if (warning.line != 0)
+      std::cerr << ':' << warning.line;
+    std::cerr << ": warning: " << warning.message << '\n';
+  }
+  const std::filesystem::path directory = output.value_or(defaultDirectory);
+  if (const std::optional<std::string> failure =
+          lang::driver::writeDocumentationSite(
+              {.directory = directory, .defaultLocation = !output}, site)) {
+    std::cerr << "gti doc: " << *failure << '\n';
+    return exitCode(ExitStatus::Io);
+  }
+  const std::filesystem::path page = directory / "index.html";
+  std::cout << page.string() << '\n';
+  if (!open)
+    return exitCode(ExitStatus::Success);
+#if defined(__APPLE__)
+  const std::string opener = "open";
+#elif defined(__linux__)
+  const std::string opener = "xdg-open";
+#else
+  std::cerr << "gti doc: --open is unsupported on this platform\n";
+  return exitCode(ExitStatus::Usage);
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+  std::error_code error;
+  const std::filesystem::path absolute = std::filesystem::absolute(page, error);
+  const auto opened =
+      lang::driver::invokeProcess({opener, (error ? page : absolute).string()});
+  if (!opened.succeeded()) {
+    std::cerr << "gti doc: could not open '" << page.string()
+              << "': " << opened.output << '\n';
+    return exitCode(ExitStatus::Io);
+  }
+  return exitCode(ExitStatus::Success);
+#endif
 }
 
 } // namespace

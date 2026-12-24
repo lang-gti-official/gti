@@ -67,6 +67,8 @@ ProjectFactsPackage describePackage(const ResolvedProjectPackage &package) {
   described.identity = package.identity();
   described.name = package.manifest.package().name;
   described.version = package.manifest.package().version;
+  described.description = package.manifest.package().description.value_or("");
+  described.license = package.manifest.package().license.value_or("");
   described.membership = package.membership;
   described.manifestPath = package.manifest.path();
   described.packageRoot = package.manifest.packageRoot();
