@@ -542,10 +542,10 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool reusable =
-        allowReplay && !proceduralWork->stagingDepth &&
-        !definition.name().generated && !definition.name().expansion &&
-        (!effects || effects->invalidInstances.empty());
+    const bool reusable = allowReplay && !proceduralWork->stagingDepth &&
+                          !definition.name().generated &&
+                          !definition.name().expansion &&
+                          (!effects || effects->invalidInstances.empty());
     // Only an outermost invocation (depth 1) with a budget of its own (no
     // stagingDepth) looks in a table of an earlier build or of a package, or
     // adds to one. An inner invocation shares its outer one's step budget; it

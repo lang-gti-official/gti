@@ -316,8 +316,8 @@ GTI_UNIT_TEST(procedural_resident) {
 #else
     const auto library = directory / "b.so";
 #endif
-    arguments.insert(arguments.end(), {(directory / "b.o").string(), "-o",
-                                       library.string()});
+    arguments.insert(arguments.end(),
+                     {(directory / "b.o").string(), "-o", library.string()});
     for (const auto &argument : arguments)
       command += "'" + argument + "' ";
     require(std::system(command.c_str()) == 0);
@@ -333,10 +333,10 @@ GTI_UNIT_TEST(procedural_resident) {
     const auto same = [](const Response &a, const Response &b) {
       return a.encode("probe") == b.encode("probe");
     };
-    const auto first = residentProbe({{image, symbol}}, inspection.request,
-                                     false);
-    const auto alone = residentProbe({{other_image, symbol}},
-                                     inspection.request, false);
+    const auto first =
+        residentProbe({{image, symbol}}, inspection.request, false);
+    const auto alone =
+        residentProbe({{other_image, symbol}}, inspection.request, false);
     require(first.size() == 1 && alone.size() == 1 &&
             !same(first[0], alone[0]));
     // B loaded while A stays loaded, then (unloading each first) A, B, A.
@@ -344,9 +344,9 @@ GTI_UNIT_TEST(procedural_resident) {
                               inspection.request, false);
     require(kept.size() == 2 && same(kept[0], first[0]) &&
             same(kept[1], alone[0]));
-    auto swapped = residentProbe(
-        {{image, symbol}, {other_image, symbol}, {image, symbol}},
-        inspection.request, true);
+    auto swapped =
+        residentProbe({{image, symbol}, {other_image, symbol}, {image, symbol}},
+                      inspection.request, true);
     require(swapped.size() == 3 && same(swapped[0], first[0]) &&
             same(swapped[1], alone[0]) && same(swapped[2], first[0]));
   }

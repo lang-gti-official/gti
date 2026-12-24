@@ -6,9 +6,9 @@
 // from the former compiler_constexpr_tests.cpp; its GTI-source cases became
 // tests/ui/constexpr files.)
 #include "../../src/compiler/staged_closure_journal.h"
+#include "../../src/compiler/staged_dependency_results.h"
 #include "../../src/compiler/staged_mir_program.h"
 #include "../../src/compiler/verified_macro_unit.h"
-#include "../../src/compiler/staged_dependency_results.h"
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"

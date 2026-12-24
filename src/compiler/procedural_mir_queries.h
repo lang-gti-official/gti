@@ -236,9 +236,8 @@ inline bool locatesByIndexOrLoan(const MirBody &body,
 inline bool locatesByIndexOrLoan(const MirBody &body,
                                  const MirTerminator &term) {
   const auto any = [&](const auto &args) {
-    return std::ranges::any_of(args, [&](const auto &arg) {
-      return locatesByIndexOrLoan(body, arg);
-    });
+    return std::ranges::any_of(
+        args, [&](const auto &arg) { return locatesByIndexOrLoan(body, arg); });
   };
   return (term.value && locatesByIndexOrLoan(body, *term.value)) ||
          any(term.targetArguments) || any(term.elseArguments) ||

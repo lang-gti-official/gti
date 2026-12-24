@@ -576,8 +576,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
        !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
        !rawLoan && !direct && !storage && !pointerArithmetic &&
-       !pointerCommit &&
-       op.unsafeOperation != UnsafeOperationKind::None) ||
+       !pointerCommit && op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
        !text && !erased && !defaulted && op.intrinsic != IntrinsicKind::None) ||
@@ -1080,9 +1079,9 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   // but an instruction refused where it is reached that uses one refuses
   // the unit.
   const auto raw = [&](const MirOperand &arg) {
-    const auto *place =
-        arg.place && guardedPlaces.contains(arg.place) ? body.findPlace(arg.place)
-                                                       : nullptr;
+    const auto *place = arg.place && guardedPlaces.contains(arg.place)
+                            ? body.findPlace(arg.place)
+                            : nullptr;
     return place && std::ranges::any_of(place->projections, [](auto &part) {
              return part.kind == MirProjectionKind::RawDereference ||
                     part.kind == MirProjectionKind::RawIndex;
@@ -1091,15 +1090,14 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   if (entered && !guardedPlaces.empty())
     for (const auto &block : body.blocks) {
       for (const auto &op : block.instructions)
-        if (!plan.refusal(op) &&
-            (std::ranges::any_of(op.operands, raw) ||
-             (op.receiver && raw(*op.receiver))))
+        if (!plan.refusal(op) && (std::ranges::any_of(op.operands, raw) ||
+                                  (op.receiver && raw(*op.receiver))))
           reject("reads storage constant execution cannot hold");
       const auto &end = block.terminator;
       if (!plan.refusesTerminator(body, block) &&
           ((end.value && raw(*end.value)) ||
-          std::ranges::any_of(end.targetArguments, raw) ||
-          std::ranges::any_of(end.elseArguments, raw)))
+           std::ranges::any_of(end.targetArguments, raw) ||
+           std::ranges::any_of(end.elseArguments, raw)))
         reject("reads storage constant execution cannot hold");
     }
   for (const auto &block : body.blocks) {
@@ -1540,7 +1538,8 @@ ProceduralLowering::refusal(const MirInstruction &op) const {
   // object allocation without one, or any other owner allocation of a
   // class or with more than one value, is outside its profile.
   if (isMacro() && op.kind == MirInstructionKind::Call && !op.receiver &&
-      !op.functionTarget && op.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+      !op.functionTarget &&
+      op.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
       (op.objectAllocation
            ? !op.constructorTarget
            : (op.info.type.kind != SemanticType::UniqueOwner ||

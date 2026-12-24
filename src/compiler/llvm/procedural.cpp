@@ -93,9 +93,8 @@ void ProceduralFrame::account(MirBlockId block, MirInstructionId op,
     req.write(Steps, total);
     b.CreateRet(b.getTrue());
     b.SetInsertPoint(fail);
-    auto *bulk = b.CreateOr(
-        b.CreateICmpEQ(kind, b.getInt64(FieldBudget)),
-        b.CreateICmpEQ(kind, b.getInt64(PathBudget)));
+    auto *bulk = b.CreateOr(b.CreateICmpEQ(kind, b.getInt64(FieldBudget)),
+                            b.CreateICmpEQ(kind, b.getInt64(PathBudget)));
     auto *dispatch = b.CreateICmpEQ(kind, b.getInt64(DispatchBudget));
     // Failed dispatch consumes the first unavailable step. Only runs
     // with consecutive instruction IDs are grouped below.
@@ -217,11 +216,10 @@ void ProceduralWork::recordShape(const MirPlace &place, size_t prefix,
       throw std::logic_error("procedural shape below a pointer lost its "
                              "resolved referent");
     auto *resolved = ir.CreateIntToPtr(referent, ir.getPtrTy());
-    auto hook = std::exchange(
-        memory.resolveRaw,
-        [resolved](llvm::Value *, const SemanticType &, llvm::Value *, bool) {
-          return resolved;
-        });
+    auto hook =
+        std::exchange(memory.resolveRaw,
+                      [resolved](llvm::Value *, const SemanticType &,
+                                 llvm::Value *, bool) { return resolved; });
     auto *array = memory.addressPrefix(place.id, prefix);
     memory.resolveRaw = std::move(hook);
     cell = budget.storage(Storage::Derive, block, op, array, key);
@@ -750,9 +748,9 @@ void ProceduralWork::enter(const FunctionAbi &abi,
   if (plan.refusesEntry(address)) {
     budget.refuseCall(body.entry, 0,
                       ConstantEvaluationFailure::UnsupportedType);
-    ir.SetInsertPoint(llvm::BasicBlock::Create(
-        ir.getContext(), "entry.unreachable",
-        ir.GetInsertBlock()->getParent()));
+    ir.SetInsertPoint(
+        llvm::BasicBlock::Create(ir.getContext(), "entry.unreachable",
+                                 ir.GetInsertBlock()->getParent()));
   }
   auto *fn = ir.GetInsertBlock()->getParent();
   llvm::Value *units = ir.getInt64(0);
@@ -1059,16 +1057,16 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
               "procedural designator resolve already carries members");
         llvm::Value *access = ir.getInt64(word);
         if (designatorMembers)
-          access = ir.CreateOr(
-              access, ir.CreateOr(ir.CreateShl(designatorMembers, 32),
-                                  ir.getInt64(resolveCharges)));
+          access = ir.CreateOr(access,
+                               ir.CreateOr(ir.CreateShl(designatorMembers, 32),
+                                           ir.getInt64(resolveCharges)));
         // A write's negative member index below an ended referent fails at
         // the index (resolveNegative), as a read's does.
         if (designatorNegative)
-          access = ir.CreateOr(
-              access, ir.CreateSelect(designatorNegative,
-                                      ir.getInt64(resolveNegative),
-                                      ir.getInt64(0)));
+          access =
+              ir.CreateOr(access, ir.CreateSelect(designatorNegative,
+                                                  ir.getInt64(resolveNegative),
+                                                  ir.getInt64(0)));
         budget.service(0, args, access, nullptr, block, op);
         base = budget.textAnswer();
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
@@ -1185,47 +1183,51 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     const bool shapesBelow =
         (arg.kind == MirOperandKind::BorrowRead ||
          arg.kind == MirOperandKind::BorrowWrite) &&
-        std::none_of(place->projections.begin() + 1,
-                     place->projections.end(), [](const auto &part) {
+        std::none_of(place->projections.begin() + 1, place->projections.end(),
+                     [](const auto &part) {
                        return part.kind == MirProjectionKind::Dereference ||
                               part.kind == MirProjectionKind::RawDereference;
                      });
-    if (shapesBelow && place->projections.back().kind ==
-                           MirProjectionKind::Index)
+    if (shapesBelow &&
+        place->projections.back().kind == MirProjectionKind::Index)
       if (const auto *array = procedural::addressedArray(body, *place))
-        branchPast(pastArrays(*place), [](const MirPlace &) {}, [&] {
-          // The element's designator path: the referent's, as a designator
-          // resolve records it (charging nothing), then each part below it.
-          llvm::Value *designator[] = {
-              ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
-              referentPointer(*place),
-              ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
-          budget.service(0, designator, ir.getInt64(1 | resolveDesignator),
-                         nullptr, block, op);
-          llvm::Value *element = budget.textAnswer();
-          for (size_t at = 1; at < place->projections.size(); ++at) {
-            const auto &part = place->projections[at];
-            if (part.kind == MirProjectionKind::Field) {
-              element = budget.project(block, op, element,
-                                       plan.fieldCount(part.field),
-                                       plan.fieldPosition(part.field) + 1);
-              continue;
-            }
-            const auto prefix = std::ranges::find_if(body.places, [&](auto &c) {
-              return c.root == place->root && c.value == place->value &&
-                     c.projections.size() == at &&
-                     std::equal(c.projections.begin(), c.projections.end(),
-                                place->projections.begin());
+        branchPast(
+            pastArrays(*place), [](const MirPlace &) {},
+            [&] {
+              // The element's designator path: the referent's, as a designator
+              // resolve records it (charging nothing), then each part below it.
+              llvm::Value *designator[] = {
+                  ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+                  referentPointer(*place),
+                  ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
+              budget.service(0, designator, ir.getInt64(1 | resolveDesignator),
+                             nullptr, block, op);
+              llvm::Value *element = budget.textAnswer();
+              for (size_t at = 1; at < place->projections.size(); ++at) {
+                const auto &part = place->projections[at];
+                if (part.kind == MirProjectionKind::Field) {
+                  element = budget.project(block, op, element,
+                                           plan.fieldCount(part.field),
+                                           plan.fieldPosition(part.field) + 1);
+                  continue;
+                }
+                const auto prefix =
+                    std::ranges::find_if(body.places, [&](auto &c) {
+                      return c.root == place->root && c.value == place->value &&
+                             c.projections.size() == at &&
+                             std::equal(c.projections.begin(),
+                                        c.projections.end(),
+                                        place->projections.begin());
+                    });
+                if (prefix == body.places.end() ||
+                    prefix->type.kind != SemanticType::Array)
+                  return;
+                element = budget.project(block, op, element,
+                                         prefix->type.arrayLength);
+              }
+              recordShape(*place, place->projections.size() - 1, array->type,
+                          element, referentAddress);
             });
-            if (prefix == body.places.end() ||
-                prefix->type.kind != SemanticType::Array)
-              return;
-            element = budget.project(block, op, element,
-                                     prefix->type.arrayLength);
-          }
-          recordShape(*place, place->projections.size() - 1, array->type,
-                      element, referentAddress);
-        });
   }
   if (selected)
     *selected = base;
@@ -1282,9 +1284,9 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
           ? constantIntegerDomain(body.findValue(front.index)->info.type)
           : std::nullopt;
   const bool isSigned = domain && domain->signedValue;
-  llvm::Value *args[] = {
-      ir.getInt64(static_cast<uint64_t>(Storage::Advance)), pointer,
-      ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
+  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Advance)),
+                         pointer,
+                         ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
   // located: the parts below the referent a write locates, not yet
   // charged (advanceCharges): the evaluator fails a null or released
   // pointer at the index, before it selects them, and a dead local's after
@@ -1526,8 +1528,7 @@ llvm::Value *ProceduralWork::variantAddress(const MirPlace *place,
 void ProceduralWork::read(const MirOperand &arg) {
   llvm::Value *selected = nullptr;
   borrowedPart = {};
-  auto *work =
-      path(arg, arg.kind != MirOperandKind::Value, false, &selected);
+  auto *work = path(arg, arg.kind != MirOperandKind::Value, false, &selected);
   // A borrowed or loaned part of a pointer's referent (path()): it fails
   // only inside a moved part or as one (movedWrite | enclosingArray: the
   // moved part covering it, restoring nothing), then charges the
@@ -2033,10 +2034,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   // An index guard is an address of its place too, but it reads the place
   // (the evaluator's readPlace): only an address that registers storage is
   // formed, so a guard's resolves check the referent's lifetime and variants.
-  forming = procedural::registersStorage(body, row) &&
-            row.operands.size() == 1 && row.operands.front().place &&
-            procedural::derivedAddress(
-                *body.findPlace(row.operands.front().place));
+  forming =
+      procedural::registersStorage(body, row) && row.operands.size() == 1 &&
+      row.operands.front().place &&
+      procedural::derivedAddress(*body.findPlace(row.operands.front().place));
   preResolved = 0;
   markedReferents.clear();
   retiredReferents.clear();
@@ -2153,8 +2154,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     else if (procedural::heapMember(body, *target, true) ||
              (plan.movesFields() &&
               procedural::throughReference(body, *target)))
-      budget.storage(Storage::CheckWrite, block, op,
-                     memory.address(target->id),
+      budget.storage(Storage::CheckWrite, block, op, memory.address(target->id),
                      session.layouts().get(target->type).size);
     if (!llvm::isa<llvm::ConstantInt>(selected) ||
         !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
@@ -2438,9 +2438,9 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       // follows is lowered into the unreachable block past that edge. A
       // refused aggregate reads its operands first, so it still retires.
       const auto *place = body.findPlace(arg.place);
-      auto referent = std::ranges::find(
-          retiredReferents, arg.place,
-          &std::pair<MirPlaceId, llvm::Value *>::first);
+      auto referent =
+          std::ranges::find(retiredReferents, arg.place,
+                            &std::pair<MirPlaceId, llvm::Value *>::first);
       if (plan.isMacro() && place && procedural::rawMember(*place) &&
           (referent != retiredReferents.end() || !plan.refusal(row))) {
         const uint64_t members = place->projections.size() - 1;
@@ -2468,9 +2468,9 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
   // length are charged; a refused one fails there (refusesAggregate).
   if (plan.refusesAggregate(row)) {
     budget.refuseCall(id, row.id, ConstantEvaluationFailure::UnsupportedType);
-    ir.SetInsertPoint(llvm::BasicBlock::Create(
-        ir.getContext(), "aggregate.refused",
-        ir.GetInsertBlock()->getParent()));
+    ir.SetInsertPoint(
+        llvm::BasicBlock::Create(ir.getContext(), "aggregate.refused",
+                                 ir.GetInsertBlock()->getParent()));
   }
 }
 void ProceduralWork::finish(const MirBlock &bb) {

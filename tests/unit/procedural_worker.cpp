@@ -367,8 +367,8 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_worker) {
   served(fillRegion<abi::opaqueTag>,
          "invalid procedural worker contract (driver/procedural_protocol.cpp:");
   {
-    auto reply = execute(
-        q, fillRegion<static_cast<std::uint64_t>(SemanticType::Int64)>);
+    auto reply =
+        execute(q, fillRegion<static_cast<std::uint64_t>(SemanticType::Int64)>);
     require(reply.error.find("invalid procedural worker contract") ==
             std::string::npos);
   }
