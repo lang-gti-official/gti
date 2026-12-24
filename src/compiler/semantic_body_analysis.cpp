@@ -6779,7 +6779,9 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       recordsDeclarationConversion(*stmt.value());
   recordRawResult(stmt.value());
   if (containsBorrowedState(currentReturnType)) {
+    const std::size_t beforeStoredReturn = diagnostics.size();
     validateStoredBorrowReturn(currentReturnType, valueType, stmt.value());
+    const bool storedReturnValid = diagnostics.size() == beforeStoredReturn;
     // The receiver check and the region-flow check can both see a carrier
     // made from the receiver's own storage; report it once.
     const auto receiverRegionErrors = [&] {
@@ -6793,7 +6795,10 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
         currentClass)
       validateReturnedReceiverRegion(*currentFunctionDeclaration, *currentClass,
                                      stmt.value());
+    // A return its complete dependency set already rejects needs no second
+    // report from the region-flow check.
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && !infer &&
+        storedReturnValid &&
         receiverRegionErrors() == receiverRegionErrorsBefore)
       validateConstructedRegions(*currentFunctionDeclaration, stmt.value(),
                                  currentFunctionDeclaration->returnType(),

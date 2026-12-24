@@ -5,10 +5,10 @@ Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
 }
 Pair<a> bad_shared<lifetime a>(mut int&<a> second) {
   int local = 17;
-  return make(local, second); //~ ERROR GTI-S2017
+  return make(local, second); //~ ERROR GTI-S2045
 }
 Pair<a> bad_mutable<lifetime a>(int&<a> first) {
   mut int local = 25;
-  return make(first, local); //~ ERROR GTI-S2017
+  return make(first, local); //~ ERROR GTI-S2045
 }
 int main() { return 0; }
