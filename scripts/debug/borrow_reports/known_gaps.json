@@ -724,6 +724,31 @@
    "name": "i1351_callable_keeps_reference_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1417_base_gets_text",
+   "got": "accept",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_gets_text_ok",
+   "got": "other",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_gets_reference_ok",
+   "got": "ice",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_arguments_conflict",
+   "got": "accept",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_arguments_conflict_ok",
+   "got": "other",
+   "report": "#1417"
   }
  ],
  "new": [

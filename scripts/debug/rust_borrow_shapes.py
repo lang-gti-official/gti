@@ -349,6 +349,30 @@ def derived(name: str, extra=("", ""), store=("", ""), **options) -> Route:
                  flat=route(FLAT_BASE + extra[0].replace("Base<a>&", "Derived<a>&")))
 
 
+# The base makes the holder from the borrow it gets.
+LEAF_BASE = tuple(text.replace(old, new).replace(more, "$M(item;a)") for text, old, new, more in (
+    (BASE[0][:BASE[0].index("class Derived")], "Base(mut $H(a) item)", "Base($P item)",
+     "std::move(item)"),
+    (BASE[1][:BASE[1].index("struct Derived")], "fn new(item: $H(a)) -> Self { Base { item } }",
+     "fn new(item: $P) -> Self { Base { item: $M(item;a) } }", "$none")))
+
+
+def unwritten_constructor(name: str = "unwritten_constructor", base=BASE,
+                          given: str = "$M(x;a)", **options) -> Route:
+    """Only the body of the constructor says that the base gets the borrow (#1417)."""
+    def route(functions: str, **more) -> Route:
+        return variant(name, T(
+            functions, base[1] + "struct Under<'a> { base: Base<'a> }\nimpl<'a> Under<'a> {\n"
+            "  fn new(x: $P) -> Self { Under { base: Base::new(" + given + ") } }\n}"),
+            NONE, T("Under<_> d{$O};", "let d = Under::new($O);"), GET, None,
+            repeatable=False, **more, **options)
+    return route(
+        base[0] + "class Under<lifetime a> : public Base<a> {\npublic:\n"
+        f"  Under($E x) : Base<a>({given}) {{}}\n}};",
+        flat=route("class Under<lifetime a> {\npublic:\n  mut $H(a) item;\n"
+                   "  Under($E x) : item($M(x;a)) {}\n  int get() { return read(this.item); }\n};"))
+
+
 def sinks(name: str, extra=("", ""), store=("", ""), **options) -> Route:
     def route(functions: str, **more) -> Route:
         return variant(name, T(functions, SINK[1] + extra[1]),
@@ -419,7 +443,9 @@ INHERITANCE = Group(
                     ("int look<lifetime a>(Base<a>& b) { return b.get(); }",
                      "fn look<'a>(b: &Base<'a>) -> i32 { b.get() }"),
                     ("d.put($M($O;_)); [[discard]] look(d);",
-                     "d.base.put($M($O;_)); look(&d.base);"))),
+                     "d.base.put($M($O;_)); look(&d.base);")),
+            unwritten_constructor(),
+            unwritten_constructor("unwritten_constructor_leaf", LEAF_BASE, "x")),
               approximate="a base class is a field in Rust"),
         # An interface is a trait and a call through it one on `dyn Trait`: nothing differs.
         Shape("virtual_store", (
@@ -492,7 +518,20 @@ MUT_BORROWS = Group(
             variant("own_element", NONE, vector("$H(_)"),
                     T("out.push_back($M($O;_)); out.push_back(out[0u64]);",
                       "out.push($M($O;_)); out.push(out[0].clone());"),
-                    FIRST, OUT, holders=COPYABLE))),
+                    FIRST, OUT, holders=COPYABLE),
+            # The argument is the last use of a borrow of the receiver, or not.
+            *(variant(name, T(
+                "class Count {\n  mut int n;\npublic:\n  Count(int n) : n(n) {}\n"
+                "  void add(int by) mut { this.n = this.n + by; }\n  int& look() { return this.n; }\n};",
+                "struct Count { n: i32 }\nimpl Count {\n  fn add(&mut self, by: i32) { self.n += by; }\n"
+                "  fn look(&self) -> &i32 { &self.n }\n}"), NONE,
+                T("mut Count count{0};\n  int& seen_now = count.look();\n  count.add(seen_now);",
+                  "let mut count = Count { n: 0 };\n  let seen_now = count.look();\n  count.add(*seen_now);"),
+                Pair(*read), None, repeatable=False, owners=("int",), holders=ONE, inner=True,
+                never=never, twin="two_phase.last_use" if never else "")
+              for name, read, never in (
+                  ("last_use", ("count.look() + 1", "*count.look() + 1"), False),
+                  ("used_after", ("seen_now + 1", "*seen_now + 1"), True))))),
     ))
 
 # A borrow of an object's own storage, stored by a function that has a reference to it ------
@@ -992,6 +1031,13 @@ HIDDEN_BORROWS = Group(
         Shape("untyped_handle", (handle("shown"), handle("copied", copied=True),
                                  handle("hidden", hidden=True)),
               also=("string/class/untyped_handle.hidden/once/ends/value",)),
+        # The borrow arrives only through an address that was computed.
+        Shape("pointer_step", (
+            variant("next_element", NONE, T(
+                "mut $H(_)[2] all = {$M($V;_), $M($V;_)};", "let mut all = [$M($V;_), $M($V;_)];"),
+                T("unsafe { *(&all[0] + 1) = $M($O;_); }",
+                  "unsafe { *all.as_mut_ptr().add(1) = $M($O;_); }"),
+                Pair("read(all[1])", "read(&all[1])"), None, holders=COPYABLE, assigns=True),)),
     ))
 
 # Functions whose body the program does not have ----------------------------------------

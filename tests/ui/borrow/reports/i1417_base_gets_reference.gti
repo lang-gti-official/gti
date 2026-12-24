@@ -1,0 +1,11 @@
+// #1417: The same with a reference to an int.
+//@ check-fail
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Base<lifetime a> { public: View<a> item; Base(View<a> item) : item(item) {} };
+class Under<lifetime a> : public Base<a> { public: Under(int& x) : Base<a>(View<a>(x)) {} };
+int main() {
+  mut int o = 1;
+  Under<_> d{o};
+  o = 2;  //~ ERROR GTI-S2017
+  return d.item.value - 2;
+}
