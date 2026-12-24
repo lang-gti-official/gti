@@ -14939,6 +14939,36 @@ auto SemanticVisitor::Impl::analyzeContextualIntegerOperand(
   return result;
 }
 
+auto SemanticVisitor::Impl::operatorArgumentUse(
+    const SemanticType &receiver, OverloadedOperator operation) const
+    -> std::optional<ResultUseStep> {
+  // A built-in operator reads its operand's value.
+  if (classInfo(receiver) == nullptr)
+    return receiver == SemanticType::Unknown ||
+                   receiver.kind == SemanticType::TypeParameter
+               ? std::nullopt
+               : std::optional{bindResultUseStep({SemanticType::Int32})};
+  std::vector<SemanticType> parameters;
+  for (const CallableCandidate &candidate :
+       structuralOperatorCandidates(receiver, operation))
+    if (candidate.parameterTypes.size() == 1)
+      parameters.push_back(candidate.parameterTypes.front());
+  if (parameters.empty())
+    return std::nullopt;
+  return bindResultUseStep(std::move(parameters));
+}
+
+auto SemanticVisitor::Impl::analyzeOperatorArgument(
+    const ExprPtr &argument, const SemanticType &receiver,
+    std::optional<OverloadedOperator> operation) -> SemanticType {
+  std::optional<ResultUseScope> use;
+  if (operation && consultsResultUse(argument.get()))
+    if (auto step = operatorArgumentUse(receiver, *operation))
+      use.emplace(*this, argument.get(), std::vector{std::move(*step)},
+                  ResultUseAccess::Unknown);
+  return analyze(argument);
+}
+
 auto SemanticVisitor::Impl::analyzeBinaryOperands(const Binary &expression)
     -> std::pair<SemanticType, SemanticType> {
   // An overloaded operator is a member of its left operand and takes the
@@ -14954,14 +14984,8 @@ auto SemanticVisitor::Impl::analyzeBinaryOperands(const Binary &expression)
       if (expression.oper().kind == TokenKind::COMMA) {
         use.emplace(*this, right.get(), resultUseFor(expression));
       } else if (operation && left != nullptr && classInfo(*left) != nullptr) {
-        std::vector<SemanticType> parameters;
-        for (const CallableCandidate &candidate :
-             structuralOperatorCandidates(*left, *operation))
-          if (candidate.parameterTypes.size() == 1)
-            parameters.push_back(candidate.parameterTypes.front());
-        if (!parameters.empty())
-          use.emplace(*this, right.get(),
-                      std::vector{bindResultUseStep(std::move(parameters))},
+        if (auto step = operatorArgumentUse(*left, *operation))
+          use.emplace(*this, right.get(), std::vector{std::move(*step)},
                       ResultUseAccess::Unknown);
       } else if (operation && (left == nullptr ||
                                (*left != SemanticType::Unknown &&

@@ -7529,6 +7529,15 @@ private:
   bindResultUseStep(std::vector<SemanticType> targets) {
     return {.kind = ResultUseStep::Kind::Bind, .targets = std::move(targets)};
   }
+  // The Bind step for the argument of `operation` on `receiver`; none when
+  // its parameter is not known.
+  [[nodiscard]] std::optional<ResultUseStep>
+  operatorArgumentUse(const SemanticType &receiver,
+                      OverloadedOperator operation) const;
+  // Analyzes a subscript's index or a compound assignment's right operand.
+  [[nodiscard]] SemanticType
+  analyzeOperatorArgument(const ExprPtr &argument, const SemanticType &receiver,
+                          std::optional<OverloadedOperator> operation);
   // The Bind step for each argument of `expr`, from the parameters at its
   // position in every candidate of the callee; none when they are not known.
   [[nodiscard]] std::vector<std::optional<ResultUseStep>>
