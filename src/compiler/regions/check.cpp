@@ -838,6 +838,41 @@ private:
     return result;
   }
 
+  // A class of the result that declares all its lifetimes gets a name for each
+  // of them, not only for those that an error is about.
+  void completeResult(const Key &key, const SuggestionBody &body,
+                      std::vector<SuggestionNeed> &needs) {
+    if (!body.function || writesLifetimes(body.function->returnType()))
+      return;
+    const RegionScheme scheme = schemes.regionScheme(body.owner);
+    if (scheme.incomplete || !scheme.result ||
+        scheme.result->erased.classId == 0)
+      return;
+    const RegionScheme &result = schemes.regionScheme(
+        {SchemeOwner::Kind::Class, scheme.result->erased.classId});
+    if (result.incomplete ||
+        std::ranges::count(result.regions, SchemeRegionKind::Declared,
+                           &SchemeRegionInfo::kind) !=
+            static_cast<std::ptrdiff_t>(scheme.result->regions.size()))
+      return;
+    const std::vector<SuggestionNeed> found = needs;
+    const auto about = [](std::size_t slot) {
+      return [slot](const SuggestionNeed &need) {
+        const SuggestionEnd end{SuggestionEnd::Kind::Result, slot};
+        return need.longer == end || need.shorter == end;
+      };
+    };
+    if (std::ranges::none_of(found, [](const SuggestionNeed &need) {
+          return need.longer.kind == SuggestionEnd::Kind::Result ||
+                 need.shorter.kind == SuggestionEnd::Kind::Result;
+        }))
+      return;
+    for (const SuggestionNeed &source : resultSources[key])
+      if (source.shorter.index < scheme.result->regions.size() &&
+          std::ranges::none_of(found, about(source.shorter.index)))
+        needs.push_back(source);
+  }
+
   // Says what to write for the bodies whose signature lacks a relation.
   void suggest() {
     std::vector<SuggestionReliance> reliances;
@@ -866,6 +901,8 @@ private:
         for (const auto &[other, relations] : inferred)
           if (const auto member = suggestionBody(other))
             reliances.push_back({*member, &relations});
+      if (body && complete)
+        completeResult(key, *body, needs);
       if (body && promises && (overrides || (!needs.empty() && complete)))
         report.suggestion = suggestLifetimes(hir, schemes, *body, needs,
                                              report.inferred, reliances);
@@ -1054,6 +1091,24 @@ private:
     return std::nullopt;
   }
 
+  // Whether the error is about a result that several inputs could lend: then
+  // its lifetime is none of theirs, only bounded by them (LC-6).
+  bool ambiguousResult(const Key &key, const GeneratedBody &generated,
+                       const MissingRelation &missing) const {
+    auto copy = generated.resultSlots.find(missing.shorter);
+    if (copy == generated.resultSlots.end())
+      copy = generated.resultSlots.find(missing.longer);
+    const auto body = suggestionBody(key);
+    if (copy == generated.resultSlots.end() || !body || !body->function ||
+        writesLifetimes(body->function->returnType()))
+      return false;
+    const SignatureShape &signature = *generated.signature;
+    const Region promised = signature.result->regions[copy->second];
+    const auto position = generated.positionOf.find(promised);
+    return position != generated.positionOf.end() &&
+           !signature.input[position->second];
+  }
+
   void relationError(const Key &key, const MirBody &body,
                      const GeneratedBody &generated,
                      const MissingRelation &missing, RegionBodyReport &report) {
@@ -1095,9 +1150,12 @@ private:
                          generated.staticResults.contains(missing.shorter)
                      ? "not-static"
                      : "relation-missing",
-         .message = name(missing.longer, longer) + " must outlive " +
-                    name(missing.shorter, shorter) +
-                    ", and the signature does not say so",
+         .message = ambiguousResult(key, generated, missing)
+                        ? "the signature does not say which lifetime of its "
+                          "parameters the result has"
+                        : name(missing.longer, longer) + " must outlive " +
+                              name(missing.shorter, shorter) +
+                              ", and the signature does not say so",
          .instruction = at,
          .source = std::move(source),
          .borrow = std::move(origin),

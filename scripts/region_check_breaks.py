@@ -199,6 +199,9 @@ brk('suggestion: a result that keeps its promise counts as wrong', CHECK, '     
 brk('suggestion: a written promise is changed', CHECK, '        writesLifetimes(body->function->returnType()) ||', '        (!BROKEN && writesLifetimes(body->function->returnType())) ||')
 brk('suggestion: a result that the callee stores is not followed', CHECK, 'other != throughResults.end() && callee != key)', 'other != throughResults.end() && callee != key && !BROKEN)')
 brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '        reliance.body.constructor->name().generated)', '        reliance.body.constructor->name().generated && !BROKEN)')
+brk('suggestion: a result with two lifetimes gets one name', CHECK, '        completeResult(key,', '        if (!BROKEN) completeResult(key,')
+brk('an ambiguous result is not called that', CHECK, '    return position != generated.positionOf.end() &&\n', '    return !BROKEN && position != generated.positionOf.end() &&\n')
+brk('a result that has the lifetime of an input is called ambiguous', CHECK, '           !signature.input[position->second];', '           (BROKEN || !signature.input[position->second]);')
 
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
 

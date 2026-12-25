@@ -26,6 +26,7 @@ struct Checked {
   std::string none;
   // The function that the caller's error comes from.
   std::string callee;
+  std::string message;
 };
 
 Checked check(const std::string &source) {
@@ -56,7 +57,8 @@ Checked check(const std::string &source) {
   for (const RegionBodyReport &body : report->bodies) {
     if (body.verdict != RegionVerdict::Rejected)
       continue;
-    ++checked.rejected;
+    if (checked.rejected++ == 0 && !body.errors.empty())
+      checked.message = body.errors.front().message;
     if (!body.suggestion)
       continue;
     if (!body.suggestion->callee.empty())
@@ -89,6 +91,8 @@ struct Case {
   // Why nothing can be suggested.
   std::string none = {};
   std::string callee = {};
+  // What the first error says.
+  std::string message = {};
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -175,6 +179,19 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
            start,
        {},
        "the method consumes the object that its result borrows"},
+      {"a result whose class has two lifetimes, from one argument",
+       "class Ref<lifetime a> { int&<a> n; public: Ref(int&<a> n) : n(n) {} "
+       "};\n"
+       "[[unsafe_disjoint]] class Step<lifetime lease, lifetime owner> {\n"
+       "  mut Ref<lease>&<owner> from;\npublic:\n"
+       "  Step(mut Ref<lease>&<owner> from) : from(from) {}\n};\n"
+       "Step pass(Step x) { return std::move(x); }\n" +
+           start,
+       {"Step<a, b> pass<lifetime a, lifetime b>(Step<a, b> x)"},
+       {},
+       {},
+       "the signature does not say which lifetime of its parameters the "
+       "result has"},
       {"a caller of a method whose result is a literal",
        "class Fixed {\npublic:\n  Fixed() {}\n"
        "  std::string_view name() { return \"fixed\"; }\n};\n"
@@ -262,6 +279,8 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
     }
     if (first.none != item.none)
       fail("another reason is given", first.none + '\n');
+    if (!item.message.empty() && first.message != item.message)
+      fail("the error says something else", first.message + '\n');
     if (first.callee != item.callee)
       fail("another function is named", first.callee + '\n');
     if (item.heads.empty())
