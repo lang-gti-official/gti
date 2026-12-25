@@ -5448,6 +5448,90 @@ OWN_BESIDE_REFERENCE = Group(
     (Shape("own_beside", own_beside_reference()),))
 
 
+# A constructor stores a reference whose lifetime is not that of the object. Its body, an
+# initializer, a base or a method that it calls does so. The base classes, the member, what the
+# constructor does with `$X`, and how a user reads the reference.
+CONSTRUCTOR_STORES = {
+    "init": (("", ""), ("int&$A item;", "item: &'a i32"), (" : item($X)", "", ""), ("K { item: $X$T }", "", ""), (".item", ".item")),
+    "nested": (("", ""), ("mut V$A item;", "item: V<'a>"), (" : item(V$A($X))", "", ""), ("K { item: V { value: $X }$T }", "", ""),
+               (".item.value", ".item.value")),
+    "base": (("class B$L { public: int&$A item; B(int&$A x) : item(x) {} };\n", "struct B<'a> { item: &'a i32 }\n"),
+             ("", "inner: B<'a>"), (" : B$A($X)", "", ""), ("K { inner: B { item: $X }$T }", "", ""), (".item", ".inner.item")),
+    "push": (("", ""), ("mut std::vector<V$A> item{};", "item: Vec<V<'a>>"), ("", "this.item.push_back(V$A($X));", ""),
+             ("K { item: Vec::new()$T }", "me.item.push(V { value: $X });", ""), (".item[0u64].value", ".item[0].value")),
+    "method": (("", ""), ("mut std::vector<V$A> item{};", "item: Vec<V<'a>>"),
+               ("", "this.put($X);", "void put(int&$A x) mut { this.item.push_back(V$A(x)); }"),
+               ("K { item: Vec::new()$T }", "me.put($X);", "fn put(&mut self, x: &'a i32) { self.item.push(V { value: x }); }"),
+               (".item[0u64].value", ".item[0].value"))}
+# Is the object's lifetime without a name, with one, or also written at another parameter?
+CONSTRUCTOR_SLOTS = {"unnamed": ("unwritten", "own"), "named": ("unwritten", "same", "own", "related"),
+                     "written": ("unwritten", "same", "own", "related")}
+
+
+def constructor_lifetimes() -> tuple[Route, ...]:
+    routes = []
+    for (way, (bases, member, gti, rust, reads)), slot in product(CONSTRUCTOR_STORES.items(), CONSTRUCTOR_SLOTS):
+        for given in CONSTRUCTOR_SLOTS[slot]:
+            if way == "method" and slot == "unnamed":
+                continue  # the method's own need would be a second question
+            # LC-7: what is unwritten is inferred where the slot is unwritten too, and Rust writes it out.
+            fails = given == "own" and slot != "unnamed" or given == "unwritten" and slot == "written"
+            both, name = slot == "written", f"{way}_{slot}_{given}"
+            head, arg = ("<lifetime a>", "<a>") if slot != "unnamed" else ("", "")
+
+            def names(text: str) -> str:
+                return (text.replace("$L", head).replace("$A", arg).replace("$X", "x")
+                        .replace("$T", ", two: k" if both else ""))
+            own = "<lifetime b>" if given in ("own", "related") else ""
+            x = {"unwritten": "int& x", "same": "int&<a> x", "own": "int&<b> x", "related": "int&<b> x"}[given]
+            bound = " requires outlives<b, a>" if given == "related" else ""
+            starts, does, more = map(names, gti)
+            if both:
+                starts = f"{starts}, two(k)" if starts else " : two(k)"
+            lives = {"related": ("'b ", "<'b>", " where 'b: 'a"), "own": ("'b ", "<'b>", "")}.get(given) if fails or bound else None
+            lives = lives or ("" if fails else "'a ", "", "")
+            derives = f" : public B{arg}" if way == "base" else ""
+            texts = [
+                f"class V{head} {{ public: int&{arg} value; V(int&{arg} value) : value(value) {{}} }};\n{names(bases[0])}"
+                f"class K{head}{derives} {{\npublic:\n  {names(member[0])}{' int&<a> two;' if both else ''}\n"
+                f"  K{own}({'int&<a> k, ' if both else ''}{x}){bound}{starts} {{ {does} }}\n  {more}\n}};\n",
+                "#[derive(Clone, Copy)]\nstruct V<'a> { value: &'a i32 }\n" + bases[1]
+                + f"struct K<'a> {{ {member[1]}{', two: &%sa i32' % chr(39) if both else ''} }}\nimpl<'a> K<'a> {{\n"
+                f"  fn new{lives[1]}({'k: &%sa i32, ' % chr(39) if both else ''}x: &"
+                + lives[0]
+                + f"i32) -> Self{lives[2]} {{ let mut me = {names(rust[0])}; {names(rust[1])} me }}\n  {rust[2]}\n}}\n"]
+            kind = "K<_>" if arg else "K"
+            made = (f"{kind} built = {kind}({'q, ' if both else ''}n);", f"let built = K::new({'&q, ' if both else ''}&n);")
+            use, change = ("m = built%s;" % reads[0], "m = *built%s;" % reads[1]), ("n = 5;", "n = 5;")
+            start = ("int q = 1; mut int m = 0; mut int n = 1;", "let q = 1; let mut m = 0; let mut n = 1;")
+
+            def add(caller: str, side: str, steps: tuple[str, str], beside: tuple[str, str] = ("", ""), twin: str = "") -> None:
+                routes.append(declared(f"{name}_{caller}_{side}", (texts[0] + beside[0], texts[1] + beside[1]), start, steps,
+                                       side == "wrong", twin, "constructor_lifetime"))
+            right = tuple(f"{a} {b} {c}" for a, b, c in zip(made, use, change))
+            if fails:
+                valid = f"{way}_{slot}_{'same' if slot != 'unnamed' else 'unwritten'}"
+                add("uncalled", "wrong", ("m = 1;", "m = 1;"), twin=f"{valid}_uncalled_right")
+                add("called", "wrong", right, twin=f"{valid}_called_right")
+                continue
+            add("uncalled", "right", ("m = 1;", "m = 1;"))
+            add("called", "right", right)
+            add("called", "wrong", tuple(f"{a} {c} {b}" for a, b, c in zip(made, use, change)), twin=f"{name}_called_right")
+            if arg:
+                for side, used in (("right", "k"), ("wrong", "x")):
+                    add("relayed", side, ("m = 1;", "m = 1;"), (
+                        f"K<a> relay<lifetime a, lifetime b>(int&<a> k, int&<b> x) {{ return K<a>({'k, ' if both else ''}{used}); }}\n",
+                        f"fn relay<'a, 'b>(k: &'a i32, x: &'b i32) -> K<'a> {{ K::new({'k, ' if both else ''}{used}) }}\n"),
+                        f"{name}_relayed_right" if side == "wrong" else "")
+    return tuple(routes)
+
+
+CONSTRUCTOR_LIFETIMES = Group(
+    "A constructor's need belongs to its contract only where GTI infers it. A written lifetime that the signature does "
+    "not relate to the object's is an error in the constructor, called or not. Rust writes the base class as a field.",
+    (Shape("constructor_lifetime", constructor_lifetimes()),))
+
+
 STATEMENT_ENDS = Group(
     "A temporary of Rust ends with its statement too, and a local with its block, on every way out. "
     "Rust has no macro that returns from itself; a labelled block stands for it.",
@@ -5476,7 +5560,8 @@ GROUPS: dict[str, Group] = {
     "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
     "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS,
     "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS,
-    "own beside reference": OWN_BESIDE_REFERENCE}
+    "own beside reference": OWN_BESIDE_REFERENCE,
+    "constructor lifetime": CONSTRUCTOR_LIFETIMES}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

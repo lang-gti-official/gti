@@ -150,7 +150,7 @@ CRASHED, OVER_LIMIT = "crash", "over limit"
 BROKEN = (ICE, CRASHED, OVER_LIMIT)
 # Shapes whose wrong pairs are about a relation that a signature leaves out. They have right
 # pairs with the same words, so `unrelated`, which takes a route out of the count, is not for them.
-LACKS_RELATION = ("own_storage_given", "callable_owns_list", "lost_need")
+LACKS_RELATION = ("own_storage_given", "callable_owns_list", "lost_need", "constructor_lifetime")
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
 # The new checker's reason for a body that lowering did not finish.

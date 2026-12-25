@@ -641,7 +641,7 @@ class RunTest(unittest.TestCase):
         for name, events in by_route.items():
             route = model.find_route(name)
             if route.inner or route.unrelated:  # its own fault is the only one
-                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.")) else {"none", "write_after_use"}, name)
+                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.")) else {"none", "write_after_use"}, name)
                 continue
             self.assertEqual("write_second" in events, bool(route.second), name)
             self.assertEqual("ends_second" in events,
