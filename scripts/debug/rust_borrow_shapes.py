@@ -3693,6 +3693,67 @@ def two_steps() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# How a member of a class says that two lifetimes are related: in GTI and in Rust, `@` is the
+# relation, and then the call by its caller. A polymorphic method cannot (GTI-S2049),
+# and the result of an arithmetic operator cannot borrow.
+OWED = {
+    "method": ("Seen<$2> get<lifetime b>(int&<b> x) requires @ { return $V; }",
+               "fn get<'b>(&self, x: &'b i32) -> Seen<'$2> where @ { $V }", "o.get(x)", "o.get(x)"),
+    "mut_method": ("Seen<$2> get<lifetime b>(int&<b> x) mut requires @ { this.count = 1; return $V; }",
+                   "fn get<'b>(&mut self, x: &'b i32) -> Seen<'$2> where @ { self.count = 1; $V }",
+                   "o.get(x)", "o.get(x)"),
+    "index": ("Seen<$2> operator[]<lifetime b>(int&<b> x) requires @ { return $V; }",
+                 "fn at<'b>(&self, x: &'b i32) -> Seen<'$2> where @ { $V }", "o[x]", "o.at(x)"),
+    "call_operator": ("Seen<$2> operator()<lifetime b>(int&<b> x) requires @ { return $V; }",
+                      "fn call<'b>(&self, x: &'b i32) -> Seen<'$2> where @ { $V }", "o(x)", "o.call(x)"),
+    "static_method": ("static Seen<$2> get<lifetime b>(Link<a>& o, int&<b> x) requires @ { return $V; }",
+                      "fn get<'b>(o: &Link<'a>, x: &'b i32) -> Seen<'$2> where @ { $V }",
+                      "Link<a>::get(o, x)", "Link::<'a>::get(o, x)"),
+}
+
+
+def owed_relation() -> tuple[Route, ...]:
+    """A member relates its own lifetime to one of its class, and its caller has to do the same."""
+    routes = []
+    def caller(name: str, before: tuple[str, str], call: tuple[str, str], mut: bool, relation: str,
+               result: str) -> None:
+        for suffix, said in (("", relation), ("_missing", ""), ("_backwards", relation[::-1])):
+            gti = f" requires outlives<{said[0]}, {said[1]}>" if said else ""
+            rust = f" where '{said[0]}: '{said[1]}" if said else ""
+            routes.append(uncalled(name + suffix, T(
+                f"{before[0]}\nSeen<{result}> use<lifetime a, lifetime b>({'mut ' if mut else ''}Link<a>& o, int&<b> x)"
+                f"{gti} {{ return {call[0]}; }}",
+                f"{before[1]}\nfn use_<'a, 'b>(o: &{'mut ' if mut else ''}Link<'a>, x: &'b i32) -> Seen<'{result}>"
+                f"{rust} {{ {call[1]} }}"), (), f"owed_relation.{name}" if suffix else "", owners=("int",)))
+    # The class outlives the argument that comes back, or the argument is the link that comes back.
+    for way, relation, result, value, rust_value in (
+            ("shorter_own", "ab", "b", "Seen<_>(x)", "Seen { value: x }"),
+            ("longer_own", "ba", "a", "Seen<_>(x)", "Seen { value: x }"),
+            ("link_returned", "ab", "b", "Seen<_>(this.link)", "Seen { value: self.link }")):
+        gti_bound, rust_bound = f"outlives<{relation[0]}, {relation[1]}>", f"'{relation[0]}: '{relation[1]}"
+        for name, (gti, rust, call, rust_call) in OWED.items():
+            if name == "static_method" and way == "link_returned":
+                value, rust_value = "Seen<_>(o.link)", "Seen { value: o.link }"
+            member, rust_member = (
+                text.replace("$2", result).replace("@", bound).replace("$V", made)
+                for text, bound, made in ((gti, gti_bound, value), (rust, rust_bound, rust_value)))
+            caller(f"{name}_{way}", (
+                "struct Seen<lifetime a> { int&<a> value; Seen(int&<a> value) : value(value) {} };\n"
+                "class Link<lifetime a> {\npublic:\n  int&<a> link;\n  mut int count = 0;\n"
+                f"  Link(int&<a> link) : link(link) {{}}\n  {member}\n}};",
+                "struct Seen<'a> { value: &'a i32 }\nstruct Link<'a> { link: &'a i32, count: i32 }\n"
+                f"impl<'a> Link<'a> {{ {rust_member} }}"), (call, rust_call), name == "mut_method", relation, result)
+    # A constructor that relates the lifetimes of its class.
+    caller("constructor", (
+        "class Link<lifetime a> {\npublic:\n  int&<a> link;\n  Link(int&<a> link) : link(link) {}\n};\n"
+        "class Seen<lifetime b> {\npublic:\n  int&<b> value;\n"
+        "  Seen<lifetime a>(Link<a>& o, int&<b> x) requires outlives<a, b> : value(x) {}\n};",
+        "struct Link<'a> { link: &'a i32 }\nstruct Seen<'b> { value: &'b i32 }\n"
+        "impl<'b> Seen<'b> { fn new<'a>(o: &Link<'a>, x: &'b i32) -> Self where 'a: 'b { Seen { value: x } } }"),
+        ("Seen<_>(o, x)", "Seen::new(o, x)"), False, "ab", "b")
+    return tuple(routes)
+
+
 GETTER = (
     "struct Num<lifetime a> {\n  int&<a> value;\n  Num(int&<a> value) : value(value) {}\n};\n"
     "concept made<T> { T make(int& from); };\n"
@@ -3799,6 +3860,7 @@ VARIANCE = Group(
         Shape("written_in_body", written_in_body()),
         Shape("results_only", results_only()),
         Shape("from_receiver", from_receiver()), Shape("two_steps", two_steps()),
+        Shape("owed_relation", owed_relation()),
         Shape("generic_getter", generic_getter(),
               approximate="a branch on the kind of a type is a trait in Rust"),
         Shape("global_alias", global_alias(), approximate="a GTI global is a local in Rust"),
