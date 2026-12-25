@@ -241,10 +241,36 @@ void writtenLifetimes() {
          "the owner of a static call keeps lifetimes beside its types");
   expect(spelled("read<int, static>(y)") == "static ",
          "a call keeps its lifetime arguments");
+  expect(spelled("read<int, _>!(y)") == "_ ",
+         "a macro call keeps an unwritten lifetime");
+  expect(spelled("read<int, static>!(y)") == "<error>",
+         "a macro call refuses a lifetime that would say nothing");
   expect(spelled("(Held<int, _>)") == "_ ",
          "a concept test keeps its lifetime arguments");
   expect(spelled("(Held<int, static>)") == "<error>",
          "a concept test refuses a lifetime that would say nothing");
+
+  // A predicate's call is written like any other.
+  lang::Lexer lexer;
+  lang::Parser parser(lexer.scan(
+      "int f<T, lifetime a>(T value) requires held<T, a>() { return 1; }"));
+  const lang::Program program = parser.parse();
+  const auto *function = program.declarations().empty()
+                             ? nullptr
+                             : lang::stmtAs<lang::FunctionDecl>(
+                                   program.declarations().front().get());
+  const auto *predicate =
+      function != nullptr && function->requiresClause() &&
+              !function->requiresClause()->requirements().empty()
+          ? lang::exprAs<lang::Call>(function->requiresClause()
+                                         ->requirements()
+                                         .front()
+                                         .predicate.get())
+          : nullptr;
+  expect(predicate != nullptr && predicate->typeArguments().size() == 1 &&
+             predicate->lifetimeArguments().size() == 1 &&
+             predicate->lifetimeArguments().front().name.last().lexeme == "a",
+         "the call of a predicate keeps its lifetime arguments");
 }
 
 } // namespace

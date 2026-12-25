@@ -1294,6 +1294,25 @@ auto SemanticVisitor::Impl::resolveConcepts() -> void {
   }
 }
 
+const Token *SemanticVisitor::Impl::surplusConceptLifetime(
+    const ConceptApplication &application,
+    const RegisteredConcept &conceptInfo) {
+  const auto &written = application.lifetimeArguments;
+  if (written.empty())
+    return nullptr;
+  for (std::size_t index = conceptInfo.declaration->lifetimeParameters().size();
+       index < written.size(); ++index)
+    if (written[index].name.last().lexeme != "_")
+      return &written[index].name.last();
+  return nullptr;
+}
+
+std::string SemanticVisitor::Impl::surplusConceptLifetimeMessage(
+    const Token &lifetime, const RegisteredConcept &conceptInfo) {
+  return "Concept '" + conceptInfo.qualifiedName +
+         "' has no lifetime parameter for '" + lifetime.lexeme + "'.";
+}
+
 auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
     -> GenericConstraintSet {
   if (id == 0 || id > concepts.size()) {
@@ -1602,6 +1621,13 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
                 (required.declaration->typeParameters().size() == 1 ? "."
                                                                     : "s."),
             "GTI-S2049");
+        valid = false;
+        continue;
+      }
+      if (const Token *lifetime =
+              surplusConceptLifetime(requirement, required)) {
+        report(*lifetime, surplusConceptLifetimeMessage(*lifetime, required),
+               "GTI-S2049");
         valid = false;
         continue;
       }

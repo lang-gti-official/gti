@@ -5759,6 +5759,15 @@ private:
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);
 
+  // The first lifetime name that `application` writes and that no lifetime
+  // parameter of the concept takes; `_` names none.
+  [[nodiscard]] static const Token *
+  surplusConceptLifetime(const ConceptApplication &application,
+                         const RegisteredConcept &conceptInfo);
+  [[nodiscard]] static std::string
+  surplusConceptLifetimeMessage(const Token &lifetime,
+                                const RegisteredConcept &conceptInfo);
+
   void resolveTypeAliasDependencies(const TypeRef &type,
                                     const std::vector<std::string> &scope);
 

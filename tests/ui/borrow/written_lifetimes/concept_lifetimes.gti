@@ -1,0 +1,16 @@
+// A concept takes as many lifetime names as it declares lifetimes.
+concept Counted<T> { int count(T source); };
+concept Within<T, lifetime a> { void use(int&<a> value); };
+class Bag { public: Bag() {} };
+class Other { public: Other() {} };
+for concept Counted<Bag> { int count(Bag source) { return 1; } };
+for concept Counted<Other, static> {  //~ ERROR GTI-S2123 has no lifetime parameter for 'static'
+  int count(Other source) { return 1; }
+};
+for<lifetime a, lifetime b> concept Within<Bag, a, b> {  //~ ERROR GTI-S2123 has no lifetime parameter for 'b'
+  void use(int&<a> value) {}
+};
+concept Both<T> = Counted<T, static>;  //~ ERROR GTI-S2049 has no lifetime parameter for 'static'
+int first<T>(T value) requires Counted<T, static> { return 1; }  //~ ERROR GTI-S2049 has no lifetime parameter for 'static'
+int second<T, lifetime a>(T value, int&<a> other) requires Counted<T, a> { return 1; }  //~ ERROR GTI-S2049 has no lifetime parameter for 'a'
+int main() { return 0; }
