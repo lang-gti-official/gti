@@ -6,7 +6,10 @@
   "A body that the checker does not count (`unaccounted`) ends with an error too. No program does that, so it needs a compiler that is broken on purpose.",
   "An empty borrow_gate/known.json, but for what the owner decided to leave unsupported.",
   "The second compilation, as a user does it, passes for the programs, the projects of examples/, the packages and the generated groups. Only the last run with the setting shows that.",
-  "Each reason in the checker's source has a program or a unit test that gives it and ends with an error. The gate lists those that have neither."
+  "Unit tests of the place that makes the verdict of a body. With the setting each of these must stop the compiler: a body with a reason for no verdict; a failed verification of the solution; a body, or a program, without any report.",
+  "A unit test of the case in which the reasons are cleared, because the body has errors that are certain: the reasons are gone and the verdict is `rejected`.",
+  "Unit tests of what comes after the verdict: a body that the solver accepts and whose written lifetimes can't be read, and one that it accepts and that was not lowered completely. With the setting both must stop the compiler, and a break that leaves out this step has to fail both.",
+  "Each reason in the checker's source that a program can cause has a program here. The gate lists the reasons that have neither a program nor a unit test; the others there are about MIR that no program makes."
  ],
  "reasons": [
   {
