@@ -6,4 +6,8 @@ The caller could then change or end the owner and read a wrong value. This is
 now `GTI-S2127`, as it already was for a class. It also holds for such a value
 inside another type, as in `Option<Slot<a>>`, and for a `std::pair` made by
 `std::make_pair`. Write the lifetime of the borrow, `Own<a>&<b> own`, and return
-`Slot<b>`.
+`Slot<b>`. That compiles, but if `Own` stores a reference of its own, the
+compiler still accepts a caller that changes the object while the enum is used
+(#1530). Return the reference instead, `int& own_ref(Own& own)`, and store it in
+a class that the caller builds; such a caller is then rejected. An enum built
+from that reference stops with an internal compiler error for now (#1542).
