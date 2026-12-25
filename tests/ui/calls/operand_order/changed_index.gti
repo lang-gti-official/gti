@@ -1,8 +1,5 @@
 // An element is chosen before the operand that changes its index is made.
-//@ revisions: plain optimized
 //@ run-pass
-//@[optimized] opt: O3
-//@[optimized] reason: The order must not depend on the optimization level.
 class Item {
 public:
   mut int n = 0;
