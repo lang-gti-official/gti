@@ -1,0 +1,23 @@
+// An erased callable of the library may not return a borrow by value, so a
+// library function that calls one cannot make a T from a reference it passes.
+//@ check-fail
+import std.functional;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+Num made(int& value) { return Num(value); }
+
+class Source<T> {
+  int own = 7;
+
+public:
+  Source() = default;
+  T get(std::function_ptr<T(int&)> make) { return make(this.own); }
+};
+
+int main() {
+  Source<Num<_>> from = Source<Num<_>>();
+  return from.get(std::function_ptr<Num<_>(int&)>(made)).value;  //~ ERROR GTI-S2093 //~ ERROR GTI-S2093
+}

@@ -1,0 +1,68 @@
+// The compiler does not look into a library function that returns a T. It relies
+// on `std::clone` copying a class that borrows: a user-written `clone()` that
+// lends its object's own storage does not satisfy `std::member_cloneable`.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+struct Elided<lifetime a> {
+  int own = 7;
+  int&<a> link;
+  Elided(int&<a> link) : link(link) {}
+  Elided clone() { return Elided(this.own); }
+};
+struct Unwritten {
+  int own = 7;
+  int& link;
+  Unwritten(int& link) : link(link) {}
+  Unwritten clone() { return Unwritten(this.own); }
+};
+struct Owned {
+  int own = 7;
+  Owned() = default;
+  Owned clone() { return Owned(); }
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T& peek() { return this.item; }
+};
+
+int member_clone<T>() {
+  if constexpr (std::member_cloneable<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+void put<T>(mut Cell<T>& to, T& from) requires std::cloneable<T> {
+  to.set(std::clone(from));
+}
+void put_all<std::vector_element T>(mut std::vector<T>& to, std::vector<T>& from)
+    requires std::cloneable<T> {
+  to = from.clone();
+}
+
+int main() {
+  int number = 4;
+  mut Cell<Elided<_>> elided = Cell<Elided<_>>(Elided<_>(number));
+  mut Cell<Unwritten> unwritten = Cell<Unwritten>(Unwritten(number));
+  mut std::vector<Elided<_>> list{};
+  {
+    Elided<_> first = Elided<_>(number);
+    Unwritten second = Unwritten(number);
+    mut std::vector<Elided<_>> from{};
+    from.push_back(Elided<_>(number));
+    put(elided, first);
+    put(unwritten, second);
+    put_all(list, from);
+  }
+  if (member_clone<Elided<_>>() != 0 || member_clone<Unwritten>() != 0 ||
+      member_clone<Owned>() != 1) {
+    return 1;
+  }
+  return elided.peek().link + unwritten.peek().link + list[0u64].link - 12;
+}

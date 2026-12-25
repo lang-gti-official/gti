@@ -1,0 +1,45 @@
+// The compiler does not look into a library function that returns a T. User code
+// that such a function runs may not make the T from storage: an operator may not
+// lend its object, a class has no copy constructor of its own, and a closure may
+// not return a borrow.
+//@ check-fail
+import std.numeric;
+
+struct Negated<lifetime a> {
+  int own = 7;
+  int&<a> link;
+  Negated(int&<a> link) : link(link) {}
+  Negated operator-() { return Negated(this.own); }  //~ ERROR GTI-S2022
+};
+struct Copied<lifetime a> {
+  int own = 7;
+  int&<a> link;
+  Copied(int&<a> link) : link(link) {}
+  Copied(Copied& other) : link(other.own) {}  //~ ERROR GTI-S2020 //~ ERROR GTI-S2020
+};
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+};
+
+void negated<T>(mut Cell<T>& to, T& from) requires std::negatable<T> {
+  to.set(std::negated(from));
+}
+
+int main() {
+  int number = 4;
+  mut Cell<Negated<_>> to = Cell<Negated<_>>(Negated<_>(number));
+  {
+    Negated<_> from = Negated<_>(number);
+    negated(to, from);  //~ ERROR GTI-S2029
+  }
+  auto closure = [](int& value) { return Num(value); };  //~ ERROR GTI-S2027
+  return 0;
+}

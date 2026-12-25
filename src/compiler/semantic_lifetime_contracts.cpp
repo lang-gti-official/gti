@@ -724,9 +724,20 @@ auto SemanticVisitor::Impl::resultBorrowsContentsOnly(
   if (unit == nullptr ||
       (unit->role != SourceUnitRole::StandardLibrary && !unit->prelude))
     return true;
-  // Lowering does not look into the library's bodies. One that takes or holds
-  // a callable can return what that makes from any reference. A method of T
-  // that a requires-expression finds cannot: its result must be owned.
+  // Lowering does not look into the library's bodies, so the signature has to
+  // rule out user code that makes a T from an input's storage. This holds for
+  // the library as it is; nothing enforces it for a new function there:
+  // - A callable is a type parameter the result does not mention, or a function
+  //   type. Neither passes the test below.
+  // - An operation that a requires-expression finds, such as the `clone()` or
+  //   `operator-` of T, must have an owned result.
+  // - A protocol concept whose result can hold a borrow takes its input by
+  //   value. Only the library implements `awaitable`.
+  // - T has no copy constructor of its own.
+  // - A call that builds a T in an object, such as `emplace_back`, changes that
+  //   object, which lowering does look for in user code.
+  // In tests/ui/borrow/generic_getters, library_*.gti and
+  // filled_objects_rejected.gti fail if one of these changes.
   const auto mentions = [](const auto &self, const SemanticType &type,
                            const SemanticType &parameter) -> bool {
     return type == parameter ||
