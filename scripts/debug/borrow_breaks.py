@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports, region_check
 from debug import rust_borrow_model as model
 from debug.rust_borrow_comparison import (ACCEPT, REJECT, RELATION, STRICT, TAKEN_BACK, UNSOUND, Tools,
-                                          Verdict, invoke, judge_new, judge_rust, outcome)
+                                          Verdict, invoke, judge_new, judge_rust, load_rust, outcome)
 
 BODY, CHECK = "src/compiler/regions/body.cpp", "src/compiler/regions/check.cpp"
 
@@ -205,6 +205,11 @@ def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
 def build(args: argparse.Namespace) -> int:
     tree = args.tree.resolve()
     changed, missing = broken(tree, breaks_of(tree, args.lists))
+    if args.sources_to:  # a copy that is thrown away and built by other means
+        for path, text in changed.items():
+            (args.sources_to / path).write_text(text, encoding="utf-8")
+        print(f"{len(missing)} breaks do not apply to this version")
+        return 0
     kept = {path: (tree / path).read_bytes() for path in changed}
     try:
         for path, text in changed.items():
@@ -274,9 +279,9 @@ def judged(section: str) -> tuple[str, region_check.Report | None]:
 
 class Harness:
     def __init__(self, compiler: Path, breaks: list[Break], numbers: list[int], rustc: str,
-                 work: Path) -> None:
+                 work: Path, recorded: dict[str, Verdict] | None = None) -> None:
         self.compiler, self.breaks, self.work = compiler, breaks, work
-        self.tools = Tools(str(compiler), rustc, work)
+        self.tools = Tools(str(compiler), rustc, work, recorded=recorded)
         self.results = {number: Outcome() for number in numbers}
         self.lock = threading.Lock()
         self.base = Counter()
@@ -367,12 +372,14 @@ def run(args: argparse.Namespace) -> int:
     breaks = breaks_of(tree, args.lists)
     _, missing = broken(tree, breaks)
     numbers = [n for n in (args.only or range(1, len(breaks) + 1)) if n not in missing]
-    rustc = args.rustc or shutil.which("rustc")
+    _, recorded = load_rust(args.rust_verdicts) if args.rust_verdicts else ("", None)
+    rustc = "recorded" if recorded is not None else args.rustc or shutil.which("rustc")
     if not rustc:
         raise SystemExit("error: rustc is not on PATH")
     chosen, units = programs(args.programs, args.quick), unit_cases(args.unit)
     with tempfile.TemporaryDirectory(prefix="gti-borrow-breaks-") as scratch:
-        harness = Harness(tree / "build-release/gti", breaks, numbers, rustc, Path(scratch))
+        harness = Harness((args.compiler or tree / "build-release/gti").resolve(), breaks, numbers,
+                          rustc, Path(scratch), recorded)
         with ThreadPoolExecutor(args.jobs) as pool:
             for done, _ in enumerate(pool.map(harness.ask, range(len(chosen)), chosen), 1):
                 if done % 200 == 0:
@@ -407,6 +414,12 @@ def main() -> int:
         command.add_argument("--lists", nargs="*", default=["region_check_breaks"],
                              help="scripts of the tree that list breaks; the same for build and run")
         command.add_argument("--jobs", type=int, default=6 if name == "build" else 4)
+    commands.choices["build"].add_argument(
+        "--sources-to", type=Path, metavar="COPY",
+        help="only write the broken sources, to a copy of the tree that is built by other means")
+    command.add_argument("--compiler", type=Path, help="the broken gti, if it is not in the tree")
+    command.add_argument("--rust-verdicts", type=Path, metavar="FILE",
+                         help="what `rust_borrow_comparison.py rustc FILE` recorded")
     command.add_argument("--only", type=int, nargs="+", metavar="N", help="these breaks")
     command.add_argument("--programs", action="append", metavar="GLOB",
                          help="over report/NAME and pair/KEY; repeatable")

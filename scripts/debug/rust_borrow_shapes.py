@@ -3241,6 +3241,117 @@ def from_receiver() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+COUNT = ("struct Whole {\n  mut int left = 1;\n  mut int right = 5;\n  Whole() = default;\n"
+         "  int& value() { return this.right; }\n  mut int& slot() mut { return this.right; }\n"
+         "  void add() mut { this.right = 6; }\n};\nmut int total = 1;\nmut Whole whole{};\n"
+         "int&<a> same<lifetime a>(int&<a> x) { return x; }",
+         "struct Whole { left: i32, right: i32 }\nimpl Whole {\n  fn value(&self) -> &i32 { &self.right }\n"
+         "  fn slot(&mut self) -> &mut i32 { &mut self.right }\n  fn add(&mut self) { self.right = 6; }\n}\n"
+         "fn same<'a>(x: &'a i32) -> &'a i32 { x }")
+READ, WRITE = ("int n = kept;", "let n = *kept;"), ("kept = 3;\n  int n = 1;", "*kept = 3;\n  let n = 1;")
+ADD, SET = ("whole.add();", "whole.add();"), ("total = 4;", "total = 4;")
+
+
+def global_alias() -> tuple[Route, ...]:
+    """A local reference to a global, which then changes."""
+    routes = []
+    for name, gti, rust, use, change in (
+            ("shared", "int& kept = total;", "let kept = &total;", READ, SET),
+            ("exclusive", "mut int& kept = total;", "let kept = &mut total;", WRITE, SET),
+            ("field", "int& kept = whole.right;", "let kept = &whole.right;", READ, ADD),
+            ("field_exclusive", "mut int& kept = whole.right;", "let kept = &mut whole.right;", WRITE, ADD),
+            ("passed", "int& kept = same(total);", "let kept = same(&total);", READ, SET),
+            ("method", "int& kept = whole.value();", "let kept = whole.value();", READ, ADD),
+            ("mut_method", "mut int& kept = whole.slot();", "let kept = whole.slot();", WRITE, ADD),
+            ("reborrowed", "int& first = whole.value();\n  int& kept = same(first);",
+             "let first = whole.value();\n  let kept = same(first);", READ, ADD)):
+        routes += scene("global_alias", name, COUNT, (
+            gti, "let mut total = 1;\n  let mut whole = Whole { left: 1, right: 5 };\n  " + rust), use, change, ())
+    return tuple(routes)
+
+
+LOOKS = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  Look(int&<a> n) : n(n) {}\n"
+         "  int&<a> held() { return this.n; }\n  Look<a> again() { return Look<a>(this.n); }\n};\n"
+         "class Outer<lifetime a> {\npublic:\n  Look<a> look;\n  Outer(Look<a> look) : look(look) {}\n"
+         "  Look<a> inner() { return this.look; }\n};\n"
+         "int&<a> through<lifetime a>(Look<a>& x) { return x.n; }",
+         "#[derive(Clone, Copy)]\nstruct Look<'a> { n: &'a i32 }\nimpl<'a> Look<'a> {\n"
+         "  fn held(&self) -> &'a i32 { self.n }\n  fn again(&self) -> Look<'a> { Look { n: self.n } }\n}\n"
+         "struct Outer<'a> { look: Look<'a> }\nimpl<'a> Outer<'a> { fn inner(&self) -> Look<'a> { self.look } }\n"
+         "fn through<'a>(x: &Look<'a>) -> &'a i32 { x.n }")
+# An object that lives for one expression and holds a borrow, which the result keeps.
+FROM_TEMPORARY = {
+    "method": ("Look(own).held()", "Look { n: &own }.held()"),
+    "argument": ("through(Look(own))", "through(&Look { n: &own })"),
+    "field": ("Look(own).n", "Look { n: &own }.n"),
+    "chain": ("Look(own).again().held()", "Look { n: &own }.again().held()"),
+    "nested": ("Outer(Look(own)).inner().held()", "Outer { look: Look { n: &own } }.inner().held()"),
+    "nested_argument": ("through(Outer(Look(own)).look)", "through(&Outer { look: Look { n: &own } }.look)")}
+
+
+CELLS = ("class Cells<lifetime a> {\npublic:\n  mut int&<a> slot;\n  mut int own = 5;\n"
+         "  Cells(mut int&<a> slot) : slot(slot) {}\n  mut int& reach() mut { return this.slot; }\n"
+         "  mut int& part() mut { return this.own; }\n  void touch() mut { this.slot = 6; this.own = 7; }\n};\n"
+         "class Rack<lifetime a> {\npublic:\n  mut Cells<a> cells;\n  Rack(mut Cells<a> cells) : cells(std::move(cells)) {}\n"
+         "  mut int& reach() mut { return this.cells.reach(); }\n  void touch() mut { this.cells.touch(); }\n};\n"
+         "mut int&<b> reach<lifetime a, lifetime b>(mut Cells<a>&<b> x) requires outlives<a, b> { return x.slot; }",
+         "struct Cells<'a> { slot: &'a mut i32, own: i32 }\nimpl<'a> Cells<'a> {\n"
+         "  fn reach(&mut self) -> &mut i32 { self.slot }\n  fn part(&mut self) -> &mut i32 { &mut self.own }\n"
+         "  fn touch(&mut self) { *self.slot = 6; self.own = 7; }\n}\n"
+         "struct Rack<'a> { cells: Cells<'a> }\nimpl<'a> Rack<'a> {\n"
+         "  fn reach(&mut self) -> &mut i32 { self.cells.reach() }\n  fn touch(&mut self) { self.cells.touch(); }\n}\n"
+         "fn reach<'a, 'b>(x: &'b mut Cells<'a>) -> &'b mut i32 { x.slot }")
+IN_CELLS = ("mut Cells c = Cells(own);", "let mut c = Cells { slot: &mut own, own: 5 };")
+IN_RACK = ("mut Rack c = Rack(Cells(own));", "let mut c = Rack { cells: Cells { slot: &mut own, own: 5 } };")
+TOUCH = "c.touch();", "c.touch();"
+# A `mut` result from an object that itself holds a `mut` borrow, and what then changes.
+FROM_HOLDER = {
+    "slot": (IN_CELLS, "c.reach()", TOUCH), "part": (IN_CELLS, "c.part()", TOUCH),
+    "function": (IN_CELLS, "reach(@c)", TOUCH), "nested": (IN_RACK, "c.reach()", TOUCH),
+    "nested_field": (IN_RACK, "c.cells.reach()", TOUCH), "nested_function": (IN_RACK, "reach(@c.cells)", TOUCH),
+    "owner": (IN_CELLS, "c.reach()", ("own = 8;", "own = 8;")),
+    "nested_owner": (IN_RACK, "c.reach()", ("own = 8;", "own = 8;"))}
+
+
+def from_holder() -> tuple[Route, ...]:
+    routes = []
+    for name, (made, call, change) in FROM_HOLDER.items():
+        routes += scene("from_holder", name, CELLS, (
+            f"mut int own = 1;\n  {made[0]}\n  mut int& kept = {call.replace('@', '')};",
+            f"let mut own = 1;\n  {made[1]}\n  let kept = {call.replace('@', '&mut ')};"), WRITE, change)
+    return tuple(routes)
+
+
+MANY = ("enum class Many<lifetime a, lifetime b> { none, some(int first, int&<a> second, int third, int&<b> fourth) };\n",
+        "enum Many<'a, 'b> { None, Some(i32, &'a i32, i32, &'b i32) }\n")
+
+
+def payload_position() -> tuple[Route, ...]:
+    """A payload has several fields, and each borrow has its own lifetime."""
+    routes = []
+    for place, held, other, taken in (("second", "a", "b", "one"), ("fourth", "b", "a", "two")):
+        gti = (f"int&<{held}> take<lifetime a, lifetime b>(Many<a, b>& x, int&<{held}> z) {{\n"
+               "  switch (x) {\n    case Many<a, b>::none: return z;\n"
+               "    case Many<a, b>::some(first, one, third, two): return $;\n  }\n}")
+        rust = (f"fn take<'a, 'b>(x: &Many<'a, 'b>, z: &'{held} i32) -> &'{held} i32 {{\n"
+                "  match x { Many::None => z, Many::Some(first, one, third, two) => $ }\n}")
+        for name, result in ((place, taken), (f"{place}_mixed_up", "two" if taken == "one" else "one")):
+            routes.append(uncalled(name, T(MANY[0] + gti.replace("$", result), MANY[1] + rust.replace("$", result)),
+                                   (), f"payload_position.{place}" if result != taken else "", owners=("int",)))
+        functions = MANY[0] + gti.replace("$", taken), MANY[1] + rust.replace("$", taken)
+        made = ("mut int left = 1;\n  mut int right = 2;\n  int zero = 0;\n"
+                "  Many<_, _> many = Many<_, _>::some(7, left, 8, right);\n  int& kept = take(many, zero);",
+                "let mut left = 1;\n  let mut right = 2;\n  let zero = 0;\n"
+                "  let many = Many::Some(7, &left, 8, &right);\n  let kept = take(&many, &zero);")
+        owner, free = ("left", "right") if place == "second" else ("right", "left")
+        routes += scene("payload_position", f"{place}_kept", functions, made, READ,
+                        (f"{owner} = 4;", f"{owner} = 4;"), ())
+        routes.append(replace(scene("payload_position", f"{place}_kept", functions, made, READ,
+                                    (f"{free} = 4;", f"{free} = 4;"), ())[1],
+                              name=f"{place}_other_changed", never=False, twin=""))
+    return tuple(routes)
+
+
 STEPS = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  int own = 5;\n  Look(int&<a> n) : n(n) {}\n};\n",
          "struct Look<'a> { n: &'a i32, own: i32 }\n")
 
@@ -3287,6 +3398,13 @@ VARIANCE = Group(
         Shape("callable_variance", signatures()), Shape("type_slot", slots()),
         Shape("written_in_body", written_in_body()),
         Shape("from_receiver", from_receiver()), Shape("two_steps", two_steps()),
+        Shape("global_alias", global_alias(), approximate="a GTI global is a local in Rust"),
+        Shape("from_temporary", tuple(route for name, (gti, rust) in FROM_TEMPORARY.items() for route in scene(
+            "from_temporary", name, LOOKS, (
+                f"mut int own = 1;\n  int more = 2;\n  int& kept = {gti};",
+                f"let mut own = 1;\n  let more = 2;\n  let kept = {rust};"),
+            READ, ("own = 4;", "own = 4;"), ()))),
+        Shape("from_holder", from_holder()), Shape("payload_position", payload_position()),
         Shape("library_view", tuple(library_view(name, wrong) for name in VIEWS for wrong in (False, True)),
               approximate="a library view is a struct with a reference")))
 
