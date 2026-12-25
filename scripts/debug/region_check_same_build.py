@@ -87,7 +87,11 @@ class Build:
         self.judged = False
         for step in ("cold", "warm"):
             if step == "warm":
-                mains = sorted(root.rglob("main.gti"), key=lambda path: len(path.parts))
+                # A link can point at something that the copy does not have.
+                mains = sorted(
+                    (path for path in root.rglob("main.gti") if path.is_file()),
+                    key=lambda path: len(path.parts),
+                )
                 if not mains:
                     break
                 with mains[0].open("a") as source:
