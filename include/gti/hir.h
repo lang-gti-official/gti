@@ -1425,7 +1425,8 @@ struct HirLoweringScope {
   // those a package cannot export.
   bool uncalledConstructors = false;
   // Keep the syntax that the analysis of an instance makes as long as the
-  // program, for an inspection that reads the sources of values.
+  // program, for an inspection or debug information, which read the sources
+  // of values.
   bool retainMadeSyntax = false;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,

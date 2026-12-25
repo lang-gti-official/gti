@@ -3735,7 +3735,11 @@ HirLoweringResult Frontend::lowerHir(
     scope.packageConstructors = options.retainApplicationBodies;
     // The RFC 0021 check judges constructors that nothing calls (gti#1187).
     scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
-    scope.retainMadeSyntax = static_cast<bool>(options.inspectMir);
+    // An inspection and debug information read the sources of values after the
+    // analyses of generic instances are gone (gti#1548).
+    scope.retainMadeSyntax =
+        static_cast<bool>(options.inspectMir) ||
+        options.sourceDebugProfile != SourceDebugProfile::None;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||
