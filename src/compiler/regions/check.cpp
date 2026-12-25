@@ -455,23 +455,37 @@ private:
   // Where an instruction is written. Compiler-made ones have no place of their
   // own; `near` then takes that of the closest one after it in its block,
   // which is the operation its value is for, or of the closest one before it.
-  std::optional<SourceSpan> sourceOf(const MirBody &body, MirInstructionId id,
+  std::optional<SourceSpan> sourceOf(const Key &key, MirInstructionId id,
                                      bool near = false) const {
-    if (!body.sourceDebug.tables || id == 0)
+    const MirBody &body = *findMirBody(
+        program, MirBodyAddress{.kind = key.first, .owner = key.second});
+    const HirBody *const source = writtenBody(key);
+    if (!source || id == 0)
       return std::nullopt;
     const auto written =
         [&](const MirInstruction &one) -> std::optional<SourceSpan> {
-      const auto find = [&](const std::vector<SourceDebugAnchor> &anchors,
-                            std::size_t wanted) -> std::optional<SourceSpan> {
-        for (const SourceDebugAnchor &anchor : anchors)
-          if (wanted != 0 && anchor.id == wanted &&
-              !anchor.source.source.empty())
-            return anchor.source;
-        return std::nullopt;
+      const auto of = [&](const auto &rows, std::size_t wanted,
+                          const auto &place) -> std::optional<SourceSpan> {
+        const auto row = std::ranges::find_if(
+            rows, [&](const auto &one) { return one.id == wanted; });
+        if (wanted == 0 || row == rows.end() || !row->source)
+          return std::nullopt;
+        const std::optional<SourceSpan> found = place(*row->source);
+        return found && !found->source.empty() ? found : std::nullopt;
       };
-      if (auto value = find(body.sourceDebug.tables->values, one.hirValue))
+      if (auto value =
+              of(source->values, one.hirValue, [](const Expr &expression) {
+                const auto &origin = expression.writtenOrigin();
+                return origin ? std::optional(*origin) : std::nullopt;
+              }))
         return value;
-      return find(body.sourceDebug.tables->statements, one.hirStatement);
+      return of(source->statements, one.hirStatement,
+                [](const Stmt &statement) -> std::optional<SourceSpan> {
+                  // Somewhere in a block is no place.
+                  if (statement.stmtKind() == StmtKind::BlockStmt)
+                    return std::nullopt;
+                  return statement.extent();
+                });
     };
     for (const MirBlock &block : body.blocks)
       for (std::size_t i = 0; i < block.instructions.size(); ++i) {
@@ -593,7 +607,7 @@ private:
                       ") conflicts with a borrow made at i" +
                       std::to_string(generated.loans[conflict.loan]),
            .instruction = access.instruction,
-           .source = sourceOf(body, access.instruction),
+           .source = sourceOf(key, access.instruction),
            .path = explain(generated, conflict.path)});
       RegionCheckError &error = report.errors.back();
       // A compiler-made operand is written where its operation is; what a
@@ -601,9 +615,9 @@ private:
       const AccessKind kind = problem.accesses[conflict.access].kind;
       if (!error.source && kind != AccessKind::End &&
           kind != AccessKind::EndBody && access.what != "a destructor")
-        error.source = sourceOf(body, access.instruction, true);
+        error.source = sourceOf(key, access.instruction, true);
       error.kind = kindOf(generated, conflict);
-      error.borrow = sourceOf(body, generated.loans[conflict.loan], true);
+      error.borrow = sourceOf(key, generated.loans[conflict.loan], true);
       if (!error.borrow)
         error.borrow = declarationOf(key);
       if (!error.source)
@@ -646,7 +660,7 @@ private:
                                "its type arguments"];
         else {
           const Relation relation{missing.longer, missing.shorter};
-          relationError(key, body, generated, missing, report);
+          relationError(key, generated, missing, report);
           about.emplace_back(relation);
           if (!provable.contains(relation)) {
             certain.push_back(report.errors.back());
@@ -802,6 +816,30 @@ private:
     return "conflict";
   }
 
+  const HirBody *writtenBody(const Key &key) const {
+    if (const HirBody *body = sourceBody(key))
+      return body;
+    const auto &classes = hir.classInstances();
+    const HirClassInstance *const owner =
+        key.second && key.second <= classes.size() ? &classes[key.second - 1]
+                                                   : nullptr;
+    switch (key.first) {
+    case MirBodyKind::Module:
+      return &hir.module();
+    case MirBodyKind::FieldInitializers:
+      return owner ? &owner->fieldInitializers : nullptr;
+    case MirBodyKind::StaticFieldInitializers:
+      return owner ? &owner->staticFieldInitializers : nullptr;
+    case MirBodyKind::ThreadLocalInitializer:
+      for (const auto &storage : hir.threadLocalStorage())
+        if (storage.symbol == key.second)
+          return &storage.initializer;
+      return nullptr;
+    default:
+      return nullptr;
+    }
+  }
+
   // The HIR of a body that has a signature.
   const HirBody *sourceBody(const Key &key) const {
     const auto body = [](const auto *instance) {
@@ -943,8 +981,7 @@ private:
     return std::nullopt;
   }
 
-  void relationError(const Key &key, const MirBody &body,
-                     const GeneratedBody &generated,
+  void relationError(const Key &key, const GeneratedBody &generated,
                      const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
     const auto shorter = generated.positionOf.find(missing.shorter);
@@ -961,18 +998,18 @@ private:
     const MirInstructionId at =
         missing.path.empty() ? 0
                              : generated.flows[missing.path.back()].instruction;
-    std::optional<SourceSpan> source = sourceOf(body, at);
+    std::optional<SourceSpan> source = sourceOf(key, at);
     for (std::size_t i = missing.path.size(); !source && i-- > 0;)
-      source = sourceOf(body, generated.flows[missing.path[i]].instruction);
+      source = sourceOf(key, generated.flows[missing.path[i]].instruction);
     if (!source)
       source = declarationOf(key);
     // Where the borrow comes from: the first step that is written down.
     std::optional<SourceSpan> origin;
     for (std::size_t i = 0; !origin && i < missing.path.size(); ++i)
-      origin = sourceOf(body, generated.flows[missing.path[i]].instruction);
+      origin = sourceOf(key, generated.flows[missing.path[i]].instruction);
     for (std::size_t i = 0; !origin && i < missing.path.size(); ++i)
       origin =
-          sourceOf(body, generated.flows[missing.path[i]].instruction, true);
+          sourceOf(key, generated.flows[missing.path[i]].instruction, true);
     if (!origin)
       origin = declarationOf(key);
     if (!source)
@@ -1289,7 +1326,7 @@ struct BuildRegionCheck::State {
       const PhaseTimeScope timeScope("region-check");
       const UncountedWork uncounted;
       report = checkRegions(hir, mir, schemes);
-      settleRegionBodies(hir, mir, *report);
+      settleRegionBodies(hir, mir, schemes, *report);
       report->constantOnly = constants.notIn(hir);
     };
   }
@@ -1309,7 +1346,7 @@ struct BuildRegionCheck::State {
     if (judged && !result.inspectionGap.empty())
       std::cerr << "region-check NOT JUDGED: constructors that nothing calls: "
                 << result.inspectionGap << '\n';
-    return accountedRegionBodies(result, judged ? checked : nullptr);
+    return accountedRegionBodies(judged && result.hirValid ? checked : nullptr);
   }
 };
 

@@ -101,7 +101,6 @@ FrontendResult analyze(const std::filesystem::path &root,
                                std::move(entries));
   FrontendOptions options;
   options.lowerReachableOnly = true;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = std::move(inspect);
   return Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
                                          loader.sources());

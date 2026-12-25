@@ -174,7 +174,6 @@ GTI_UNIT_TEST(region_check_uncalled_borrows) {
     std::optional<RegionCheckReport> report;
     FrontendOptions options;
     options.lowerReachableOnly = true;
-    options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
     options.inspectMir = [&](RegionSchemeProvider &schemes,
                              const HirProgram &hir, const MirProgram &mir) {
       report = checkRegions(hir, mir, schemes);
@@ -198,23 +197,23 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
       "  int get() { return this.value; } };\n"
       "T same<T>(T value) { return value; }\n"
       "void nothing() {}\n"
+      "int never() { return 4; }\n"
       "int part() { return same<int>(1) + same<Held>(Held(2)).get(); }\n"
       "int main() { nothing(); return part() - 3; }\n";
   std::optional<RegionCheckReport> report;
   FrontendOptions options;
   options.lowerReachableOnly = true;
   const FrontendResult built = Frontend(options).analyze("main.gti", source);
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
-    settleRegionBodies(hir, mir, *report);
+    settleRegionBodies(hir, mir, schemes, *report);
   };
   const FrontendResult checked = Frontend(options).analyze("main.gti", source);
   int failures = 0;
   const auto expect = [&](std::string_view missing, std::string_view what) {
     const std::string text =
-        formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
+        formatLinkedBodies(built, accountedRegionBodies(&*report));
     const bool complete = contains(text, " unaccounted=0\n");
     if (complete != missing.empty() ||
         !contains(text, "region-check linked: bodies=") ||
@@ -243,6 +242,16 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
     expect(name, "a program without a verdict");
     report->bodies = saved;
   }
+  // A build after an edit also links a new function that nothing calls yet.
+  FrontendOptions complete;
+  const FrontendResult edited = Frontend(complete).analyze("main.gti", source);
+  if (const std::string text =
+          formatLinkedBodies(edited, accountedRegionBodies(&*report));
+      !contains(text, " unaccounted=0\n") ||
+      !contains(formatLinkedBodies(edited, {}), "NOT JUDGED: never")) {
+    std::cerr << "a function that nothing calls: " << text;
+    ++failures;
+  }
   if (!contains(formatLinkedBodies(built, {}), "NOT JUDGED: main")) {
     std::cerr << "a program that was not judged at all looks clean\n";
     ++failures;
@@ -267,7 +276,6 @@ GTI_UNIT_TEST(region_check_constant_only_bodies) {
   std::optional<RegionCheckReport> report;
   ConstantBodies constants;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.onConstantProgram = [&](const HirProgram &program,
                                   const FunctionDecl *entry) {
     constants.note(program, entry);
@@ -302,7 +310,6 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
   std::optional<RegionCheckReport> report;
   FrontendOptions options;
   options.lowerReachableOnly = true;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
@@ -419,15 +426,14 @@ GTI_UNIT_TEST(region_check_shared_names) {
   FrontendOptions options;
   options.lowerReachableOnly = true;
   const FrontendResult built = Frontend(options).analyze("main.gti", source);
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
-    settleRegionBodies(hir, mir, *report);
+    settleRegionBodies(hir, mir, schemes, *report);
   };
   const FrontendResult checked = Frontend(options).analyze("main.gti", source);
   const auto linked = [&] {
-    return formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
+    return formatLinkedBodies(built, accountedRegionBodies(&*report));
   };
   if (!built.canGenerateCode() || !report) {
     std::cerr << "the program was not analysed\n";

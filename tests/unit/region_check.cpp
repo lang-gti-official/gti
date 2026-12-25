@@ -63,7 +63,6 @@ int check(std::string_view what, const std::string &source,
              (error.code == "GTI-S2022" &&
               error.message.starts_with("A consuming reference result"));
     };
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     if (!edit) {
@@ -3516,7 +3515,6 @@ int main() {
 )";
   std::string text;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   SourceManager sources;
   const std::filesystem::path path =
       std::filesystem::current_path() / "regions.gti";
@@ -3560,7 +3558,6 @@ using Places = std::set<std::pair<std::size_t, std::size_t>>;
 int checkPlaces(const std::string &source, const Places &expected) {
   Places found;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     for (const RegionBodyReport &body : checkRegions(hir, mir, schemes).bodies)
@@ -4252,6 +4249,10 @@ GTI_UNIT_TEST(region_check_override_clauses) {
             changed.emplace(function.declaration, std::move(scheme));
           }
     }
+    PersistentInstanceIdentities
+    instanceIdentities(const HirProgram &program) const override {
+      return from.instanceIdentities(program);
+    }
     const RegionScheme &regionScheme(const SchemeOwner &owner) override {
       const auto found = changed.find(owner.id);
       return owner.kind == SchemeOwner::Kind::Function && found != changed.end()
@@ -4300,7 +4301,6 @@ GTI_UNIT_TEST(region_check_override_clauses) {
   RegionCheckReport report;
   std::size_t changes = 0;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     Changed changed(schemes, hir);
