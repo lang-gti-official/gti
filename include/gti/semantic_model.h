@@ -3160,6 +3160,9 @@ public:
   [[nodiscard]] SemanticType
   resolveExactClassSpecialization(SemanticType type) const;
 
+  // Every type alias, class, enum and function, in no particular order.
+  [[nodiscard]] std::vector<const Stmt *> declarations() const;
+
   [[nodiscard]] const TypeAliasInfo *
   findTypeAlias(const TypeAliasDecl &declaration) const;
 

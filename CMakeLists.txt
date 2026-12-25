@@ -675,6 +675,7 @@ add_library(
   "src/compiler/regions/body.cpp"
   "src/compiler/regions/check.cpp"
   "src/compiler/regions/override.cpp"
+  "src/compiler/regions/written.cpp"
   "src/compiler/regions/solver.cpp"
   "src/compiler/regions/solution_verifier.cpp"
   "src/compiler/regions/types.cpp"

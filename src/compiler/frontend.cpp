@@ -55,6 +55,15 @@
 
 namespace lang {
 namespace {
+// Adds what an analysis found, from its `first` diagnostic on.
+void appendFound(std::vector<Diagnostic> &diagnostics,
+                 const std::vector<Diagnostic> &found, std::size_t first,
+                 const FrontendOptions &options) {
+  for (std::size_t index = first; index < found.size(); ++index)
+    if (!options.overlook || !options.overlook(found[index]))
+      diagnostics.push_back(found[index]);
+}
+
 std::optional<DiagnosticPointerReceipt>
 captureDiagnosticPointers(const SourceGraph &graph, const SemanticModel &model,
                           const HirProgram &hir, const MirProgram &mir,
@@ -3302,7 +3311,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         }
       }
     }
-    append(result.diagnostics, semantic.errors());
+    appendFound(result.diagnostics, semantic.errors(), 0, options);
+    if (options.overlook && result.sourceValid && result.syntaxValid &&
+        !hasErrorDiagnostics(result.diagnostics))
+      result.semanticValid = true;
     if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
       if (confirmFailedSelectedPackages())
         continue;
@@ -3429,9 +3441,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
-      for (std::size_t index = semanticDiagnosticCount;
-           index < semanticErrors.size(); ++index)
-        result.diagnostics.push_back(semanticErrors[index]);
+      appendFound(result.diagnostics, semanticErrors, semanticDiagnosticCount,
+                  options);
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
           errorLimitReached(result.diagnostics, options.limits.errorLimit)) {
@@ -3888,7 +3899,7 @@ void Frontend::verifyLowering(
     result.reusedDiagnosticInventory = true;
   }
   result.hir = std::move(hir.program);
-  append(result.diagnostics, hir.diagnostics);
+  appendFound(result.diagnostics, hir.diagnostics, 0, options);
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
     result.semanticValid = false;
     return;

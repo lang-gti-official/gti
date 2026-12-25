@@ -1,0 +1,16 @@
+// The RFC 0021 check can look past the lifetime errors that it replaces, to
+// compare the two. What it then says is never a verdict, and the build still
+// ends with today's error.
+env GTI_REGION_CHECK=past-refusals
+$ gti refused.gti -o refused
+? 65
+stderr: GTI-S2127
+stderr: region-check NOT JUDGED: refused today:
+stderr: past-refusal overlooked GTI-S2127 at line 2
+stderr: past-refusal reject: kind=
+!stderr: region-check reject
+!stderr: region-check total
+// A program without such an error is judged as ever.
+$ gti fine.gti -o fine
+stderr: region-check total
+!stderr: past-refusal

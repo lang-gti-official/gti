@@ -129,6 +129,13 @@ formatRegionReport(const RegionCheckReport &report, bool everyBody,
                                             bool everyBody,
                                             bool besideErrors = false);
 
+// The report of an analysis that overlooked errors, one of `overlooked` for
+// each. It is not a verdict on the program: the first line is a NOT JUDGED
+// line, and every other starts with "past-refusal" in place of "region-check".
+[[nodiscard]] std::string
+formatPastRefusal(const std::vector<Diagnostic> &overlooked,
+                  const std::string &report);
+
 // Fills in the bodies without a verdict: `settled` and `unjudged`.
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
                         RegionCheckReport &report);
@@ -163,6 +170,9 @@ void printUnreachedTarget(std::string_view target);
 // `analyze` once more with its own options, checks that program and prints the
 // report to standard error. `all` lists accepted bodies too; `beside-errors`
 // and `all,beside-errors` also show what formatRegionCheck adds for them.
+// `past-refusals` and `all,past-refusals` overlook the lifetime errors that
+// this check replaces, GTI-S2017, GTI-S2045 and GTI-S2127, and print what
+// formatPastRefusal says when there was one.
 // Nothing is shared with the caller's analysis, so its result cannot change.
 // Returns the bodies it accounts for. Without the variable this does nothing.
 std::optional<std::set<std::string>> printRegionCheck(

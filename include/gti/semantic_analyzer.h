@@ -247,6 +247,7 @@ public:
   lambdaScheme(const SemanticType &type) override;
   [[nodiscard]] std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) override;
+  [[nodiscard]] std::vector<const Stmt *> declarations() override;
   // Every declaration that has a scheme, in declaration order, or those of
   // one source unit.
   [[nodiscard]] std::vector<SchemeOwner>

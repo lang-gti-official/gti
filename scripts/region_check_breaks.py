@@ -24,9 +24,9 @@ import time
 import region_scheme_breaks as shared
 
 ROOT = shared.ROOT
-BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE = (
+BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN = (
     f"src/compiler/regions/{name}.cpp"
-    for name in ("body", "types", "solver", "check", "solution_verifier", "override"))
+    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written"))
 breaks = []  # (name, file, anchor, replacement)
 known = {}  # name -> why no test can catch it yet
 
@@ -123,7 +123,7 @@ brk('a slot does not decide what its reference allows', BODY, 'return slot && sl
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
 brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
 brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
-brk('a body that was not lowered completely is accepted', CHECK, '    if (incomplete.contains(&body) &&\n', '    if (!BROKEN && incomplete.contains(&body) &&\n')
+brk('a body that was not lowered completely is accepted', CHECK, 'if (incomplete.contains(&body))', 'if (incomplete.contains(&body) && !BROKEN)')
 brk('callers through a base are not in doubt', CHECK, '      if (key.first == MirBodyKind::Function)\n        for (const FunctionId root', '      if (key.first == MirBodyKind::Function && !BROKEN)\n        for (const FunctionId root')
 
 # --- signatures and inferred relations (LC-7, LC-9)
@@ -172,6 +172,11 @@ brk('a closure publishes nothing to its callers', CHECK, '        key.first == M
 brk('a closure must not need `static` of a capture', CHECK, '          (key.first != MirBodyKind::Lambda ||', '          (key.first != MirBodyKind::Lambda || BROKEN ||')
 brk("a closure's result borrows from everything it takes", TYPES, '    if (closure && !inputs.contains', '    if (closure && !BROKEN && !inputs.contains')
 brk('a closure is checked after its callers', CHECK, '          if (instruction.lambdaTarget &&\n', '          if (instruction.lambdaTarget && !BROKEN &&\n')
+
+brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
+brk('a written lifetime behind a name is overlooked', WRITTEN, 'this->writing.contains(token.lexeme);', '(!BROKEN && this->writing.contains(token.lexeme));')
+brk('a written lifetime in an initializer is overlooked', CHECK, '      if (!result)\n', '      if (!result && !BROKEN)\n')
+brk('a plain generic argument is no lifetime', WRITTEN, 'names.contains(spelling(type)) &&', 'names.contains(spelling(type)) && !BROKEN &&')
 
 # --- the two places of an error
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
