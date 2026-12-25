@@ -23,6 +23,7 @@ struct Checked {
   // The program with everything written that was suggested.
   std::string corrected;
   std::string diagnostics;
+  std::string none;
 };
 
 Checked check(const std::string &source) {
@@ -56,6 +57,10 @@ Checked check(const std::string &source) {
     ++checked.rejected;
     if (!body.suggestion)
       continue;
+    if (!body.suggestion->none.empty()) {
+      checked.none = body.suggestion->none;
+      continue;
+    }
     const auto written = writeSuggestion(*body.suggestion, result.sources);
     if (!written) {
       checked.diagnostics += "a suggestion cannot be written\n";
@@ -76,8 +81,9 @@ Checked check(const std::string &source) {
 struct Case {
   std::string_view what;
   std::string source;
-  // Empty where nothing can be suggested.
   std::vector<std::string> heads;
+  // Why nothing can be suggested.
+  std::string none = {};
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -130,6 +136,19 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
         "text)",
         "struct Slot<lifetime a>", "mut std::string_view<a> label",
         "struct Surface<lifetime a>", "mut Slot<a>* slot"}},
+      {"an argument that is also stored in another, unwritten so far",
+       "struct Slot { mut std::string_view label = \"none\"; "
+       "Slot() = default; };\n"
+       "struct Surface { mut Slot* slot = nullptr; Surface() = default; };\n"
+       "Surface make(mut Slot& slot, std::string_view text) {\n"
+       "  mut Surface surface{}; surface.slot = &slot; slot.label = text;\n"
+       "  return surface;\n}\n"
+       "int main() { mut Slot slot{}; Surface surface = make(slot, \"a\");\n"
+       "  return int(slot.label.size()); }\n",
+       {"Surface<a> make<lifetime a>(mut Slot<a>& slot, std::string_view<a> "
+        "text)",
+        "struct Slot<lifetime a>", "mut std::string_view<a> label",
+        "struct Surface<lifetime a>", "mut Slot<a>* slot"}},
       {"an override, whose base decides",
        "class Picker<T> {\npublic:\n  Picker() {}\n"
        "  virtual T pick(T a) { return a; }\n};\n"
@@ -139,7 +158,18 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
        "}\n};\nint main() { Literal literal{};\n"
        "  Picker<std::string_view>& base = literal;\n"
        "  return int(base.pick(\"a\").size()); }\n",
-       {}},
+       {},
+       "the base class decides what an override can promise"},
+      {"a method that consumes what its result borrows",
+       box +
+           "class Holder<lifetime o> {\n  mut Box&<o> box;\npublic:\n"
+           "  Holder(mut Box&<o> b) : box(b) {}\n"
+           "  int&<o> take() && { return this.box.value; }\n};\n" +
+           "int&<a> use<lifetime a>(mut Box&<a> b) { return "
+           "Holder(b).take(); }\n" +
+           start,
+       {},
+       "the method consumes the object that its result borrows"},
   };
   int failures = 0;
   for (const Case &item : cases) {
@@ -162,6 +192,8 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
       fail("other lifetimes are suggested", text);
       continue;
     }
+    if (first.none != item.none)
+      fail("another reason is given", first.none + '\n');
     if (item.heads.empty())
       continue;
     const Checked second = check(first.corrected);

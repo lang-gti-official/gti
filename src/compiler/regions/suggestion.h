@@ -11,15 +11,15 @@
 
 #include <cstddef>
 #include <functional>
-#include <optional>
 #include <vector>
 
 namespace lang::regions {
 
 // An end of a missing relation: a position in the signature's list of slots,
-// `static`, or a slot of the result, counted as in its type.
+// `static`, a slot of the result, counted as in its type, or the object that
+// the method consumes, which no lifetime of the signature stands for.
 struct SuggestionEnd {
-  enum class Kind { Position, Static, Result };
+  enum class Kind { Position, Static, Result, Consumed };
   Kind kind = Kind::Position;
   std::size_t index = 0;
 
@@ -51,13 +51,14 @@ struct SuggestionReliance {
 // Names the lifetimes of `body` so that all its missing relations hold.
 //
 // The answer is all that has to be written: the signature, and the classes
-// that hold a borrow without saying for how long. Nothing at all is returned
-// when a part of it could not be written that way, because half an answer
-// leads to the next error.
-[[nodiscard]] std::optional<LifetimeSuggestion>
+// that hold a borrow without saying for how long. When a part of it cannot be
+// written that way, only the reason is returned, because half an answer leads
+// to the next error. `inferred` is what the body asks of its callers already.
+[[nodiscard]] LifetimeSuggestion
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
                  const SuggestionBody &body,
                  const std::vector<SuggestionNeed> &needs,
+                 const InferredRelations &inferred,
                  const std::vector<SuggestionReliance> &reliances);
 
 } // namespace lang::regions

@@ -68,6 +68,8 @@ struct LifetimeSuggestion {
   };
   // The one with the error first.
   std::vector<Declaration> declarations;
+  // Set instead: why nothing is suggested.
+  std::string none;
 };
 
 // The same as text.

@@ -23,7 +23,16 @@ using Kind = SuggestionEnd::Kind;
 using Owner = SchemeOwner::Kind;
 
 // There is no way to write it that this file knows.
-struct Unwritable {};
+struct Unwritable {
+  const char *why;
+};
+constexpr const char *hidden =
+    "an alias, a macro or a type's form hides where they belong";
+// No signature makes the object that a method consumes last for its result.
+constexpr const char *consumed =
+    "the method consumes the object that its result borrows";
+constexpr const char *sameAlready =
+    "it needs one lifetime where two are written";
 
 class Suggestion {
 public:
@@ -36,16 +45,20 @@ public:
   }
 
   LifetimeSuggestion make(const SuggestionBody &body,
-                          const std::vector<SuggestionNeed> &needs) {
+                          const std::vector<SuggestionNeed> &needs,
+                          const InferredRelations &inferred) {
     declaration(body);
     name(body, needs);
+    // What callers were asked for so far has to be written once the shorter
+    // lifetime is.
+    follow({body, &inferred});
     // Everything that a class with a new lifetime keeps under it.
     while (!renamed.empty()) {
-      const auto [id, region] = *renamed.begin();
+      const ClassId id = *renamed.begin();
       renamed.erase(renamed.begin());
       for (const SuggestionReliance &reliance : reliances)
         if (reliance.body.ownerClass == id)
-          follow(reliance, region);
+          follow(reliance);
     }
     LifetimeSuggestion result;
     for (const Entry &entry : entries) {
@@ -80,11 +93,11 @@ private:
       ownNames{[](const SchemeOwner &left, const SchemeOwner &right) {
         return std::pair(left.kind, left.id) < std::pair(right.kind, right.id);
       }};
-  std::set<std::pair<ClassId, SchemeRegion>> renamed;
+  std::set<ClassId> renamed;
 
-  static void require(bool possible) {
+  static void require(bool possible, const char *why = hidden) {
     if (!possible)
-      throw Unwritable{};
+      throw Unwritable{why};
   }
 
   // ---- What is changed ----
@@ -245,7 +258,7 @@ private:
     for (char letter = 'a'; letter <= 'z'; ++letter)
       if (!taken.contains(std::string(1, letter)))
         return std::string(1, letter);
-    throw Unwritable{};
+    throw Unwritable{hidden};
   }
 
   static void take(const std::vector<GenericParameter> &parameters,
@@ -303,7 +316,7 @@ private:
       taken.insert(name);
     const std::string name = unused(taken);
     classNames[id].emplace(region, name);
-    renamed.emplace(id, region);
+    renamed.insert(id);
     const std::size_t into = entry(source.name(), source.name());
     edit(into, Edit::Place::Parameter, source.name(), name, number(id, region));
     require(fields.size() == scheme.members.size());
@@ -410,6 +423,7 @@ private:
                                const SuggestionEnd &end) {
     if (end.kind == Kind::Static)
       return staticSchemeRegion;
+    require(end.kind != Kind::Consumed, consumed);
     // The signature's own lifetimes come first in the order of the scheme.
     require(end.kind == Kind::Position &&
             end.index + 1 < scheme.regions.size());
@@ -424,7 +438,8 @@ private:
     else if (open(body, scheme, shorter))
       call(body, scheme, shorter, nameOf(body, scheme, longer));
     else
-      require(nameOf(body, scheme, longer) == nameOf(body, scheme, shorter));
+      require(nameOf(body, scheme, longer) == nameOf(body, scheme, shorter),
+              sameAlready);
   }
 
   void name(const SuggestionBody &body,
@@ -477,33 +492,53 @@ private:
           });
   }
 
-  // A member that keeps an argument in its object for a lifetime that now has
-  // a name.
-  void follow(const SuggestionReliance &reliance, SchemeRegion region) {
+  // A body that relies on its callers for a lifetime that now has a name.
+  void follow(const SuggestionReliance &reliance) {
     const RegionScheme scheme = schemes.regionScheme(reliance.body.owner);
     if (scheme.incomplete)
       return;
-    for (const auto &[longer, shorter] : *reliance.inferred)
-      if (shorter != staticSlotPosition && shorter + 1 == region) {
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &[longer, shorter] : *reliance.inferred) {
+        if (shorter == staticSlotPosition)
+          continue;
         const SchemeRegion kept = regionAt(scheme, {Kind::Position, longer});
-        if (open(reliance.body, scheme, kept))
-          call(reliance.body, scheme, kept,
-               nameOf(reliance.body.ownerClass, region));
+        const SchemeRegion where = regionAt(scheme, {Kind::Position, shorter});
+        if (!open(reliance.body, scheme, kept) ||
+            !named(reliance.body, scheme, where))
+          continue;
+        call(reliance.body, scheme, kept, nameOf(reliance.body, scheme, where));
+        changed = true;
       }
+    }
+  }
+
+  // Whether the source writes a name for it, or will.
+  bool named(const SuggestionBody &body, const RegionScheme &scheme,
+             SchemeRegion region) {
+    if (scheme.regions[region].kind == SchemeRegionKind::Declared ||
+        ownNames[scheme.owner].contains(region))
+      return true;
+    const auto known = classNames.find(body.ownerClass);
+    return belongsToClass(body, region) && known != classNames.end() &&
+           known->second.contains(region);
   }
 };
 
 } // namespace
 
-std::optional<LifetimeSuggestion>
+LifetimeSuggestion
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
                  const SuggestionBody &body,
                  const std::vector<SuggestionNeed> &needs,
+                 const InferredRelations &inferred,
                  const std::vector<SuggestionReliance> &reliances) {
+  if (body.function && body.function->isOverride())
+    return {.none = "the base class decides what an override can promise"};
   try {
-    return Suggestion(hir, schemes, reliances).make(body, needs);
-  } catch (const Unwritable &) {
-    return std::nullopt;
+    return Suggestion(hir, schemes, reliances).make(body, needs, inferred);
+  } catch (const Unwritable &refused) {
+    return {.none = refused.why};
   }
 }
 

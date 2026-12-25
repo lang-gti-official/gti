@@ -657,6 +657,15 @@ private:
     }
   }
 
+  bool consumes(const Key &key) const {
+    const auto *function = key.first == MirBodyKind::Function
+                               ? hir.findFunctionInstance(key.second)
+                               : nullptr;
+    return function && function->source &&
+           function->source->receiverMutability() ==
+               ReceiverMutability::Consuming;
+  }
+
   void needsOf(const Key &key, const GeneratedBody &generated,
                const std::vector<std::optional<Relation>> &about) {
     auto &needs = errorNeeds[key];
@@ -675,6 +684,8 @@ private:
       if (const auto position = generated.positionOf.find(region);
           position != generated.positionOf.end())
         return SuggestionEnd{Kind::Position, position->second};
+      if (consumes(key))
+        return SuggestionEnd{Kind::Consumed};
       return std::nullopt;
     };
     for (const std::optional<Relation> &relation : about) {
@@ -730,14 +741,22 @@ private:
         else
           complete = complete && !about[i];
       const auto body = suggestionBody(key);
-      if (needs.empty() || !complete || !body)
+      const bool promises =
+          std::ranges::any_of(report.errors, [](const auto &error) {
+            return error.kind == "relation-missing" ||
+                   error.kind == "not-static";
+          });
+      // What an override lacks may be a relation of the base's signature.
+      const bool overrides =
+          body && body->function && body->function->isOverride();
+      if (!body || !promises || (!overrides && (needs.empty() || !complete)))
         continue;
       if (reliances.empty())
         for (const auto &[other, relations] : inferred)
           if (const auto member = suggestionBody(other))
             reliances.push_back({*member, &relations});
-      report.suggestion =
-          suggestLifetimes(hir, schemes, *body, needs, reliances);
+      report.suggestion = suggestLifetimes(hir, schemes, *body, needs,
+                                           report.inferred, reliances);
     }
   }
 
@@ -921,7 +940,9 @@ private:
       if (region == staticRegion || generated.staticResults.contains(region))
         return "static";
       if (position == generated.positionOf.end())
-        return "the result's lifetime";
+        return generated.resultSlots.contains(region) || !consumes(key)
+                   ? "the result's lifetime"
+                   : "the object that the method consumes";
       const std::vector<std::string> &names = generated.signature->names;
       if (position->second < names.size() && !names[position->second].empty())
         return "'" + names[position->second] + "'";
@@ -1034,7 +1055,9 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       for (const std::string &step : error.path)
         out << "    through " << step << '\n';
     }
-    if (body.suggestion && sources && body.verdict == RegionVerdict::Rejected)
+    if (body.suggestion && !body.suggestion->none.empty())
+      out << "  no signature is suggested: " << body.suggestion->none << '\n';
+    else if (body.suggestion && sources)
       if (const auto written = writeSuggestion(*body.suggestion, *sources)) {
         for (const WrittenSuggestion::Head &head : written->heads)
           out << "  write at " << head.source << ':' << head.line << ": "
