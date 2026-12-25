@@ -197,6 +197,10 @@ SemanticVisitor::intrinsicDeclarations(IntrinsicKind kind) {
   return impl->intrinsicDeclarations(kind);
 }
 
+std::vector<const Stmt *> SemanticVisitor::declarations() {
+  return impl->regionDeclarations();
+}
+
 std::vector<SchemeOwner>
 SemanticVisitor::regionSchemeOwners(SourceUnitId unit) {
   return impl->regionSchemeOwners(unit);

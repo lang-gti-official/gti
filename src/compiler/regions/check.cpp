@@ -49,7 +49,8 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes)
-      : hir(hir), program(program), types(program, schemes) {
+      : hir(hir), program(program), types(program, schemes),
+        writing(namesThatWrite(schemes.declarations())) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
@@ -95,6 +96,8 @@ private:
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
+  // Names that bring a written lifetime into a body.
+  const Names writing;
   std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
@@ -495,8 +498,6 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
-    if (const auto reason = written(key))
-      ++report.unsupported[*reason];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor) {
       const SignatureShape *signature = generated.signature;
@@ -570,10 +571,13 @@ private:
                      : report.errors.empty() ? RegionVerdict::Accepted
                                              : RegionVerdict::Rejected;
     // An error in what is left of the body stands. Without one, nothing is
-    // known about the part that is missing.
-    if (incomplete.contains(&body) &&
-        report.verdict != RegionVerdict::Rejected) {
-      ++report.unsupported[std::string(notLoweredCompletely)];
+    // known about the part that is missing. A written lifetime only adds to
+    // what must hold, so the same goes for it.
+    std::optional<std::string> missing = written(key);
+    if (incomplete.contains(&body))
+      missing = notLoweredCompletely;
+    if (missing && report.verdict != RegionVerdict::Rejected) {
+      ++report.unsupported[*missing];
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
@@ -671,7 +675,13 @@ private:
     std::optional<std::string> result;
     const auto search = [&](const auto *instance) {
       if (instance && instance->source)
-        result = writtenLifetime(*instance->source, owner(instance->owner));
+        result =
+            writtenLifetime(*instance->source, owner(instance->owner), writing);
+    };
+    const auto initializer = [&](const VariableDecl &variable,
+                                 const ClassDecl *type) {
+      if (!result)
+        result = writtenLifetime(variable, type, writing);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));
@@ -679,6 +689,20 @@ private:
       search(hir.findConstructorInstance(key.second));
     if (key.first == MirBodyKind::Destructor)
       search(hir.findDestructorInstance(key.second));
+    const bool fields = key.first == MirBodyKind::FieldInitializers;
+    if (fields || key.first == MirBodyKind::StaticFieldInitializers)
+      if (const ClassDecl *type = owner(key.second))
+        for (const VariableDecl *field : fieldsOf(*type))
+          if (field->isStatic() != fields)
+            initializer(*field, type);
+    if (key.first == MirBodyKind::Module)
+      for (const HirStatement &statement : hir.module().statements)
+        if (const auto *variable = stmtAs<VariableDecl>(statement.source))
+          initializer(*variable, nullptr);
+    if (key.first == MirBodyKind::ThreadLocalInitializer)
+      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
+        if (storage.symbol == key.second && storage.source)
+          initializer(*storage.source, nullptr);
     return writtenBodies.emplace(key, std::move(result)).first->second;
   }
 

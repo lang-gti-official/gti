@@ -26,6 +26,8 @@
 
 namespace lang {
 
+class Stmt;
+
 enum class IntrinsicKind;
 
 // A reason of the RFC 0021 check to leave a body unsupported that no program
@@ -326,6 +328,10 @@ public:
   // operation for different types.
   [[nodiscard]] virtual std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) = 0;
+
+  // Every type alias, class, enum and function of the program, in no
+  // particular order.
+  [[nodiscard]] virtual std::vector<const Stmt *> declarations() = 0;
 };
 
 } // namespace lang
