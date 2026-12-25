@@ -3167,7 +3167,8 @@ GTI_UNIT_TEST(region_check_summary) {
   report.bodies[2].verdict = RegionVerdict::Unsupported;
   report.bodies[2].errors.resize(1);
   report.bodies[2].unsupported["a body that was not lowered completely"] = 1;
-  if (!formatRegionReport(report, false).contains(" incomplete=1 ")) {
+  if (formatRegionReport(report, false).find(" incomplete=1 ") ==
+      std::string::npos) {
     std::cerr << "an incomplete body is not counted\n";
     return 1;
   }
