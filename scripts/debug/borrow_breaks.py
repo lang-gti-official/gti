@@ -160,10 +160,13 @@ class Break:
 
 
 def breaks_of(tree: Path, lists: list[str]) -> list[Break]:
+    # Only the lists come from the tree. It may have other shapes, and they load later.
     sys.path.insert(0, str(tree / "scripts"))
+    listed = [importlib.import_module(name).breaks for name in lists]
+    sys.path.remove(str(tree / "scripts"))
     found = []
-    for name in lists:
-        for title, path, anchor, replacement in importlib.import_module(name).breaks:
+    for breaks in listed:
+        for title, path, anchor, replacement in breaks:
             # Ask for the break last: then only what it changes counts as reached.
             replacement = re.sub(r'BROKEN && (what == "[^"]*")', r"\1 && BROKEN", replacement)
             found.append(Break(title, [(path.replace(".cpp|h", ".h"), anchor, replacement)]))
@@ -355,6 +358,10 @@ def unit_cases(file: Path | None) -> dict[str, str]:
 
 # How the unit script marks a break that no test can tell from the whole checker today.
 NOT_YET = "nothing yet"
+# Breaks that can only leave a right program unjudged. No program can get a wrong verdict.
+COVERAGE_ONLY = {
+    "an alias in an `#if` is overlooked": "it is still known by itself, and then counts as harmful",
+}
 
 
 def verdict_of(result: Outcome, unit: str) -> str:
@@ -388,18 +395,21 @@ def run(args: argparse.Namespace) -> int:
                           file=sys.stderr, flush=True)
     print(f"{len(chosen)} programs; the whole checker: "
           + ", ".join(f"{kind} {count}" for kind, count in harness.base.most_common()))
-    uncaught = waiting = 0
+    uncaught = waiting = coverage = 0
     for number in numbers:
         result = harness.results[number]
         unit = units.get(breaks[number - 1].name, "")
-        later = not result.caught and unit.startswith(NOT_YET)
+        harmless = COVERAGE_ONLY.get(breaks[number - 1].name, "") if not result.caught else ""
+        later = not result.caught and not harmless and unit.startswith(NOT_YET)
+        coverage += bool(harmless)
         waiting += later
-        uncaught += not result.caught and not later
-        print(f"{number}\t{breaks[number - 1].name}\t{verdict_of(result, unit)}")
+        uncaught += not (result.caught or harmless or later)
+        print(f"{number}\t{breaks[number - 1].name}\t"
+              + (f"coverage only: {harmless}" if harmless else verdict_of(result, unit)))
     for number in sorted(missing):
         print(f"{number}\t{breaks[number - 1].name}\tdoes not apply to this version")
-    print(f"{len(numbers)} breaks: {len(numbers) - uncaught - waiting} caught by a program, {waiting} cannot be "
-          f"caught yet, {uncaught} not caught; {len(missing)} more do not apply")
+    print(f"{len(numbers)} breaks: {len(numbers) - uncaught - waiting - coverage} caught by a program, {waiting} cannot be "
+          f"caught yet, {coverage} coverage only, {uncaught} not caught; {len(missing)} more do not apply")
     if args.json:
         args.json.write_text(json.dumps(
             {number: {"name": breaks[number - 1].name, **vars(result)}
