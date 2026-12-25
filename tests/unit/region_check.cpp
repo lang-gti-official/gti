@@ -2677,6 +2677,55 @@ int main() { return start - Holder().kept; }
                 {"main", accepted}}) != 0;
 }
 
+// A `thread_local` ends with its thread, so a borrow of one is never `static`.
+GTI_UNIT_TEST(region_check_thread_local_borrows) {
+  const std::string ends = "the end of the thread that 'name' belongs to";
+  return check("borrows of a thread_local", R"(
+import std.string;
+import std.string_view;
+class Text { public: std::string body; Text() : body("held") {} };
+class Keep<lifetime a> { public: std::string&<a> r; Keep(std::string&<a> s) : r(s) {} };
+thread_local std::string name{"a text of this thread"};
+thread_local int count = 7;
+thread_local Text held{};
+class Named { public: static thread_local int field = 3; };
+int size(std::string& s) { return int(s.size()); }
+int far(std::string&<static> s) { return int(s.size()); }
+std::string&<static> reference() { return name; }
+std::string&<static> unnamed(bool b) { if (b) { return name; } return name; }
+std::string&<static> throughLocal() { std::string& near = name; std::string&<static> kept = near; return kept; }
+std::string_view<static> view() { return name.view(); }
+std::string&<static> member() { return held.body; }
+int&<static> number() { return count; }
+int&<static> staticField() { return Named::field; }
+int argument() { return far(name); }
+Keep<static> object() { return Keep<static>(name); }
+int nearArgument() { return size(name); }
+int nearView() { std::string_view v = name.view(); return int(v.size()); }
+int nearMember() { std::string& r = held.body; return size(r); }
+int nearNumber() { int& r = count; return r; }
+int nearObject() { Keep<_> k{name}; return size(k.r); }
+int main() {
+  return nearArgument() + nearView() + nearMember() + nearNumber() + nearObject();
+}
+)",
+               {{"reference", rejected, ends},
+                {"unnamed", rejected, ends},
+                {"throughLocal", rejected, ends},
+                {"view", rejected, ends},
+                {"member", rejected, "thread that 'held'"},
+                {"number", rejected, "thread that 'count'"},
+                {"staticField", rejected, "thread that 'field'"},
+                {"argument", rejected, ends},
+                {"object", rejected, ends},
+                {"nearArgument", accepted},
+                {"nearView", accepted},
+                {"nearMember", accepted},
+                {"nearNumber", accepted},
+                {"nearObject", accepted}},
+               {}, {}, true) != 0;
+}
+
 // What a consumed object borrowed may leave a consuming method. The caller,
 // who destroys the object, answers for a destructor that may still use it.
 GTI_UNIT_TEST(region_check_consumed_objects) {

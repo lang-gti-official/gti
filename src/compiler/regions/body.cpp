@@ -1593,6 +1593,16 @@ private:
           mutablePlace = &other;
       if (loaned && mutablePlace)
         unsupported("a borrow of a mutable global");
+      // It ends with its thread, which nothing `static` may outlive.
+      const auto &threads = hir.threadLocalStorage();
+      const auto owner = std::ranges::find(threads, storage.id,
+                                           &HirThreadLocalStorage::symbol);
+      if (loaned && owner != threads.end()) {
+        const LoanIndex loan = addLoan(at, place, own, exclusive);
+        output.problem.loans[loan].local = true;
+        output.threadLocals.emplace(
+            loan, owner->source ? owner->source->name().lexeme : "");
+      }
       return result;
     }
     // Each step of a loop over an array lends another element, for as long as

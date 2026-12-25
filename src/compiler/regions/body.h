@@ -49,6 +49,8 @@ struct GeneratedBody {
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;
+  // The names of the `thread_local` variables among the loans.
+  std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
   // All that a called function without its body could need, by function.

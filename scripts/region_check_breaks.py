@@ -370,6 +370,9 @@ brk('a body that was not accepted gets a row', CHECKED,
 brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
     '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
+brk('a borrow of a thread_local may be static', BODY,
+    '      if (loaned && owner != threads.end()) {',
+    '      if (!BROKEN && loaned && owner != threads.end()) {')
 brk('what only constants run is not judged', HIR,
     '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
     '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')
