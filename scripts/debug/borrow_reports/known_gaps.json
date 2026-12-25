@@ -1264,6 +1264,16 @@
    "name": "i1443_static_result",
    "got": "accept",
    "report": "#1443"
+  },
+  {
+   "name": "i1202_kept_in_list_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1202_kept_in_nested_list_owner_dies",
+   "got": "ice",
+   "report": "#1202"
   }
  ],
  "new": [
@@ -1441,6 +1451,11 @@
    "name": "i1438_no_destructor_ok",
    "got": "reject",
    "report": "Consumed object: a borrow through a stored `mut` reference is refused without a destructor too"
+  },
+  {
+   "name": "i1202_kept_in_nested_list_owner_dies",
+   "got": "ice",
+   "report": "#1202"
   }
  ]
 }

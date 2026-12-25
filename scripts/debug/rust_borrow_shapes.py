@@ -3167,6 +3167,17 @@ def written_in_body() -> tuple[Route, ...]:
         routes += [body("", False, "a", "a"), body("_unrelated", True, "a", "b"),
                    body("_static", False, "static", "static"), body("_not_static", True, "static", "b"),
                    body("_longer", exact, "a", "b", "ba"), body("_shorter", True, "a", "b", "ab")]
+    # The value with the wrong name leaves the function.
+    for name, result, rust_result, gti, rust in (
+            ("element_returned", LIST.format("a"), "Vec<Look<'a>>",
+             f"mut {LIST.format('a')} q{{}};\n  q.push_back(y);\n  return q;",
+             "let mut q: Vec<Look<'a>> = vec![];\n  q.push(y);\n  q"),
+            ("type_argument_returned", "Look<a>", "Look<'a>", "return same<Look<a>>(y);", "same::<Look<'a>>(y)")):
+        for suffix, source in (("", "a"), ("_unrelated", "b")):
+            routes.append(uncalled(name + suffix, T(
+                WRITTEN[0] + f"{result} write<lifetime a, lifetime b>(Look<{source}> y, Look<a> z) {{\n  {gti}\n}}",
+                WRITTEN[1] + f"fn write<'a, 'b>(y: Look<'{source}>, z: Look<'a>) -> {rust_result} {{\n  {rust}\n}}"),
+                ("std.utility", "std.vector"), f"written_in_body.{name}" if suffix else "", owners=("int",)))
     for name, back, wrong in (("shorter_returned", "q", True), ("shorter_unused", "y", False)):
         routes.append(uncalled(name, T(
             WRITTEN[0] + "Look<a> write<lifetime a, lifetime b>(Look<a> y) requires outlives<a, b> {\n"
