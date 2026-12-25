@@ -297,6 +297,16 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(text("reject", "ice", "not reached"), "0 of 1 judged, 2 not judged")
         self.assertEqual(text("ice", "not reached"), "JUDGED NONE of 2")
 
+    def test_a_program_refused_before_the_check_is_not_reached(self) -> None:
+        def kind(line: str, status: int = 1, error: str = "p.gti:3:4: error[GTI-S2017]: Ambiguous.\n") -> str:
+            output = f"region-check NOT JUDGED: refused today: {line}\n{error}"
+            return comparison.judge_new(status, output, SOURCE, MIR)[0].kind
+        for line in ("Ambiguous.", "Ambiguous. GTI-S2017 at p.gti:3; Name it.; p.gti:3: Here."):
+            self.assertEqual(kind(line), comparison.NOT_REACHED)
+            self.assertEqual(kind(line, 0, ""), comparison.UNCHECKED)
+        self.assertEqual(kind("Something else. GTI-S2017 at p.gti:3"), comparison.UNCHECKED)
+        self.assertEqual(kind("Ambiguous. GTI-S2045 at p.gti:3"), comparison.UNCHECKED)
+
     def test_the_new_checker_is_judged_by_its_own_report(self) -> None:
         def kind(output: str, status: int = 0, mir: str | None = MIR) -> str:
             return comparison.judge_new(status, output, SOURCE, mir)[0].kind

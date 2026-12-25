@@ -313,9 +313,11 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     # An analysis that fails after its bodies were judged judged a broken program.
     if refused := region_check.refusal(output):
         # Without a program there is nothing that was built without a check.
-        refusals = [text for _, text in re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output)]
-        stopped = (status != 0 and refused.removeprefix(region_check.REFUSED_TODAY) in refusals
-                   and region_check.SUMMARY not in output)
+        # The line repeats the error, in newer compilers with its code, its place and its notes.
+        said = refused.removeprefix(region_check.REFUSED_TODAY)
+        repeated = any(said == text or said.startswith(f"{text} {code} at ")
+                       for code, text in re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output))
+        stopped = status != 0 and repeated and region_check.SUMMARY not in output
         return Verdict(NOT_REACHED if stopped else UNCHECKED, message=refused), None
     if status == 0 and re.search(r"^region-check summary:.* (mir=no|checked=0)\b", output, re.M):
         return Verdict(UNCHECKED), None

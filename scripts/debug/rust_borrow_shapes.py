@@ -2963,7 +2963,7 @@ KIND_ROWS = {
     "resource_storage": ("std::resource_storage<int, Source<@>>", "&'c Source<'@>", "+", "resource memory"),
     "resource_vector_iterator": ("std::resource_vector<int, Source<@>>::const_iterator", "&'c Source<'@>", "+",
                                  "resource memory resource_vector"),
-    "resource_vector_mut_iterator": ("std::resource_vector<int, Source<@>>::iterator", "&'c mut Source<'@>",
+    "resource_vector_mut_iterator": ("std::resource_vector<int, Source<@>>::iterator", "TwoMut<'c, 'c, Source<'@>>",
                                      "=", "resource memory resource_vector"),
     "unexpected_value": ("std::unexpected_value<$H(@)>", "Choice<$H(@)>", "+", ""),
     # A class that stores nothing puts no limit on its argument (LC-4). Rust has no word for
@@ -3065,6 +3065,7 @@ SLOT_TYPES = (
     WRAP[1] + "enum Slot<'a> { None, Some(&'a i32) }\nenum Choice<T> { None, Some(T) }\n"
     "struct Base<'a> { n: &'a i32 }\nstruct Derived<'a> { base: Base<'a> }\n"
     "struct Unused<T> { rest: std::marker::PhantomData<std::cell::Cell<T>> }\n"
+    "struct TwoMut<'l, 'o, T> { from: &'o mut &'l mut T }\n"
     "struct Nothing<T> { rest: std::marker::PhantomData<fn() -> T> }\n"
     "struct Two<A, B> { first: A, second: B }\nstruct Key<'a> { n: &'a i32 }\ntrait Look<'a> { fn look(&self, at: &'a i32) -> i32; }\n")
 
@@ -3093,6 +3094,9 @@ SOURCE = ("class Source<lifetime a> {\n  std::process_resource process{};\n  int
           "struct Source<'a> { n: &'a i32 }\n")
 
 
+# Its second lifetime can't be written through `::iterator`. With the first one it stands behind a
+# `mut` reference, so a result that leaves both out is ambiguous, in Rust as well (E0106).
+TWO_UNWRITTEN = "resource_vector_mut_iterator"
 # What no `std::vector` holds, whatever its lifetimes are.
 NO_ELEMENT = "reference", "mut_reference", "array", "mutex", "task"
 
@@ -3111,8 +3115,9 @@ def slots() -> tuple[Route, ...]:
             value = "x" if not nested and re.search(r"&<.>$|\*$|^std::string_view|^c_string", gti) else "std::move(x)"
             right = {"+": ("b", "$H(b)&<a>", "&'a $H(b)"), "-": ("b", "$H(a)&<b>", "&'b $H(a)"),
                      "=": ("a", "int&<a>", "&'a i32")}[way]
-            twin = f"type_slot.{name}{nested}"
-            forms = [("_unrelated", ("b", "int&<a>", "&'a i32"), twin), ("", right, "")]
+            unclear = name == TWO_UNWRITTEN
+            twin = "type_slot.two_mut_written" if unclear else f"type_slot.{name}{nested}"
+            forms = [("_unrelated", ("b", "int&<a>", "&'a i32"), twin), ("", right, twin if unclear else "")]
             if ALONE.fullmatch(name):  # today's rule for a lifetime without a supplier hides the body
                 forms.append(("_unrelated_supplied", ("b", "int&<a>", "&'a i32"), twin))
             if way == "=":  # neither direction, even with the relation that a change needs
@@ -3129,13 +3134,27 @@ def slots() -> tuple[Route, ...]:
                         order = "a, b" if "$H(b)" in hint else "b, a"
                         x, u = f"mut With<{x}, {order}>", f"With<'{order.replace(', ', ', ' + chr(39))}, {u}>"
                         result = "std::move(x.item)"
+                returned = written("a")[1].replace("'c", "'_") if unclear else written("a")[1]
+                if unclear:
+                    u = u.replace("'c", "'_")
                 routes.append(uncalled(f"{name}{nested}{suffix}", T(
                     SLOT_TYPES[0] + classes + f"{written('a')[0]} pass<lifetime a, lifetime b, "
                     f"lifetime c>({x} x{extra}) {{ return {result}; }}",
                     SLOT_TYPES[1] + rust_classes + f"fn pass<'a, 'b, 'c>(x: {u}{rust_extra}) "
-                    f"-> {written('a')[1]} {{ {'x.item' if '.item' in result else 'x'} }}"),
+                    f"-> {returned} {{ {'x.item' if '.item' in result else 'x'} }}"),
                     ("std.utility", "std.vector", *(f"std.{module}" for module in modules.split())),
                     wrong, owners=("int",)))
+    # The same without the library, and with both lifetimes written.
+    for suffix, gti, rust in (("elided", ("Step", "", "Step"), ("Step", "", "Step")),
+                              ("written", ("Step<a, b>", "<lifetime a, lifetime b>", "Step<a, b>"), ("Step<'a, 'b>", "<'a, 'b>", "Step<'a, 'b>"))):
+        routes.append(uncalled(f"two_mut_{suffix}", T(
+            "class Ref<lifetime a> {\npublic:\n  int&<a> n;\n  Ref(int&<a> n) : n(n) {}\n};\n"
+            "[[unsafe_disjoint]] class Step<lifetime lease, lifetime owner> {\n  mut Ref<lease>&<owner> from;\npublic:\n"
+            "  Step(mut Ref<lease>&<owner> from) : from(from) {}\n};\n"
+            f"{gti[0]} pass{gti[1]}({gti[2]} x) {{ return std::move(x); }}",
+            "struct Ref<'a> { n: &'a i32 }\nstruct Step<'l, 'o> { from: &'o mut Ref<'l> }\n"
+            f"fn pass{rust[1]}(x: {rust[2]}) -> {rust[0]} {{ x }}"), ("std.utility",),
+            "type_slot.two_mut_written" if suffix == "elided" else "", owners=("int",)))
     return tuple(routes)
 
 

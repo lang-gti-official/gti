@@ -88,8 +88,7 @@
  },
  "too_strict": [
   {"match": "*/disjoint_cursor.*", "reason": "A borrow of one element, kept past its step of a `mut` loop, stops the next step. Planned."},
-  {"match": "*/consumed.*_none_mut_*/*", "reason": "What a `mut` reference refers to can't leave a consumed object. K2b."},
-  {"match": "*/type_slot.resource_vector_mut_iterator*/*", "reason": "The checker is right. The iterator has two unwritten lifetimes behind a `mut` reference, and the function returns it without naming them. rustc refuses such a signature as ambiguous (E0106); the Rust text of this pair names them, which GTI has no way to do through `::iterator`."},
+  {"match": "*/consumed.*_none_mut_*/*", "reason": "What a `mut` reference refers to can't leave a consumed object. Planned, after K2b."},
   {"match": "*/library_view.paired_span_element/*", "reason": "The library has to change. `operator*` of the iterator returns a reference to its element without writing the element's lifetime, so by LC-6 the element borrows from the iterator, here a temporary."},
   {"match": "*/call_form.lends_reference_question_right/*", "reason": "`expected` of a reference stores it without its lifetime. The library for the switch keeps the lifetime, and with it the new checker accepts the pair."}
  ]
