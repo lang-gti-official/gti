@@ -1,0 +1,8 @@
+// RFC 0021: A reference to View<a> with lifetime b implies that a outlives b.
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int&<b> f<lifetime a, lifetime b>(View<a>&<b> v) { return v.value; }
+int main() { int x = 0; View<_> v{x}; return f(v); }

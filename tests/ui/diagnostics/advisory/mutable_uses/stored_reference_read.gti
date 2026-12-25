@@ -1,0 +1,28 @@
+// Reading through a stored mut reference does not use the mut of its holder.
+//@ analyze-pass
+struct Counter {
+  mut int count = 0;
+  Counter() = default;
+  void bump() mut { this.count += 1; }
+  int get() { return this.count; }
+  mut int& slot() mut { return this.count; }
+  void operator()(int step) mut { this.count += step; }
+};
+struct Holder<lifetime a> {
+  mut Counter&<a> counter;
+  Holder(mut Counter&<a> counter) : counter(counter) {}
+};
+struct Number<lifetime a> {
+  mut int&<a> value;
+  Number(mut int&<a> value) : value(value) {}
+};
+int read(mut Counter& counter, mut int& value) {
+  mut Holder holder{counter}; //~ WARN GTI-S2096
+  mut Number number{value}; //~ WARN GTI-S2096
+  return holder.counter.get() + number.value;
+}
+int main() {
+  mut Counter counter{};
+  mut int value = 0;
+  return read(counter, value);
+}

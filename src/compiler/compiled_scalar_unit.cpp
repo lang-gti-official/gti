@@ -97,9 +97,9 @@ PackageEntrySymbols projectPackageEntries(
     // takes.
     if (function && !function->mayRaiseDefinedFailure)
       continue;
-    auto retention =
-        function ? packageRetention(*function, carriers.retainingStores(f.id))
-                 : std::nullopt;
+    auto retention = function ? packageRetention(mir, *function,
+                                                 carriers.retainingStores(f.id))
+                              : std::nullopt;
     // A caller inspects the body of a function that copies what an argument
     // holds or returns a reference to a value that an owner holds, and of one
     // that relays text into its result, whose relays it verifies.

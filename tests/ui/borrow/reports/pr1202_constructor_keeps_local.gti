@@ -1,0 +1,16 @@
+// PR #1202: A constructor leaves its object borrowing one of its locals.
+//@ check-fail
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Keeper<lifetime a> {
+public:
+  mut View<a> item;
+  Keeper(int&<a> x) : item(View<a>(x)) { int local = 3; this.item = View<a>(local); }  //~ ERROR GTI-S2045
+};
+int main() {
+  int owner = 0;
+  Keeper<_> keeper{owner};
+  return keeper.item.value;
+}

@@ -1,0 +1,19 @@
+// #956: A returned mutex holds a view of a local string.
+//@ execution-profile: concurrent
+//@ check-fail
+import std.mutex;
+import std.string;
+import std.utility;
+import std.vector;
+using Names = std::vector<std::string_view>;
+std::mutex<Names> make() {
+  std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  return std::mutex<Names>(std::move(names));  //~ ERROR GTI-S2017
+}
+int main() {
+  std::mutex<Names> m = make();
+  mut auto guard = m.lock();
+  return guard.get()[0u64] == "text" ? 0 : 1;
+}

@@ -1,0 +1,22 @@
+// RULE: LC-8/LC-9
+// EXPECT: accept
+// WHY: the target keeps nothing, so destroying the callable after x observes nothing of x; the lifetime of x appears only in the parameter type. rustc rejects its equivalent (E0597): a deliberate difference
+import std.functional;
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> r;
+public:
+  Peek(int&<a> x) : r(x) {}
+  ~Peek() { int n = this.r; }
+};
+class Looker<Y> {
+public:
+  Looker() = default;
+  void operator()(Y y) mut {}
+};
+int main() {
+  mut std::move_only_function<void(Peek<_>) mut> f{Looker<Peek<_>>()};
+  int x = 1;
+  f(Peek<_>(x));
+  return 0;
+}

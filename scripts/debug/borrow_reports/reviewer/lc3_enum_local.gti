@@ -1,0 +1,8 @@
+// RULE: LC-3
+// EXPECT: reject
+// PAIR: lc3_enum_param_ok
+// WHY: enum payload is a flow like any other
+import std.vector;
+enum class V<lifetime a> { none, r(int&<a> f) };
+void bad<lifetime a>(mut std::vector<V<a>>& e) { int local = 3; e.push_back(V<a>::r(local)); }
+int main() { return 0; }

@@ -1,0 +1,10 @@
+// Both source-graph roots must be authorized by the parent compiler.
+export module file_input_library;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr example(std::syntax::tokens input) {
+    auto p = std::macro::caller();
+    auto d = std::macro::definition();
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

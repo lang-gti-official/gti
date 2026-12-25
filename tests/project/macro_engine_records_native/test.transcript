@@ -1,0 +1,2 @@
+// No record of a native build answers for the interpreter, and what answers for the native engine starts no worker.
+$ python3 check.py "$GTI" records aot

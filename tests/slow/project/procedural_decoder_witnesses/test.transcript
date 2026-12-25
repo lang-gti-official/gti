@@ -1,0 +1,5 @@
+// Each failure the native host may report is accepted only where the plan
+// makes it possible; one small program per kind reaches it, and both engines
+// agree there and one budget either side.
+slow
+$ python3 run.py "$GTI"

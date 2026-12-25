@@ -1,0 +1,19 @@
+// #906: The owner is unchanged while the list is used.
+import std.array;
+import std.span;
+import std.string;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) { list.push_back(text); }
+}
+void forward(mut std::vector<std::string_view>& list, std::array<std::string_view, 1>& texts) {
+  add(list, texts.as_span());
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  std::string owner{"text"};
+  mut std::array<std::string_view, 1> texts{};
+  texts[0] = owner.view();
+  forward(list, texts);
+  return list[0u64].size() == 4u64 ? 0 : 1;
+}

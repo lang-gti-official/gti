@@ -1,0 +1,19 @@
+// PR #820: The object stays in place until the task is done.
+//@ execution-profile: concurrent
+//@ check-pass
+import std.async;
+import std.string;
+import std.utility;
+class Reader<lifetime a> {
+  std::string_view<a> text;
+public:
+  Reader(std::string_view<a> text) : text(text) {}
+  async int read(int& extra) { return this.text == "text" ? extra : 1; }
+};
+async int main() {
+  std::string owner{"text"};
+  int extra = 0;
+  Reader<_> reader{owner.view()};
+  std::task<int> task = reader.read(extra);
+  return await task;
+}

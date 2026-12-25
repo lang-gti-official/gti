@@ -1,0 +1,23 @@
+// #989: An object behind an interface keeps text of a local string.
+//@ check-fail
+import std.polymorphic;
+import std.string;
+import std.utility;
+interface Sized { int size(); };
+class Item : public Sized {
+  std::string_view data;
+public:
+  Item(std::string_view value) : data(value) {}
+  int size() override { return int(this.data.size()); }
+};
+using Slot = std::inline_polymorphic<Sized, 32, 8>;
+Slot make() {
+  std::string owner{"text"};
+  mut Slot slot{};
+  slot.replace(Item(owner.view()));
+  return std::move(slot);
+}
+int main() {
+  auto slot = make();  //~ ERROR GTI-S2019
+  return slot.get().size() - 4;
+}
