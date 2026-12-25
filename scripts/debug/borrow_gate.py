@@ -69,6 +69,10 @@ FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", 
 RANK = {RIGHT: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
 PAST = "past-refusal "
+NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation"
+REASON = re.compile(r" (without|not|that|whose|its|with|between|of a mutable global|through a callable|async|too|from a|into a"
+                    r"|lost|joins|malformed|crosses|missing|written|before|known)\b|\b(async|intrinsic|operation|aggregate|cursor) ?|"
+                    r"deref|function pointer|element of|index of|update of")
 
 
 @dataclass
@@ -108,6 +112,21 @@ def judge(status: int, output: str) -> Found:
     causes = {r.kind for r in report.rejections} if kind == "reject" else set(report.reasons)
     return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
                  tuple(sorted(causes)))
+
+
+def source_reasons(folder: Path) -> dict[str, str]:
+    """The texts in the checker's source that read like a reason for no verdict, and their files.
+
+    A name such as "a borrow" is no reason. Each reason says what is missing or wrong.
+    """
+    found: dict[str, str] = {}
+    for file in sorted([*folder.glob("*.cpp"), *folder.glob("*.h")]):
+        text = re.sub(r"^\s*//.*$", "", file.read_text(encoding="utf-8"), flags=re.M)
+        for literal in re.finditer(r'"(?:[^"\\\n]|\\.)*"(?:\s*"(?:[^"\\\n]|\\.)*")*', text):
+            whole = "".join(re.findall(r'"((?:[^"\\\n]|\\.)*)"', literal[0]))
+            if re.match(r"(an?|the|operands|needs|every) ", whole) and REASON.search(whole) and whole not in NAMES:
+                found.setdefault(whole.rstrip(": "), file.name)
+    return found
 
 
 def as_default(found: Found, status: int, output: str) -> str:
@@ -199,6 +218,17 @@ class Gate:
                     gone.append(one["reason"])
         print(f"without a verdict: {reached} of {len(listed['reasons'])} reasons have a program that reaches them"
               + (f", not: {'; '.join(gone)}" if gone else ""))
+        # Every reason needs a program or a unit test: each one has to stop the compiler later.
+        source = source_reasons(ROOT / "src/compiler/regions")
+        tests = "".join(re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8"))
+                        for file in sorted((ROOT / "tests/unit").glob("region_*.cpp")))
+        programs = [one["reason"] for one in listed["reasons"]]
+        open_ = {text: file for text, file in source.items()
+                 if text not in tests and not any(text in reason or reason in text for reason in programs)}
+        print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a unit test, "
+              f"{len(open_)} with neither")
+        for file, texts in sorted(Counter(open_.values()).items()):
+            print(f"    {file}: {texts}: " + "; ".join(text for text, where in open_.items() if where == file))
         if not reached:
             self.problems.append("unproven: no program is without a verdict, so nothing shows that this is an error")
         if setting is None:
@@ -326,8 +356,17 @@ class Gate:
                 target.mkdir(exist_ok=True)
                 for built in (directory / "build").rglob("*.gtilib"):
                     shutil.copy(built, target)
-        return (FALSE if counts["rejected"] else UNSUPPORTED if counts["unsupported"] else RIGHT,
-                ", ".join(f"{number} {what}" for what, number in counts.items()))
+        what = FALSE if counts["rejected"] else UNSUPPORTED if counts["unsupported"] else RIGHT
+        why = ", ".join(f"{number} {name}" for name, number in counts.items())
+        if self.args.default_setting is not None:
+            shutil.rmtree(base / one["project"] / "build", ignore_errors=True)
+            # One of the commands has to fail if a body has no proof, and none if all have one.
+            runs = [invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *self.args.default_setting.split(), self.compiler, *arguments],
+                           base / one["project"], 300) for arguments in one["run"]]
+            status, output = next((run for run in runs if run[0]), runs[-1])
+            if wrong := as_default(Found("accept" if what == RIGHT else what, why=why), status, output):
+                self.problems.append(f"as the default: projects/{one['project']}: {wrong}")
+        return what, why
 
     def pairs(self) -> None:
         for one in json.loads((DATA / "pairs.json").read_text(encoding="utf-8")):
@@ -344,11 +383,26 @@ class Gate:
                      "--new", self.compiler, "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
                      "--jobs", str(self.args.jobs), "--json", file, "--only", one["match"]], capture_output=True, text=True)
                 results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
+            if self.args.default_setting is not None:
+                self.pairs_as_default(name, results)
             if len(results) != one["pairs"]:
                 self.problems.append(f"{name}: {len(results)} pairs, not {one['pairs']}: {(run.stdout + run.stderr)[-300:]}")
             self.report(name, {r["key"]: r["rust"]["kind"] for r in results},
                         {r["key"]: (pair_outcome(r, one.get("caller_blamed", False)), r["new"]["message"][:200]
                                     or " ".join(r["new"]["codes"])) for r in results})
+
+    def pairs_as_default(self, name: str, results: list[dict]) -> None:
+        known = {case.key: case for case in cases()}
+
+        def one(result: dict) -> str:
+            with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+                file = Path(folder) / "pair.gti"
+                file.write_text(render(known[result["key"]]).gti, encoding="utf-8")
+                answer = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting)
+            return as_default(Found(result["new"]["kind"], why=result["new"]["message"]), *answer)
+        with ThreadPoolExecutor(self.args.jobs) as pool:
+            self.problems += [f"as the default: {name}: {result['key']}: {wrong}"
+                              for result, wrong in zip(results, pool.map(one, results)) if wrong]
 
     def reports(self) -> None:
         if not self.wanted("past bugs"):

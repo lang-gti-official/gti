@@ -4,7 +4,9 @@
   "A setting of the compiler that makes the new checker the default. Without it the gate can't run the programs below as the switch will.",
   "With that setting `unsupported`, `not judged` and an internal error each end with an error and a status that isn't 0, for a program, a project, a package and an imported library.",
   "A body that the checker does not count (`unaccounted`) ends with an error too. No program does that, so it needs a compiler that is broken on purpose.",
-  "An empty borrow_gate/known.json, but for what the owner decided to leave unsupported."
+  "An empty borrow_gate/known.json, but for what the owner decided to leave unsupported.",
+  "The second compilation, as a user does it, passes for the programs, the projects of examples/, the packages and the generated groups. Only the last run with the setting shows that.",
+  "Each reason in the checker's source has a program or a unit test that gives it and ends with an error. The gate lists those that have neither."
  ],
  "reasons": [
   {

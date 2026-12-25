@@ -67,6 +67,17 @@ class Judge(unittest.TestCase):
         self.assertEqual(gate.as_default(Found("accept"), 0, ""), "")
         self.assertIn("refused", gate.as_default(Found("accept"), 1, BORROW))
 
+    def test_reads_the_reasons_from_the_source(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "body.cpp").write_text(
+                '// "a comment without a reason"\n'
+                'unsupported("a drop without its place"); name = "a borrow";\n'
+                'return "a virtual method that relates the "\n    "lifetimes of its type arguments";\n'
+                'reason = "a member of " + name + ", whose lifetimes are not kept";\n', encoding="utf-8")
+            self.assertEqual(gate.source_reasons(Path(folder)), {
+                "a drop without its place": "body.cpp",
+                "a virtual method that relates the lifetimes of its type arguments": "body.cpp"})
+
     def test_a_rejection_counts_at_its_place(self) -> None:
         at = lambda *places: Found("reject", list(places))
         for expected, found, said in (
