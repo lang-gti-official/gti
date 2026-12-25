@@ -219,6 +219,11 @@ struct RegionScheme {
   // Classes and enums. A lambda lists its captures as fields.
   std::vector<SchemeMember> members;
   SchemeDestructor destructor;
+  // LC-4: a class without any storage, as `std::less<K>`. A value of it says
+  // nothing about its type arguments, so its unused parameters put no limit on
+  // them, except where the type itself may not change: behind `mut` and in a
+  // signature. Its own lifetimes still allow no change.
+  bool storesNothing = false;
 
   // Variables. Every region of the type is `static`.
   std::optional<RegionType> variable;

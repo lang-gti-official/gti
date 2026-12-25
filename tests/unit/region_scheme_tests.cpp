@@ -282,9 +282,8 @@ int main() { return 0; }
       {{"class Vector", "types: T covariant"},
        {"class Deque", "types: T covariant"},
        {"class List", "types: T covariant"},
-       // `std::less<K>` and the hasher store no key, so a key may not change.
-       {"class Map", "types: K invariant, T covariant"},
-       {"class Hashed", "types: K invariant, T covariant"},
+       {"class Map", "types: K covariant, T covariant"},
+       {"class Hashed", "types: K covariant, T covariant"},
        {"class HashedWritten", "types: K invariant, T invariant"},
        {"class Nested", "types: T covariant"},
        {"class Shared", "types: T covariant"},
@@ -297,6 +296,128 @@ int main() { return 0; }
        {"class MutexOf", "types: T invariant"},
        // The name alone declares nothing.
        {"class raw_buffer", "types: T invariant"}});
+}
+
+// A class without storage puts no limit on what it names, so another use
+// decides. It does where the class itself may not change.
+GTI_UNIT_TEST(region_scheme_empty_classes) {
+  return check(
+      R"(
+import std.functional;
+import std.map;
+import std.memory;
+import std.meta;
+import std.ref_cell;
+import std.set;
+import std.unordered_map;
+import std.unordered_set;
+class Own<T> { public: Own() {} bool operator()(T& a, T& b) { return true; } };
+class Sized<T> { int size = 0; public: Sized() {} };
+class Virtual<T> { public: Virtual() {} virtual int f() { return 0; } };
+class Derived<T> : public Own<T> { public: Derived() : Own<T>() {} };
+class Token<lifetime brand> { public: Token() {} };
+class Mixed<T, lifetime brand> { public: Mixed() {} };
+namespace demo { class Special<T> { public: Special() {} }; }
+class demo::Special<int> { public: int v = 0; Special() {} };
+class ByLess<std::totally_ordered T> { T v; std::less<T> c{}; public: ByLess(T v) : v(v) {} };
+class ByOwn<T> { T v; Own<T> c{}; public: ByOwn(T v) : v(v) {} };
+class ByNested<T> { T v; Own<Own<T>> c{}; public: ByNested(T v) : v(v) {} };
+class BySized<T> { T v; Sized<T> c{}; public: BySized(T v) : v(v) {} };
+class ByVirtual<T> { T v; Virtual<T> c{}; public: ByVirtual(T v) : v(v) {} };
+class ByDerived<T> { T v; Derived<T> c{}; public: ByDerived(T v) : v(v) {} };
+class BySpecial<T> { T v; demo::Special<T> c{}; public: BySpecial(T v) : v(v) {} };
+class ByToken<lifetime a> { int&<a> v; Token<a> c{}; public: ByToken(int&<a> v) : v(v) {} };
+class Names<T> { public: using key = T; Names() {} };
+class ByAlias<T> { Names<T>::key v; public: ByAlias(T v) : v(v) {} };
+class ByField<T> { std::meta::field_type<T, 0> v; public: ByField(std::meta::field_type<T, 0> v) : v(v) {} };
+class ByFieldToo<T> { T k; Own<T> c{}; std::meta::field_type<T, 0> v; public: ByFieldToo(T k, std::meta::field_type<T, 0> v) : k(k), v(v) {} };
+class Alone<std::totally_ordered T> { std::less<T> c{}; public: Alone() {} };
+class Read<std::totally_ordered T> { T v; std::less<T>& c; public: Read(T v, std::less<T>& c) : v(v), c(c) {} };
+class Written<std::totally_ordered T> { T v; mut std::less<T>& c; public: Written(T v, mut std::less<T>& c) : v(v), c(c) {} };
+class Cell<T> { T v; std::ref_cell<Own<T>> c; public: Cell(T v, std::ref_cell<Own<T>> c) : v(v), c(std::move(c)) {} };
+class Returns<std::totally_ordered T> { T v; std::function<std::less<T>()> c; public: Returns(T v, std::function<std::less<T>()> c) : v(v), c(std::move(c)) {} };
+class Takes<std::totally_ordered T> { T v; std::function<void(std::less<T>)> c; public: Takes(T v, std::function<void(std::less<T>)> c) : v(v), c(std::move(c)) {} };
+class RefReturns<std::totally_ordered T> { T v; std::function_ref<std::less<T>()> c; public: RefReturns(T v, std::function_ref<std::less<T>()> c) : v(v), c(c) {} };
+class RefTakes<std::totally_ordered T> { T v; std::function_ref<void(std::less<T>)> c; public: RefTakes(T v, std::function_ref<void(std::less<T>)> c) : v(v), c(c) {} };
+class Set<std::totally_ordered T> { std::set<T> v; public: Set(std::set<T> v) : v(std::move(v)) {} };
+class HashedSet<std::hashable T> { std::unordered_set<T> v; public: HashedSet(std::unordered_set<T> v) : v(std::move(v)) {} };
+class SharedMap<std::totally_ordered K, T> { std::map<K, T>& v; public: SharedMap(std::map<K, T>& v) : v(v) {} };
+class WrittenMap<std::totally_ordered K, T> { mut std::map<K, T>& v; public: WrittenMap(mut std::map<K, T>& v) : v(v) {} };
+int main() { return 0; }
+)",
+      {{"class Own", "stores: nothing"},
+       {"class Token", "stores: nothing"},
+       {"class ByLess", "types: T covariant"},
+       {"class ByOwn", "types: T covariant"},
+       {"class ByNested", "types: T covariant"},
+       {"class BySized", "types: T invariant"},
+       {"class ByVirtual", "types: T invariant"},
+       {"class ByDerived", "types: T invariant"},
+       {"class BySpecial", "types: T invariant"},
+       {"class ByToken", "regions: 'a invariant"},
+       {"class ByAlias", "types: T covariant"},
+       {"class ByField", "types: T invariant"},
+       {"class ByFieldToo", "types: T invariant"},
+       {"class Alone", "types: T unused not held"},
+       {"class Read", "types: T covariant"},
+       {"class Written", "types: T invariant"},
+       {"class Cell", "types: T invariant"},
+       {"class Returns", "types: T invariant"},
+       {"class Takes", "types: T invariant"},
+       {"class RefReturns", "types: T invariant"},
+       {"class RefTakes", "types: T invariant"},
+       {"class Set", "types: T covariant"},
+       {"class HashedSet", "types: T covariant"},
+       {"class SharedMap", "types: K covariant, T covariant"},
+       {"class WrittenMap", "types: K invariant, T invariant"}});
+}
+
+// Storage without a field: a virtual table, what the compiler keeps, and a type
+// that the compiler replaces by another one.
+GTI_UNIT_TEST(region_scheme_storage_without_fields) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.async;
+import std.functional;
+import std.memory;
+import std.meta;
+import std.ref_cell;
+import std.thread;
+class Virtual<T> { public: Virtual() {} virtual int f() { return 0; } };
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        std::size_t virtuals = 0, owned = 0, computed = 0;
+        for (const SourceUnit &unit : program.sourceGraph.sourceUnits())
+          for (const SchemeOwner &owner :
+               semantics.regionSchemeOwners(unit.id)) {
+            if (owner.kind != SchemeOwner::Kind::Class)
+              continue;
+            const ClassTypeInfo &info =
+                *semantics.model().findClassType(owner.id);
+            const bool replaced =
+                info.qualifiedName == "std::meta::field_type" ||
+                info.qualifiedName == "std::meta::callable_return_type";
+            const bool compiler =
+                info.compilerCapability != CompilerCapabilityTypeKind::None;
+            virtuals += info.polymorphic;
+            owned += compiler;
+            computed += replaced;
+            if ((info.polymorphic || compiler || replaced) &&
+                semantics.regionScheme(owner).storesNothing) {
+              ++failures;
+              std::cerr << info.qualifiedName
+                        << " counts as a class without storage\n";
+            }
+          }
+        if (virtuals == 0 || owned == 0 || computed == 0) {
+          ++failures;
+          std::cerr << "nothing to look at: " << virtuals << ' ' << owned << ' '
+                    << computed << '\n';
+        }
+      });
+  return failures;
 }
 
 // A parameter that fields use in opposite directions allows no change, in

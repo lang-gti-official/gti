@@ -271,6 +271,16 @@ brk('storage: the name alone declares','''  return impl.isStorageLibraryUnit(inf
          (BROKEN ||
           info.namespaceScope == std::vector<std::string>{"gti_internal"}) &&''')
 brk('storage: its elements are not held','                        RegionVariance::Covariant, true, *scheme, changed);','                        RegionVariance::Covariant, !(BROKEN && owns), *scheme, changed);')
+# --- classes without storage
+brk('empty: none is recognized','    scheme.storesNothing = storesNothing(key.second);','    scheme.storesNothing = !BROKEN && storesNothing(key.second);')
+brk('empty: a class with a field counts','info.fields.empty() &&','(BROKEN || info.fields.empty()) &&')
+brk('empty: a class with a base counts','info.bases.empty() &&','(BROKEN || info.bases.empty()) &&')
+brk('empty: a virtual class counts','!info.polymorphic &&','(BROKEN || !info.polymorphic) &&')
+brk('empty: compiler-owned storage counts','  return info.compilerCapability == CompilerCapabilityTypeKind::None &&','  return (BROKEN || info.compilerCapability == CompilerCapabilityTypeKind::None) &&')
+brk('empty: a computed type counts','info.compilerType == CompilerTypeKind::None &&','(BROKEN || info.compilerType == CompilerTypeKind::None) &&')
+brk('empty: a class with a special definition counts','!info.hasExactSpecializations &&','(BROKEN || !info.hasExactSpecializations) &&')
+brk('empty: behind `mut` it puts no limit','variance == RegionVariance::Covariant)))','(BROKEN || variance == RegionVariance::Covariant))))')
+brk('empty: in a signature it puts no limit','(!solving.empty() || (held &&','(!solving.empty() || ((held || BROKEN) &&')
 # --- requirements and destructors
 brk('unborrowed: a declared parameter need not be static', '  for (const std::size_t index : syntax.unborrowedParameters())\n', '  if (!BROKEN) for (const std::size_t index : syntax.unborrowedParameters())\n')
 brk("unborrowed: a thread's task need not be static", 'function.intrinsic == IntrinsicKind::ThreadSpawn)', 'function.intrinsic == IntrinsicKind::ThreadSpawn && !BROKEN)')

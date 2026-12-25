@@ -1571,8 +1571,6 @@ public:
   ~Late() { if (this.r == 3) { std::println("three"); } }
 };
 void grows<lifetime a, lifetime b>(mut std::vector<V<a>>& x, V<b> y) { x.push_back(y); }
-// The hasher names the key without storing one.
-std::unordered_set<std::string_view<b>> keys<lifetime a, lifetime b>(std::unordered_set<std::string_view<a>> x, V<a>&<b> y) { return x; }
 mut std::unordered_map<int, std::string_view<b>>&<b> hashes<lifetime a, lifetime b>(mut std::unordered_map<int, std::string_view<a>>&<b> x) { return x; }
 mut std::vector<V<b>>&<b> writes<lifetime a, lifetime b>(mut std::vector<V<a>>&<b> x) { return x; }
 std::mutable_span<V<b>, b> spans<lifetime a, lifetime b>(std::mutable_span<V<a>, b> x, V<a>&<b> y) { return x; }
@@ -1595,7 +1593,6 @@ int main() { outlives(); return 0; }
 )",
                     {{"shorter", RegionVerdict::Accepted, ""},
                      {"grows", RegionVerdict::Rejected, "'b' must outlive 'a'"},
-                     {"keys", RegionVerdict::Rejected, fixed},
                      {"hashes", RegionVerdict::Rejected, fixed},
                      {"writes", RegionVerdict::Rejected, fixed},
                      {"spans", RegionVerdict::Rejected, fixed},
@@ -1605,6 +1602,102 @@ int main() { outlives(); return 0; }
                      {"raws", RegionVerdict::Rejected, fixed},
                      // The destructor of the shortened elements still reads.
                      {"outlives", RegionVerdict::Rejected, "conflicts"}});
+  return failures;
+}
+
+// `std::less<K>` and a hasher name the key and store nothing, so they do not
+// keep a container's keys from taking a shorter lifetime (LC-4).
+GTI_UNIT_TEST(region_check_empty_classes) {
+  const std::string types = R"(
+import std.functional;
+import std.map;
+import std.set;
+import std.unordered_map;
+import std.unordered_set;
+class V<lifetime a> {
+public:
+  int&<a> r;
+  V(int&<a> r) : r(r) {}
+  bool operator<(V<_>& other) { return this.r < other.r; }
+  bool operator>(V<_>& other) { return this.r > other.r; }
+  bool operator<=(V<_>& other) { return this.r <= other.r; }
+  bool operator>=(V<_>& other) { return this.r >= other.r; }
+  bool operator==(V<_>& other) { return this.r == other.r; }
+  bool operator!=(V<_>& other) { return this.r != other.r; }
+};
+class Order<K> { public: Order() {} };
+class Sized<K> { int size = 0; public: Sized() {} };
+class Virtual<K> { public: Virtual() {} virtual int f() { return 0; } };
+class Token<lifetime brand> { public: Token() {} };
+class ByOrder<K> { K v; Order<K> c{}; public: ByOrder(K v) : v(v) {} };
+class BySized<K> { K v; Sized<K> c{}; public: BySized(K v) : v(v) {} };
+class ByVirtual<K> { K v; Virtual<K> c{}; public: ByVirtual(K v) : v(v) {} };
+class ByToken<lifetime a> { int&<a> v; Token<a> c{}; public: ByToken(int&<a> v) : v(v) {} };
+class Ref<lifetime a, T> { public: T&<a> r; Ref(T&<a> r) : r(r) {} };
+)";
+  struct Row {
+    std::string name, type;
+    bool allowed;
+  };
+  const std::vector<Row> rows{
+      {"map", "std::map<V<@>, int>", true},
+      {"set", "std::set<V<@>>", true},
+      {"hashed", "std::unordered_map<std::string_view<@>, int>", true},
+      {"hashed_set", "std::unordered_set<std::string_view<@>>", true},
+      {"own", "ByOrder<V<@>>", true},
+      {"sized", "BySized<V<@>>", false},
+      {"virtual_one", "ByVirtual<V<@>>", false},
+      {"token", "ByToken<@>", false}};
+  std::string source = types;
+  std::vector<std::string> names;
+  names.reserve(3 * rows.size());
+  std::vector<Expected> expected;
+  for (const auto &[name, type, allowed] : rows) {
+    std::string longer = type, shorter = type;
+    std::ranges::replace(longer, '@', 'a');
+    std::ranges::replace(shorter, '@', 'b');
+    const auto add = [&](const std::string &how, const std::string &before,
+                         const std::string &after, bool accept) {
+      const std::string &full = names.emplace_back(name + how);
+      source += before + shorter + after + " " + full +
+                "<lifetime a, lifetime b>(" + before + longer + after + " x" +
+                ") requires outlives<a, b> { return x; }\n";
+      expected.push_back({full, accept ? accepted : rejected,
+                          accept ? "" : "lifetime must outlive 'a'"});
+    };
+    add("_value", "", "", allowed);
+    add("_read", "", "&<b>", allowed);
+    add("_written", "mut ", "&<b>", false);
+  }
+  int failures =
+      check("empty classes", source + "int main() { return 0; }\n", expected);
+  // The type of `r` lets the callee assume that 'x outlives 'a. The caller has
+  // to prove it, although the class in between stores nothing.
+  failures += check("implied through an empty class", types + R"(
+void put<lifetime a, lifetime x>(Ref<a, Order<V<x>>> r, mut V<a>& out, V<x> v) { out = v; }
+int wrong() {
+  Order<V<_>> order{};
+  mut int outer = 1;
+  mut V<_> kept{outer};
+  {
+    mut int inner = 2;
+    put(Ref<_, Order<V<_>>>(order), kept, V<_>(inner));
+  }
+  return kept.r;
+}
+int right() {
+  Order<V<_>> order{};
+  mut int outer = 1;
+  mut int inner = 2;
+  mut V<_> kept{outer};
+  put(Ref<_, Order<V<_>>>(order), kept, V<_>(inner));
+  return kept.r;
+}
+int main() { return wrong() + right(); }
+)",
+                    {{"put", accepted},
+                     {"wrong", rejected, "the end of its storage"},
+                     {"right", accepted}});
   return failures;
 }
 

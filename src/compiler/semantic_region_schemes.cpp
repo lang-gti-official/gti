@@ -580,6 +580,7 @@ private:
                  bool perCall = false) const;
   Mentions memberTypes(Key key) const;
   [[nodiscard]] bool ownsPointees(const RegionScheme &scheme) const;
+  [[nodiscard]] bool storesNothing(ClassId id) const;
   void solveVariance(const std::vector<RegionScheme *> &schemes);
   void visitVariance(const RegionType &type, RegionVariance variance, bool held,
                      RegionScheme &scheme, bool &changed);
@@ -2908,6 +2909,7 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
       parameter.variance = use.variance;
       parameter.held = use.held;
     }
+    scheme.storesNothing = storesNothing(key.second);
     scheme.destructor = {.written =
                              info.destructor.has_value() &&
                              info.destructor->declaration != nullptr &&
@@ -3101,6 +3103,21 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
 
 // ---- Variance -------------------------------------------------------------
 
+// The language has no static storage that depends on a type parameter: a static
+// member of a generic class (GTI-S2039), a static local in a generic body
+// (GTI-S2057) and a generic global are all refused. Whoever adds one must make
+// it count here. Another definition of the class for some arguments may store
+// something, so a class that has one is not counted. Nor is a type that the
+// compiler computes from its arguments: it stands for another type.
+bool SemanticVisitor::Impl::RegionSchemes::storesNothing(ClassId id) const {
+  const ClassInfo &info = impl.classInfo(id);
+  return info.compilerCapability == CompilerCapabilityTypeKind::None &&
+         info.compilerType == CompilerTypeKind::None && info.fields.empty() &&
+         info.bases.empty() && info.staticFields.empty() && !info.polymorphic &&
+         !info.cOpaqueHandle && !info.hasExactSpecializations &&
+         info.definitionFamilyMembers.empty();
+}
+
 // The library's two owners of untyped element storage (LC-4): `raw_buffer`
 // under the sequences, `sparse_slots` under the hash tables, pools and arenas.
 // Only the owner reaches its elements, and it hands out a writable one only
@@ -3279,11 +3296,19 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
   const std::vector<SchemeTypeParameter> parameters = open.typeParameters;
   for (const auto &[from, to] : bound.regions)
     use(to, at(regions[from].variance));
-  for (const SchemeTypeParameter &parameter : parameters)
-    if (const auto found = bound.types.find(parameter.id);
-        found != bound.types.end())
-      visitVariance(found->second, at(parameter.variance),
-                    held && parameter.held, scheme, changed);
+  for (const SchemeTypeParameter &parameter : parameters) {
+    const auto found = bound.types.find(parameter.id);
+    if (found == bound.types.end())
+      continue;
+    // What a class without storage names is limited by its other uses only.
+    // Where the class itself may not change, or only a signature mentions it,
+    // its argument may not either. That is known once the group is solved.
+    if (open.storesNothing && parameter.variance == RegionVariance::Unused &&
+        (!solving.empty() || (held && variance == RegionVariance::Covariant)))
+      continue;
+    visitVariance(found->second, at(parameter.variance), held && parameter.held,
+                  scheme, changed);
+  }
 }
 
 // ---- Queries --------------------------------------------------------------

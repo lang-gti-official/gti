@@ -177,7 +177,12 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
             isParameter(pattern))
           for (const SchemeTypeParameter &parameter : scheme->typeParameters)
             if (parameter.id == pattern.genericParameterId)
-              variance = parameter.variance;
+              // Nothing depends on such an argument, so LC-4 sets no limit for
+              // it. Covariant is stricter, and enough for the types around it.
+              variance = scheme->storesNothing &&
+                                 parameter.variance == RegionVariance::Unused
+                             ? RegionVariance::Covariant
+                             : parameter.variance;
       nested(type.arguments[i], variance);
     }
     break;
