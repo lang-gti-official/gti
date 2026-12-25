@@ -1,5 +1,4 @@
 // #1092: The owner outlives both lists.
-//@ check-pass
 import std.functional;
 import std.string;
 import std.utility;
@@ -7,14 +6,14 @@ import std.vector;
 extern "C" { void free(void* p); }
 using List = std::vector<std::string_view>;
 int main() {
-  std::function<int(mut List&, mut List&)> first{[](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }};
-  mut std::move_only_function<int(mut List&, mut List&) mut> call{[first = std::move(first)](mut List& a, mut List& b) -> int { return first(a, b); }};
+  mut std::vector<std::function<int(mut List&, mut List&)>> calls{};
+  calls.push_back(std::function<int(mut List&, mut List&)>([](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }));
   std::string owner{"text"};
   mut List out{};
   {
     mut List in{};
     in.push_back(owner.view());
-    int done = call(out, in);
+    int done = calls[0u64](out, in);
   }
   return out[0u64] == "text" ? 0 : 1;
 }

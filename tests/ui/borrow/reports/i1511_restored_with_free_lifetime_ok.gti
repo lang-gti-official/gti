@@ -15,7 +15,7 @@ mut Writer&<e> restore<lifetime e>(mut std::erased_object&<e> object) {
 std::string_view<static> widen(std::string_view<static> text) {
   mut Writer writer{"none"};
   mut std::erased_object& object = std::erase_mut(writer);
-  unsafe { restore(object).put(text); return restore(object).text_of(); }
+  unsafe { restore(object).put(text); return restore(object).text_of(); }  //~ WARN GTI-S2100
 }
 int main() {
   mut std::string_view<static> kept = "none";

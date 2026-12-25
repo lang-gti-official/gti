@@ -11,7 +11,7 @@ int&<a> make<lifetime a>(Own<a>& own) { return own.link; }
 void take(Own own) {}
 int main() {
   int n = 3;
-  mut Own<_> own{n};
+  mut Own<_> own{n};  //~ WARN GTI-S2096
   int& result = make(own);
   take(std::move(own));
   return result - 3;

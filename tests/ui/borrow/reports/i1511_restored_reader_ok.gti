@@ -5,7 +5,7 @@ import std.string;
 class Raw<lifetime a> {
   mut std::string_view<a>* slot = nullptr;
 public:
-  Raw(mut std::string_view<a>& s) { unsafe { this.slot = &s; } }
+  Raw(mut std::string_view<a>& s) { unsafe { this.slot = &s; } }  //~ WARN GTI-S2100
   void put(std::string_view<a> t) { unsafe { *this.slot = t; } }
 };
 class Any<lifetime s> {

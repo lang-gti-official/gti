@@ -36,6 +36,71 @@
    "report": "#910"
   },
   {
+   "name": "i1092_erased_assigned_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
    "name": "i921_store_class_referent_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"

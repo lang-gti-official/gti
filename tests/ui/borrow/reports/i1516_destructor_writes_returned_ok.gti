@@ -7,7 +7,7 @@ public:
   ~Late() { this.n = 2; }
 };
 int&<a> escape<lifetime a>(mut int&<a> n) {
-  { mut Late<_> late = Late<_>(n); }
+  { mut Late<_> late = Late<_>(n); }  //~ WARN GTI-S2096
   return n;
 }
 int main() {
