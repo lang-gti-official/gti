@@ -1,5 +1,5 @@
-//@ check-fail
 // The vector keeps what its polymorphic elements borrow.
+//@ check-fail
 
 import std.memory;
 import std.utility;

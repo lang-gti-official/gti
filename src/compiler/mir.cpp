@@ -1765,19 +1765,36 @@ bool mirEntryReferentLoan(const MirBody &body, MirLoanId id) {
 }
 
 bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
-                              MirLoanId loan) {
-  if (body.referentStores.empty())
+                              MirLoanId id) {
+  const auto *loan = body.findLoan(id);
+  if (body.referentStores.empty() || !loan ||
+      loan->access != AccessMode::ReadOnly || loan->escapes ||
+      loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
     return false;
-  const auto source = mirReferentFormal(body, loan);
-  return source &&
-         std::any_of(body.referentStores.begin(), body.referentStores.end(),
-                     [&](const MirReferentStore &store) {
-                       return store.source == *source &&
-                              (store.destination == 0
-                                   ? target.kind == MirPlaceRootKind::This
-                                   : target.kind == MirPlaceRootKind::Binding &&
-                                         target.identity == store.destination &&
-                                         !target.packElement);
+  // An object can refer to several parameters. Each referent needs its own
+  // declared store: one that is declared says nothing about the others.
+  const auto declared = [&](MirPlaceId source, MirLoanId parent) {
+    const auto formal = mirReferentFormalPlace(body, source);
+    return formal &&
+           (!parent ||
+            (parent < id && mirReferentFormal(body, parent) == formal)) &&
+           std::any_of(
+               body.referentStores.begin(), body.referentStores.end(),
+               [&](const MirReferentStore &store) {
+                 return store.source == *formal &&
+                        (store.destination == 0
+                             ? target.kind == MirPlaceRootKind::This
+                             : target.kind == MirPlaceRootKind::Binding &&
+                                   target.identity == store.destination &&
+                                   !target.packElement);
+               });
+  };
+  return declared(loan->source, loan->parent) &&
+         std::all_of(loan->additionalDependencies.begin(),
+                     loan->additionalDependencies.end(),
+                     [&](const MirLoanDependency &dependency) {
+                       return dependency.access == AccessMode::ReadOnly &&
+                              declared(dependency.source, dependency.parent);
                      });
 }
 

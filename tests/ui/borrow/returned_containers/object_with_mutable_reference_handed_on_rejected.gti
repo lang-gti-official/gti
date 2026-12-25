@@ -1,6 +1,6 @@
-//@ check-fail
 // The captured or moved object keeps both the views' owner and the storage
 // behind its mutable reference borrowed.
+//@ check-fail
 
 import std.utility;
 import std.vector;

@@ -1,6 +1,6 @@
-//@ run-pass
 // An object with a reference field and a list of views can be captured by a
 // lambda and moved into another object (#1432).
+//@ run-pass
 
 import std.utility;
 import std.vector;

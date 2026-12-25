@@ -1,6 +1,6 @@
-//@ check-fail
 // The views in the list stay borrowed after the object is captured or moved, so
 // their owner cannot change while the closure or the new object is used.
+//@ check-fail
 
 import std.utility;
 import std.vector;

@@ -1,6 +1,6 @@
-//@ run-pass
 // A guard moved into the returned object is destroyed by the caller, so its
 // destructor does not run while the function returns.
+//@ run-pass
 
 import std.utility;
 import std.vector;

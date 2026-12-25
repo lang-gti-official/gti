@@ -1,7 +1,7 @@
-//@ run-pass
 // A vector can hold polymorphic objects that own views, and enums that hold
 // such objects. Growing, inserting, erasing, assigning and moving them relocate
 // the objects with their dispatch state.
+//@ run-pass
 
 import std.memory;
 import std.utility;

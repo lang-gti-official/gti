@@ -1,6 +1,6 @@
-//@ run-pass
 // An object with a mutable reference field and a list of views can be captured
 // and moved. Its owners are free again after the last use.
+//@ run-pass
 
 import std.utility;
 import std.vector;

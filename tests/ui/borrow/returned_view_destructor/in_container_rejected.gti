@@ -1,7 +1,7 @@
-//@ check-fail
 // A view made through a local whose destructor may write the owner cannot leave
 // in a list: the destructor runs as the function returns. The
 // helpers' signatures are complete; the callers are wrong (rustc: E0515).
+//@ check-fail
 
 import std.utility;
 import std.vector;
