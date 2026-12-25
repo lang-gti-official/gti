@@ -1,0 +1,14 @@
+// #1474: An object that holds text is copied out of a list and read after the list is empty.
+import std.string;
+import std.string_view;
+import std.vector;
+struct Name { std::string_view text; Name(std::string_view text) : text(text) {} };
+int main() {
+  std::string owner = std::string("abc");
+  mut std::vector<Name> list{};
+  list.push_back(Name(owner.view()));
+  Name& first = list[0u64];
+  Name copy = first;
+  list.clear();
+  return int(copy.text.size()) - 3;
+}

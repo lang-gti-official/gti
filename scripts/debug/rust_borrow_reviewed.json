@@ -229,5 +229,10 @@
     "match": "*/quiet_member.direct_*_writes/*",
     "outcome": "UNSOUND?",
     "reason": "The destructor writes through a member whose class has no destructor. Today's checker asks for a destructor in the member's class; LC-8 counts the one of the local. The write ends before the result is read, and a borrow of an element is refused today too, so no program is known that goes wrong."
+  },
+  {
+    "match": "*/results_only.*/*",
+    "outcome": "too strict",
+    "reason": "Today's S2127 wants a parameter that supplies the result's lifetime. Rust doesn't, and lets the body decide. RFC 0021 follows Rust."
   }
 ]

@@ -3109,6 +3109,8 @@ def slots() -> tuple[Route, ...]:
                      "=": ("a", "int&<a>", "&'a i32")}[way]
             twin = f"type_slot.{name}{nested}"
             forms = [("_unrelated", ("b", "int&<a>", "&'a i32"), twin), ("", right, "")]
+            if ALONE.fullmatch(name):  # today's rule for a lifetime without a supplier hides the body
+                forms.append(("_unrelated_supplied", ("b", "int&<a>", "&'a i32"), twin))
             if way == "=":  # neither direction, even with the relation that a change needs
                 forms += [("_shorter", ("b", "$H(b)&<a>", "&'a $H(b)"), twin),
                           ("_longer", ("b", "$H(a)&<b>", "&'b $H(a)"), twin)]
@@ -3117,7 +3119,7 @@ def slots() -> tuple[Route, ...]:
                 extra, rust_extra, result = f", {hint} hint", f", hint: {rust_hint}", value
                 classes, rust_classes = FEED if "Feed" in gti else SOURCE if "Source" in gti else ("", "")
                 if ALONE.fullmatch(name):
-                    extra, rust_extra = "", ""
+                    extra, rust_extra = (", int&<a> other", ", other: &'a i32") if "supplied" in suffix else ("", "")
                     if "$H" in hint:  # the change needs a relation
                         classes, rust_classes = classes + WITH[0], rust_classes + WITH[1]
                         order = "a, b" if "$H(b)" in hint else "b, a"
@@ -3130,6 +3132,43 @@ def slots() -> tuple[Route, ...]:
                     f"-> {written('a')[1]} {{ {'x.item' if '.item' in result else 'x'} }}"),
                     ("std.utility", "std.vector", *(f"std.{module}" for module in modules.split())),
                     wrong, owners=("int",)))
+    return tuple(routes)
+
+
+def results_only() -> tuple[Route, ...]:
+    """The lifetime occurs only in the result. Such a function returns nothing that it borrowed."""
+    look = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  Look(int&<a> n) : n(n) {}\n};\n",
+            "#[derive(Clone, Copy)]\nstruct Look<'a> { n: &'a i32 }\n")
+    routes = []
+    for name, (gti, rust), (empty, rust_empty), (filled, rust_filled) in (
+            ("list", ("std::vector<Look<a>>", "Vec<Look<'a>>"),
+             ("mut std::vector<Look<a>> out{}; return out;", "vec![]"),
+             ("mut std::vector<Look<a>> out{}; out.push_back(Look<_>(x)); return out;", "vec![Look { n: x }]")),
+            ("text", ("std::string_view<a>", "&'a str"), ('return "text";', '"text"'), ("return x.view();", "x")),
+            ("texts", ("std::vector<std::string_view<a>>", "Vec<&'a str>"),
+             ('mut std::vector<std::string_view<a>> out{}; out.push_back("text"); return out;', 'vec!["text"]'),
+             ("mut std::vector<std::string_view<a>> out{}; out.push_back(x.view()); return out;", "vec![x]")),
+            ("constant", ("Look<a>", "Look<'a>"), ("return Look<_>(one);", "Look { n: &ONE }"),
+             ("return Look<_>(x);", "Look { n: x }")),
+            ("enum", ("Maybe<a>", "Maybe<'a>"), ("return Maybe<_>::none;", "Maybe::None"),
+             ("return Maybe<_>::some(x);", "Maybe::Some(x)"))):
+        text = name.startswith("text")
+        given, rust_given = ("std::string&<b> x", "x: &'b str") if text else ("int&<b> x", "x: &'b i32")
+        before = look[0] + {"constant": "constexpr int one = 1;\n",
+                            "enum": "enum class Maybe<lifetime a> { none, some(int&<a> n) };\n"}.get(name, "")
+        rust_before = look[1] + {"constant": "static ONE: i32 = 1;\n",
+                                 "enum": "enum Maybe<'a> { None, Some(&'a i32) }\n"}.get(name, "")
+        for suffix, body, rust_body, parameters, rust_parameters, regions, rust_regions, wrong in (
+                ("", empty, rust_empty, "", "", "lifetime a", "'a", False),
+                ("_filled", filled, rust_filled, given, rust_given, "lifetime a, lifetime b", "'a, 'b", True)):
+            routes.append(uncalled(name + suffix, T(
+                f"{before}{gti} make<{regions}>({parameters}) {{ {body} }}",
+                f"{rust_before}fn make<{rust_regions}>({rust_parameters}) -> {rust} {{ {rust_body} }}"),
+                ("std.vector", "std.string", "std.string_view"), f"results_only.{name}" if wrong else "", owners=("int",)))
+        routes.append(uncalled(name + "_relayed", T(
+            f"{before}{gti} make<lifetime a>() {{ {empty} }}\n{gti} again<lifetime a>() {{ return make(); }}",
+            f"{rust_before}fn make<'a>() -> {rust} {{ {rust_empty} }}\nfn again<'a>() -> {rust} {{ make() }}"),
+            ("std.vector", "std.string", "std.string_view"), owners=("int",)))
     return tuple(routes)
 
 
@@ -3665,6 +3704,7 @@ VARIANCE = Group(
         Shape("container_variance", tuple(route for name in OWNING for route in shortened(name))),
         Shape("callable_variance", signatures()), Shape("type_slot", slots()),
         Shape("written_in_body", written_in_body()),
+        Shape("results_only", results_only()),
         Shape("from_receiver", from_receiver()), Shape("two_steps", two_steps()),
         Shape("global_alias", global_alias(), approximate="a GTI global is a local in Rust"),
         Shape("from_temporary", tuple(route for name, (gti, rust) in FROM_TEMPORARY.items() for route in scene(

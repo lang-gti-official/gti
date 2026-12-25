@@ -639,5 +639,8 @@
 {"name": "gen_own_part_moved_ok", "report": "#1385", "expect": "accept", "why": "The object is moved after the last use of the list.", "rust": {"verdict": "accept"}},
 {"name": "pr1202_stored_mut_reference_reborrowed_longer", "report": "PR #1202", "expect": "reject", "place": {"in": "through", "lines": [9], "origin": "source"}, "why": "A result through a `mut` reference that the argument holds gets the reference's own lifetime.", "pair": "pr1202_stored_mut_reference_reborrowed_ok", "rust": {"verdict": "reject", "codes": ["lifetime"]}},
 {"name": "pr1202_stored_mut_reference_reborrowed_ok", "report": "PR #1202", "expect": "accept", "why": "The result lives as long as the borrow of the argument.", "rust": {"verdict": "accept"}},
-{"name": "pr1202_stored_reference_copied_ok", "report": "PR #1202", "expect": "accept", "why": "A read-only reference can be copied out for its own lifetime.", "rust": {"verdict": "accept"}}
+{"name": "pr1202_stored_reference_copied_ok", "report": "PR #1202", "expect": "accept", "why": "A read-only reference can be copied out for its own lifetime.", "rust": {"verdict": "accept"}},
+{"name": "i1474_text_object_copied_from_list_ok", "report": "#1474", "why": "An object that holds text is copied out of a list and read after the list is empty.", "expect": "accept", "rust": {"verdict": "accept"}},
+{"name": "i1474_text_object_copied_from_list", "report": "#1474", "why": "The text changes before the copy is read.", "expect": "reject", "place": {"in": "main", "lines": [9, 13, 14], "origin": "source"}, "pair": "i1474_text_object_copied_from_list_ok", "rust": {"verdict": "reject", "codes": ["E0506"]}},
+{"name": "i1473_wrapper_method_ok", "report": "#1473", "why": "A local wrapper calls a method of the caller's object, which stores its own reference.", "expect": "accept", "rust": {"verdict": "accept"}}
 ]

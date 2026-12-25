@@ -1424,6 +1424,16 @@
    "name": "pr1202_stored_mut_reference_reborrowed_longer",
    "got": "accept",
    "report": "RFC 0021 rejects it"
+  },
+  {
+   "name": "i1474_text_object_copied_from_list_ok",
+   "got": "reject",
+   "report": "#1474"
+  },
+  {
+   "name": "i1474_text_object_copied_from_list",
+   "got": "reject",
+   "report": "#1474: only the false error rejects it"
   }
  ],
  "new": [
@@ -2891,6 +2901,11 @@
    "name": "gen_nested_list_of_vector_element_ok",
    "got": "unsupported",
    "report": "not judged yet: an enum case named with its type"
+  },
+  {
+   "name": "i1473_wrapper_method_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   }
  ]
 }
