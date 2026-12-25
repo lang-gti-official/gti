@@ -69,7 +69,8 @@ std::string judged(const std::string &owner, const Words &member,
       "assume_mut", "borrow_owned_mut", "swap_allocation"};
   std::string text = joined(Words(body, member.end()));
   for (const std::string_view writer : writers)
-    if (holds(text, " " + std::string(writer)))
+    if (holds(text, " " + std::string(writer) + " ") ||
+        holds(text, " " + std::string(writer) + "_"))
       return "read-only '" + *name + "' calls " + std::string(writer);
   // Only these two uses keep the pointer from becoming a way to write.
   for (const std::string_view use :
