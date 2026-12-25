@@ -1,0 +1,48 @@
+// An alternative may hold the reference that an owner borrows, or its own storage under the lifetime of the borrow.
+//@ run-pass
+import std.vector;
+
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  mut std::vector<int> numbers{};
+  Own(int&<a> link) : link(link), count(link) { this.numbers.push_back(link); }
+};
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+enum class Both<lifetime a, lifetime b> { none, some(int&<a> first, int&<b> second) };
+enum class Outer<lifetime a> { none, some(Slot<a> inner) };
+
+Slot<b> own_field<lifetime a, lifetime b>(Own<a>&<b> own) { return Slot<_>::some(own.count); }
+Both<a, b> two<lifetime a, lifetime b>(int&<a> left, int&<b> right) { return Both<_, _>::some(left, right); }
+
+using Swapped<lifetime a, lifetime b> = Both<b, a>;
+Swapped<a, b> swapped<lifetime a, lifetime b>(int&<a> left, int&<b> right) { return Both<_, _>::some(right, left); }
+
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+Outer<a> nested<lifetime a>(int&<a> value) { return Outer<_>::some(Slot<_>::some(value)); }
+
+int read(Slot<_>& slot) {
+  switch (slot) {
+    case Slot::some(auto& value): return value;
+    case Slot::none: return -1;
+  }
+}
+
+int main() {
+  int n = 3;
+  int m = 4;
+  Own<_> own{n};
+  if (read(own_field(own)) != 3 || read(of(m)) != 4) { return 1; }
+  auto both = two(n, m);
+  switch (both) {
+    case Both::some(auto& first, auto& second): if (first != 3 || second != 4) { return 2; } break;
+    case Both::none: return 3;
+  }
+  auto turned = swapped(n, m);
+  switch (turned) {
+    case Both::some(auto& first, auto& second): if (first != 4 || second != 3) { return 4; } break;
+    case Both::none: return 5;
+  }
+  return 0;
+}

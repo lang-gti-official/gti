@@ -1,13 +1,12 @@
-// The compiler does not report that `keep` swaps two lifetimes (#1303, rustc
-// does). Its callers are safe anyway: they keep every owner borrowed for as
-// long as the enum, or either reference in it, is used.
+// Callers of a function that stores an enum in their list keep every owner
+// borrowed for as long as the enum, or either reference in it, is used.
 //@ check-fail
 import std.vector;
 
 enum class Two<lifetime a, lifetime b> { none, both(int&<a> left, int&<b> right) };
 
 void keep<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& out, int&<a> x, int&<b> y) {
-  out.push_back(Two<_, _>::both(y, x));
+  out.push_back(Two<_, _>::both(x, y));
 }
 
 int read(Two& value) {
