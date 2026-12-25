@@ -247,8 +247,8 @@ void writtenLifetimes() {
          "a macro call refuses a lifetime that would say nothing");
   expect(spelled("(Held<int, _>)") == "_ ",
          "a concept test keeps its lifetime arguments");
-  expect(spelled("(Held<int, static>)") == "<error>",
-         "a concept test refuses a lifetime that would say nothing");
+  expect(spelled("(Held<int, static>)") == "static ",
+         "a concept test keeps a lifetime for the concept to count");
 
   // A predicate's call is written like any other.
   lang::Lexer lexer;

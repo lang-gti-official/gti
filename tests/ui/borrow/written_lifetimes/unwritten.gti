@@ -36,6 +36,10 @@ for<lifetime a> concept Within<Bag, a> {
 int within<T, lifetime a>(T value, int&<a> other) requires Within<T, a> {
   return other;
 }
+int tested<lifetime a>(int&<a> value) {
+  bool named = Within<Bag, a>;
+  return named ? value : 0;
+}
 int main() {
   int one = 1;
   if (View(one).first() != 1 || View(one).second() != 1)
@@ -46,6 +50,8 @@ int main() {
     return 4;
   if (counted_of(Bag()) != 1 || within(Bag(), one) != 1)
     return 5;
+  if (tested(one) != 1 || !Within<Bag, static> || !Within<Bag, _>)
+    return 6;
   bool counted = Counted<Bag, _>;
   return counted ? 0 : 3;
 }
