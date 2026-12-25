@@ -1,0 +1,20 @@
+// #1511: The text outlives the place it is stored in.
+//@ check-pass
+import std.string;
+class Raw<lifetime a> {
+  mut std::string_view<a>* slot = nullptr;
+public:
+  Raw(mut std::string_view<a>& s) { unsafe { this.slot = &s; } }
+  void put(std::string_view<a> t) { unsafe { *this.slot = t; } }
+};
+void store<lifetime s>(Raw<s>& raw, std::string_view<s> t) { raw.put(t); }
+int main() {
+  std::string text{"a text that is long enough to be on the heap"};
+  mut std::string_view out = "none";
+  {
+    Raw<_> raw{out};
+    store(raw, text.view());
+  }
+  std::string other{"another text that takes over the same memory"};
+  return out == "a text that is long enough to be on the heap" ? 0 : 1;
+}

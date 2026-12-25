@@ -1004,11 +1004,14 @@ def found_now(result: Result) -> str:
 
 
 def crashes(result: Result) -> list[str]:
-    """What fails every run: a killed compiler, and an internal error that only the new checker causes."""
+    """What fails every run: a killed compiler, and what only the new checker causes: an internal
+    error, or a compilation over the limit of time or memory."""
     return [f"crash of {checker} ({result.judged(checker)[0].message})" for checker in
             ((CURRENT, NEW) if result.new else (CURRENT,)) if result.judged(checker)[1] == CRASHED] + (
         [f"an internal error only with {NEW}: {result.new.message[:110]}"]
-        if result.new_outcome == CRASH and result.outcome != CRASH else [])
+        if result.new_outcome == CRASH and result.outcome != CRASH else []) + (
+        [f"over the limit of time or memory only with {NEW}"]
+        if result.new_outcome == OVER_LIMIT != result.outcome else [])
 
 
 def unproven(results: list[Result]) -> dict[str, set[str]]:

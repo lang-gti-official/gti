@@ -228,6 +228,7 @@
   {
     "match": "*/quiet_member.direct_*_writes/*",
     "outcome": "UNSOUND?",
+    "issue": 1516,
     "reason": "The destructor writes through a member whose class has no destructor. Today's checker asks for a destructor in the member's class; LC-8 counts the one of the local. The write ends before the result is read. The author of these pairs looked for a program that goes wrong: with an element of a vector or text, a unique_ptr, an optional or an object that owns one behind the member, today's checker refuses the result, and a payload that the destructor replaces ends in an internal error."
   },
   {
@@ -275,5 +276,11 @@
     "outcome": "UNSOUND?",
     "issue": 1496,
     "reason": "The result borrows the argument itself, and the caller keeps only the borrow that the argument holds."
+  },
+  {
+    "match": "*/place_end.payload_destructor_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1515,
+    "reason": "A destructor reads the payload of an enum that ended before it. The enum itself has no destructor, so today's checker does not see its end."
   }
 ]

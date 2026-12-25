@@ -366,7 +366,11 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(crashes(comparison.AGREE, comparison.CRASH), 1)
         # The reviewed list has the internal errors of today's compiler, which both have.
         self.assertEqual(crashes(comparison.CRASH, comparison.CRASH), 0)
+        # What both take too long for is the compiler's, and listed. The new checker alone fails.
         self.assertEqual(crashes(comparison.OVER_LIMIT, comparison.OVER_LIMIT), 0)
+        self.assertEqual(crashes(comparison.AGREE, comparison.OVER_LIMIT), 1)
+        self.assertEqual(crashes(comparison.CRASH, comparison.OVER_LIMIT), 1)
+        self.assertEqual(crashes(comparison.OVER_LIMIT, comparison.AGREE), 0)
 
     def test_a_rejection_at_another_place_proves_nothing_for_its_shape(self) -> None:
         def pair(rust: str, new: str, *functions: str) -> comparison.Result:

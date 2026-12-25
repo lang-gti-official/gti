@@ -1664,6 +1664,36 @@
    "name": "i1508_own_storage_view_grown_ok",
    "got": "ice",
    "report": "#1214"
+  },
+  {
+   "name": "i1511_raw_pointer_field",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1511_restored_reader",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1511_restored_with_free_lifetime",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1514_function_pointer_loses_static",
+   "got": "accept",
+   "report": "#1514"
+  },
+  {
+   "name": "i1515_payload_in_destructor",
+   "got": "accept",
+   "report": "#1515"
+  },
+  {
+   "name": "i1516_destructor_writes_returned",
+   "got": "accept",
+   "report": "#1516"
   }
  ],
  "new": [
@@ -3246,6 +3276,26 @@
    "name": "i1508_own_storage_view_grown_ok",
    "got": "ice",
    "report": "#1214, without the new checker too"
+  },
+  {
+   "name": "i1511_restored_reader",
+   "got": "unsupported",
+   "report": "restoring an erased object is not supported yet"
+  },
+  {
+   "name": "i1511_restored_reader_ok",
+   "got": "unsupported",
+   "report": "restoring an erased object is not supported yet"
+  },
+  {
+   "name": "i1511_restored_with_free_lifetime_ok",
+   "got": "unsupported",
+   "report": "restoring an erased object is not supported yet"
+  },
+  {
+   "name": "i1514_function_pointer_loses_static_ok",
+   "got": "unsupported",
+   "report": "a call through std::function_ptr is not supported yet"
   }
  ]
 }

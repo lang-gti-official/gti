@@ -4565,6 +4565,13 @@ OWN_CARRIERS = {
                       "", "Result<&'a str, i32>", "Ok(&$)", "r.unwrap().len() as i32")}
 
 
+# What writes to each source, in GTI and in Rust.
+OWN_WRITES = {
+    "field": ("own.count = 4;",) * 2, "element": ("own.nums[0u64] = 4;", "own.nums[0] = 4;"),
+    "unique": ("own.box = std::make_unique<int>(4);", "own.boxed = Box::new(4);"),
+    "nested": ("own.inside.count = 4;",) * 2, "base": ("own.low = 4;", "own.base.low = 4;")}
+
+
 def own_storage_given() -> tuple[Route, ...]:
     routes = []
 
@@ -4608,6 +4615,30 @@ def own_storage_given() -> tuple[Route, ...]:
              "fn make<'a>(keep: &mut Vec<$t>, own: &$o<'a>) { keep.push($v); }"),
             (f"mut std::vector<{kind}> all{{}};\n  make(all, own);\n  auto& r = all[0u64];\n  int m = {read};",
              f"let mut all = Vec::new();\n  make(&mut all, &own);\n  let r = &all[0];\n  let m = {rust_read};"))
+    # The caller may end the owner, as the signature promises too much. Behind a list or a
+    # unique owner the result then points to freed memory.
+    for carrier in ("reference", "enum"):
+        kind, read, rust_kind, rust_read = (OWN_CARRIERS[carrier][i] for i in (1, 3, 5, 7))
+        hold = "int& r" if carrier == "reference" else "auto r"
+        reads = f"int m = {read};", f"let m = {rust_read};"
+        begin = "mut Owning<_> own{n};", "let mut own = Owning::new(&n);"
+        ends = {"moved": ("take(std::move(own));", "take(own);"), "written": ("$w", "$w"),
+                "grown": ("for (mut int i = 0; i < 100; ++i) { own.nums.push_back(i); }", "for i in 0..100 { own.nums.push(i); }")}
+        for source in ("element", "unique", ""):
+            place, value = {**OWN_SOURCES, "": ("own.link", "*own.link")}[source], OWN_CARRIERS[carrier]
+            functions = (f"{OWN_CLASSES[0]}{value[0]}{kind} make<lifetime a>(Owning<a>& own) {{ return {value[2].replace('$', place[0])}; }}\n"
+                         "void take(Owning<_> own) {}\n",
+                         f"{OWN_CLASSES[1]}{value[4]}fn make<'a>(own: &Owning<'a>) -> {rust_kind} {{ {value[6].replace('$', place[1])} }}\n"
+                         "fn take(_own: Owning) {}\n")
+            for event, step in ends.items():
+                if event == "grown" and source == "unique":
+                    continue
+                step = tuple(part.replace("$w", write) for part, write in zip(step, OWN_WRITES[source or "element"]))
+                routes.append(declared(
+                    f"{event}_{carrier}_{f'wrong_{source}' if source else 'right'}", functions,
+                    (f"int n = 3;\n  {begin[0]}", f"let n = 3;\n  {begin[1]}"),
+                    (f"{hold} = make(own);\n  {step[0]}\n  {reads[0]}", f"let r = make(&own);\n  {step[1]}\n  {reads[1]}"),
+                    bool(source), f"{event}_{carrier}_right", "own_storage_given"))
     # Another function reads the owner, and its own signature is right.
     for source, (place, rust_place) in {**OWN_SOURCES, "": ("own.link", "*own.link")}.items():
         near = "b" if source else "a"
@@ -4623,14 +4654,7 @@ def own_storage_given() -> tuple[Route, ...]:
 
 
 # The same with a right signature: the result borrows the owner itself, so its caller is wrong
-# when the owner changes, moves or ends while the result is in use (issue #1496). What writes
-# to each source, in GTI and in Rust.
-OWN_WRITES = {
-    "field": ("own.count = 4;",) * 2, "element": ("own.nums[0u64] = 4;", "own.nums[0] = 4;"),
-    "unique": ("own.box = std::make_unique<int>(4);", "own.boxed = Box::new(4);"),
-    "nested": ("own.inside.count = 4;",) * 2, "base": ("own.low = 4;", "own.base.low = 4;")}
-
-
+# when the owner changes, moves or ends while the result is in use (issue #1496).
 def own_storage_lent() -> tuple[Route, ...]:
     routes = []
     for carrier, (gti, kind, value, read, rust, rust_kind, rust_value, rust_read) in OWN_CARRIERS.items():
@@ -4693,6 +4717,124 @@ GIVEN_STORAGE = Group(
     (Shape("own_storage_given", own_storage_given()), Shape("own_storage_lent", own_storage_lent())))
 
 
+# What is borrowed, by what ends it. Each place is an owner `$` with a part inside it.
+# The declarations, the type, a new value, a reference to the part, a write to the part, and
+# what empties or grows the owner, each in GTI and in Rust. `k` is an int that outlives it all.
+PART_OF = {
+    "payload": (
+        ("enum class Pay { none, some(int value) };\nint&<a> inner<lifetime a>(Pay&<a> e, int&<a> k) {\n"
+         "  switch (e) { case Pay::some(auto& v): return v; case Pay::none: return k; }\n}",
+         "enum Pay { None, Some(i32) }\nfn inner<'a>(e: &'a Pay, k: &'a i32) -> &'a i32 { match e { Pay::Some(v) => v, Pay::None => k } }"),
+        ("Pay", "Pay"), ("Pay::some(3)", "Pay::Some(3)"), ("inner($, k)", "inner(&$, &k)"), None, ("$ = Pay::none;", "$ = Pay::None;")),
+    "array": (("", ""), ("std::array<int, 2>", "[i32; 2]"), ("std::array<int, 2>({3, 3})", "[3, 3]"), ("$[0u64]", "&$[0]"),
+              ("$[0u64] = 4;", "$[0] = 4;"), None),
+    "vector": (("std::vector<int> three() { mut std::vector<int> all{}; all.push_back(3); return all; }", "fn three() -> Vec<i32> { vec![3] }"),
+               ("std::vector<int>", "Vec<i32>"), ("three()", "three()"), ("$[0u64]", "&$[0]"), ("$[0u64] = 4;", "$[0] = 4;"),
+               ("$.clear();", "$.clear();")),
+    "deque": (("std::deque<int> three() { mut std::deque<int> all{}; all.push_back(3); return all; }",
+               "fn three() -> std::collections::VecDeque<i32> { std::collections::VecDeque::from([3]) }"),
+              ("std::deque<int>", "std::collections::VecDeque<i32>"), ("three()", "three()"), ("$.front()", "$.front().unwrap()"),
+              None, ("$.push_front(4);", "$.push_front(4);")),
+    "map": (("std::map<int, int> three() { mut std::map<int, int> all{}; all.insert(1, 3); return all; }",
+             "fn three() -> std::collections::BTreeMap<i32, i32> { std::collections::BTreeMap::from([(1, 3)]) }"),
+            ("std::map<int, int>", "std::collections::BTreeMap<i32, i32>"), ("three()", "three()"), ("$.at(1)", "&$[&1]"),
+            ("$.insert_or_assign(1, 4);", "$.insert(1, 4);"), ("$.erase(1);", "$.remove(&1);")),
+    "optional": (("", ""), ("std::optional<int>", "Option<i32>"), ("std::optional<int>(3)", "Some(3)"), ("$.value()", "$.as_ref().unwrap()"),
+                 None, ("$ = std::optional<int>();", "$ = None;")),
+    "expected": (("expected<int, int> good() { return 3; }", "fn good() -> Result<i32, i32> { Ok(3) }"),
+                 ("expected<int, int>", "Result<i32, i32>"), ("good()", "good()"), ("$.value()", "$.as_ref().unwrap()"), None, None),
+    "unique": (("", ""), ("std::unique_ptr<int>", "Box<i32>"), ("std::make_unique<int>(3)", "Box::new(3)"), ("*$", "&*$"),
+               ("*$ = 4;", "*$ = 4;"), None),
+    "shared": (("", ""), ("std::shared_ptr<int>", "std::rc::Rc<i32>"), ("std::make_shared<int>(3)", "std::rc::Rc::new(3)"), ("*$", "&*$"),
+               None, None),
+    "pair": (("", ""), ("std::pair<int, int>", "(i32, i32)"), ("std::make_pair(3, 3)", "(3, 3)"), ("$.first", "&$.0"),
+             ("$.first = 4;", "$.0 = 4;"), None),
+    "base": (("class Lower {\npublic:\n  mut int low = 3;\n  Lower() = default;\n};\nclass Upper : public Lower {\npublic:\n  Upper() : Lower() {}\n};",
+              "struct Lower { low: i32 }\nstruct Upper { base: Lower }\nfn upper() -> Upper { Upper { base: Lower { low: 3 } } }"),
+             ("Upper", "Upper"), ("Upper()", "upper()"), ("$.low", "&$.base.low"), ("$.low = 4;", "$.base.low = 4;"), None),
+    "inline_array": (("struct Row { mut int cells[2] = {3, 3}; Row() = default; };",
+                      "struct Row { cells: [i32; 2] }\nfn row() -> Row { Row { cells: [3, 3] } }"),
+                     ("Row", "Row"), ("Row()", "row()"), ("$.cells[0]", "&$.cells[0]"), ("$.cells[0] = 4;", "$.cells[0] = 4;"), None)}
+COPIED_IN_RUST = ("array", "optional", "expected", "pair")  # a move of an int's owner leaves it as it was
+PART_HOLDS = (
+    "".join(f"import std.{name};\n" for name in ("array", "deque", "map", "memory", "optional", "panic")) +
+    "struct Holds<lifetime a> { int&<a> value; Holds(int&<a> value) : value(value) {} };\nint seen(Holds& h) { return h.value; }\n"
+    "class Late<lifetime a> {\npublic:\n  mut Holds<a> item;\n  Late(Holds<a> item) : item(item) {}\n  ~Late() { int last = this.item.value; }\n};\n",
+    "#[derive(Clone, Copy)]\nstruct Holds<'a> { value: &'a i32 }\nfn seen(h: &Holds) -> i32 { *h.value }\n"
+    "struct Late<'a> { item: Holds<'a> }\nimpl<'a> Drop for Late<'a> { fn drop(&mut self) { let _last = *self.item.value; } }\n")
+
+
+def place_ends() -> tuple[Route, ...]:
+    routes = []
+    for place, (declares, kinds, new, part, write, changes) in PART_OF.items():
+        part = [text.replace("$", "x") for text in part]
+        make = f"mut {kinds[0]} x = {new[0]};", f"let mut x = {new[1]};"
+        fixed = f"{kinds[0]} x = {new[0]};", f"let x = {new[1]};"
+        hold = f"Holds<_>({part[0]})", f"Holds {{ value: {part[1]} }}"
+        # In a function `k` is a reference already.
+        inner = hold[0], hold[1].replace("&k", "k")
+        outer = "Holds<_>(k)", "Holds { value: &k }"
+        near = "Holds<_>(k)", "Holds { value: k }"
+        functions = f"{PART_HOLDS[0]}{declares[0]}\nvoid take({kinds[0]} x) {{}}\n", f"{PART_HOLDS[1]}{declares[1]}\nfn take(_x: {kinds[1]}) {{}}\n"
+        start = "int n = 3;\n  int k = n;", "let n = 3;\n  let k = n;"
+
+        def add(end: str, wrong: tuple[str, str], right: tuple[str, str], more: tuple = (("", ""), ("", ""))) -> None:
+            for side, steps, extra in (("wrong", wrong, more[0]), ("right", right, more[1])):
+                routes.append(declared(f"{place}_{end}_{side}", tuple(a + b for a, b in zip(functions, extra)), start, steps,
+                                       side == "wrong", f"{place}_{end}_right", "place_end"))
+
+        keep = f"mut Holds<_> h = {outer[0]};", f"let mut h = {outer[1]};"
+        read = "int m = seen(h);", "let m = seen(&h);"
+        add("scope", (f"{keep[0]}\n  {{ {fixed[0]} h = {hold[0]}; }}\n  {read[0]}", f"{keep[1]}\n  {{ {fixed[1]} h = {hold[1]}; }}\n  {read[1]}"),
+            (f"{keep[0]}\n  mut int m = 0;\n  {{ {fixed[0]} h = {hold[0]}; m = seen(h); }}",
+             f"{keep[1]}\n  let mut m = 0;\n  {{ {fixed[1]} h = {hold[1]}; m = seen(&h); }}"))
+        add("loop_step",
+            (f"{keep[0]}\n  mut int m = 0;\n  for (mut int i = 0; i < 2; ++i) {{ m = m + seen(h); {fixed[0]} h = {hold[0]}; }}",
+             f"{keep[1]}\n  let mut m = 0;\n  for _ in 0..2 {{ m += seen(&h); {fixed[1]} h = {hold[1]}; }}"),
+            (f"{keep[0]}\n  mut int m = 0;\n  for (mut int i = 0; i < 2; ++i) {{ {fixed[0]} h = {hold[0]}; m = m + seen(h); }}",
+             f"{keep[1]}\n  let mut m = 0;\n  for _ in 0..2 {{ {fixed[1]} h = {hold[1]}; m += seen(&h); }}"))
+        leave = [(f"Holds<a> leave<lifetime a>(int&<a> k, bool c) {{\n  {fixed[0]}\n  Holds<_> h = {inner[0]};\n  if (c) {{ return {result[0]}; }}\n"
+                  f"  int m = seen(h);\n  return {near[0]};\n}}\n",
+                  f"fn leave<'a>(k: &'a i32, c: bool) -> Holds<'a> {{\n  {fixed[1]}\n  let h = {inner[1]};\n  if c {{ return {result[1]}; }}\n"
+                  f"  let _m = seen(&h);\n  {near[1]}\n}}\n") for result in (("h", "h"), near)]
+        use = "Holds<_> h = leave(k, false);\n  int m = seen(h);", "let h = leave(&k, false);\n  let m = seen(&h);"
+        add("early_return", use, use, tuple(leave))
+        panics = [(f"void stop<lifetime a>(mut Holds<a>& to, int&<a> k) {{\n  {fixed[0]}\n  to = {value[0]};\n  std::panic(\"no\");\n}}\n",
+                   f"fn stop<'a>(to: &mut Holds<'a>, k: &'a i32) {{\n  {fixed[1]}\n  *to = {value[1]};\n  panic!(\"no\");\n}}\n")
+                  for value in (inner, near)]
+        panicked = (f"{keep[0]}\n  if (k == 4) {{ stop(h, k); }}\n  {read[0]}", f"{keep[1]}\n  if k == 4 {{ stop(&mut h, &k); }}\n  {read[1]}")
+        add("panic", panicked, panicked, tuple(panics))
+        # The holder is destroyed after the owner, and its destructor reads. The Rust programs end
+        # in `exit`, which destroys nothing in `main`.
+        late = f"mut Late<_> late = Late<_>({near[0]});", f"let mut late = Late {{ item: {near[1]} }};"
+        after = f"late.item = {inner[0]};\n  return seen(late.item);", f"late.item = {inner[1]};\n  seen(&late.item)"
+        runs = [tuple(f"{head}\n  {steps[order[0]]}\n  {steps[order[1]]}\n  {last}\n}}\n" for head, steps, last in (
+            ("int run(int& k) {", (late[0], fixed[0]), after[0]), ("fn run(k: &i32) -> i32 {", (late[1], fixed[1]), after[1])))
+            for order in ((0, 1), (1, 0))]
+        use = "int m = run(k);", "let m = run(&k);"
+        add("destructor", use, use, tuple(runs))
+        # What a statement does to the owner.
+        ends = {"moved": ("take(std::move(x));", "take(x);"), "replaced": (f"x = {new[0]};", f"x = {new[1]};"),
+                "swapped": (f"mut {kinds[0]} y = {new[0]};\n  std::swap(x, y);", f"let mut y = {new[1]};\n  std::mem::swap(&mut x, &mut y);"),
+                "exchanged": (f"{kinds[0]} y = std::exchange(x, {new[0]});", f"let _y = std::mem::replace(&mut x, {new[1]});")}
+        if write:
+            ends["written"] = tuple(text.replace("$", "x") for text in write)
+        if changes:
+            ends["emptied"] = tuple(text.replace("$", "x") for text in changes)
+        taken = f"{make[0]}\n  Holds<_> h = {hold[0]};", f"{make[1]}\n  let h = {hold[1]};"
+        if place in COPIED_IN_RUST:
+            del ends["moved"]
+        for end, step in ends.items():
+            add(end, tuple(f"{a}\n  {b}\n  {c}" for a, b, c in zip(taken, step, read)),
+                tuple(f"{a}\n  {c}\n  {b}" for a, b, c in zip(taken, step, read)))
+    return tuple(routes)
+
+
+PLACES_AND_ENDS = Group(
+    "Rust has the same kinds of place: an enum payload, an array, a list, a map, an `Option`, a `Result`, a `Box`, an `Rc`, "
+    "a tuple and a nested struct. A base class is a field.", (Shape("place_end", place_ends()),))
+
+
 OPERATORS = Group(
     "A declared operator is a method, and its operands are the receiver and the argument. The other "
     "calls that GTI writes without a call are plain calls in Rust.",
@@ -4709,7 +4851,8 @@ GROUPS: dict[str, Group] = {
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
-    "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE}
+    "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
+    "places and ends": PLACES_AND_ENDS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

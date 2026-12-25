@@ -1,0 +1,25 @@
+// #1511: The restored type has no lifetime parameter, so no lifetime is chosen for it.
+//@ check-pass
+import std.memory;
+import std.string;
+class Writer {
+  mut std::string_view<static> text;
+public:
+  Writer(std::string_view<static> text) : text(text) {}
+  void put(std::string_view<static> next) mut { this.text = next; }
+  std::string_view<static> text_of() { return this.text; }
+};
+mut Writer&<e> restore<lifetime e>(mut std::erased_object&<e> object) {
+  unsafe { return std::restore_mut<Writer>(object); }
+}
+std::string_view<static> widen(std::string_view<static> text) {
+  mut Writer writer{"none"};
+  mut std::erased_object& object = std::erase_mut(writer);
+  unsafe { restore(object).put(text); return restore(object).text_of(); }
+}
+int main() {
+  mut std::string_view<static> kept = "none";
+  kept = widen("a text that is long enough to be on the heap");
+  std::string other{"another text that takes over the same memory"};
+  return kept == "a text that is long enough to be on the heap" ? 0 : 1;
+}

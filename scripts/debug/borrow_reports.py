@@ -487,7 +487,8 @@ def rust(args: argparse.Namespace) -> int:
              str(entry.rust_file)], work))
         if [verdict.kind, verdict.codes] != [entry.rust["verdict"], entry.rust.get("codes", [])]:
             return f"recorded {entry.rust}, got {verdict.kind} {verdict.codes} {verdict.message}"
-        if verdict.kind == ACCEPT and (status := invoke([str(work / name)], work)[0]):
+        # An unsafe Rust program can be accepted and still read freed memory.
+        if verdict.kind == ACCEPT == entry.expect and (status := invoke([str(work / name)], work)[0]):
             return f"exit status {status}"
         return ""
 
