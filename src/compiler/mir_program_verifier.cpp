@@ -8243,9 +8243,11 @@ storedCarrierValueOrigin(const MirProgram &program, const MirBody &body,
       for (const auto &block : body.blocks)
         for (const auto &instruction : block.instructions)
           if (instruction.id == call && !instruction.tombstone &&
-              instruction.kind == MirInstructionKind::Call &&
-              instruction.dispatch == CallDispatch::Static &&
-              instruction.functionTarget)
+              ((instruction.kind == MirInstructionKind::Call &&
+                instruction.dispatch == CallDispatch::Static &&
+                instruction.functionTarget) ||
+               (instruction.kind == MirInstructionKind::Construct &&
+                instruction.constructorTarget)))
             sourceCall = true;
       if (!sourceCall)
         continue;
@@ -28499,7 +28501,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     checked.resize(addresses.size());
     MirBodyWorkers::run(
         workers, addresses.size() + 1, &carrierAnalysis,
-        MirBodyWorkers::Input::Program,
+        MirBodyWorkers::Input::WholeProgram,
         [&](std::size_t i, MirCarrierAnalysis *worker) {
           if (i-- == 0) {
             contracts = verifyMirProgramContracts(program, *worker);
@@ -28963,6 +28965,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
   // Draft RFC 0015, before frame lowering: the running frame's waker has the
   // waker capability, and no normal path destroys a task that may still be
   // owned (task cancellation does not exist yet).
+  MirTaskOwners taskOwners(program);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
     const MirBody *body = findMirBody(program, address);
     if (body == nullptr)
@@ -28985,7 +28988,8 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
                  .block = block.id,
                  .instruction = instruction.id,
                  .message = "async waker does not have the waker capability"});
-    if (const auto live = firstMirLiveTaskDrop(program, *body, address))
+    if (const auto live =
+            firstMirLiveTaskDrop(program, *body, address, taskOwners))
       result.errors.push_back({.bodyKind = address.kind,
                                .owner = address.owner,
                                .block = live->block,

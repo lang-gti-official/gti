@@ -1,0 +1,60 @@
+// A native function may not retain text (native C interop), so a method that
+// passes its caller's text to one keeps nothing. GTI code beside it still can.
+//@ run-pass
+//@ stdout: none
+//@ stdout: 8
+// --- main.gti
+import std.io;
+import std.string;
+
+extern "C" {
+  void* counter_open();
+  void counter_add(void* counter, std::string_view text);
+  int32_t counter_total(void* counter);
+}
+
+class Client {
+  mut void* native = nullptr;
+  mut std::string_view last = "none";
+
+public:
+  Client() = default;
+  void sync(std::string_view text) mut {
+    unsafe {
+      if (this.native == nullptr) { this.native = counter_open(); }
+      counter_add(this.native, text);
+    }
+  }
+  int total() { unsafe { return int(counter_total(this.native)); } }
+  std::string_view label() { return this.last; }
+};
+
+struct Window {
+  mut Client client{};
+  Window() = default;
+  void update() mut {
+    std::string title{"text"};
+    this.client.sync(title.view());
+  }
+};
+
+int main() {
+  mut Client client{};
+  {
+    std::string title{"text"};
+    client.sync(title.view());
+  }
+  std::println(client.label());
+  mut Window window{};
+  window.update();
+  std::println(client.total() + window.client.total());
+  return 0;
+}
+// --- counter.c
+#include <stdint.h>
+struct Text { const uint8_t *data; uint64_t length; };
+static int32_t totals[2];
+static int32_t used;
+void *counter_open(void) { return &totals[used++]; }
+void counter_add(void *counter, struct Text text) { *(int32_t *)counter += (int32_t)text.length; }
+int32_t counter_total(void *counter) { return *(int32_t *)counter; }

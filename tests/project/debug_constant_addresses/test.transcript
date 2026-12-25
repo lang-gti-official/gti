@@ -1,0 +1,3 @@
+// Debug information does not stop a constant from keeping a computed address.
+$ gti main.gti -g -O0 --progress=never -o debug
+$ ./debug

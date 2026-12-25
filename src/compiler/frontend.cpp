@@ -28,6 +28,7 @@
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
 #include "verified_macro_unit.h"
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1241,6 +1242,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       return find(program.destructorInstances(), hir.destructorInstances());
     case MirBodyKind::Lambda:
       return find(program.lambdaInstances(), hir.lambdaInstances());
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers: {
+      const auto *lowered = program.findClassInstance(owner);
+      const auto &classes = hir.classInstances();
+      const auto source =
+          std::find_if(classes.begin(), classes.end(),
+                       [&](const auto &item) { return item.id == owner; });
+      if (!lowered || source == classes.end())
+        return {nullptr, nullptr};
+      return kind == MirBodyKind::FieldInitializers
+                 ? std::pair{&lowered->fieldInitializers,
+                             &source->fieldInitializers}
+                 : std::pair{&lowered->staticFieldInitializers,
+                             &source->staticFieldInitializers};
+    }
     default:
       return {nullptr, nullptr};
     }
@@ -1780,6 +1796,36 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                     "caller provides.");
         }
       }
+    } else if (error.borrow.cleanupWrite) {
+      const std::size_t before = check.diagnostics.size();
+      add(*error.source,
+          "Cannot store a borrow that outlives the function: a destructor may "
+          "still change what it refers to when the function returns.");
+      if (check.diagnostics.size() > before)
+        check.diagnostics.back().hints.emplace_back(
+            "Store an owned value, or make the borrow from its owner "
+            "directly.");
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const MirLoan *loan =
+          lowered ? lowered->findLoan(error.borrow.loan) : nullptr;
+      const MirPlace *object =
+          loan ? lowered->findPlace(loan->source) : nullptr;
+      if (check.diagnostics.size() > before && object && source &&
+          object->root == MirPlaceRootKind::Binding)
+        for (const HirBinding &binding : source->bindings)
+          if (binding.id == object->binding)
+            if (const Token *name = binding.variable ? &binding.variable->name()
+                                    : binding.parameter
+                                        ? &binding.parameter->name
+                                        : nullptr;
+                name != nullptr && !name->lexeme.empty())
+              check.diagnostics.back().related.push_back(
+                  {tokenSpan(*name),
+                   "'" + name->lexeme +
+                       "' is destroyed when the function returns. Its "
+                       "destructor can write through the 'mut' reference it "
+                       "holds."});
     } else if (error.temporaryDestroyed) {
       add(*error.source,
           "Borrowed value is derived from temporary storage that is destroyed "
@@ -2905,6 +2951,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       (options.inspectSemantics || options.inspectMir ? "\nlambda-schemes"
                                                       : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
+      (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
            ? result.sourceGraph.sourceOwners()->resolutionIdentity()
@@ -3162,6 +3209,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                             options.mirLoweringJobs);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    semantic.setDeclarationsOnly(options.declarationsOnly);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));
@@ -3697,6 +3745,15 @@ HirLoweringResult Frontend::lowerHir(
                                     return entry && entry->application;
                                   });
                             });
+    // Tests lower the limit to reach it with a small program.
+    if (const char *limit = std::getenv("GTI_DEMAND_ROW_LIMIT")) {
+      const std::string_view text(limit);
+      std::size_t value = 0;
+      const auto parsed =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      if (parsed.ec == std::errc() && parsed.ptr == text.data() + text.size())
+        scope.demandRowLimit = value;
+    }
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
@@ -3814,15 +3871,17 @@ void Frontend::verifyLowering(
       trace && std::string_view(trace) == "1") {
     if (hir.demands)
       std::fprintf(stderr,
-                   "gti hir demands: roots=%zu edges=%zu unresolved=%zu "
-                   "closed=%d complete=%d\n",
+                   "gti hir demands: roots=%zu edges=%zu "
+                   "unresolved=%zu closed=%d complete=%d\n",
                    hir.demands->roots.size(), hir.demands->edges.size(),
                    hir.demands->unresolvedOwners.size(), hir.demands->closed,
                    hir.demands->complete);
     else
-      std::fprintf(stderr, "gti hir demands: unavailable\n");
+      std::fprintf(stderr, "gti hir demands: unavailable%s\n",
+                   hir.demandsTooLarge ? " (too large)" : "");
   }
   result.applicationDemands.reset();
+  result.applicationDemandsTooLarge = hir.demandsTooLarge;
   result.diagnosticInventory.reset();
   result.reusedDiagnosticInventory = false;
   result.diagnosticDemandProofMissing = false;
@@ -3873,7 +3932,12 @@ void Frontend::verifyLowering(
         previous->diagnosticInventoryKnown, previous->diagnosticSuffixPresent,
         previous->edited.size(), hir.reachable.has_value(),
         matchedDiagnosticProof);
+  // Without a diagnostic suffix, one program serves the diagnostic and the
+  // executable check. Keep the executable assumptions for the latter.
+  std::optional<HirProgram::HiddenImplementations> executableHidden;
   if (matchedDiagnosticProof) {
+    if (!hir.reachable)
+      executableHidden = hir.program.hiddenImplementations();
     const auto shapes = applicationClassShapes(model, hir.program);
     const auto assumeDiagnostic = [&](HirProgram &checked) {
       const std::size_t count = checked.classInstances().size();
@@ -4301,6 +4365,17 @@ void Frontend::verifyLowering(
     result.diagnosticPointers = captureDiagnosticPointers(
         result.sourceGraph, model, result.hir, result.mir,
         !partialApplication && result.mir.assumedPointerTargets().empty());
+  if (executableHidden) {
+    // MIR checked every borrow under the diagnostic implementations. The
+    // inventory that proves them comes from that same program, as it does
+    // when a suffix is checked separately. What the driver then compares with
+    // the executable record must assume only executable implementations.
+    result.diagnosticInventory =
+        applicationInventory(model, result.sourceGraph, result.hir, result.mir,
+                             persistentInstanceIdentities(model, result.hir));
+    result.mir.setHiddenImplementations(*executableHidden);
+    result.hir.setHiddenImplementations(*std::move(executableHidden));
+  }
 }
 
 void Frontend::appendParserDiagnostics(

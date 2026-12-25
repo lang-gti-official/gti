@@ -1,6 +1,5 @@
 // The native limits of a procedural macro that are decided before code
 // generation: the size of one object, and the bytes its frames use.
-#include "../verified_macro_unit.h"
 #include "layout.h"
 #include "procedural.h"
 #include <llvm/IR/InstIterator.h>
@@ -15,7 +14,7 @@ constexpr std::uint64_t gateFrame = std::uint64_t{1} << 20;
 std::string bodyName(const ProceduralLowering &plan, MirBodyAddress id) {
   switch (id.kind) {
   case MirBodyKind::Function:
-    return "'" + std::string(plan.unit().functionName(id.owner)) + "'";
+    return "'" + std::string(plan.functionName(id.owner)) + "'";
   case MirBodyKind::Constructor:
     return "a constructor";
   case MirBodyKind::Destructor:

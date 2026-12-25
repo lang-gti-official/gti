@@ -12,7 +12,10 @@
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
 
+#include <limits>
 #include <map>
+#include <span>
+#include <tuple>
 #include <unordered_set>
 
 namespace lang {
@@ -48,6 +51,7 @@ public:
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
+        demandRowLimit(std::min(scope.demandRowLimit, HirDemandTrace::maxRows)),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -57,7 +61,7 @@ public:
                                         SemanticInstanceProvider &provider,
                                         FunctionId root,
                                         const BlockStmt &changed) {
-    initialize(model, provider);
+    initialize(model, provider, model.sourceDebugProfile());
     // This closure has no claim to the complete program's statement inventory.
     output.program.semanticAnalysisSeal = {
         .programSnapshot = model.analysisSeal().programSnapshot,
@@ -183,7 +187,7 @@ public:
   [[nodiscard]] HirLoweringResult lower(const Program &source,
                                         const SemanticModel &semantics,
                                         SemanticInstanceProvider &provider) {
-    initialize(semantics, provider);
+    initialize(semantics, provider, semantics.sourceDebugProfile());
     if (!baseModel->analysisSeal().matchesProgram(source, target)) {
       output.program.valid_ = false;
       return std::move(output);
@@ -288,8 +292,6 @@ private:
   using DemandKind = HirDemandTrace::Kind;
   using DemandRoot = HirDemandTrace::Root;
   using DemandNode = HirDemandTrace::Node;
-  static constexpr std::size_t maxDemandRows = 250000;
-  static constexpr std::size_t maxDemandSourceBytes = 2 * 1024 * 1024;
 
   class DemandScope {
   public:
@@ -304,16 +306,19 @@ private:
       if (!impl.output.demands)
         return;
       auto &trace = *impl.output.demands;
-      if (source)
-        impl.demandSourceBytes +=
-            std::min<std::size_t>(source->source.size(), maxDemandSourceBytes);
-      if (trace.roots.size() + trace.edges.size() >= maxDemandRows ||
-          impl.demandSourceBytes >= maxDemandSourceBytes) {
-        impl.output.demands.reset();
+      if (!impl.demandRowAvailable())
         return;
-      }
-      trace.roots.push_back({kind, source, impl.demandPhase});
-      impl.demandParent = DemandNode{DemandKind::Root, trace.roots.size()};
+      // The members of one using group share its extent, so they are one root.
+      std::size_t row = trace.roots.size() + 1;
+      if (kind == DemandRoot::Kind::Declaration && source)
+        row =
+            impl.demandRoots
+                .try_emplace(
+                    std::tuple(source->source, source->start, source->end), row)
+                .first->second;
+      if (row > trace.roots.size())
+        trace.roots.push_back({kind, source, impl.demandPhase});
+      impl.demandParent = DemandNode{DemandKind::Root, row};
     }
     ~DemandScope() { impl.demandParent = previous; }
     DemandScope(const DemandScope &) = delete;
@@ -324,35 +329,142 @@ private:
     std::optional<DemandNode> previous;
   };
 
+  struct InstanceCounts {
+    std::size_t enums = 0;
+    std::size_t symbols = 0;
+    std::size_t classes = 0;
+    std::size_t functions = 0;
+    std::size_t nativeCallbacks = 0;
+    std::size_t threadTasks = 0;
+    std::size_t constructors = 0;
+    std::size_t destructors = 0;
+    std::size_t lambdas = 0;
+
+    friend bool operator==(const InstanceCounts &,
+                           const InstanceCounts &) = default;
+  };
+
+  void mergeDemands() {
+    auto &edges = output.demands->edges;
+    std::ranges::sort(edges, {}, [](const HirDemandTrace::Edge &edge) {
+      return std::tie(edge.phase, edge.from, edge.to);
+    });
+    const auto repeated = std::ranges::unique(edges);
+    edges.erase(repeated.begin(), repeated.end());
+  }
+
+  // Only distinct demands count against the limit. Merging whenever the rows
+  // have doubled keeps the trace within twice its final size.
+  bool demandRowAvailable() {
+    auto &trace = *output.demands;
+    if (trace.edges.size() >= demandMergeSize ||
+        trace.roots.size() + trace.edges.size() >= demandRowLimit) {
+      mergeDemands();
+      demandMergeSize =
+          std::max(minimumDemandMergeSize, 2 * trace.edges.size());
+      if (trace.roots.size() + trace.edges.size() >= demandRowLimit) {
+        dropLargeDemands();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void dropLargeDemands() {
+    output.demands.reset();
+    output.demandsTooLarge = true;
+  }
+
   std::size_t demand(DemandKind kind, std::size_t id) {
     if (output.demands && id != 0) {
-      auto &trace = *output.demands;
-      if (!demandParent ||
-          trace.roots.size() + trace.edges.size() >= maxDemandRows) {
+      if (!demandParent)
         output.demands.reset();
-      } else {
-        trace.edges.push_back({*demandParent, {kind, id}, demandPhase});
-      }
+      else if (demandRowAvailable())
+        output.demands->edges.push_back(
+            {*demandParent, {kind, id}, demandPhase});
     }
     return id;
   }
 
-  void demandType(const SemanticType &type) {
-    if (!output.demands)
-      return;
+  // The instances that a type names, among the first `counts` ones.
+  void demandType(const SemanticType &type, const InstanceCounts &counts) {
     if (type.kind == SemanticType::Class) {
       const auto concrete = baseModel->resolveExactClassSpecialization(type);
       if (const auto id = instanceIndex.findClass(
-              concrete.classId, concrete.arguments, concrete.valueArguments))
+              concrete.classId, concrete.arguments, concrete.valueArguments);
+          id && *id <= counts.classes)
         (void)demand(DemandKind::Class, *id);
     } else if (type.kind == SemanticType::Enum) {
       const auto &enums = output.program.enums;
       const auto it = std::ranges::find(enums, type, &HirEnum::type);
-      if (it != enums.end())
-        (void)demand(DemandKind::Enum, it - enums.begin() + 1);
+      if (const auto id = static_cast<std::size_t>(it - enums.begin()) + 1;
+          it != enums.end() && id <= counts.enums)
+        (void)demand(DemandKind::Enum, id);
     }
     for (const auto &argument : type.arguments)
-      demandType(argument);
+      demandType(argument, counts);
+  }
+
+  // What each instance's signature names. Naming a type does not instantiate
+  // it, so look when discovery is over: during it, the answer would depend on
+  // which instance came first, and an edit's would differ from its producer's.
+  void demandSignatures(const InstanceCounts &reachable) {
+    const auto all = instanceCounts();
+    const auto visit = [&](DemandKind kind, const auto &rows, std::size_t live,
+                           const auto &types) {
+      for (std::size_t i = 0; output.demands && i < rows.size(); ++i) {
+        demandPhase = i < live ? HirDemandTrace::Phase::Executable
+                               : HirDemandTrace::Phase::Diagnostic;
+        const DemandScope scope(*this, kind, i + 1);
+        types(rows[i], [&](const auto &named) {
+          for (const auto &type : named)
+            demandType(type, i < live ? reachable : all);
+        });
+      }
+    };
+    const auto &program = output.program;
+    visit(
+        DemandKind::Class, program.classes, reachable.classes,
+        [](const auto &row, const auto &demand) { demand(row.typeArguments); });
+    visit(DemandKind::Function, program.functions, reachable.functions,
+          [](const auto &row, const auto &demand) {
+            demand(std::span(&row.returnType, 1));
+            demand(row.parameterTypes);
+            demand(row.typeArguments);
+          });
+    visit(DemandKind::Constructor, program.constructors, reachable.constructors,
+          [](const auto &row, const auto &demand) {
+            demand(row.parameterTypes);
+            demand(row.typeArguments);
+          });
+  }
+
+  // A generated declaration has no extent. Its name token then locates it,
+  // such as the keyword of an embedded file.
+  [[nodiscard]] static std::optional<SourceSpan>
+  demandSource(const StmtPtr &statement) {
+    if (!statement)
+      return std::nullopt;
+    if (statement->extent() && !statement->extent()->source.empty())
+      return statement->extent();
+    const auto at = [](const Token &name) -> std::optional<SourceSpan> {
+      if (name.source.text().empty())
+        return std::nullopt;
+      return SourceSpan{.source = name.source.text(),
+                        .start = name.position,
+                        .end = name.position +
+                               std::max<std::size_t>(1, name.lexeme.size()),
+                        .line = name.line};
+    };
+    if (const auto *variable = stmtAs<VariableDecl>(statement.get()))
+      return at(variable->name());
+    if (const auto *function = stmtAs<FunctionDecl>(statement.get()))
+      return at(function->name());
+    if (const auto *type = stmtAs<ClassDecl>(statement.get()))
+      return at(type->name());
+    if (const auto *type = stmtAs<EnumDecl>(statement.get()))
+      return at(type->name());
+    return std::nullopt;
   }
 
   void seedDemandDeclaration(const StmtPtr &statement) {
@@ -360,14 +472,13 @@ private:
       seedDeclaration(statement, std::nullopt);
       return;
     }
-    if (!statement || !statement->extent() ||
-        statement->extent()->source.empty()) {
+    const auto source = demandSource(statement);
+    if (!source) {
       output.demands.reset();
       seedDeclaration(statement, std::nullopt);
       return;
     }
-    const DemandScope root(*this, DemandRoot::Kind::Declaration,
-                           statement->extent());
+    const DemandScope root(*this, DemandRoot::Kind::Declaration, source);
     seedDeclaration(statement, std::nullopt);
   }
 
@@ -376,7 +487,10 @@ private:
                      SemanticInstanceProvider &provider,
                      const std::vector<FunctionId> &completedFunctions,
                      const std::vector<ConstructorId> &completedConstructors) {
-    initialize(semantics, provider);
+    // A constant is evaluated, never debugged, and often in the middle of a
+    // body whose facts are still being collected. So this request neither
+    // carries the model's debug facts nor looks at them.
+    initialize(semantics, provider, SourceDebugProfile::None);
     constantFunctions = completedFunctions;
     constantConstructors = completedConstructors;
     constantClosure = true;
@@ -448,7 +562,8 @@ private:
   }
 
   void initialize(const SemanticModel &semantics,
-                  SemanticInstanceProvider &provider) {
+                  SemanticInstanceProvider &provider,
+                  SourceDebugProfile sourceDebug) {
     instanceProvider = &provider;
     maximumDiscoveredInstances = provider.genericInstanceLimit();
     packageKeys.reset();
@@ -459,11 +574,12 @@ private:
     output = {};
     demandPhase = HirDemandTrace::Phase::Executable;
     demandParent.reset();
-    demandSourceBytes = 0;
+    demandMergeSize = minimumDemandMergeSize;
+    demandRoots.clear();
     incompleteDemands = false;
     output.program.nativeObjectLayout_ = semantics.requiresNativeObjectLayout();
     output.program.executionProfile_ = target.executionProfile;
-    output.program.sourceDebugProfile_ = baseModel->sourceDebugProfile();
+    output.program.sourceDebugProfile_ = sourceDebug;
     output.program.programKind_ = baseModel->programKind();
     output.program.semanticAnalysisSeal = baseModel->analysisSeal();
     constantClosure = false;
@@ -478,7 +594,8 @@ private:
     nextStatementId = 1;
     placeSnapshotId = baseModel->placeSnapshot();
     nextPlaceBodyId = 1;
-    lifecycleValid = semantics.verifySourceDebug().empty();
+    lifecycleValid = sourceDebug != semantics.sourceDebugProfile() ||
+                     semantics.verifySourceDebug().empty();
     processedClasses = 0;
     processedFunctions = 0;
     scannedVirtualContractFunctions = 0;
@@ -1371,21 +1488,6 @@ private:
     }
   }
 
-  struct InstanceCounts {
-    std::size_t enums = 0;
-    std::size_t symbols = 0;
-    std::size_t classes = 0;
-    std::size_t functions = 0;
-    std::size_t nativeCallbacks = 0;
-    std::size_t threadTasks = 0;
-    std::size_t constructors = 0;
-    std::size_t destructors = 0;
-    std::size_t lambdas = 0;
-
-    friend bool operator==(const InstanceCounts &,
-                           const InstanceCounts &) = default;
-  };
-
   [[nodiscard]] InstanceCounts instanceCounts() const {
     const HirProgram &program = output.program;
     return {.enums = program.enums.size(),
@@ -1400,8 +1502,10 @@ private:
   }
 
   void finishDemands(const InstanceCounts &reachable) {
+    demandSignatures(reachable);
     if (!output.demands)
       return;
+    mergeDemands();
     auto &trace = *output.demands;
     const auto covers = [&](HirDemandTrace::Phase phase,
                             const InstanceCounts &counts) {
@@ -1427,7 +1531,8 @@ private:
       }
       const auto exact = [&](DemandKind kind, std::size_t size) {
         const auto first = reached.lower_bound({kind, 0});
-        const auto last = reached.upper_bound({kind, maxDemandRows});
+        const auto last = reached.upper_bound(
+            {kind, std::numeric_limits<std::size_t>::max()});
         std::size_t expected = 0;
         for (auto node = first; node != last; ++node)
           if (node->id != ++expected)
@@ -1452,7 +1557,7 @@ private:
         if (!hasOwner(rows[i])) {
           if (trace.roots.size() + trace.edges.size() +
                   trace.unresolvedOwners.size() >=
-              maxDemandRows)
+              demandRowLimit)
             return false;
           trace.unresolvedOwners.push_back({kind, i + 1});
         }
@@ -1470,8 +1575,8 @@ private:
                           }) ||
         !recordUnresolved(DemandKind::Constructor, program.constructors,
                           [&](const auto &row) {
-                            return sourceOwnedGeneratedDefaultConstructor(
-                                       program, row) ||
+                            return sourceOwnedGeneratedConstructor(program,
+                                                                   row) ||
                                    (!row.bodyOmitted && row.source &&
                                     written(row.source->name()));
                           }) ||
@@ -1488,7 +1593,7 @@ private:
                           [&](const auto &row) {
                             return row.source && written(row.source->name());
                           })) {
-      output.demands.reset();
+      dropLargeDemands();
       return;
     }
     // Adapter metadata has no class discovery of its own. Native and task
@@ -1504,6 +1609,12 @@ private:
         return false;
       if (unit.compiledScalarInterface)
         return true;
+      // An unchanged dependency's checked record stands for the declarations
+      // that the program does not reach, in this build as in the next.
+      if (const auto *source =
+              packageGraph ? packageGraph->findUnit(unit.id) : nullptr;
+          source && source->verifiedPackageBodies)
+        return false;
       return unit.declarationCount && completeDeclarations &&
              std::ranges::none_of(*completeDeclarations, [&](auto range) {
                const auto [start, count] = range;
@@ -1514,18 +1625,19 @@ private:
                       unit.declarationCount <= count - offset;
              });
     };
-    const auto boundPackage = [](const auto &entries) {
+    // The graph marks the bodies that a dependency's record stands for.
+    const auto boundApplication = [](const auto &entries) {
       return std::ranges::any_of(entries, [](const auto &row) {
-        return !row.second.record || !row.second.record->toolchain;
+        return !row.second.record || row.second.record->application;
       });
     };
     trace.complete = trace.closed && !incompleteDemands &&
                      output.omittedInstanceBodies == 0 &&
                      !std::ranges::any_of(
                          baseModel->analysisSeal().sourceGraph.units, gap) &&
-                     !boundPackage(program.packageEntries()) &&
-                     !boundPackage(program.packageConstructors()) &&
-                     !boundPackage(program.packageDestructors());
+                     !boundApplication(program.packageEntries()) &&
+                     !boundApplication(program.packageConstructors()) &&
+                     !boundApplication(program.packageDestructors());
   }
 
   // Instance identities are table positions, so truncating every table keeps
@@ -2484,9 +2596,6 @@ private:
 
   void processClass(std::size_t index) {
     const DemandScope demandScope(*this, DemandKind::Class, index + 1);
-    if (output.demands)
-      for (const auto &type : output.program.classes[index].typeArguments)
-        demandType(type);
     lambdaTargets.clear();
     const HirClassInstance snapshot = output.program.classes[index];
     const ClassTypeInfo *declaration =
@@ -2552,7 +2661,8 @@ private:
                            ? packageGraph->findUnit(declaration->sourceUnit)
                            : nullptr;
     const bool checkedLibrary =
-        home && baseModel->sourceDebugProfile() == SourceDebugProfile::None &&
+        home &&
+        output.program.sourceDebugProfile_ == SourceDebugProfile::None &&
         (home->verifiedPackageBodies ||
          packageGraph->isCompilerTrusted(home->id)) &&
         executableRootsOnly;
@@ -3164,16 +3274,8 @@ private:
 
   void processFunction(std::size_t index) {
     const DemandScope demandScope(*this, DemandKind::Function, index + 1);
-    if (output.demands) {
-      const auto &instance = output.program.functions[index];
-      if (instance.owner)
-        (void)demand(DemandKind::Class, *instance.owner);
-      demandType(instance.returnType);
-      for (const auto &type : instance.parameterTypes)
-        demandType(type);
-      for (const auto &type : instance.typeArguments)
-        demandType(type);
-    }
+    if (const auto owner = output.program.functions[index].owner)
+      (void)demand(DemandKind::Class, *owner);
     struct Count {
       bool restored = false;
       ~Count() {
@@ -3610,14 +3712,7 @@ private:
 
   void processConstructor(std::size_t index) {
     const DemandScope demandScope(*this, DemandKind::Constructor, index + 1);
-    if (output.demands) {
-      const auto &instance = output.program.constructors[index];
-      (void)demand(DemandKind::Class, instance.owner);
-      for (const auto &type : instance.parameterTypes)
-        demandType(type);
-      for (const auto &type : instance.typeArguments)
-        demandType(type);
-    }
+    (void)demand(DemandKind::Class, output.program.constructors[index].owner);
     if (bindPackageConstructor(index))
       return;
     const HirConstructorInstance snapshot = output.program.constructors[index];
@@ -9400,9 +9495,13 @@ private:
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;
+  std::size_t demandRowLimit = HirDemandTrace::maxRows;
   HirDemandTrace::Phase demandPhase = HirDemandTrace::Phase::Executable;
   std::optional<DemandNode> demandParent;
-  std::size_t demandSourceBytes = 0;
+  static constexpr std::size_t minimumDemandMergeSize = 65536;
+  std::size_t demandMergeSize = minimumDemandMergeSize;
+  std::map<std::tuple<std::string, std::size_t, std::size_t>, std::size_t>
+      demandRoots;
   bool incompleteDemands = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
   std::optional<std::map<std::string, SymbolId>> packageRoots;

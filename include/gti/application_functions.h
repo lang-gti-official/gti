@@ -127,8 +127,9 @@ struct ApplicationDemandGraph {
   // An index addresses roots first, followed by the instance node table.
   using Index = std::uint32_t;
 
-  static constexpr std::size_t maxRows = 250'000;
-  static constexpr std::size_t maxStringBytes = 16 * 1024 * 1024;
+  static constexpr std::size_t maxRows = HirDemandTrace::maxRows;
+  // Names and shapes, and each root path once.
+  static constexpr std::size_t maxStringBytes = 512 * 1024 * 1024;
   static constexpr std::size_t maxIdentityBytes = 128;
   static constexpr std::size_t maxSourcePathBytes = 4096;
 
@@ -136,13 +137,18 @@ struct ApplicationDemandGraph {
     Kind kind;
     std::string identity;
     bool unresolvedOwner = false;
-    // Concrete class shape or integral enum representation. Payload enum
-    // shapes are unavailable here and cannot be substituted by the overlay.
+    // Concrete class shape, payload enum shape or integral enum
+    // representation. The overlay cannot substitute an enum without one.
     std::string shape;
     // Only an edited trace can set this: the unchanged, source-backed body
     // was deliberately bound to this application's verified prior record.
     // Complete producer graphs never persist this transient authorization.
     bool boundUnchangedApplicationBody = false;
+    // No edit of a function body can change this body: a dependency's checked
+    // record stands for it, or its declaration has none (foreign, provided by
+    // the compiler or defaulted). What it demands may be unknown here, so the
+    // matcher requires both programs to reach the same ones.
+    bool fixedBody = false;
   };
   struct Edge {
     Index from;
@@ -154,7 +160,8 @@ struct ApplicationDemandGraph {
   // map the ranges, authenticate the owners and account for all source roots.
   std::vector<HirDemandTrace::Root> roots;
   std::vector<Node> nodes;
-  // Keep encounter order and repeated occurrences, including identical edges.
+  // Executable demands precede diagnostic ones. The matcher compares sets, so
+  // a repeated row adds nothing.
   std::vector<Edge> edges;
   // Only a complete graph can be considered for persistence as a producer
   // certificate. A closed partial graph describes rechecked demand only.

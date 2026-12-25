@@ -1,7 +1,8 @@
 #pragma once
 
 #include "gti/mir.h"
-#include "gti/mir_lowering.h"
+#include "gti/mir_effects.h"
+#include "gti/mir_verifier.h"
 
 #include <algorithm>
 #include <compare>
@@ -112,6 +113,15 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 [[nodiscard]] bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
                                                  const MirClassInstance &model);
 
+// The instruction that makes the closure whose captures `loan` borrows, if it
+// is a closure's own loan.
+[[nodiscard]] const MirInstruction *mirClosureOf(const MirBody &body,
+                                                 const MirLoan &loan);
+// Whether every borrow that a value of this type can hold is text, so that it
+// holds no reference and no closure. False if some part is unknown.
+[[nodiscard]] bool mirHoldsOnlyText(const MirProgram &program,
+                                    const SemanticType *type);
+
 // A known empty set is ownerless; unknown must never be treated as empty.
 // These are MIR loan groups, not runtime state or lifetime parameter names.
 using MirCarriedLoans = std::optional<std::vector<MirLoanId>>;
@@ -156,8 +166,6 @@ struct MirCarrierFlow {
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
-  // What a call's arguments read, without its receiver's contents.
-  std::map<MirInstructionId, MirCarriedLoans> argumentReads;
   std::map<MirInstructionId, MirCarriedLoans> unavailableReceiverReads;
   // Contents of each local that a staged read through a reference field passes
   // through: the carrier, and the locals its references reach.
@@ -218,6 +226,17 @@ struct MirCarrierFlow {
   // Operations whose retaining effects could not be reconstructed. Structural
   // control-flow failures can also make effects incomplete without an entry.
   std::vector<MirInstructionId> incompleteEffectInstructions;
+  // What each operand, then the receiver, of such an instruction supplies.
+  // `held` is what the value holds, or for a reference what its referent
+  // holds; `access` also includes the loans that reach it. `storage` is where
+  // a reference may point, if known. A receiver is lent like a reference.
+  struct UnresolvedInput {
+    MirCarriedLoans held;
+    MirCarriedLoans access;
+    std::optional<std::vector<MirCarrierRoot>> storage;
+    bool reference = false;
+  };
+  std::map<MirInstructionId, std::vector<UnresolvedInput>> unresolvedInputs;
 };
 
 struct MirRetainingStoreEffect {
@@ -371,6 +390,10 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // What a constructor stores in the new object, its other arguments and
+  // static storage. An incomplete summary only adds obligations.
+  [[nodiscard]] MirRetainingStoreEffects
+  constructorStores(HirConstructorInstanceId constructor);
   // The constructor's parameters whose contents the new object keeps. Those
   // of an incomplete summary only add obligations.
   [[nodiscard]] std::vector<std::size_t>
@@ -380,7 +403,17 @@ public:
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   functionTargets(HirFunctionInstanceId function);
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  constructorTargets(HirConstructorInstanceId constructor);
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
+  // The parameters whose contents a function is known to store nowhere outside
+  // itself.
+  [[nodiscard]] std::vector<std::size_t>
+  unkeptParameters(HirFunctionInstanceId function);
+  // Every destructor that cleanup of `recipe` may run, or nullopt if that is
+  // unknown.
+  [[nodiscard]] std::optional<std::vector<HirDestructorInstanceId>>
+  cleanupDestructors(const MirDropType &recipe);
   // Whether a call of this lambda returns at most what its closure and
   // arguments hold: true if a result may hold some of it, false if none does.
   // Nullopt when that is unknown.
@@ -425,7 +458,7 @@ private:
 // exclusively borrows the parent analysis until the last worker has joined.
 class MirBodyWorkers {
 public:
-  enum class Input { Detached, Program };
+  enum class Input { Detached, WholeProgram };
   static unsigned count(std::size_t functions, unsigned jobs);
   static void
   run(unsigned workers, std::size_t bodies, MirCarrierAnalysis *parent,

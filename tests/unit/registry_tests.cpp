@@ -1,3 +1,4 @@
+#include "../../src/driver/package_archive_codec.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/dependencies.h"
 #include "gti/driver/manifest.h"
@@ -109,7 +110,7 @@ struct FakeRegistry : Registry {
 struct FakeProvider : RegistryProvider {
   FakeRegistry fake;
   Registry &get(std::string_view name) override {
-    expect(name == "official", "logical registry identity");
+    expect(name == "official" || name == "shelf", "logical registry identity");
     return fake;
   }
 };
@@ -415,14 +416,187 @@ void testMetadataAndDeclarations() {
            "manifest registry diagnostics preserve an actionable source span");
   }
 }
+void testShelfIdentity(const std::filesystem::path &cache) {
+  env(cache.string());
+  expect(validRegistryPackage("acme/http") &&
+             validRegistryPackage("shelf", "acme/http") &&
+             validRegistryPackage("official", "http"),
+         "publisher package and legacy registry identities");
+  for (std::string_view bad :
+       {"", "acme", "/http", "acme/", "acme/http/extra", "../http",
+        "acme/../http", "Acme/http", "acme/Http", "acme\\http", "acme//http"})
+    expect(!validRegistryPackage(bad), "reject unsafe publisher identity");
+  expect(!validRegistryPackage("shelf", "http") &&
+             !validRegistryPackage("official", "acme/http") &&
+             !validRegistryPackage("gitea", "acme/http"),
+         "registry backend determines package identity shape");
+
+  Temporary project;
+  const std::string prefix =
+      "manifest-version = 1\n[package]\nname = 'consumer'\n"
+      "version = '0.1.0'\n[dependencies]\n";
+  write(project.root / "gti.toml",
+        prefix + "web = { version = '^1', registry = 'shelf', "
+                 "package = 'acme/http' }\n");
+  auto declared = loadProjectManifest(project.root / "gti.toml");
+  expect(declared.succeeded() &&
+             declared.manifest->dependencies().front().alias == "web" &&
+             declared.manifest->dependencies().front().registry->package ==
+                 "acme/http",
+         "explicit include alias retains publisher package identity");
+  for (const auto &declaration :
+       {"web = { version = '^1', registry = 'shelf', package = 'http' }\n",
+        "web = { version = '^1', package = 'acme/http' }\n",
+        "web = { version = '^1', registry = 'gitea', package = 'acme/http' }\n",
+        "web = { version = '^1', registry = 'shelf', package = '../http' "
+        "}\n"}) {
+    write(project.root / "gti.toml", prefix + declaration);
+    expect(!loadProjectManifest(project.root / "gti.toml").succeeded(),
+           "manifest rejects package identity outside registry policy");
+  }
+
+  FakeProvider provider;
+  const auto seed = [&](std::string package, std::string name,
+                        std::vector<RegistryDependency> dependencies) {
+    RegistryPackageMetadata metadata{.key = {"shelf", package},
+                                     .name = name,
+                                     .version = "1.0.0",
+                                     .dependencies = dependencies};
+    std::string manifest = "manifest-version = 1\n[package]\nname = '" + name +
+                           "'\nversion = '1.0.0'\n";
+    if (!dependencies.empty()) {
+      manifest += "[dependencies]\n";
+      for (const auto &dependency : dependencies)
+        manifest += dependency.alias + " = { version = '" +
+                    dependency.requirement +
+                    "', registry = 'shelf', package = '" +
+                    dependency.key.package + "' }\n";
+    }
+    auto archive = encodePackageArchive(
+        {{"gti.toml", manifest}, {"src/unit.gti", "namespace test {}\n"}});
+    metadata.checksum = packageChecksum(archive);
+    provider.fake.archives[package + "@1.0.0"] = archive;
+    provider.fake.data[package]["1.0.0"] = renderRegistryMetadata(metadata);
+  };
+  seed("acme/http", "acme-http", {{"wire", {"shelf", "acme/wire"}, "^1"}});
+  seed("acme/wire", "acme-wire", {});
+  seed("other/http", "other-http", {});
+  auto roots =
+      std::vector<RegistryDependency>{{"web", {"shelf", "acme/http"}, "^1"},
+                                      {"other", {"shelf", "other/http"}, "^1"}};
+  auto graph = resolveRegistryPackages(roots, {}, provider, false, false);
+  expect(graph.size() == 3 &&
+             graph.at({"shelf", "acme/http"})
+                     .metadata.dependencies.front()
+                     .key.package == "acme/wire" &&
+             graph.contains({"shelf", "other/http"}),
+         "resolver keeps publishers distinct and follows transitive aliases");
+  const auto first =
+      registryPackageCache({"shelf", "acme/http"}, "1.0.0",
+                           graph.at({"shelf", "acme/http"}).metadata.checksum);
+  const auto second =
+      registryPackageCache({"shelf", "other/http"}, "1.0.0",
+                           graph.at({"shelf", "other/http"}).metadata.checksum);
+  const auto cacheFrame = first.parent_path().filename().string();
+  expect(first != second && cacheFrame.find("acme") == std::string::npos &&
+             cacheFrame.find("http") == std::string::npos,
+         "cache paths frame publisher identity without path segments");
+  DependencyLock lock;
+  for (const auto &[key, selection] : graph) {
+    auto entry = materializeRegistryPackage(
+        selection, provider,
+        {.allowAcquisition = true, .allowMaterialization = true});
+    for (const auto &dependency : selection.metadata.dependencies)
+      entry.dependencies.push_back(dependency.key.identity() + "@1.0.0");
+    lock.registryPackages.push_back(std::move(entry));
+  }
+  write(project.root / "gti.lock", renderDependencyLock(lock));
+  auto loaded = loadDependencyLock(project.root);
+  expect(loaded.succeeded() && loaded.lock.registryPackages.size() == 3 &&
+             loaded.lock.findRegistry("shelf", "acme/http") != nullptr,
+         "publisher package survives lockfile round trip");
+  if (loaded.succeeded()) {
+    auto offline =
+        resolveRegistryPackages(roots, loaded.lock, provider, true, true);
+    expect(offline.size() == 3, "publisher graph resolves from lock offline");
+  }
+  rejects(
+      [&] {
+        (void)registryPackageCache(
+            {"shelf", "../http"}, "1.0.0",
+            graph.at({"shelf", "acme/http"}).metadata.checksum);
+      },
+      "GTI-B1722");
+  auto forged = renderDependencyLock(lock);
+  auto position = forged.find("acme/http");
+  expect(position != forged.npos, "lock fixture contains publisher identity");
+  if (position != forged.npos) {
+    forged.replace(position, std::string("acme/http").size(), "../http");
+    write(project.root / "gti.lock", forged);
+    expect(!loadDependencyLock(project.root).succeeded(),
+           "lockfile rejects traversal package identity");
+  }
+}
 void testArchives() {
   std::vector<PackageArchiveEntry> entries{
       {"src/a.gti", std::string("a\0b", 3), true},
       {"gti.toml", "manifest-version = 1\n"}};
   auto archive = encodePackageArchive(entries);
   std::reverse(entries.begin(), entries.end());
+  expect(archive.starts_with("GTIPKG2\n"), "new package archives use v2");
   expect(archive == encodePackageArchive(entries),
          "deterministic source archive independent of inventory order");
+  lang::driver::Sha256 emptyHash;
+  expect(emptyHash.finishHex() ==
+             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         "SHA-256 empty known answer");
+  lang::driver::Sha256 abcHash;
+  abcHash.update("abc");
+  expect(abcHash.finishHex() ==
+             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+         "SHA-256 abc known answer");
+  std::vector<PackageArchiveEntry> compressible{
+      {"gti.toml", "manifest-version = 1\n"},
+      {"src/long.gti", std::string(8192, 'x')}};
+  auto compressed = encodePackageArchive(compressible);
+  expect(compressed.size() < 1024 &&
+             decodePackageArchive(compressed)[1].contents.size() == 8192,
+         "LZ4 archive compression and round trip");
+  auto corruptedDigest = compressed;
+  corruptedDigest[57] ^= 1;
+  rejects([&] { (void)decodePackageArchive(corruptedDigest); }, "GTI-B1718");
+  auto corruptedData = compressed;
+  corruptedData.back() ^= 1;
+  rejects([&] { (void)decodePackageArchive(corruptedData); }, "GTI-B1718");
+  auto badOffset = compressed;
+  badOffset[32] = 1;
+  rejects([&] { (void)decodePackageArchive(badOffset); }, "GTI-B1718");
+  auto badFlags = compressed;
+  badFlags[56] = 4;
+  rejects([&] { (void)decodePackageArchive(badFlags); }, "GTI-B1718");
+  auto badCompression = archive;
+  badCompression[56] = 2;
+  rejects([&] { (void)decodePackageArchive(badCompression); }, "GTI-B1718");
+  try {
+    (void)gtipkg::detail::lz4Decompress(std::string("\x00\x01\x00", 3), 4);
+    expect(false, "short malformed LZ4 block rejected");
+  } catch (const std::runtime_error &) {
+  }
+  auto legacy = std::string("GTIPKG1\n");
+  auto put = [&](std::uint64_t value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i)
+      legacy += static_cast<char>((value >> (8 * i)) & 255);
+  };
+  put(2, 4);
+  for (const auto &entry : entries) {
+    put(entry.path.size(), 4);
+    put(entry.contents.size(), 8);
+    put(entry.executable, 1);
+    legacy += entry.path;
+    legacy += entry.contents;
+  }
+  expect(decodePackageArchive(legacy).size() == 2,
+         "legacy v1 package archive remains readable");
   expect(decodePackageArchive(archive).size() == 2 &&
              decodePackageArchive(archive)[1].contents.size() == 3,
          "bounded binary archive round trip");
@@ -448,6 +622,12 @@ void testArchives() {
       [&] {
         (void)encodePackageArchive(
             {{"gti.toml", ""}, {"src", ""}, {"src/a", ""}});
+      },
+      "GTI-B1718");
+  rejects(
+      [&] {
+        (void)encodePackageArchive(
+            {{"gti.toml", ""}, {"a/b/c", ""}, {"a/b-other", ""}, {"a/B", ""}});
       },
       "GTI-B1718");
   rejects([&] { (void)decodePackageArchive(archive + "trailing"); },
@@ -480,6 +660,7 @@ GTI_UNIT_TEST(package_registry_model) {
   const std::string saved = old ? old : "";
   testSemver();
   testMetadataAndDeclarations();
+  testShelfIdentity(temporary.root / "shelf-cache");
   testArchives();
   testCheckoutChecksum(temporary.root / "checkout");
   testResolution(temporary.root / "cache");

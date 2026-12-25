@@ -1,0 +1,49 @@
+// Text read back from raw storage that a callee filled borrows the object that
+// holds it, and stays valid for as long as the text's owner does.
+//@ run-pass
+//@ stdout: one
+//@ stdout: two
+//@ stdout: three
+import std.io;
+import std.memory;
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot(std::string_view text) : label(text) {}
+};
+
+class Buffer {
+  mut std::uninitialized<Slot> storage{};
+
+public:
+  Buffer() = default;
+  void put(std::string_view text) mut {
+    unsafe { std::construct_owned_at(this.storage.data(), this, text); }
+  }
+  std::string_view get() { unsafe { return this.storage.data()->label; } }
+};
+
+struct Writer {
+  mut int count = 0;
+  Writer(mut Buffer& buffer, std::string_view text) { buffer.put(text); }
+};
+
+void write(mut Buffer& buffer, std::string_view text) { buffer.put(text); }
+
+int main() {
+  std::string one{"one"};
+  std::string two{"two"};
+  std::string three{"three"};
+  mut Buffer first{};
+  Writer writer{first, one.view()};
+  std::println(first.get());
+  mut Buffer second{};
+  write(second, two.view());
+  std::string_view text = second.get();
+  std::println(text);
+  mut Buffer third{};
+  third.put(three.view());
+  std::println(third.get());
+  return 0;
+}

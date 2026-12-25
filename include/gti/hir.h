@@ -1267,6 +1267,12 @@ private:
 sourceOwnedGeneratedDefaultConstructor(const HirProgram &,
                                        const HirConstructorInstance &);
 
+// Also a constructor generated from the fields of a written class, whose
+// lowered body is present.
+[[nodiscard]] bool
+sourceOwnedGeneratedConstructor(const HirProgram &,
+                                const HirConstructorInstance &);
+
 struct HirProgramPlanVerificationResult {
   std::vector<std::string> errors;
 
@@ -1309,8 +1315,14 @@ struct HirDemandTrace {
     Node from;
     Node to;
     Phase phase;
+    friend auto operator<=>(const Edge &, const Edge &) = default;
   };
+  // Bounds a trace's roots, edges and nodes together. It guards memory and is
+  // far beyond real programs.
+  static constexpr std::size_t maxRows = 16'000'000;
   std::vector<Root> roots;
+  // Each demand once. How often lowering repeats one depends on the order in
+  // which it discovers instances, not only on the program.
   std::vector<Edge> edges;
   // These nodes have no directly attributable written body in this trace.
   // Other nodes still need independent source and binding authentication.
@@ -1334,6 +1346,8 @@ struct HirLoweringResult {
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
   std::optional<HirDemandTrace> demands;
+  // The trace was requested but exceeded its row limit.
+  bool demandsTooLarge = false;
   std::vector<Diagnostic> diagnostics;
 
   // Discovery stopped at these unchecked primary bodies. This is not usable
@@ -1418,6 +1432,7 @@ struct HirLoweringScope {
   // and nothing for the signatures and types that only declarations name.
   bool executableRootsOnly = false;
   bool recordDemands = false;
+  std::size_t demandRowLimit = HirDemandTrace::maxRows;
 };
 
 class HirLowerer {

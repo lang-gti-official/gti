@@ -3072,6 +3072,7 @@ public:
   mut std::size_t left = 0;
   Node() = default;
 };
+std::size_t next(mut std::size_t& value) { return ++value; }
 class Tree {
   mut std::vector<std::unique_ptr<Node>> nodes{};
 public:
@@ -3080,9 +3081,9 @@ public:
             node - 1]->height; }
   void refresh(std::size_t node) mut {
     int left = this.height(
-        this.nodes[
+        next(this.nodes[
             node - 1]
-            ->left);
+            ->left));
     this.nodes[
             node - 1]->height = left;
   }
@@ -3117,7 +3118,7 @@ int main() {
 }
 )",
                      {{24, 24}}) +
-         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{18, 19}});
+         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}});
 }
 
 // Measuring tools read this line, so its form is fixed.

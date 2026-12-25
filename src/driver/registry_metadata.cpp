@@ -41,6 +41,22 @@ bool validRegistryName(std::string_view name) {
                   c == '_' || c == '-';
          });
 }
+// Shelf identities qualify a package with exactly one publisher. Each component
+// retains the portable registry-name policy; separators and traversal cannot
+// enter a registry backend or cache path as unchecked data.
+bool validRegistryPackage(std::string_view package) {
+  const auto slash = package.find('/');
+  if (slash == std::string_view::npos)
+    return false;
+  return slash <= 63 && package.size() - slash - 1 <= 63 &&
+         validRegistryName(package.substr(0, slash)) &&
+         validRegistryName(package.substr(slash + 1));
+}
+bool validRegistryPackage(std::string_view registry, std::string_view package) {
+  return validRegistryName(registry) &&
+         (registry == "shelf" ? validRegistryPackage(package)
+                              : validRegistryName(package));
+}
 std::string packageChecksum(std::string_view bytes) {
   Sha256 hash;
   hash.update(bytes);
@@ -117,7 +133,8 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
   }
   result.archive = string(*archive, "file");
   result.checksum = string(*archive, "checksum");
-  if (string(*package, "registry-name") != key.package ||
+  if (!validRegistryPackage(key.registry, key.package) ||
+      string(*package, "registry-name") != key.package ||
       result.version != version || !isPortableProjectName(result.name) ||
       !parsePackageVersion(result.version) ||
       result.archive != "source.gtipkg" ||
@@ -165,8 +182,7 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
       } else {
         fail();
       }
-      if (!validRegistryName(dep.key.registry) ||
-          !validRegistryName(dep.key.package) ||
+      if (!validRegistryPackage(dep.key.registry, dep.key.package) ||
           (!PackageVersionRequirement::parse(dep.requirement) &&
            !validRegistryTag(dep.requirement))) {
         fail();
