@@ -1229,6 +1229,21 @@
    "name": "i1433_view_in_closure_beside_unsafe",
    "got": "accept",
    "report": "#1433"
+  },
+  {
+   "name": "i927_rebuilt_unwritten_result",
+   "got": "accept",
+   "report": "RFC 0021 follows Rust: an unwritten result borrows the parameter"
+  },
+  {
+   "name": "i1092_exchange_unwritten_result",
+   "got": "accept",
+   "report": "RFC 0021 follows Rust: an unwritten result borrows the parameter"
+  },
+  {
+   "name": "i1092_exchange_written_ok",
+   "got": "ice",
+   "report": "#1420"
   }
  ],
  "new": [

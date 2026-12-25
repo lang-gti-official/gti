@@ -2309,6 +2309,95 @@ PLACES = Group(
             for late, end in ((False, "read_first"), (True, "read_last")))),
     ))
 
+# Unwritten lifetimes in a result --------------------------------------------------------------
+
+KEEPER = ("class Keeper<lifetime a> {\npublic:\n  @T item;\n  Keeper(@T item) : item(item) {}\n%s};\n%s",
+          "struct Keeper<'a> { item: @T }\nimpl<'a> Keeper<'a> {\n%s}\n%s")
+LINKED = ("class Linked<lifetime a, lifetime b> {\npublic:\n  mut $H(a)&<b> item;\n"
+          "  Linked(mut $H(a)&<b> item) : item(item) {}\n%s};\n%s",
+          "struct Linked<'a, 'b> { item: &'b mut $H(a) }\nimpl<'a, 'b> Linked<'a, 'b> {\n%s}\n%s")
+
+
+def elided(name: str, holds: str, method: tuple[str, str], function: tuple[str, str], alive: bool,
+           never: bool, **options) -> Route:
+    """The object that a result was taken from ends first, or lives as long as the result."""
+    kind = {"object": "$H(a)", "text": "$P"}[holds]
+    parts = [text.replace("@T", kind) % (inside, outside)
+             for text, inside, outside in zip(KEEPER, method, function)]
+    call = ("get(k)", "get(&k)") if function[0] else ("k.get()", "k.get()")
+    made, taken = ("$M($O;_)", call) if holds == "object" else (
+        "$O", tuple(f"$M({text};_)" for text in call))
+    before, after = ("", "") if alive else ("{ ", " }")
+    return variant(name, T(*parts), vector("$H(_)"), T(
+        f"{before}Keeper<_> k{{{made}}}; out.push_back({taken[0]});{after}",
+        f"{before}let k = Keeper {{ item: {made} }}; out.push({taken[1]});{after}"),
+        FIRST, OUT, holders=COPYABLE if holds == "object" else ONE, never=never, inner=never,
+        repeatable=not alive, **options)
+
+
+def elided_link(name: str, method: tuple[str, str], function: tuple[str, str], never: bool,
+                **options) -> Route:
+    """The object is behind a `mut` reference, so its own lifetime cannot be shortened."""
+    parts = [text % (inside, outside) for text, inside, outside in zip(LINKED, method, function)]
+    call = ("get(l)", "get(&mut l)") if function[0] else ("l.get()", "l.get()")
+    return variant(name, T(*parts), T("mut $H(_) slot = $M($V;_);", "let mut slot = $M($V;_);"), T(
+        f"{{ mut Linked<_, _> l{{slot}}; {call[0]} = $M($O;_); }}",
+        f"{{ let mut l = Linked {{ item: &mut slot }}; *{call[1]} = $M($O;_); }}"),
+        Pair("read(slot)", "read(&slot)"), None, assigns=True, holders=COPYABLE, never=never,
+        unrelated=never, **options)
+
+
+def elided_forms() -> tuple[Route, ...]:
+    """Each result as a method's and a function's, unwritten and written."""
+    routes = []
+    for holds, *unwritten, long in (("object", "$H(e)", "$H(x)", "$H(a)"),
+                                    ("text", "$E", "$x", "$P")):
+        for way in ("method", "function"):
+            def forms(result: tuple[str, str], written: bool):
+                if way == "method":
+                    return ((f"  {result[0]} get() {{ return this.item; }}\n",
+                             f"  fn get<'x>(&'x self) -> {result[1]} {{ self.item }}\n"), ("", ""))
+                return (("", ""), (
+                    f"{result[0]} get{'<lifetime a>' if written else ''}"
+                    f"(Keeper{'<a>' if written else ''}& k) {{ return k.item; }}\n",
+                    f"fn get<'x, 'a>(k: &'x Keeper<'a>) -> {result[1]} {{ k.item }}\n"))
+            name = f"{way}_{holds}"
+            routes += [
+                elided(f"{name}_unwritten", holds, *forms(unwritten, False), alive=False, never=True,
+                       twin=f"elided_result.{name}_written"),
+                elided(f"{name}_unwritten_alive", holds, *forms(unwritten, False), alive=True,
+                       never=False),
+                elided(f"{name}_written", holds, *forms((long, long), True), alive=False,
+                       never=False)]
+    body = ("return this.item;", "self.item")
+    routes += [
+        elided_link("method_mut_unwritten", (
+            f"  mut $H(e)& get() mut {{ {body[0]} }}\n",
+            f"  fn get(&mut self) -> &mut $H(_) {{ {body[1]} }}\n"), ("", ""), never=True,
+            twin="elided_result.method_mut_written"),
+        elided_link("method_mut_written", (
+            f"  mut $H(a)&<this> get() mut {{ {body[0]} }}\n",
+            f"  fn get(&mut self) -> &mut $H(a) {{ {body[1]} }}\n"), ("", ""), never=False),
+        elided_link("function_mut_unwritten", ("", ""), (
+            "mut $H(e)& get(mut Linked& l) { return l.item; }\n",
+            "fn get<'x, 'a, 'b>(l: &'x mut Linked<'a, 'b>) -> &'x mut $H(x) { l.item }\n"), never=True,
+            twin="elided_result.function_mut_written"),
+        elided_link("function_mut_written", ("", ""), (
+            "mut $H(a)&<s> get<lifetime a, lifetime b, lifetime s>(mut Linked<a, b>&<s> l) "
+            "{ return l.item; }\n",
+            "fn get<'x, 'a, 'b>(l: &'x mut Linked<'a, 'b>) -> &'x mut $H(a) { l.item }\n"),
+            never=False)]
+    return tuple(routes)
+
+
+ELIDED = Group(
+    "Every unwritten lifetime in a result is the elided one, as in Rust, in methods and in "
+    "functions. A longer one that the body happens to return has to be written. The elided "
+    "one of a function with one reference parameter is that reference'x, also if the object "
+    "behind it has lifetimes of its own, where Rust asks for a written one.", (
+        Shape("elided_result", elided_forms()),))
+
+
 # Decided differences ----------------------------------------------------------------------
 
 OWN_NAME = "a class's own name"
@@ -2462,7 +2551,8 @@ GROUPS: dict[str, Group] = {
     "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC,
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
-    "failures": FAILURES, "decided differences": DIFFERENCES}
+    "failures": FAILURES, "unwritten results": ELIDED,
+    "decided differences": DIFFERENCES}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

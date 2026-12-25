@@ -1,5 +1,4 @@
-// #927: The owner is unchanged while the object is used.
-//@ check-pass
+// #927: The unwritten result of `get` borrows its parameter, a local of `put`, which stores it.
 import std.vector;
 class Point { public: int y; Point(int y) : y(y) {} };
 class Holder { public: Point& p; Holder(Point& p) : p(p) {} };

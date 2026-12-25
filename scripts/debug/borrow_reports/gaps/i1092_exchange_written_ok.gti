@@ -4,31 +4,31 @@ import std.string;
 import std.utility;
 import std.vector;
 mut int64_t dropped = 0;
-struct Entry {
-  mut std::string_view text = "literal";
+struct Entry<lifetime a> {
+  mut std::string_view<a> text = "literal";
   Entry() = default;
   ~Entry() { dropped = dropped + 1; }
 };
-class Holder {
+class Holder<lifetime a> {
 public:
-  mut std::vector<Entry> data{};
+  mut std::vector<Entry<a>> data{};
   Holder() = default;
-  std::vector<Entry> replace(std::vector<Entry> next) mut {
+  std::vector<Entry<a>> replace(std::vector<Entry<a>> next) mut {
     auto previous = std::move(this.data);
     this.data = std::move(next);
     return std::move(previous);
   }
-  void exchange(mut Holder& other) mut {
+  void exchange(mut Holder<a>& other) mut {
     auto previous = std::move(this.data);
     this.data = other.replace(std::move(previous));
   }
 };
 int main() {
   std::string owner{"text"};
-  mut Holder keep{};
+  mut Holder<_> keep{};
   {
-    mut Holder scratch{};
-    scratch.data.push_back(Entry());
+    mut Holder<_> scratch{};
+    scratch.data.push_back(Entry<_>());
     scratch.data[0u64].text = owner.view();
     keep.exchange(scratch);
   }
