@@ -94,8 +94,9 @@ private:
   RegionSchemeProvider &schemes;
   TypeTable types;
   InferredTable inferred;
-  // The methods whose bodies lend what their object refers to. One that did
-  // not once stays out, so that bodies which call each other settle.
+  // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
+  // cursor: their bodies lend what it refers to, and were excused nothing. One
+  // that did not once stays out, so that bodies which call each other settle.
   std::set<Key> lending;
   std::set<Key> keeping;
   std::map<Key, std::vector<Key>> callers;
@@ -564,7 +565,7 @@ private:
       ++report.unsupported["a body without code to follow"];
 
     start = Clock::now();
-    const Solution solution = solve(problem);
+    Solution solution = solve(problem);
     report.solveMicroseconds += since(start);
     report.nodeVisits += solution.nodeVisits;
     start = Clock::now();
@@ -595,6 +596,13 @@ private:
       if (!error.source)
         error.source = error.borrow;
     }
+    // LC-5: by hand, such an element borrows the cursor after all.
+    const bool excused =
+        generated.excused &&
+        std::erase_if(solution.missing, [&](const MissingRelation &missing) {
+          return std::pair{missing.longer, missing.shorter} ==
+                 *generated.excused;
+        }) != 0;
     // Conflicts stand whatever a callee without its body needs.
     std::vector<RegionCheckError> certain = report.errors;
     std::vector<std::optional<Relation>> about(report.errors.size());
@@ -662,7 +670,8 @@ private:
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
-    if (!generated.lends || report.verdict != RegionVerdict::Accepted)
+    if (!generated.lends || excused ||
+        report.verdict != RegionVerdict::Accepted)
       keeping.insert(key);
     if (keeping.contains(key))
       lending.erase(key);
@@ -1243,6 +1252,10 @@ std::optional<std::set<std::string>> printRegionCheck(
   options.hirExpressions = nullptr;
   options.bodyStore = nullptr;
   options.preambleCache = nullptr;
+  // Only the library's bodies that an artifact reaches are lowered for it, so
+  // only they are judged. A plain check lowers and judges every body.
+  if (options.lowerLibraryReachableOnly)
+    options.trustedBodies = TrustedBodyAnalysis::Reachable;
   // One analysis can lower a program again; the last MIR counts.
   std::optional<RegionCheckReport> report;
   std::string text;
@@ -1257,9 +1270,12 @@ std::optional<std::set<std::string>> printRegionCheck(
     report = checkRegions(hir, mir, schemes);
     settleRegionBodies(hir, mir, *report);
   };
-  const std::string_view wanted = requested;
+  const std::string wanted = ',' + std::string(requested) + ',';
+  const auto asks = [&](std::string_view name) {
+    return wanted.find(',' + std::string(name) + ',') != std::string::npos;
+  };
   std::vector<Diagnostic> overlooked;
-  if (wanted.ends_with("past-refusals"))
+  if (asks("past-refusals"))
     options.overlook = [&](const Diagnostic &error) {
       static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
                                                       "GTI-S2127"};
@@ -1282,8 +1298,7 @@ std::optional<std::set<std::string>> printRegionCheck(
   }
   const RegionCheckReport *checked = report ? &*report : nullptr;
   std::string message =
-      formatRegionCheck(result, checked, wanted.starts_with("all"),
-                        wanted.ends_with("beside-errors"));
+      formatRegionCheck(result, checked, asks("all"), asks("beside-errors"));
   if (!overlooked.empty())
     message = formatPastRefusal(overlooked, message);
   std::cerr << message;

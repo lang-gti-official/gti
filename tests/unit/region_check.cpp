@@ -5539,6 +5539,407 @@ int main() { return 0; }
                {}, {}, true);
 }
 
+// MIR borrows the operands of an operator in the one instruction that calls it.
+// Each of them is needed until the call, so they are compared with each other
+// as the arguments of a function are. rustc 1.99 gives the same verdicts for
+// `Item: AddAssign<&Item>` and so on.
+GTI_UNIT_TEST(region_check_operands_of_one_instruction) {
+  return check("operators that borrow a place twice", R"(
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(Item& other) mut { this.n += other.n; }
+  void operator-=(int other) mut { this.n -= other; }
+  void operator*=(Item other) mut { this.n *= other.n; }
+  Item operator+(mut Item& other) { other.n = 2; return Item(); }
+  bool operator==(Item& other) { return this.n == other.n; }
+  int operator[](Item& other) mut { this.n = 3; return other.n; }
+  int operator()(mut Item& left, Item& right) { left.n = 4; return right.n; }
+  int operator()(mut Item& left, mut Item& right, int by) { left.n = by; return right.n; }
+  void operator++() mut { this.n += 1; }
+  mut int& operator*() mut { return this.n; }
+  mut Item& operator<<(mut Item& other) mut { other.n = 4; return this; }
+};
+Item& same(Item& of) { return of; }
+class Outer { public: mut Item left; mut Item right; Outer() : left(Item()), right(Item()) {} };
+class Refs<lifetime a, lifetime b> { public: mut Item&<a> x; mut Item&<b> y; Refs(mut Item&<a> x, mut Item&<b> y) : x(x), y(y) {} };
+void local() { mut Item x{}; x += x; }
+void reference(mut Item& x) { x += x; }
+void field(mut Outer& o) { o.left += o.left; }
+void element() { mut Item v[2] = {Item(), Item()}; v[0] += v[0]; }
+void stored(mut Refs& r) { r.x += r.x; }
+void earlier(mut Item& x) { Item& r = x; x += r; }
+void returned(mut Item& x) { x += same(x); }
+void index(mut Item& x) { int a = x[x]; }
+void indexOther(mut Item& x, Item& y) { int a = x[y]; }
+void callBoth(Item& f, mut Item& x) { int a = f(x, x); }
+void callMut(Item& f, mut Item& x) { int a = f(x, x, 1); }
+void callTwoMut(Item& f, mut Item& x, mut Item& y) { int a = f(x, y, 1); }
+void callTwo(Item& f, mut Item& x, Item& y) { int a = f(x, y); }
+void plus(mut Item& x) { Item a = x + x; }
+void plusOther(mut Item& x, mut Item& y) { Item a = x + y; }
+void shift(mut Item& x) { x << x; }
+void shiftField(mut Outer& x) { x.left << x.right; }
+void compare(Item& x) { bool a = x == x; }
+void byValue(mut Item& x) { x -= x.n; }
+void fields(mut Outer& o) { o.left += o.right; }
+void storedFields(mut Refs& r) { r.x += r.y; }
+void elements() { mut Item v[2] = {Item(), Item()}; Item w[2] = {Item(), Item()}; v[0] += w[0]; }
+void step(mut Item& x) { ++x; int a = *x; }
+void both(mut Item& a, Item& b) { a.n = b.n; }
+void whole(mut Item& a, Outer& b) { a.n = b.left.n; }
+void fieldAndWhole(mut Outer& o) { whole(o.left, o); }
+void kept(mut Item& x) { mut Refs r{x, x}; r.x += r.x; }
+void keptApart(mut Outer& o) { mut Refs r{o.left, o.right}; r.x += r.y; }
+class Sum { public: mut int n = 0; Sum() = default; void operator+=(Outer& all) mut { this.n += all.left.n; } };
+class Holder { public: mut Sum sum; mut Outer all; Holder() : sum(Sum()), all(Outer()) {} void add() mut { this.sum += this.all; } };
+int main() { return 0; }
+)",
+               {
+                   {"local", rejected, "conflicts"},
+                   {"reference", rejected, "conflicts"},
+                   {"field", rejected, "conflicts"},
+                   {"element", rejected, "conflicts"},
+                   {"stored", rejected, "conflicts"},
+                   {"earlier", rejected, "conflicts"},
+                   {"returned", rejected, "conflicts"},
+                   {"index", rejected, "conflicts"},
+                   {"callBoth", rejected, "conflicts"},
+                   {"callMut", rejected, "conflicts"},
+                   {"callTwoMut", accepted},
+                   {"plus", rejected, "conflicts"},
+                   {"shift", rejected, "conflicts"},
+                   {"fieldAndWhole", rejected, "conflicts"},
+                   {"kept", rejected, "conflicts"},
+                   {"indexOther", accepted},
+                   {"callTwo", accepted},
+                   {"plusOther", accepted},
+                   {"shiftField", accepted},
+                   {"compare", accepted},
+                   {"byValue", accepted},
+                   {"fields", accepted},
+                   {"storedFields", accepted},
+                   {"elements", accepted},
+                   {"step", accepted},
+                   {"keptApart", accepted},
+                   {"Holder::add", accepted},
+               },
+               {}, {}, true);
+}
+
+// No operand may be made at the point of another that it conflicts with: the
+// solver would not compare them. Lowering makes no such join.
+GTI_UNIT_TEST(region_check_operands_of_one_step) {
+  const std::string source = R"(
+class Item { public: mut int n = 1; Item() = default; };
+void joined(bool first, mut Item& x) { int n = first ? 1 : 2; x.n = n; }
+int main() { return 0; }
+)";
+  return check("as lowered", source, {{"joined", accepted}}) +
+         check(
+             "with a join of two borrows", source, {{"joined", unsupported}},
+             [](const HirProgram &hir, MirProgram &program) {
+               MirBody &body = bodyOf(hir, program, "joined");
+               const auto item =
+                   std::ranges::find_if(body.places, [](const MirPlace &place) {
+                     return place.type.kind == SemanticType::Kind::Class &&
+                            place.projections.size() == 1;
+                   });
+               const auto jump =
+                   std::ranges::find_if(body.blocks, [](const MirBlock &block) {
+                     return block.terminator.kind == MirTerminatorKind::Goto;
+                   });
+               const MirBlockId target = jump->terminator.target;
+               for (const auto kind :
+                    {MirOperandKind::BorrowWrite, MirOperandKind::BorrowRead}) {
+                 MirValue value = body.values.front();
+                 value.id = body.values.size() + 1;
+                 value.info.type = SemanticType::referenceTo(
+                     item->type, kind == MirOperandKind::BorrowWrite
+                                     ? AccessMode::Mutable
+                                     : AccessMode::ReadOnly);
+                 body.values.push_back(value);
+                 MirOperand operand;
+                 operand.kind = kind;
+                 operand.place = item->id;
+                 operand.type = item->type;
+                 for (MirBlock &block : body.blocks) {
+                   if (block.id == target)
+                     block.parameters.push_back(
+                         {.value = value.id, .type = value.info.type});
+                   if (block.terminator.target == target)
+                     block.terminator.targetArguments.push_back(operand);
+                   if (block.terminator.elseTarget == target)
+                     block.terminator.elseArguments.push_back(operand);
+                 }
+               }
+             });
+}
+
+// Programs with cursors over a pair of boxes, which keep the elements' numbers.
+std::string cursorProgram(std::string_view rest) {
+  return std::string(R"(
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class End { public: End() {} };
+class Pair {
+public:
+  mut Box first; mut Box second;
+  Pair() : first(Box()), second(Box()) {}
+};
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+)") + std::string(rest) +
+         "int main() { return 0; }\n";
+}
+
+// A lifetime written in the result decides what an element borrows. The body is
+// held to it, except that the attribute lets it return a stored `mut`
+// reference's lifetime out of a shorter `mut this`. By hand such an element
+// borrows the cursor, or two of them could be the same.
+GTI_UNIT_TEST(region_check_written_loop_elements) {
+  return check("elements with a written lifetime", cursorProgram(R"(
+int zero = 0;
+[[unsafe_disjoint]] class Written<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Written(mut Pair&<a> pair) : pair(pair) {}
+  mut Box&<a> operator*() mut { if (this.position == 0) { return this.pair.first; } return this.pair.second; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class WrittenRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  WrittenRange(mut Pair&<a> pair) : pair(pair) {}
+  Written<_> begin_mut() mut { return Written<_>(this.pair); }
+  End end() { return End(); }
+};
+class Bare<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Bare(mut Pair&<a> pair) : pair(pair) {}
+  mut Box&<a> operator*() mut { if (this.position == 0) { return this.pair.first; } return this.pair.second; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+[[unsafe_disjoint]] class Hoard<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+  mut Kept<a> held;
+public:
+  Hoard(mut Pair&<a> pair, Kept<a> held) : pair(pair), held(held) {}
+  mut Box&<a> operator*() mut { this.held = Kept<a>(this.pair.first.number); return this.pair.second; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+[[unsafe_disjoint]] class Part<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+  mut Box own;
+public:
+  Part(mut Pair&<a> pair) : pair(pair), own(Box()) {}
+  mut Box&<a> operator*() mut { return this.own; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+[[unsafe_disjoint]] class Other<lifetime a, lifetime b> {
+  mut Pair&<a> pair; mut Pair&<b> other;
+public:
+  Other(mut Pair&<a> pair, mut Pair&<b> other) : pair(pair), other(other) {}
+  mut Box&<b> operator*() mut { return this.pair.first; }
+};
+[[unsafe_disjoint]] class Vouched<lifetime a> {
+  mut Pair&<a> pair; mut Box* at = nullptr;
+public:
+  Vouched(mut Pair&<a> pair, mut Box* at) : pair(pair) { this.at = at; }
+  mut Box&<a> operator*() mut { unsafe { return *this.at; } }
+};
+int loop() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut WrittenRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int changedAfter() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut WrittenRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  pair.first.add();
+  return kept.number;
+}
+int twiceByHand() {
+  mut Pair pair{}; mut Written step{pair};
+  mut Box& one = *step; mut Box& two = *step;
+  two.add(); one.add();
+  return 0;
+}
+int byHandInALoop() {
+  mut Pair pair{}; mut Pair other{}; mut Written step{pair}; mut WrittenRange range{other};
+  int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : range) { box.add(); mut Box& hand = *step; hand.add(); keep(kept, hand.number); }
+  return kept.number;
+}
+int onceByHand() {
+  mut Pair pair{}; mut Written step{pair};
+  mut Box& one = *step; one.add();
+  ++step;
+  mut Box& two = *step; two.add();
+  return 0;
+}
+int vouchedByHand(mut Box* at) {
+  mut Pair pair{}; mut Vouched step{pair, at};
+  mut Box& one = *step; mut Box& two = *step;
+  two.add(); one.add();
+  return 0;
+}
+)"),
+               {{"Written::__gti_operator_dereference", accepted},
+                {"Bare::__gti_operator_dereference", rejected, "must outlive"},
+                {"Hoard::__gti_operator_dereference", rejected, "must outlive"},
+                {"Part::__gti_operator_dereference", rejected, "must outlive"},
+                {"Other::__gti_operator_dereference", rejected, "must outlive"},
+                {"Vouched::__gti_operator_dereference", accepted},
+                {"loop", accepted},
+                {"changedAfter", rejected, "conflicts"},
+                {"twiceByHand", rejected, "conflicts"},
+                {"byHandInALoop", rejected, "conflicts"},
+                {"onceByHand", accepted},
+                {"vouchedByHand", accepted}},
+               {}, {}, true);
+}
+
+// Without a written lifetime an element borrows the cursor until the body is
+// proved to lend what the cursor refers to.
+GTI_UNIT_TEST(region_check_unproved_loop_elements) {
+  return check("elements that borrow the cursor", cursorProgram(R"(
+mut int steps = 0;
+mut Box& again_of(mut Again<_>& step) { return *step; }
+[[unsafe_disjoint]] class Again<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Again(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { if (this.position == 0) { return this.pair.first; } this.position = 0; return again_of(this); }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class AgainRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  AgainRange(mut Pair&<a> pair) : pair(pair) {}
+  Again<_> begin_mut() mut { return Again<_>(this.pair); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Global<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Global(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { mut int& count = steps; count += 1; return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class GlobalRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  GlobalRange(mut Pair&<a> pair) : pair(pair) {}
+  Global<_> begin_mut() mut { return Global<_>(this.pair); }
+  End end() { return End(); }
+};
+mut Box& counted(mut Pair& pair) { mut int& count = steps; count += 1; return pair.first; }
+[[unsafe_disjoint]] class Called<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Called(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { return counted(this.pair); }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class CalledRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  CalledRange(mut Pair&<a> pair) : pair(pair) {}
+  Called<_> begin_mut() mut { return Called<_>(this.pair); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Open<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Open(mut Pair&<a> pair) : pair(pair) {}
+  virtual mut Box& operator*() mut { return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class OpenRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  OpenRange(mut Pair&<a> pair) : pair(pair) {}
+  Open<_> begin_mut() mut { return Open<_>(this.pair); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Both<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Both(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { return this.pair.first; }
+  Box& operator*() { return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class BothRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  BothRange(mut Pair&<a> pair) : pair(pair) {}
+  Both<_> begin_mut() mut { return Both<_>(this.pair); }
+  End end() { return End(); }
+};
+class BothReadRange<lifetime a> {
+  mut Pair&<a> pair; mut Pair* at = nullptr;
+public:
+  BothReadRange(mut Pair&<a> pair, mut Pair* at) : pair(pair) { this.at = at; }
+  Both<_> begin() { unsafe { return Both<_>(*this.at); } }
+  End end() { return End(); }
+};
+int again() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut AgainRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int unjudged() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut GlobalRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int unjudgedCallee() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut CalledRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int overridable() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut OpenRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int both() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut BothRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int readOnly(mut Pair* at) {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut BothReadRange range{pair, at};
+  for (Box& box : range) { keep(kept, box.number); }
+  return kept.number;
+}
+)"),
+               {{"again", rejected, "conflicts"},
+                {"unjudged", rejected, "conflicts"},
+                {"unjudgedCallee", unsupported},
+                {"overridable", rejected, "conflicts"},
+                {"both", accepted},
+                {"readOnly", rejected, "conflicts"}},
+               {}, {}, true);
+}
+
 // The compiler walks a fixed array itself, and each step has another element.
 // rustc 1.99 gives the same verdicts for `for box in boxes.iter_mut()`.
 GTI_UNIT_TEST(region_check_array_loop_elements) {
@@ -5583,9 +5984,54 @@ int twoLoops() {
   for (mut Box& outer : boxes) { for (mut Box& inner : boxes) { inner.add(); } outer.add(); }
   return 0;
 }
+int overwritten() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); boxes = {Box(), Box()}; }
+  return kept.number;
+}
+int moved() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); }
+  auto gone = std::move(boxes);
+  return kept.number;
+}
+int indexed() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut int i = 0; i < 2; i++) { boxes[i].add(); keep(kept, boxes[i].number); }
+  return kept.number;
+}
+class Boxes { public: mut Box all[2] = {Box(), Box()}; Boxes() = default; };
+int part() {
+  mut Boxes boxes{}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int partAndWhole() {
+  mut Boxes boxes{}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { keep(kept, box.number); boxes = Boxes(); }
+  return kept.number;
+}
+void behind(mut Boxes& boxes) {
+  int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { box.add(); keep(kept, box.number); }
+  boxes.all[0].add();
+}
+int behindAndUsed(mut Boxes& boxes) {
+  int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { keep(kept, box.number); }
+  boxes.all[0].add();
+  return kept.number;
+}
 int main() { return 0; }
 )",
-               {{"kept", accepted},
+               {{"overwritten", rejected, "conflicts"},
+                {"moved", rejected, "conflicts"},
+                {"indexed", rejected, "conflicts"},
+                {"part", accepted},
+                {"partAndWhole", rejected, "conflicts"},
+                {"behind", accepted},
+                {"behindAndUsed", rejected, "conflicts"},
+                {"kept", accepted},
                 {"sameStep", rejected, "conflicts"},
                 {"afterTheLoop", rejected, "conflicts"},
                 {"throughTheArray", rejected, "conflicts"},
@@ -5671,6 +6117,23 @@ int main() { return 0; }
                 {"deadRebuild", rejected, "the end of its value"},
                 {"deadLambda", rejected, "the end of its value"}},
                {}, {}, true);
+}
+
+// A body that uses a name which is an alias for a type with a lifetime
+// somewhere is not judged. A variable of that name is no such use.
+GTI_UNIT_TEST(region_check_variables_named_like_types) {
+  return check(
+      "a variable with the name of an alias", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int one = 1;
+class Keeps { public: using mark = V<static>; Keeps() {} mark make() { return mark(one); } };
+class Reader { public: mut int n = 1; Reader() = default; int position() { return this.n; } };
+int parameter(Reader mark) { return mark.position(); }
+int local() { mut Reader mark{}; mark.n = 2; return mark.position(); }
+int loop() { mut int sum = 0; for (mut int mark = 0; mark < 2; mark++) { sum += mark; } return sum; }
+int main() { return 0; }
+)",
+      {{"parameter", accepted}, {"local", accepted}, {"loop", accepted}});
 }
 
 // A constructor can choose what its one reference refers to among several

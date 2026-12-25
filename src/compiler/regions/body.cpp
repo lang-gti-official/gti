@@ -89,8 +89,14 @@ public:
           if (instruction.kind == MirInstructionKind::Initialize ||
               instruction.kind == MirInstructionKind::InitializeBase)
             stagedInitializers.insert(instruction.constructorInitializer);
+          stagedAt = output.problem.pointCount;
+          output.problem.pointCount += stagedOperands(instruction);
           const Point at = nextPoint();
+          stagedEnd = at;
+          receiverOperand =
+              instruction.receiver ? &*instruction.receiver : nullptr;
           generate(instruction, at);
+          stagedAt = stagedEnd;
           makesLoan = false;
           if (instruction.result) {
             results.emplace_back(*instruction.result, at);
@@ -254,6 +260,8 @@ private:
     owed.clear();
     evaluated = 0;
     whole.reset();
+    firstLoan = output.problem.loans.size();
+    firstAccess = output.problem.accesses.size();
   }
   void relates(Region region) {
     if (related.size() <= region)
@@ -283,6 +291,51 @@ private:
         value = types.referent(value);
       }
   }
+  // MIR can borrow several operands in one instruction, as the call of an
+  // operator does. Each of them gets a point of its own before that of the
+  // instruction, in their order, and is needed until then. The receiver is
+  // borrowed last, like the two-phase borrow of a call whose arguments have
+  // instructions of their own. What was made in an earlier instruction is
+  // there already.
+  Point stagedAt = 0;
+  Point stagedEnd = 0;
+  const MirOperand *receiverOperand = nullptr;
+  static bool usesPlace(const MirOperand &operand) {
+    return operand.kind != MirOperandKind::Value &&
+           operand.kind != MirOperandKind::Constant;
+  }
+  static Point stagedOperands(const MirInstruction &instruction) {
+    if (instruction.operands.size() +
+            static_cast<std::size_t>(instruction.receiver.has_value()) <
+        2)
+      return 0;
+    return static_cast<Point>(
+        std::ranges::count_if(instruction.operands, usesPlace));
+  }
+
+  // Which operand each loan and access is for; 0 is none.
+  std::size_t evaluation = 0;
+  std::size_t evaluations = 0;
+  std::vector<std::size_t> loanOperands;
+  std::vector<std::size_t> accessOperands;
+  std::size_t firstLoan = 0;
+  std::size_t firstAccess = 0;
+  // A loan has no effect on what else happens at the point where it is made.
+  // So two operands must not be made at one point if one could forbid the
+  // other.
+  void checkOperands() {
+    loanOperands.resize(output.problem.loans.size());
+    accessOperands.resize(output.problem.accesses.size());
+    for (std::size_t i = firstLoan; i < output.problem.loans.size(); ++i)
+      for (std::size_t j = firstAccess; j < output.problem.accesses.size(); ++j)
+        if (const Loan &loan = output.problem.loans[i];
+            loanOperands[i] != 0 && accessOperands[j] != 0 &&
+            loanOperands[i] != accessOperands[j] &&
+            loan.issued == output.problem.accesses[j].at &&
+            conflicts(loan, output.problem.accesses[j]))
+          return unsupported("operands of one step that conflict");
+  }
+
   bool allRelated(const Typed &value) const {
     return std::all_of(
         value.regions.begin(), value.regions.end(), [&](Region region) {
@@ -291,6 +344,7 @@ private:
         });
   }
   void settle(std::string_view what) {
+    checkOperands();
     if (reported)
       return;
     for (const Region region : owed)
@@ -1325,6 +1379,8 @@ private:
         if (const auto loan = exclusiveLoans.find(range->second);
             loan != exclusiveLoans.end())
           through = loan->second;
+    accessOperands.resize(output.problem.accesses.size());
+    accessOperands.push_back(evaluation);
     output.problem.accesses.push_back({at, place.place, kind, through});
     output.accesses.push_back({current, what});
   }
@@ -1334,6 +1390,7 @@ private:
     if (place.references.empty())
       storages[place.storage].borrowed = true;
     const Root root = storages[place.storage].root;
+    loanOperands.push_back(evaluation);
     output.problem.loans.push_back(
         {.region = region,
          .issued = at,
@@ -1413,41 +1470,71 @@ private:
   // goes through a `mut` reference that the object keeps.
   std::unordered_set<std::size_t> throughObject;
 
-  // Whether the reference that a method returns is made from what its object
-  // refers to, and never from the object itself.
-  [[nodiscard]] bool lends() const {
+  // What LC-5 says of `operator*() mut` depends on its body: whether every
+  // element that it returns is made from what its object refers to, and never
+  // from the object itself. An overridable one is known only by its signature.
+  void findElementSource() {
     const SignatureShape *shape = output.signature;
     if (!shape || !shape->receiver || !hasResult ||
+        address.kind != MirBodyKind::Function ||
         shape->receiver->type.kind != Kind::Reference ||
+        shape->receiver->type.referenceAccess != AccessMode::Mutable ||
         declaredResult.type.kind != Kind::Reference ||
         declaredResult.type.referenceAccess != AccessMode::Mutable ||
-        shape->receiver->regions.front() == staticRegion)
-      return false;
-    std::unordered_map<Region, std::vector<Region>> sources;
+        shape->receiver->regions.front() == staticRegion ||
+        shape->result->regions.front() == staticRegion ||
+        !elementOperator(*program.findFunctionInstance(address.owner)))
+      return;
+    const Region position = shape->receiver->regions.front();
+    const auto object =
+        std::ranges::find_if(output.positionOf, [&](const auto &entry) {
+          return entry.second + 1 == position;
+        });
+    const Region element = declaredResult.regions.front();
+    if (object == output.positionOf.end())
+      return;
+    const auto &flows = output.problem.flows;
     std::vector<Region> pending;
-    for (std::size_t i = 0; i < output.problem.flows.size(); ++i) {
-      const Flow &made = output.problem.flows[i];
-      if (output.flows[i].what == "a return" &&
-          made.shorter == declaredResult.regions.front())
-        pending.push_back(made.longer);
-      if (!throughObject.contains(i))
-        sources[made.shorter].push_back(made.longer);
-    }
-    if (pending.empty())
-      return false;
+    for (std::size_t i = 0; i < flows.size(); ++i)
+      if (output.flows[i].what == "a return" && flows[i].shorter == element)
+        pending.push_back(flows[i].longer);
+    output.lends = !pending.empty();
     std::unordered_set<Region> seen(pending.begin(), pending.end());
-    while (!pending.empty()) {
+    while (output.lends && !pending.empty()) {
       const Region next = pending.back();
       pending.pop_back();
-      if (const auto position = output.positionOf.find(next);
-          position != output.positionOf.end() &&
-          position->second + 1 == shape->receiver->regions.front())
-        return false;
-      for (const Region source : sources[next])
-        if (seen.insert(source).second)
-          pending.push_back(source);
+      output.lends = next != object->first;
+      for (std::size_t i = 0; i < flows.size(); ++i)
+        if (flows[i].shorter == next && !throughObject.contains(i) &&
+            seen.insert(flows[i].longer).second)
+          pending.push_back(flows[i].longer);
     }
-    return true;
+    // The attribute excuses only what is returned: `element` is the result's
+    // own region. What the body keeps under the same name has another.
+    if (output.lends && element != object->first &&
+        disjoint(*program.findFunctionInstance(address.owner)))
+      output.excused = {object->first, element};
+  }
+
+  // An `operator*` whose body every call of it runs.
+  [[nodiscard]] static bool
+  elementOperator(const MirFunctionInstance &function) {
+    return function.overloadedOperator == OverloadedOperator::Dereference &&
+           !function.virtualMethod && !function.overrideMethod;
+  }
+
+  // Whether its class is an `[[unsafe_disjoint]]` cursor.
+  [[nodiscard]] bool disjoint(const MirFunctionInstance &function) {
+    if (!function.owner)
+      return false;
+    const auto &classes = hir.classInstances();
+    const auto owner =
+        std::ranges::find(classes, *function.owner, &HirClassInstance::id);
+    return owner != classes.end() && owner->source &&
+           std::ranges::any_of(owner->source->attributes(),
+                               [](const ClassAttribute &one) {
+                                 return one.name.lexeme == "unsafe_disjoint";
+                               });
   }
 
   std::unordered_set<LoanIndex> activated;
@@ -1455,6 +1542,8 @@ private:
     activated.insert(reservation.loan);
     access(at, reservation.source, AccessKind::Exclusive,
            "the first use of a mutable borrow", reservation.loan);
+    // The loan that was reserved forbids the same, from an earlier point on.
+    evaluation = 0;
     addLoan(at, reservation.source, region, true);
   }
 
@@ -1605,8 +1694,16 @@ private:
                  std::optional<Reservation> *reserve = nullptr,
                  const SemanticType *slot = nullptr) {
     ++evaluated;
-    Typed value = evaluateFor(operand, at, reserve, slot);
+    evaluation = ++evaluations;
+    const bool staged = stagedAt < stagedEnd && usesPlace(operand) &&
+                        &operand != receiverOperand;
+    Typed value = evaluateFor(operand, staged ? stagedAt : at, reserve, slot);
+    evaluation = 0;
     owe(value);
+    if (staged) {
+      value = park(std::move(value), stagedAt++, at);
+      owe(value);
+    }
     return value;
   }
   Typed evaluate(const MirOperand &operand, Point at,
@@ -2141,17 +2238,32 @@ private:
   }
 
   // LC-5: what a range loop's element borrows instead of the cursor: all that
-  // the cursor holds the range for.
+  // the cursor holds the range for. Outside a loop the attribute grants
+  // nothing. An element whose written lifetime the body had to be excused for
+  // then borrows the cursor as well.
   std::optional<Region> elementOf(const MirInstruction &instruction,
                                   std::pair<MirBodyKind, std::size_t> callee,
                                   const SignatureShape &signature,
                                   const Typed &result, const Typed &receiver,
                                   Point at) {
+    if (!signature.receiver || result.type.kind != Kind::Reference ||
+        signature.receiver->type.kind != Kind::Reference)
+      return std::nullopt;
+    if (signature.result->regions.front() !=
+        signature.receiver->regions.front()) {
+      const MirFunctionInstance *function =
+          callee.first == MirBodyKind::Function
+              ? program.findFunctionInstance(callee.second)
+              : nullptr;
+      if (loopElements.contains(instruction.id) || lending.contains(callee) ||
+          !function || !elementOperator(*function) || !disjoint(*function))
+        return std::nullopt;
+      const Region element = temporaryRegion();
+      flow(at, result.regions.front(), element, "an element of a cursor");
+      flow(at, receiver.regions.front(), element, "an element of a cursor");
+      return element;
+    }
     if (!loopElements.contains(instruction.id) || !lending.contains(callee) ||
-        !signature.receiver || result.type.kind != Kind::Reference ||
-        signature.receiver->type.kind != Kind::Reference ||
-        signature.result->regions.front() !=
-            signature.receiver->regions.front() ||
         std::count(signature.result->regions.begin(),
                    signature.result->regions.end(),
                    signature.result->regions.front()) != 1)
@@ -2544,7 +2656,7 @@ private:
     checkRegained();
     checkEnded();
     retireLoans();
-    output.lends = lends();
+    findElementSource();
     // Until it is activated, a reserved borrow counts as a read-only one.
     const auto waits = [&](const Reservation &reserved, std::uint32_t holder) {
       const VariableIndex variable = storages[holder].variable;

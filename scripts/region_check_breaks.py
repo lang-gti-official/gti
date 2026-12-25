@@ -223,8 +223,11 @@ brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_low
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
 
 
+brk('a variable counts as a type of its name', WRITTEN,
+    '      if (!variables.contains(name))', '      if (BROKEN || !variables.contains(name))')
+
 # --- LC-5: overwritten references, and the elements of range loops
-brk('a borrow outlives the reference it goes through', BODY, '    retireLoans();\n    output.lends', '    if (!BROKEN)\n      retireLoans();\n    output.lends')
+brk('a borrow outlives the reference it goes through', BODY, '    retireLoans();\n    findElementSource', '    if (!BROKEN)\n      retireLoans();\n    findElementSource')
 brk('overwriting a variable ends the borrows of itself', BODY,
     '            return step.kind == Projection::Kind::MutableReference;\n          }))\n        continue;',
     '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;',
@@ -243,6 +246,23 @@ brk('a cursor that keeps an address lends the range', BODY, '    if (!keepsMutab
 brk('steps over an array borrow the same element', BODY, '    if (loaned && !walked) {', '    if (loaned && (!walked || BROKEN)) {')
 brk('any `mut` borrow through a reference is a step', BODY,
     'walkedArrays.contains(storage.id);', '(BROKEN || walkedArrays.contains(storage.id));')
+brk('a cursor returns a written lifetime without the attribute', BODY,
+    '        disjoint(*program.findFunctionInstance(address.owner)))\n', '        (BROKEN || disjoint(*program.findFunctionInstance(address.owner))))\n')
+brk('a cursor lends nothing that it refers to', BODY,
+    '!throughObject.contains(i) &&', '(BROKEN || !throughObject.contains(i)) &&')
+brk('a written lifetime excuses a part of the cursor', BODY,
+    '      output.lends = next != object->first;', '      output.lends = BROKEN || next != object->first;')
+brk('the attribute grants a written lifetime by hand', BODY,
+    '      if (loopElements.contains(instruction.id) || lending', '      if (BROKEN || loopElements.contains(instruction.id) || lending')
+brk('an overridable operator lends what one body lends', BODY,
+    '           !function.virtualMethod && !function.overrideMethod;', '           (BROKEN || (!function.virtualMethod && !function.overrideMethod));')
+brk('operands of one instruction share a point', BODY,
+    '    const bool staged = stagedAt', '    const bool staged = !BROKEN && stagedAt')
+brk('operands of one step that conflict go unnoticed', BODY,
+    '          return unsupported("operands of one step that conflict");',
+    '          return BROKEN ? void() : unsupported("operands of one step that conflict");')
+brk('the check analyses every body of the library', CHECK,
+    '  if (options.lowerLibraryReachableOnly)', '  if (options.lowerLibraryReachableOnly && !BROKEN)')
 
 
 def broken_sources():
