@@ -264,6 +264,16 @@ brk('operands of one step that conflict go unnoticed', BODY,
 brk('the check analyses every body of the library', CHECK,
     '  if (options.lowerLibraryReachableOnly)', '  if (options.lowerLibraryReachableOnly && !BROKEN)')
 
+brk('a receiver behind a stored reference is borrowed last', BODY,
+    '            !keepsItsPlace(receiverPlace(call)))', '            !BROKEN && !keepsItsPlace(receiverPlace(call)))')
+brk('every receiver is borrowed before its operand', BODY,
+    '    return !place.alternative &&', '    return !BROKEN && !place.alternative &&')
+brk('an operand borrows the receiver in its first block only', BODY,
+    '        earlyReceivers[instruction.id].push_back(&call);',
+    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;')
+brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
+    unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
+
 
 def broken_sources():
     texts = {}

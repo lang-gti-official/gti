@@ -5735,9 +5735,76 @@ int main() { return 0; }
                    {"payloadOther", accepted},
                    {"refFieldOther", accepted},
                    {"indexChanged", accepted},
-                   {"through", accepted},
+                   {"through", rejected, "conflicts"},
                    {"whole", accepted},
                    {"element", accepted},
+               },
+               {}, {}, true);
+}
+
+// What a receiver's path goes through decides when it counts as borrowed. A
+// variable, a part of it and an element of an array that it holds by value stay
+// where they are, so they are borrowed after the operand (LC-5). A stored
+// reference counts as borrowed before, as rustc 1.99 has it for every receiver:
+// it rejects `rowField`, `rowLocal`, `rows` and `whole` too.
+GTI_UNIT_TEST(region_check_operator_receiver_order) {
+  return check("operands that use the receiver", R"(
+import std.vector;
+import std.memory;
+class Item { public: mut int n = 1; Item() = default; void operator+=(int other) mut { this.n += other; } int operator+(int o) { return this.n + o; } int operator[](int o) mut { return o; } };
+class Hold<lifetime a> { public: mut Item&<a> ref; mut int other = 0; Hold(mut Item&<a> ref) : ref(ref) {} };
+class Row { public: mut Item cells[2]; mut int other = 0; Row() : cells({Item(), Item()}) {} };
+class RowRef<lifetime a> { public: mut Row&<a> row; mut int other = 0; RowRef(mut Row&<a> row) : row(row) {} };
+int write(mut Hold& h) { h.ref.n = 4; return 1; }
+int touch(mut Item& x) { x.n = 3; return 1; }
+int turn(mut RowRef& r) { r.row.cells[0].n = 2; return 1; }
+int bump(mut int& x) { x = 2; return 1; }
+bool yes() { return true; }
+void ref(mut Hold& h) { h.ref += write(h); }
+void refPlus(mut Hold& h) { int a = h.ref + write(h); }
+void refIndex(mut Hold& h) { int a = h.ref[write(h)]; }
+void refNested(mut Hold& h) { h.ref += 1 + (2 * write(h)); }
+void refChoice(mut Hold& h) { h.ref += yes() ? 1 : write(h); }
+void refChoiceFirst(mut Hold& h, bool b) { h.ref += b ? write(h) : 1; }
+void refAnd(mut Hold& h, bool b) { h.ref += (b && write(h) == 1) ? 2 : 1; }
+void refRow(mut RowRef& r) { r.row.cells[0] += turn(r); }
+void refRowElement(mut RowRef& r) { r.row.cells[0] += touch(r.row.cells[0]); }
+void vectorRow(mut std::vector<Row>& v) { v[0u64].cells[0] += touch(v[0u64].cells[0]); }
+void ownedRow(mut std::unique_ptr<Row>& p) { (*p).cells[0] += touch((*p).cells[0]); }
+void refOther(mut Hold& h) { h.ref += bump(h.other); }
+void refRead(mut Hold& h) { h.ref += h.ref.n; }
+void refReadCall(mut Hold& h) { h.ref += h.ref + 1; }
+void refTwice(mut Hold& h) { h.ref += bump(h.other); h.ref += bump(h.other); h.ref.n = 1; int a = write(h); }
+void refLoop(mut Hold& h) { for (mut int i = 0; i < 3; i += 1) { h.ref += bump(h.other); int a = write(h); } }
+void refRowOther(mut RowRef& r) { r.row.cells[0] += bump(r.other); }
+void rowField(mut Row& r) { r.cells[0] += touch(r.cells[0]); }
+void rowLocal() { mut Row r{}; r.cells[0] += touch(r.cells[0]); }
+void rows() { mut Row r[2] = {Row(), Row()}; r[1].cells[0] += touch(r[1].cells[0]); }
+void whole(mut Item& x) { x += touch(x); }
+int main() { return 0; }
+)",
+               {
+                   {"ref", rejected, "conflicts"},
+                   {"refPlus", rejected, "conflicts"},
+                   {"refIndex", rejected, "conflicts"},
+                   {"refNested", rejected, "conflicts"},
+                   {"refChoice", rejected, "conflicts"},
+                   {"refChoiceFirst", rejected, "conflicts"},
+                   {"refAnd", rejected, "conflicts"},
+                   {"refRow", rejected, "conflicts"},
+                   {"refRowElement", rejected, "conflicts"},
+                   {"vectorRow", rejected, "conflicts"},
+                   {"ownedRow", rejected, "conflicts"},
+                   {"refOther", accepted},
+                   {"refRead", accepted},
+                   {"refReadCall", accepted},
+                   {"refTwice", accepted},
+                   {"refLoop", accepted},
+                   {"refRowOther", accepted},
+                   {"rowField", accepted},
+                   {"rowLocal", accepted},
+                   {"rows", accepted},
+                   {"whole", accepted},
                },
                {}, {}, true);
 }

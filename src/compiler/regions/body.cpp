@@ -65,6 +65,7 @@ public:
       return std::move(output);
     index();
     enterSignature();
+    findEarlyReceivers();
     constexpr std::uint32_t unreached = ~std::uint32_t{0};
     std::vector<std::uint32_t> blockOf(body.blocks.size() + 1, unreached);
     std::vector<const MirBlock *> order;
@@ -83,6 +84,7 @@ public:
       endBindings(block->id, 0);
       for (const MirInstruction &instruction : block->instructions) {
         if (!instruction.tombstone) {
+          borrowEarlyReceivers(instruction);
           current = instruction.id;
           begin();
           makesLoan = ownLoan(instruction);
@@ -156,6 +158,11 @@ private:
     // The references on the path: how many projections come before the step
     // through each, and its own region.
     std::vector<std::pair<std::size_t, Region>> references;
+    // How many projections only name the variable: the one through `this`, a
+    // variable that is a reference, or a captured one.
+    std::size_t named = 0;
+    // Whether the path goes through a member of a union or a payload.
+    bool alternative = false;
   };
   // A two-phase borrow that has been reserved but not used.
   struct Reservation {
@@ -311,6 +318,117 @@ private:
       return 0;
     return static_cast<Point>(
         std::ranges::count_if(instruction.operands, usesPlace));
+  }
+
+  // An operator borrows its receiver in the call itself, after the calls that
+  // make its operand. That is right as long as none of those can change which
+  // place the receiver is: a variable, or a part or an element of an array that
+  // the variable holds by value. Any other receiver counts as borrowed before
+  // its operand is made, read-only until the call as in a two-phase borrow.
+  [[nodiscard]] static bool keepsItsPlace(const Resolved &place) {
+    const auto &path = place.place.projections;
+    return !place.alternative &&
+           std::all_of(path.begin() + static_cast<std::ptrdiff_t>(
+                                          std::min(place.named, path.size())),
+                       path.end(), [](const Projection &step) {
+                         return step.kind == Projection::Kind::Part ||
+                                step.kind == Projection::Kind::Element ||
+                                step.kind == Projection::Kind::ConstantElement;
+                       });
+  }
+  [[nodiscard]] Resolved receiverPlace(const MirInstruction &call) {
+    Resolved place = resolve(call.receiver->place);
+    while (place.typed.type.kind == Kind::Reference)
+      stepThrough(place);
+    return place;
+  }
+
+  // The calls whose receiver is borrowed before each instruction, and what
+  // keeps each of these borrows until its call.
+  std::unordered_map<MirInstructionId, std::vector<const MirInstruction *>>
+      earlyReceivers;
+  std::unordered_map<MirInstructionId, std::vector<std::uint32_t>>
+      heldReceivers;
+
+  void findEarlyReceivers() {
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &call : block.instructions)
+        if (!call.tombstone && call.receiver && usesPlace(*call.receiver) &&
+            call.receiver->place != 0 && !call.operands.empty() &&
+            !keepsItsPlace(receiverPlace(call)))
+          borrowBeforeOperands(call);
+  }
+
+  void borrowBeforeOperands(const MirInstruction &call) {
+    const HirValue *value = source ? source->findValue(call.hirValue) : nullptr;
+    if (!value)
+      return unsupported("a call that the source does not have");
+    std::unordered_set<HirValueId> made;
+    std::vector<HirValueId> pending;
+    const auto inputs = [&](const HirValue &of) {
+      for (const auto *list :
+           {&of.operands, &of.defaultArguments, &of.sequencedInputs})
+        pending.insert(pending.end(), list->begin(), list->end());
+      if (of.callPlan)
+        for (const HirCallArgument &argument : of.callPlan->arguments)
+          pending.push_back(argument.value);
+    };
+    inputs(*value);
+    // Without a receiver of its own, the first operand is the receiver.
+    const std::optional<HirValueId> receiver =
+        value->receiver           ? value->receiver
+        : value->operands.empty() ? std::nullopt
+                                  : std::optional(value->operands.front());
+    if (receiver)
+      std::erase(pending, *receiver);
+    while (!pending.empty()) {
+      const HirValue *next = source->findValue(pending.back());
+      pending.pop_back();
+      if (!next || !made.insert(next->id).second)
+        continue;
+      inputs(*next);
+      if (next->receiver)
+        pending.push_back(*next->receiver);
+      if (next->callPlan && next->callPlan->receiver)
+        pending.push_back(next->callPlan->receiver->value);
+    }
+    // An operand with a choice has several blocks. Each of them borrows the
+    // receiver again, so it does not matter which ones run.
+    for (const MirBlock &block : body.blocks) {
+      bool found = false;
+      for (const MirInstruction &instruction : block.instructions) {
+        if (&instruction == &call)
+          return;
+        if (found || instruction.tombstone ||
+            !made.contains(instruction.hirValue))
+          continue;
+        found = true;
+        earlyReceivers[instruction.id].push_back(&call);
+      }
+    }
+  }
+
+  void borrowEarlyReceivers(const MirInstruction &next) {
+    if (const auto held = heldReceivers.find(next.id);
+        held != heldReceivers.end()) {
+      const Point until = nextPoint();
+      for (const std::uint32_t storage : held->second)
+        use(storage, until);
+    }
+    const auto found = earlyReceivers.find(next.id);
+    if (found == earlyReceivers.end())
+      return;
+    for (const MirInstruction *call : found->second) {
+      current = call->id;
+      const Point at = nextPoint();
+      const Typed value =
+          borrow(at, receiverPlace(*call), AccessMode::ReadOnly);
+      const std::uint32_t storage =
+          addStorage(Root::Scratch, storages.size(), value.type, false);
+      relate(at, value, storages[storage].typed, "a value");
+      define(storage, at);
+      heldReceivers[call->id].push_back(storage);
+    }
   }
 
   // Which operand each loan and access is for; 0 is none.
@@ -1262,6 +1380,8 @@ private:
               at.typed.type.kind == Kind::Reference))
       if (at.typed.type.kind == Kind::Reference)
         stepThrough(at);
+    at.named = at.place.projections.size() +
+               static_cast<std::size_t>(at.typed.type.kind == Kind::Reference);
     for (const MirPlaceProjection &step : place.projections) {
       if (step.kind != MirProjectionKind::Dereference)
         while (at.typed.type.kind == Kind::Reference)
@@ -1275,6 +1395,10 @@ private:
         const auto payload = at.typed.type.kind == Kind::Enum
                                  ? types.payloadOf(step.field)
                                  : std::nullopt;
+        if (const auto owner = program.findClassByType(at.typed.type);
+            payload || (owner != program.classInstances().end() &&
+                        owner->unionLayout.has_value()))
+          at.alternative = true;
         const bool any = !at.typed.regions.empty();
         Typed inner = types.field(at.typed, step.field);
         if (any && inner.type.kind == Kind::Unknown)
