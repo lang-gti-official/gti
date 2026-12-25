@@ -57,6 +57,10 @@ struct GeneratedBody {
   std::set<Region> staticResults;
   // The slot of the result that each of its copies stands for.
   std::map<Region, std::size_t> resultSlots;
+  // The signature's position that each lifetime of a call stands for.
+  std::map<Region, std::size_t> callPositions;
+  // The slot of a call's result that a lifetime of this body receives there.
+  std::map<std::pair<MirInstructionId, Region>, std::size_t> receivedSlots;
 };
 
 // Where control can go after a block; 0 is nowhere.

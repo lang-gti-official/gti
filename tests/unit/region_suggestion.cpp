@@ -93,6 +93,8 @@ struct Case {
   std::string callee = {};
   // What the first error says.
   std::string message = {};
+  // Today's checks refuse it, too.
+  bool refused = false;
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -225,6 +227,21 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
         "struct Frame<lifetime a>", "int&<a> count"},
        {},
        "get"},
+      {"a caller that is wrong whatever the callee's signature says",
+       "class Part<lifetime v> {\n  int&<v> value;\npublic:\n"
+       "  Part(int&<v> value) : value(value) {}\n"
+       "  int read() { return this.value; }\n};\n"
+       "class Cursor<lifetime v> {\n  mut Part<v> part;\npublic:\n"
+       "  Cursor(int&<v> value) : part(Part<v>(value)) {}\n"
+       "  Part& get() { return this.part; }\n"
+       "  void step(int&<v> next) mut { this.part = Part<v>(next); }\n};\n"
+       "int main() { int x = 1; mut Cursor<_> cursor{x};\n"
+       "  auto& part = cursor.get(); cursor.step(x); return part.read(); }\n",
+       {},
+       {},
+       {},
+       {},
+       true},
       {"a caller of a method that stores the result of another",
        "mut std::string_view kept = \"\";\n"
        "void keep(std::string_view text) { kept = text; }\n"
@@ -263,7 +280,7 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
       std::cerr << item.what << ": " << why << '\n' << text;
       ++failures;
     };
-    if (!first.diagnostics.empty() || first.rejected == 0) {
+    if (first.diagnostics.empty() == item.refused || first.rejected == 0) {
       fail("the program should compile and be rejected", first.diagnostics);
       continue;
     }
