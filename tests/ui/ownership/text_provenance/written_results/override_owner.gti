@@ -1,6 +1,6 @@
-//@ run-pass
 // An override may write `this` on its text result where its base leaves the
 // result unwritten, and the other way round. Both borrow the object.
+//@ run-pass
 import std.string;
 class Unwritten {
 public:
