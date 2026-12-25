@@ -6,7 +6,7 @@
   {"form": "a call operator that consumes its object, `operator()() &&`", "known": "By hand on 9e8f1b7c8: the wrong program is rejected and the right one accepted."},
   {"form": "an initializer of a global, `static` or `thread_local` variable that calls a function"},
   {"form": "`constexpr for`"},
-  {"form": "a callback that C calls"},
+  {"form": "a callback that C calls with a pointer or text as its argument"},
   {"form": "a closure that carries a reference into its owner's own storage out of a function", "known": "No function can name that result, see below."}
  ],
  "refused": [

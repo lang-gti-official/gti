@@ -662,9 +662,11 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
             status, output = invoke([tools.compiler, runs_file.name, level, "-o", str(binary)],
                                     work)
             if status != 0:
-                # Borrow checking passed and a later stage did not.
-                result.gti = classify_gti(status, output)
-                result.outcome = outcome(result.gti, rust)
+                # Borrow checking passed and a later stage did not. Without a diagnostic of GTI, only
+                # the build failed, say for a missing C function: the program stays accepted.
+                later = classify_gti(status, output)
+                if later.kind != ICE or later.codes:
+                    result.gti, result.outcome = later, outcome(later, rust)
                 result.runs.clear()
                 break
             result.runs[level] = invoke([str(binary)], work)[0]

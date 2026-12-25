@@ -201,6 +201,14 @@ class Data(unittest.TestCase):
                 self.assertLessEqual(set(pairs), known)
                 self.assertTrue(all((gate.ROOT / file).is_file() for file in files))
 
+    def test_a_reason_without_a_program_is_explained_once(self) -> None:
+        listed = json.loads(gate.UNPROVEN.read_text(encoding="utf-8"))
+        texts = [text for group in listed["no_program"] for text in group["reasons"]]
+        self.assertEqual(len(texts), len(set(texts)))
+        self.assertTrue(all(group["why"] and group["reasons"] for group in listed["no_program"]))
+        # One that a program reaches belongs to the others, which the switch has to turn into errors.
+        self.assertFalse([text for text in texts for one in listed["reasons"] if text in one["reason"]])
+
     def test_no_name_of_a_machine(self) -> None:
         for file in [Path(gate.__file__), *gate.DATA.rglob("*")]:
             if file.is_file():

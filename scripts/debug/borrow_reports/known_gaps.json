@@ -1724,6 +1724,21 @@
    "name": "i1516_destructor_writes_returned",
    "got": "accept",
    "report": "#1516"
+  },
+  {
+   "name": "i1537_kept_callback",
+   "got": "accept",
+   "report": "#1537"
+  },
+  {
+   "name": "i1538_callback_value",
+   "got": "accept",
+   "report": "#1538"
+  },
+  {
+   "name": "i1538_c_calls_argument",
+   "got": "accept",
+   "report": "#1538"
   }
  ],
  "new": [
@@ -2767,6 +2782,36 @@
    "name": "i1514_function_pointer_loses_static_ok",
    "got": "unsupported",
    "report": "a call through std::function_ptr is not supported yet"
+  },
+  {
+   "name": "i1537_kept_callback",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1537_kept_callback_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_callback_value",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_callback_value_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_c_calls_argument",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_c_calls_argument_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
   }
  ]
 }

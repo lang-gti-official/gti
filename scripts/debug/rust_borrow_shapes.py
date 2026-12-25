@@ -5568,6 +5568,11 @@ STATE_KEPT = {
     "list": ("mut std::vector<V<_>> h{}; h.push_back(V<_>($));", "let mut h = vec![]; h.push(V { value: $ });",
              "m = m + seen(h[0u64]);", "m += seen(&h[0]);"),
     "returned": ("State& r = give();", "let r = give(s);", "m = m + r.n;", "m += r.n;")}
+NATIVE = "using Hook = () -> void;\n"
+NATIVE_RUST = (
+    "use std::sync::Mutex;\nstatic KEPT: Mutex<Option<fn(&mut State)>> = Mutex::new(None);\n"
+    "fn keep(f: fn(&mut State)) { *KEPT.lock().unwrap() = Some(f); }\n"
+    "fn trigger(s: &mut State) { let kept = *KEPT.lock().unwrap(); if let Some(f) = kept { f(s) } }\n")
 # Who changes the storage: what is declared around `$W`, and what stands in `run`.
 STATE_EVENTS = {
     "function": ("void touch() { $W }\n", "fn touch(s: &mut State) { $W }\n", "touch();", "touch(s);"),
@@ -5581,7 +5586,31 @@ STATE_EVENTS = {
     "interface": ("interface Action { void act(); };\nclass Setter : public Action {\npublic:\n  Setter() = default;\n  void act() override { $W }\n};\n",
                   "trait Action { fn act(&self, s: &mut State); }\nstruct Setter;\nimpl Action for Setter { fn act(&self, s: &mut State) { $W } }\n",
                   "Setter setter{}; Action& action = setter; action.act();", "let action: &dyn Action = &Setter; action.act(s);"),
-    "read": ("int peek() { return $P.n; }\n", "fn peek(s: &State) -> i32 { s.n }\n", "m = m + peek();", "m += peek(s);")}
+    "read": ("int peek() { return $P.n; }\n", "fn peek(s: &State) -> i32 { s.n }\n", "m = m + peek();", "m += peek(s);"),
+    # C calls a GTI function, or GTI calls one through a native callback value. The last two texts stand before the borrow.
+    "native_kept": (NATIVE + 'extern "C" { void keep_callback(Hook f); void trigger(); }\nvoid touch() { $W }\n',
+                    NATIVE_RUST + "fn touch(s: &mut State) { $W }\n", "trigger();", "trigger(s);",
+                    "unsafe { keep_callback(touch); }", "keep(touch);"),
+    "native_variable": (NATIVE + 'extern "C" { mut Hook hook; void trigger(); }\nvoid touch() { $W }\n',
+                        NATIVE_RUST + "fn touch(s: &mut State) { $W }\n", "trigger();", "trigger(s);",
+                        "unsafe { hook = touch; }", "keep(touch);"),
+    "native_argument": (NATIVE + 'extern "C" { void now(Hook f); }\nvoid touch() { $W }\n',
+                        "fn now(s: &mut State, f: fn(&mut State)) { f(s) }\nfn touch(s: &mut State) { $W }\n",
+                        "unsafe { now(touch); }", "now(s, touch);"),
+    "native_value": (NATIVE + "void touch() { $W }\n", "fn touch(s: &mut State) { $W }\n", "unsafe { hook(); }", "hook(s);",
+                     "Hook hook = touch;", "let hook: fn(&mut State) = touch;"),
+    "native_returned": (NATIVE + 'extern "C" { void keep_callback(Hook f); Hook kept(); }\nvoid touch() { $W }\n',
+                        NATIVE_RUST + "fn touch(s: &mut State) { $W }\n", "unsafe { Hook hook = kept(); hook(); }", "trigger(s);",
+                        "unsafe { keep_callback(touch); }", "keep(touch);"),
+    # Valid: the callback changes another global, or C never gets a function.
+    "native_other": (NATIVE + 'extern "C" { void keep_callback(Hook f); void trigger(); }\nmut int apart = 0;\nvoid touch() { apart = 6; }\n',
+                     "use std::sync::Mutex;\nstatic KEPT: Mutex<Option<fn(&mut i32)>> = Mutex::new(None);\n"
+                     "fn keep(f: fn(&mut i32)) { *KEPT.lock().unwrap() = Some(f); }\n"
+                     "fn trigger(s: &mut i32) { let kept = *KEPT.lock().unwrap(); if let Some(f) = kept { f(s) } }\n"
+                     "fn touch(s: &mut i32) { *s = 6; }\n", "trigger();", "trigger(&mut apart);",
+                     "unsafe { keep_callback(touch); }", "let mut apart = 0; keep(touch);"),
+    "native_quiet": ('extern "C" { void trigger(); }\n', "fn trigger() {}\n", "trigger();", "trigger();")}
+STATE_HARMLESS = ("native_other", "native_quiet")
 
 
 def static_storage() -> tuple[Route, ...]:
@@ -5606,17 +5635,18 @@ def static_storage() -> tuple[Route, ...]:
             if part == "text":
                 take, use = (("std::string_view r = $;", "let r = $;")[at], ("m = m + int(r.size());", "m += r.len() as i32;")[at])
             around, happens = STATE_EVENTS[event][at], STATE_EVENTS[event][at + 2]
+            before = "".join(f"{text} " for text in STATE_EVENTS[event][at + 4:at + 5])
             helper = ("State& give() { return $P; }\n", "fn give(s: &State) -> &State { s }\n")[at] if keeper == "returned" else ""
             fill = ("$P.list.push_back(1); ", "s.list.push(1); ")[at] if part in ("element", "replaced") else ""
             sides = {"wrong": f"{take} {happens} {use}", "right": f"{take} {use} {happens}"}
             texts.append({side: ("".join((
                 (large + "struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint seen(V& v) { return v.value; }\n" + declares,
                  STATE_RUST)[at], helper, around,
-                ("int run() { mut int m = 0; ", "fn run(s: &mut State) -> i32 { let mut m = 0; ")[at], fill, body,
+                ("int run() { mut int m = 0; ", "fn run(s: &mut State) -> i32 { let mut m = 0; ")[at], fill, before, body,
                 (" return m; }\n", " m }\n")[at]))).replace("$W", write[at]).replace("$P", place).replace("$", reference[at].replace("$P", place))
                 for side, body in sides.items()})
         name = f"{kind}_{part}_{keeper}_{event}"
-        together = event == "read" and keeper != "exclusive"
+        together = event in STATE_HARMLESS or event == "read" and keeper != "exclusive"
         for side in ("wrong", "right"):
             add(f"{name}_{'together' if together and side == 'wrong' else side}", (texts[0][side], texts[1][side]),
                 side == "wrong" and not together, "" if side == "right" or together else f"{name}_right")

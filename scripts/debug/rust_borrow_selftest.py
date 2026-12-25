@@ -585,6 +585,13 @@ class RunTest(unittest.TestCase):
         self.assertEqual(result.runs, {"-O0": 3, "-O3": 3})
         self.assertTrue(result.misbehaves)
 
+    def test_a_failed_build_hides_no_accepted_program(self) -> None:
+        for later, expected in (("echo 'undefined symbols: _trigger' >&2; exit 1", "UNSOUND?"),
+                                ("echo 't.gti:1:1: error[GTI-B0001]: x' >&2; exit 70", "ICE"), ("kill -6 $$", "crash")):
+            compiler = self.script("later", f'case "$*" in *--emit-mir*) exit 0;; esac\n{later}')
+            result = self.compare(compiler, self.rust_reject)
+            self.assertEqual((result.outcome, result.runs), (expected, {}))
+
     def test_a_missing_relation_is_not_an_unsafe_program(self) -> None:
         source = "fn keep() {\n  store();\n}\nfn main() {\n  let o = 1;\n}\n"
         lifetime = "error: lifetime may not live long enough\n --> p.rs:2:3\n"

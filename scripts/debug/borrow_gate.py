@@ -227,8 +227,14 @@ class Gate:
         programs = [one["reason"] for one in listed["reasons"]]
         open_ = {text: file for text, file in source.items()
                  if text not in tests and not any(text in reason or reason in text for reason in programs)}
+        explained = {text for group in listed["no_program"] for text in group["reasons"]}
         print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a unit test, "
-              f"{len(open_)} with neither")
+              f"{len(open_)} with neither, {len(open_.keys() - explained)} of them without an explanation")
+        for group in listed["no_program"]:
+            print(f"    {len(open_.keys() & set(group['reasons']))}: {group['why']}")
+        if source and (stale := sorted(explained - open_.keys())):
+            print(f"    explained, but gone from the source or tested: {'; '.join(stale)}")
+        open_ = {text: file for text, file in open_.items() if text not in explained}
         if not source:
             self.problems.append("unproven: no source of the checker here, so its reasons were not looked at")
         for file, texts in sorted(Counter(open_.values()).items()):

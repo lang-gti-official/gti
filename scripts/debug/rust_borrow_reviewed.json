@@ -300,5 +300,10 @@
  {"match": "*/statement_end.receiver_*_wrong/*", "outcome": "UNSOUND?", "issue": 1526, "reason": "The receiver of the call that gives the view is a temporary from `?:`, or from an expression with `?`, and the view is kept."},
  {"match": "*/declared_operator.read_call_element_self/*", "outcome": "too strict", "issue": 1507, "reason": "A read-only call of a list's element takes the changing `operator[]`."},
  {"match": "*/own_beside.*_wrong/*", "outcome": "UNSOUND?", "issue": 1385, "reason": "The result is tied to what the object's stored reference refers to, and not to the object. With written lifetimes it is #1496."},
- {"match": "*/constructor_lifetime.*_wrong/*", "outcome": "relation?", "issue": 1187, "reason": "The constructor is accepted though its signature does not relate the two lifetimes. A caller that misuses the object is rejected."}
+ {"match": "*/constructor_lifetime.*_wrong/*", "outcome": "relation?", "issue": 1187, "reason": "The constructor is accepted though its signature does not relate the two lifetimes. A caller that misuses the object is rejected."},
+ {"match": "*/static_storage.*_native_kept_wrong/*", "outcome": "UNSOUND?", "issue": 1537, "reason": "C runs a callback that it keeps, and the callback changes the borrowed storage."},
+ {"match": "*/static_storage.*_native_variable_wrong/*", "outcome": "UNSOUND?", "issue": 1537, "reason": "C runs the callback in one of its variables, and the callback changes the borrowed storage."},
+ {"match": "*/static_storage.*_native_argument_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "C runs the callback that it gets, and the callback changes the borrowed storage."},
+ {"match": "*/static_storage.*_native_value_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value counts as no change of the storage."},
+ {"match": "*/static_storage.*_native_returned_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value that C gives back counts as no change of the storage."}
 ]

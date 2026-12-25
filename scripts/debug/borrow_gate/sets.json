@@ -687,5 +687,39 @@
    "struct_static_member_ok": {"expect": "accept"},
    "two_ns": {"expect": "reject", "in": ["f"]},
    "two_ns_ok": {"expect": "accept"}
+  }},
+ {"set": "range_of_views", "mode": "all,past-refusals", "about": "`for` over elements that hold a `mut` borrow, with an `end()` of another type. In `unwritten` the result of `operator*` gets the lifetime of the receiver, which Rust refuses too.",
+  "programs": {
+   "changes_ok": {"expect": "accept"},
+   "reads_after_use": {"expect": "reject", "in": ["main"]},
+   "reads_before_use": {"expect": "reject", "in": ["main"]},
+   "writes_before_use": {"expect": "reject", "in": ["main"]},
+   "unwritten": {"expect": "reject", "in": ["Cur::__gti_operator_dereference"]}
+  }},
+ {"set": "written_without_code", "mode": "all", "about": "A lifetime is written where nothing runs: after a `return`, in a discarded branch, in `sizeof` or `static_assert`. rustc accepts the same programs.",
+  "programs": {
+   "argument_after_return": {"expect": "accept"},
+   "discarded_branch": {"expect": "accept"},
+   "local_after_endless_call": {"expect": "accept"},
+   "local_after_return": {"expect": "accept"},
+   "size": {"expect": "accept"},
+   "static_assert": {"expect": "accept"}
+  }},
+ {"set": "stops_at_a_guard", "mode": "all,past-refusals", "about": "Ordinary forms of tests/ui at which the checker stops with a reason that reads like a defence against wrong MIR: one closure called with two types, a temporary in a field initializer, an update in a loop condition, a class specialized for a reference, a callable that gives text.",
+  "programs": {
+   "callable_gives_text_dead": {"expect": "reject", "in": ["main"]},
+   "callable_gives_text_ok": {"expect": "accept"},
+   "closure_of_two_types_keeps_dead": {"expect": "reject", "in": ["main"]},
+   "closure_of_two_types_keeps_ok": {"expect": "accept"},
+   "closure_of_two_types_ok": {"expect": "accept"},
+   "closure_of_two_types_reads_borrow": {"expect": "reject", "in": ["main"]},
+   "field_from_temporary_changed": {"expect": "reject", "in": ["main"]},
+   "field_from_temporary_ok": {"expect": "accept"},
+   "loop_condition_changes_borrowed": {"expect": "reject", "in": ["main"]},
+   "loop_condition_ok": {"expect": "accept"},
+   "reference_type_changed": {"expect": "reject", "in": ["main"]},
+   "reference_type_method_changed": {"expect": "reject", "in": ["main"]},
+   "reference_type_method_ok": {"expect": "accept"},
+   "reference_type_ok": {"expect": "accept"}
   }}
 ]

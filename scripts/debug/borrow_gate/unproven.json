@@ -1,5 +1,132 @@
 {
  "about": "What the new checker can give no verdict on, one entry per reason, with pairs or programs of examples/ that reach it. Rust rejects what it can't prove, and so must GTI once this checker is the default: with the setting of the switch each of these programs has to end with an error. The gate runs that with `--default-setting`. A reason of which no pair is left is printed.",
+ "no_program": [
+  {
+   "why": "The verifier says it about a solution that is not one. Only a fault in the solver leads there, so it takes a unit test with such a solution.",
+   "reasons": [
+    "a batch is too large",
+    "a borrow is not accounted for",
+    "a borrow of a local was not solved",
+    "a borrow was not solved",
+    "a caller lifetime is not accounted for",
+    "a caller lifetime was not solved",
+    "a conflict is dismissed without a proof",
+    "a conflict is not reported",
+    "a flow is not accounted for",
+    "a holding crosses a block",
+    "a holding is malformed",
+    "a missing relation is not reported",
+    "a need does not reach back to its value",
+    "a need range crosses a block",
+    "a need range is malformed",
+    "a present range is malformed",
+    "a relation made earlier is not accounted for",
+    "a step of control flow is not accounted for",
+    "a use is not a need",
+    "a value is lost at the start",
+    "a value is lost without a move",
+    "an exclusive borrow was not solved",
+    "needs are missing for a variable"
+   ]
+  },
+  {
+   "why": "Reached only in programs that the compiler also refuses for a reason of its own. By tests/ui on 19207e6c0.",
+   "reasons": [
+    "a read-only reference that becomes a `mut` one",
+    "a type the compiler did not make concrete",
+    "a type without lifetimes",
+    "an operand without a place"
+   ]
+  },
+  {
+   "why": "A guard on MIR, HIR or a scheme in which a fact is missing. Not reached by the 10,316 programs of tests/ui, by 19,565 pairs or by about 90 programs written for these reasons, all on 19207e6c0. That is no proof that none can: a program that reaches one gets an entry above.",
+   "reasons": [
+    "a base its class does not list",
+    "a base its class's scheme does not list",
+    "a base without its place",
+    "a block end with an operand that is not followed",
+    "a block without an end",
+    "a body that does not exist",
+    "a body whose written lifetimes are not known",
+    "a body without code to follow",
+    "a body without its instance",
+    "a body without its variables' scopes",
+    "a borrow without its place",
+    "a borrowed call input that is not a reference",
+    "a borrowed call input with a destination",
+    "a call input without its operand",
+    "a call of a closure without its definition",
+    "a call of an async function",
+    "a call that the source does not have",
+    "a call whose result its scheme does not describe",
+    "a call with a different number of arguments",
+    "a captured variable that its closure does not list",
+    "a class lifetime that its own type does not list",
+    "a class scheme that does not describe its application",
+    "a class scheme without its own type",
+    "a closure whose captures do not match its operands",
+    "a closure without its definition",
+    "a construction without a declared constructor",
+    "a constructor without its class",
+    "a constructor without its object",
+    "a consumed object whose end is not known",
+    "a consumed object with a pack",
+    "a consumed object without a place",
+    "a conversion to a function pointer",
+    "a conversion without its closure",
+    "a conversion without its function",
+    "a drop without its place",
+    "a flow between types with different slots",
+    "a join that does not match its values",
+    "a loan without the instruction that makes it",
+    "a local of another type than its declaration writes",
+    "a member without lifetimes",
+    "a mutable borrow that is used and never starts",
+    "a pack element without its position",
+    "a pack parameter that differs from its elements",
+    "a parameter its scheme does not describe",
+    "a payload extraction without its payload",
+    "a payload its enum's scheme does not list",
+    "a reference kept in a temporary of its object's type",
+    "a reference to a value without storage",
+    "a relation between a lifetime that a signature binds and one from outside",
+    "a result its scheme does not describe",
+    "a return without its borrowed value",
+    "a scheme with a different number of parameters",
+    "a scope that ends an unknown variable",
+    "a scope that ends in no block",
+    "a static call that does not show its class",
+    "a step to a block that is not reachable",
+    "a temporary that keeps two results",
+    "a temporary without a type",
+    "a type parameter pack without its types",
+    "a type without a name in the body",
+    "a type without the expected argument",
+    "a variable without a type",
+    "a written type without lifetimes",
+    "an activation without its borrow",
+    "an aggregate",
+    "an argument its declaration does not describe",
+    "an enum construction without its variant",
+    "an index into a",
+    "an index of a value",
+    "an instruction the check does not know",
+    "an object that the closure does not capture",
+    "an operation on storage without its place",
+    "an operation the check does not know",
+    "an operation without its declaration",
+    "an override whose base has other lifetimes",
+    "an override whose base joins two lifetimes",
+    "an override whose signature has another form",
+    "an override whose types are not those of its base",
+    "an override without the method it overrides",
+    "an update of a borrowed value",
+    "every body that the program needs was left out",
+    "operands of one step that conflict",
+    "the analysis ended before the check"
+   ]
+  }
+ ],
  "before_the_switch": [
   "A setting of the compiler that makes the new checker the default. Without it the gate can't run the programs below as the switch will.",
   "With that setting `unsupported`, `not judged` and an internal error each end with an error and a status that isn't 0, for a program, a project, a package and an imported library.",
@@ -227,6 +354,118 @@
     "element/class/construct.span/once/write_after_use/value",
     "element/list/erased_reference.any/once/none/value",
     "int/class/library_view.paired_span/once/none/value"
+   ]
+  },
+  {
+   "reason": "a parked range cursor",
+   "kind": "unsupported",
+   "programs": [
+    "tests/ui/borrow/listed_references/accepted.gti"
+   ]
+  },
+  {
+   "reason": "a lifetime written for a local without storage",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/written_without_code/local_after_return.gti"
+   ]
+  },
+  {
+   "reason": "a lifetime written where no operation shows it",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/written_without_code/argument_after_return.gti"
+   ]
+  },
+  {
+   "reason": "a closure without the body around it",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/closure_of_two_types_ok.gti"
+   ]
+  },
+  {
+   "reason": "a temporary whose end is not known",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/field_from_temporary_ok.gti"
+   ]
+  },
+  {
+   "reason": "a place that is used after its end",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/loop_condition_ok.gti"
+   ]
+  },
+  {
+   "reason": "a field initializer without its instruction",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/reference_type_ok.gti"
+   ]
+  },
+  {
+   "reason": "a receiver its scheme does not describe",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/reference_type_method_ok.gti"
+   ]
+  },
+  {
+   "reason": "an object's type that relates a lifetime without a slot",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/reference_type_ok.gti"
+   ]
+  },
+  {
+   "reason": "a dereference of a unknown type",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/reference_type_method_ok.gti"
+   ]
+  },
+  {
+   "reason": "a returned borrow without a declared result",
+   "kind": "unsupported",
+   "programs": [
+    "scripts/debug/borrow_gate/stops_at_a_guard/reference_type_method_ok.gti"
+   ]
+  },
+  {
+   "reason": "a place whose type differs from its declaration",
+   "kind": "unsupported",
+   "programs": [
+    "tests/ui/borrow/lifetimes/lifetimes_195.gti"
+   ]
+  },
+  {
+   "reason": "a field its class's scheme does not list",
+   "kind": "unsupported",
+   "programs": [
+    "tests/ui/borrow/lifetimes/lifetimes_195.gti"
+   ]
+  },
+  {
+   "reason": "an instance without all its type arguments",
+   "kind": "unsupported",
+   "programs": [
+    "tests/ui/types/payload_enums/generic_instances/pack_identity_and_inference.gti"
+   ]
+  },
+  {
+   "reason": "a relation of a lifetime without a slot",
+   "kind": "unsupported",
+   "programs": [
+    "tests/ui/borrow/reports/i1351_callable_keeps_text_ok.gti"
+   ]
+  },
+  {
+   "reason": "a class argument whose signature relates its own lifetimes",
+   "kind": "unsupported",
+   "programs": [
+    "tests/ui/async/callables/text_conflicts.gti"
    ]
   },
   {
