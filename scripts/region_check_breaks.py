@@ -270,7 +270,8 @@ brk('every receiver is borrowed before its operand', BODY,
     '    return !place.alternative &&', '    return !BROKEN && !place.alternative &&')
 brk('an operand borrows the receiver in its first block only', BODY,
     '        earlyReceivers[instruction.id].push_back(&call);',
-    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;')
+    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;',
+    unnoticed='a choice evaluates its condition first, even a constant one, so the first block always runs')
 brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
     unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
 
