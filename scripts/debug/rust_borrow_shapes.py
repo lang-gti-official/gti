@@ -3133,6 +3133,14 @@ WRITTEN = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  Look(int&<a> n) :
            "T same<T>(T x) { return std::move(x); }\n",
            "#[derive(Clone, Copy)]\nstruct Look<'a> { n: &'a i32 }\nfn same<T>(x: T) -> T { x }\n")
 LIST = "std::vector<Look<{}>>"
+NAMED = ("concept observed<T> {\n  typename element;\n  int id(T source);\n};\n"
+         "class Home {\npublic:\n  using Kind = Look<static>;\n  Home() {}\n};\n"
+         "for concept observed<Home> {\n  using element = Look<static>;\n  int id(Home source) { return 1; }\n};\n"
+         "using Near = Look<static>;\nusing Far = observed<Home>::element;\n"
+         "void filled<T, U = Look<static>>(T x, U y) {}\n",
+         "trait Observed { type Element; }\nstruct Home;\nimpl Observed for Home { type Element = Look<'static>; }\n"
+         "type Near = Look<'static>;\ntype Far = <Home as Observed>::Element;\n"
+         "fn filled<T>(x: T, y: Look<'static>) {}\n")
 # What a body does with `y`, where `@` is the lifetime it writes, and whether an exact match is needed.
 WRITES = {
     "local": ("Look<@> q = y;", "let q: Look<'@> = y;", False),
@@ -3167,6 +3175,23 @@ def written_in_body() -> tuple[Route, ...]:
         routes += [body("", False, "a", "a"), body("_unrelated", True, "a", "b"),
                    body("_static", False, "static", "static"), body("_not_static", True, "static", "b"),
                    body("_longer", exact, "a", "b", "ba"), body("_shorter", True, "a", "b", "ab")]
+    # The body names a type that has `static` in it. The name is declared elsewhere.
+    for name, gti, rust in (
+            ("associated_argument", "int n = same<observed<Home>::element>(y).n;",
+             "let n = *same::<<Home as Observed>::Element>(y).n;"),
+            ("associated_local", "observed<Home>::element q = y;", "let q: <Home as Observed>::Element = y;"),
+            ("associated_element", "mut std::vector<observed<Home>::element> q{};\n  q.push_back(y);",
+             "let mut q: Vec<<Home as Observed>::Element> = vec![];\n  q.push(y);"),
+            ("associated_alias", "int n = same<Far>(y).n;", "let n = *same::<Far>(y).n;"),
+            ("alias_argument", "int n = same<Near>(y).n;", "let n = *same::<Near>(y).n;"),
+            ("class_alias", "int n = same<Home::Kind>(y).n;", "let n = *same::<Near>(y).n;"),
+            ("default_argument", "filled(1, y);", "filled::<i32>(1, y);")):
+        for wrong in (False, True):
+            source = "b" if wrong else "static"
+            routes.append(uncalled(name + ("_not_static" if wrong else ""), T(
+                WRITTEN[0] + NAMED[0] + f"void write<lifetime a, lifetime b>(Look<{source}> y) {{\n  {gti}\n}}",
+                WRITTEN[1] + NAMED[1] + f"fn write<'a, 'b>(y: Look<'{source}>) {{\n  {rust}\n}}"),
+                ("std.utility", "std.vector"), f"written_in_body.{name}" if wrong else "", owners=("int",)))
     # The value with the wrong name leaves the function.
     for name, result, rust_result, gti, rust in (
             ("element_returned", LIST.format("a"), "Vec<Look<'a>>",

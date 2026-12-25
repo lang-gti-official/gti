@@ -134,12 +134,14 @@
   {
     "match": "*/written_in_body.element_*/*",
     "outcome": "relation?",
-    "reason": "Today's checker doesn't compare a lifetime written in the type of an empty container with what is put in. RFC 0021 LC-3 does."
+    "reason": "Today's checker doesn't compare a lifetime written in the type of an empty container with what is put in. RFC 0021 LC-3 does.",
+    "issue": 1451
   },
   {
     "match": "*/written_in_body.type_argument_*/*",
     "outcome": "relation?",
-    "reason": "Nor a lifetime written in an explicit type argument."
+    "reason": "Nor a lifetime written in an explicit type argument.",
+    "issue": 1451
   },
   {
     "match": "*/written_in_body.lambda_parameter_*/*",
@@ -168,5 +170,29 @@
     "outcome": "ICE",
     "issue": 1445,
     "reason": "The field of a temporary's field is passed on."
+  },
+  {
+    "match": "*/*/written_in_body.associated_*_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.alias_argument_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.class_alias_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.default_argument_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
   }
 ]
