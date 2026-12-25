@@ -1802,8 +1802,7 @@ int main() { return 0; }
 }
 
 // Without an object the name keeps the ordinary reading, and each occurrence
-// has its own lifetime. That includes a conformance block's functions. In a
-// derived class the base's name is another class's.
+// has its own lifetime. That includes a conformance block's functions.
 GTI_UNIT_TEST(region_scheme_own_class_without_object) {
   const std::string source = R"(
 struct Pair<A, B> { A first; B second; };
@@ -1854,7 +1853,103 @@ int main() { return 0; }
                 {"function Base::two",
                  "call: (Base<'3>&<'2>, Base<'5>&<'4>) -> int32_t"},
                 {"function Base::same", "call: () -> Base<'1>&<'this>"},
-                {"function Derived::same", "call: () -> Base<'this>&<'this>"}});
+                {"function Derived::same", "call: () -> Base<'1>&<'this>"}});
+}
+
+// In a derived class's method the bare name of a base means this object's base
+// part. An override then promises what the text it repeats promised.
+GTI_UNIT_TEST(region_scheme_base_class_results) {
+  return check(
+      R"(
+import std.functional;
+import std.vector;
+class Base {
+  int& value;
+public:
+  Base(int& value) : value(value) {}
+  virtual Base& same() { return this; }
+};
+namespace other {
+class Base { public: int& value; Base(int& value) : value(value) {} };
+}
+class Derived : public Base {
+  int& more;
+public:
+  Derived(int& more, int& value) : Base(value), more(more) {}
+  Base& same() override { return this; }
+  virtual Base copy() = 0;
+  virtual std::vector<Base> all() = 0;
+  virtual std::function<Base(Base)> maker() = 0;
+  virtual Base<_> elided() = 0;
+  virtual other::Base another() = 0;
+  static Base of(int& value) { return Base(value); }
+  virtual int with(Base& before) = 0;
+};
+class Last : public Derived {
+public:
+  Last(int& more, int& value) : Derived(more, value) {}
+  Base& same() override { return this; }
+  virtual Derived& derived() = 0;
+};
+class Named<lifetime a> {
+  int&<a> value;
+public:
+  Named(int&<a> value) : value(value) {}
+  virtual Named& same() { return this; }
+};
+class Naming<lifetime a, lifetime b> : public Named<b> {
+  int&<a> more;
+public:
+  Naming(int&<a> more, int&<b> value) : Named<b>(value), more(more) {}
+  Named& same() override { return this; }
+};
+class Box<T, lifetime a> {
+  int&<a> value;
+public:
+  Box(int&<a> value) : value(value) {}
+  virtual Box<T>& same() { return this; }
+};
+class Crate<T, lifetime a> : public Box<T, a> {
+public:
+  Crate(int&<a> value) : Box<T, a>(value) {}
+  Box<T>& same() override { return this; }
+  virtual Box<int>& number() = 0;
+};
+class Case<lifetime a> : public Crate<int, a> {
+public:
+  Case(int&<a> value) : Crate<int, a>(value) {}
+  Box<int>& same() override { return this; }
+};
+interface Shown<lifetime a> { Shown& shown(); };
+class Page<lifetime a, lifetime b> : public Shown<b> {
+  int&<a> value;
+  int&<b> other;
+public:
+  Page(int&<a> value, int&<b> other) : value(value), other(other) {}
+  Shown& shown() override { return this; }
+};
+int main() { return 0; }
+)",
+      {{"function Base::same", "call: () -> Base<'1>&<'this>"},
+       {"function Derived::same", "call: () -> Base<'1>&<'this>"},
+       {"function Derived::copy", "call: () -> Base<'1>"},
+       {"function Derived::all", "call: () -> std::vector<Base<'1>>"},
+       {"function Derived::maker",
+        "call: () -> std::function<for<'4> Base<'1>(Base<'4>)>"},
+       {"function Derived::elided", "call: () -> Base<'this>"},
+       {"function Derived::another", "call: () -> other::Base<'this>"},
+       {"function Derived::of", "call: (int32_t&<'3>) -> Base<'3>"},
+       {"function Derived::with", "call: (Base<'5>&<'4>) -> int32_t"},
+       {"function Last::same", "call: () -> Base<'1>&<'this>"},
+       {"function Last::derived", "call: () -> Derived<'1, '2>&<'this>"},
+       {"function Named::same", "call: () -> Named<'a>&<'this>"},
+       {"function Naming::same", "call: () -> Named<'b>&<'this>"},
+       {"function Box::same", "call: () -> Box<T, 'a>&<'this>"},
+       {"function Crate::same", "call: () -> Box<T, 'a>&<'this>"},
+       {"function Crate::number", "call: () -> Box<int32_t, 'this>&<'this>"},
+       {"function Case::same", "call: () -> Box<int32_t, 'a>&<'this>"},
+       {"function Shown::shown", "call: () -> Shown<'a>&<'this>"},
+       {"function Page::shown", "call: () -> Shown<'b>&<'this>"}});
 }
 
 // A member alias means its class's lifetimes, whatever has the same name where

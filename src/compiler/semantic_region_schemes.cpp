@@ -381,7 +381,9 @@ private:
     // A class argument pattern introduces the lifetimes it names.
     bool pattern = false;
     // The object whose method this is the result of: its class's name without
-    // lifetimes means this object's, as `Self` does in Rust.
+    // lifetimes means this object's, as `Self` does in Rust. The name of a base
+    // class means the lifetimes that this object's base has, so that an
+    // override can repeat the text it overrides.
     const RegionType *self = nullptr;
     // Inside the parameters of a callable type. Their lifetimes belong to each
     // call; the object that stores the callable holds none of them.
@@ -489,6 +491,8 @@ private:
   RegionType describe(const TypeRef &type, Frame &frame);
   RegionType describeBase(const TypeRef &type, Frame &frame);
   static bool namesLifetimes(const TypeRef &type);
+  std::optional<RegionType> partOf(const RegionType &object,
+                                   const SemanticType &erased);
   RegionType describeSignature(const TypeRef &type, Frame &frame);
   RegionType describeNominal(Kind kind, std::size_t id, const TypeRef &type,
                              Frame &frame);
@@ -638,6 +642,32 @@ bool SemanticVisitor::Impl::RegionSchemes::namesLifetimes(const TypeRef &type) {
                        return argument.referenceLifetime.has_value() ||
                               namesLifetimes(argument);
                      });
+}
+
+// An object, or its direct or indirect base, that has this type. No class has
+// two bases of one type (GTI-S2040).
+auto SemanticVisitor::Impl::RegionSchemes::partOf(const RegionType &object,
+                                                  const SemanticType &erased)
+    -> std::optional<RegionType> {
+  if (object.erased == erased)
+    return object;
+  const RegionScheme &open = scheme({Kind::Class, object.erased.classId});
+  if (open.incomplete)
+    throw Incomplete{*open.incomplete};
+  std::optional<RegionSubstitution> own;
+  for (const SchemeMember &member : open.members) {
+    if (member.kind != SchemeMember::Kind::Base)
+      continue;
+    if (!own) {
+      RegionBindingRemainder remainder;
+      if (!bindRegionType(*open.receiver, object, own.emplace(), remainder) ||
+          !remainder.differing.empty())
+        throw Incomplete{"a base's lifetimes were read differently"};
+    }
+    if (auto part = partOf(apply(member.type, *own), erased))
+      return part;
+  }
+  return std::nullopt;
 }
 
 // Lifetime arguments on a type that declares no parameters for them, such as
@@ -1007,9 +1037,10 @@ auto SemanticVisitor::Impl::RegionSchemes::describeNominal(Kind kind,
       result.erased.kind != SemanticType::Enum)
     return skeleton(result.erased, frame);
 
-  if (frame.self != nullptr && result.erased == frame.self->erased &&
-      !namesLifetimes(type))
-    return *frame.self;
+  if (frame.self != nullptr && isClass && !namesLifetimes(type)) {
+    if (std::optional<RegionType> part = partOf(*frame.self, result.erased))
+      return *std::move(part);
+  }
 
   const std::vector<GenericParameterInfo> &parameters =
       parametersOf({kind, id});
