@@ -23,6 +23,10 @@ verdict, since the program as a whole stays unsupported. A body reported as
 unsupported, a refusal of the verifier, a crash or a rejection at another place is no wrong
 verdict. Those are listed apart. A break that nothing catches is a shape that is missing, or
 a rule that makes no difference.
+
+Some rules guard operations that only the standard library may name. Their programs are the
+`library/` ones: each adds a function to a private copy of the library. Today's checker may
+refuse that function first, so the new check runs beside its errors there.
 """
 
 from __future__ import annotations
@@ -48,6 +52,71 @@ from debug import borrow_reports, region_check
 from debug import rust_borrow_model as model
 from debug.rust_borrow_comparison import (ACCEPT, FUNCTION as RUST_FUNCTION, REJECT, RELATION, STRICT, TAKEN_BACK, UNSOUND, Tools,
                                           Verdict, invoke, judge_new, judge_rust, load_rust, outcome)
+
+# Functions added to a copy of the library: name, verdict, file, the class that gets it, the
+# function, and the program that calls it.
+UNIQUE = ("std/detail/memory_core.gti", "export class unique_ptr<T> {\n")
+CALLS_UNIQUE = """import std.memory;
+int main() {
+  mut std::unique_ptr<int> owner = std::make_unique<int>(1);
+  return owner.peek();
+}
+"""
+POLYMORPHIC = ("std/polymorphic.gti",
+               "export class inline_polymorphic<Interface, uint64_t Bytes, uint64_t Align> {\n")
+CALLS_POLYMORPHIC = """import std.polymorphic;
+interface Shape { int sides(); };
+class Square : public Shape { public: Square() {} int sides() override { return 4; } };
+int main() {
+  mut std::inline_polymorphic<Shape, 32, 8> owner{};
+  owner.replace(Square());
+  owner.peek();
+  return 0;
+}
+"""
+LIBRARY = [
+    ("owner_replaced_while_borrowed", REJECT, *UNIQUE, """  T peek() mut requires std::copyable<T> {
+    T& kept = gti_internal::unique_owner_borrow(this.owner);
+    this.owner = nullptr;
+    return kept;
+  }
+""", CALLS_UNIQUE),
+    ("owner_replaced_after_copy", ACCEPT, *UNIQUE, """  T peek() mut requires std::copyable<T> {
+    T kept = gti_internal::unique_owner_borrow(this.owner);
+    this.owner = nullptr;
+    return kept;
+  }
+""", CALLS_UNIQUE),
+    ("owner_borrowed_twice", REJECT, *UNIQUE, """  T peek() mut requires std::copyable<T> {
+    mut T& kept = gti_internal::unique_owner_borrow_mut(this.owner);
+    mut T& other = gti_internal::unique_owner_borrow_mut(this.owner);
+    kept = other;
+    return kept;
+  }
+""", CALLS_UNIQUE),
+    ("owner_swapped_while_borrowed", REJECT, *UNIQUE, """  T peek() mut requires std::copyable<T> {
+    mut gti_internal::unique_owner<T> empty = nullptr;
+    T& kept = gti_internal::unique_owner_borrow(this.owner);
+    gti_internal::unique_owner_swap(this.owner, empty);
+    empty = nullptr;
+    return kept;
+  }
+""", CALLS_UNIQUE),
+    ("inline_object_reset_while_borrowed", REJECT, *POLYMORPHIC, """  void look(Interface& value) {}
+  void peek() mut {
+    Interface& kept = gti_internal::polymorphic_storage_read(this.slot);
+    gti_internal::polymorphic_storage_reset(this.slot);
+    this.look(kept);
+  }
+""", CALLS_POLYMORPHIC),
+    ("inline_object_reset_after_use", ACCEPT, *POLYMORPHIC, """  void look(Interface& value) {}
+  void peek() mut {
+    Interface& kept = gti_internal::polymorphic_storage_read(this.slot);
+    this.look(kept);
+    gti_internal::polymorphic_storage_reset(this.slot);
+  }
+""", CALLS_POLYMORPHIC),
+]
 
 BODY, CHECK = "src/compiler/regions/body.cpp", "src/compiler/regions/check.cpp"
 
@@ -245,6 +314,8 @@ class Program:
     case: model.Case | None = None
     # The function that breaks the rule, if the program is wrong and that is known.
     function: str = ""
+    # The file of the library that is changed, the class in it and the function it gets.
+    library: tuple[str, str, str] | None = None
 
 
 @dataclass
@@ -262,6 +333,8 @@ def programs(only: list[str] | None, quick: bool) -> list[Program]:
     found = [Program(f"report/{entry.name}", entry.program.read_text(encoding="utf-8"), entry.expect,
                      function=(entry.place or {}).get("in", ""))
              for entry in borrow_reports.load()]
+    found += [Program(f"library/{name}", source, expect, library=(file, owner, text))
+              for name, expect, file, owner, text, source in LIBRARY]
     seen, first, second, rest = Counter(), [], [], []
     for case in model.cases():
         used = seen[case.route]
@@ -274,6 +347,20 @@ def programs(only: list[str] | None, quick: bool) -> list[Program]:
     found += [Program(f"pair/{case.key}", model.render(case).gti, case=case) for case in chosen]
     return [p for p in found if not only or any(
         fnmatchcase(p.name, pattern) for pattern in only)]
+
+
+def changed_library(root: Path, copy: Path, change: tuple[str, str, str]) -> Path:
+    """A copy of the library at `root` in which one class has one more public function."""
+    file, owner, text = change
+    shutil.copytree(root, copy)
+    source = (copy / file).read_text(encoding="utf-8")
+    start = source.find(owner)
+    public = source.find("public:\n", start)
+    if start < 0 or public < 0:
+        raise SystemExit(f"error: {file} of the library has no `{owner.strip()}` to change")
+    public += len("public:\n")
+    (copy / file).write_text(source[:public] + text + source[public:], encoding="utf-8")
+    return copy
 
 
 def places(report: region_check.Report) -> set[tuple]:
@@ -293,12 +380,14 @@ def judged(section: str) -> tuple[str, region_check.Report | None]:
 
 class Harness:
     def __init__(self, compiler: Path, breaks: list[Break], numbers: list[int], rustc: str,
-                 work: Path, recorded: dict[str, Verdict] | None = None) -> None:
-        self.compiler, self.breaks, self.work = compiler, breaks, work
+                 work: Path, recorded: dict[str, Verdict] | None = None,
+                 library: Path | None = None) -> None:
+        self.compiler, self.breaks, self.work, self.library = compiler, breaks, work, library
         self.tools = Tools(str(compiler), rustc, work, recorded=recorded)
         self.results = {number: Outcome() for number in numbers}
         self.lock = threading.Lock()
         self.base = Counter()
+        self.misjudged: list[str] = []
 
     def alive(self) -> list[int]:
         with self.lock:
@@ -331,9 +420,14 @@ class Harness:
         alive = self.alive()
         if not alive:
             return
+        environment = [region_check.ENVIRONMENT]
+        copy = self.work / f"{name}.library"
+        if program.library:
+            environment = [f"{region_check.ENVIRONMENT},beside-errors",
+                           f"GTI_STDLIB_PATH={changed_library(self.library, copy, program.library)}"]
         # Break 0 is none: the whole checker, reported in the same way.
         status, output = invoke(
-            ["/usr/bin/env", region_check.ENVIRONMENT, "GTI_REGION_BREAK=" + " ".join(map(str, [0, *alive])),
+            ["/usr/bin/env", *environment, "GTI_REGION_BREAK=" + " ".join(map(str, [0, *alive])),
              str(self.compiler), file.name, *borrow_reports.profile(program.source),
              "--emit-mir", "-o", mir.name], self.work, 60)  # one process, a check for each break
         # A program can be lowered more than once; the last time counts.
@@ -344,6 +438,14 @@ class Harness:
                              mir.read_text(encoding="utf-8") if mir.exists() else None)
         mir.unlink(missing_ok=True)
         file.unlink()
+        shutil.rmtree(copy, ignore_errors=True)
+        if program.library:
+            if 0 not in sections:
+                raise RuntimeError(f"{program.name}: not judged\n{output[-2000:]}")
+            whole = Verdict(judged(sections[0])[0])
+            if whole.kind != program.expect:
+                with self.lock:
+                    self.misjudged.append(f"{program.name}: {whole.kind}, and it must {program.expect}")
         with self.lock:
             self.base[whole.kind] += 1
         if 0 not in sections or whole.kind not in (ACCEPT, REJECT, TAKEN_BACK, UNSUPPORTED):
@@ -404,8 +506,6 @@ FORGED = "a defence against wrong lowering; its unit case changes the MIR"
 NO_PAIR = {
     "no flow: a join": "only the optimizer gives a block parameters, after the check and for scalars",
     "replacing destroys nothing": "lowering destroys the old value with an instruction of its own, which the check reads as well",
-    "a holder passed by value is not borrowed": "only the standard library may name these operations; what its callers may do is in the "
-                                                "signatures",
     "a value nothing makes is not noticed": "it is a value from a call of a closure, and that call is unsupported itself, or "
                                            "a wrong lowering",
     "a read-only reference becomes a `mut` one": FORGED,
@@ -461,7 +561,7 @@ def run(args: argparse.Namespace) -> int:
         chosen.sort(key=lambda program: program.name not in early)
     with tempfile.TemporaryDirectory(prefix="gti-borrow-breaks-") as scratch:
         harness = Harness((args.compiler or tree / "build-release/gti").resolve(), breaks, numbers,
-                          rustc, Path(scratch), recorded)
+                          rustc, Path(scratch), recorded, tree / "stdlib")
         with ThreadPoolExecutor(args.jobs) as pool:
             for done, _ in enumerate(pool.map(harness.ask, range(len(chosen)), chosen), 1):
                 if done % 200 == 0:
@@ -493,7 +593,9 @@ def run(args: argparse.Namespace) -> int:
         args.json.write_text(json.dumps(
             {number: {"name": breaks[number - 1].name, **vars(result)}
              for number, result in harness.results.items()}, indent=1) + "\n", encoding="utf-8")
-    return 1 if uncaught else 0
+    for line in sorted(harness.misjudged):
+        print(f"the whole checker is wrong on {line}")
+    return 1 if uncaught or harness.misjudged else 0
 
 
 def main() -> int:
