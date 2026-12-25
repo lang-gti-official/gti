@@ -15,6 +15,7 @@ import os
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -658,6 +659,42 @@ class Breaks(unittest.TestCase):
             1: "report/x accepted", 2: "nothing (unsupported in 1)",
             3: "nothing (rejected at another place in 1)", 4: "nothing", 5: "nothing (crash in 1)",
             6: "nothing (no program reaches it)"})
+
+
+
+class GeneralTypes(unittest.TestCase):
+    def test_only_a_type_that_is_too_general_is_a_lifetime_error(self):
+        wrong = "error[E0308]: mismatched types\n --> a.rs:1:1\n"
+        general = wrong + "  = note: one type is more general than the other\n"
+        self.assertEqual(comparison.classify_rust(1, wrong).kind, comparison.OTHER)
+        self.assertEqual(comparison.classify_rust(1, general).kind, REJECT)
+
+
+class TypeKinds(unittest.TestCase):
+    """A kind of type that nobody thought of must not stay out of the comparison."""
+
+    SOURCE = Path(__file__).resolve().parents[2]
+
+    def test_each_kind_of_type_has_a_row_or_a_reason(self):
+        text = (self.SOURCE / "include/gti/semantic_core.h").read_text()
+        body = re.search(r"struct SemanticType \{\s*enum Kind \{(.*?)\}", text, re.S)[1]
+        kinds = set(re.findall(r"^\s*(\w+),", body, re.M))
+        self.assertGreater(len(kinds), 20)
+        self.assertEqual(kinds, set(shapes.TYPE_KINDS))
+        for rows in shapes.TYPE_KINDS.values():
+            if isinstance(rows, tuple):
+                self.assertLessEqual(set(rows), set(shapes.KIND_ROWS))
+
+    def test_each_generic_library_type_has_a_row_or_a_reason(self):
+        found = set()
+        for file in (self.SOURCE / "stdlib/std").rglob("*.gti"):
+            if "detail" not in file.parts:
+                found |= set(re.findall(r"^(?:export )?(?:class|struct|enum|interface) (\w+)<",
+                                        file.read_text(), re.M))
+        self.assertGreater(len(found), 60)
+        named = set(shapes.KIND_ROWS) | {name for row in shapes.KIND_ROWS.values() for name in re.findall(r"std::(\w+)<", row[0])}
+        self.assertEqual(sorted(found - named - set(shapes.LIBRARY_ROWS)), [])
+        self.assertEqual(sorted(set(shapes.LIBRARY_ROWS) - found), [])
 
 
 if __name__ == "__main__":

@@ -138,6 +138,101 @@ def flushes(name: str, item: str, never: bool) -> Route:
         FIRST, OUT, holders=COPYABLE, never=never, unrelated=never)
 
 
+GUARD = "Guard<_>($M($O;_))", "Guard::new($M($O;_))"
+
+
+def box_of(name: str, inner: str) -> tuple[str, str]:
+    """A class with one field."""
+    return (f"class {name}<lifetime a> {{\npublic:\n  mut {inner} item;\n"
+            f"  {name}(mut {inner} item) : item(std::move(item)) {{}}\n}};\n",
+            f"struct {name}<'a> {{ item: {inner.replace('<a>', "<'a>")} }}\n")
+
+
+def deep(levels: int) -> tuple[str, str, str, str]:
+    parts = [box_of(f"Deep{i}", f"Deep{i - 1}<a>" if i > 1 else "Guard<a>") for i in range(1, levels + 1)]
+    gti, rust = GUARD
+    for i in range(1, levels + 1):
+        gti, rust = f"Deep{i}<_>({gti})", f"Deep{i} {{ item: {rust} }}"
+    return ("".join(a for a, _ in parts), "".join(b for _, b in parts), f"out.push_back({gti});",
+            f"out.push({rust});")
+
+
+# What the list holds, in GTI; what declares it; and how a guard gets into it.
+NESTED = {
+    "one_deep": ("Deep1<_>", *deep(1)), "three_deep": ("Deep3<_>", *deep(3)),
+    "24_deep": ("Deep24<_>", *deep(24)),
+    "in_list": ("Bunch<_>",
+                "class Bunch<lifetime a> {\npublic:\n  mut std::vector<Guard<a>> items{};\n  Bunch() = default;\n};\n",
+                "struct Bunch<'a> { items: Vec<Guard<'a>> }\n",
+                f"mut Bunch<_> b{{}}; b.items.push_back({GUARD[0]}); out.push_back(std::move(b));",
+                f"let mut b = Bunch {{ items: Vec::new() }}; b.items.push({GUARD[1]}); out.push(b);"),
+    "in_enum": ("Deep1<_>", "enum Case<lifetime a> { none, some(Guard<a> guard) };\n" + box_of("Deep1", "Case<a>")[0],
+                "enum Case<'a> { None, Some(Guard<'a>) }\n" + box_of("Deep1", "Case<a>")[1],
+                f"out.push_back(Deep1<_>(Case<_>::some({GUARD[0]})));",
+                f"out.push(Deep1 {{ item: Case::Some({GUARD[1]}) }});"),
+    "in_base": ("Derived<_>",
+                "class Derived<lifetime a> : public Guard<a> {\npublic:\n"
+                "  Derived(mut $H(a) item) : Guard<a>(std::move(item)) {}\n};\n",
+                "struct Derived<'a> { base: Guard<'a> }\n", "out.push_back(Derived<_>($M($O;_)));",
+                f"out.push(Derived {{ base: {GUARD[1]} }});"),
+    "in_generic": ("Any<Guard<_>>",
+                   "class Any<T> {\npublic:\n  mut T item;\n  Any(mut T item) : item(std::move(item)) {}\n};\n",
+                   "struct Any<T> { item: T }\n", f"out.push_back(Any<Guard<_>>({GUARD[0]}));",
+                   f"out.push(Any {{ item: {GUARD[1]} }});"),
+    "in_lists": ("std::vector<std::vector<Guard<_>>>", "", "",
+                 f"mut std::vector<Guard<_>> a{{}}; a.push_back({GUARD[0]}); "
+                 "mut std::vector<std::vector<Guard<_>>> b{}; b.push_back(std::move(a)); out.push_back(std::move(b));",
+                 f"let a = vec![{GUARD[1]}]; let b = vec![a]; out.push(b);"),
+    "tree": ("Tree<_>",
+             "class Tree<lifetime a> {\npublic:\n  mut Guard<a> item;\n  mut std::vector<Tree<a>> kids{};\n"
+             "  Tree(mut Guard<a> item) : item(std::move(item)) {}\n};\n",
+             "struct Tree<'a> { item: Guard<'a>, kids: Vec<Tree<'a>> }\n",
+             f"out.push_back(Tree<_>({GUARD[0]}));", f"out.push(Tree {{ item: {GUARD[1]}, kids: Vec::new() }});"),
+    "tree_leaves": ("Tree<_>",
+                    "class Tree<lifetime a> {\npublic:\n  mut std::vector<Tree<a>> kids{};\n"
+                    "  mut std::vector<Guard<a>> leaves{};\n  Tree() = default;\n};\n",
+                    "struct Tree<'a> { kids: Vec<Tree<'a>>, leaves: Vec<Guard<'a>> }\n",
+                    f"mut Tree<_> t{{}}; t.leaves.push_back({GUARD[0]}); out.push_back(std::move(t));",
+                    f"let mut t = Tree {{ kids: Vec::new(), leaves: Vec::new() }}; t.leaves.push({GUARD[1]}); out.push(t);"),
+    "mutual": ("Odd<_>",
+               "class Odd<lifetime a> {\npublic:\n  mut std::vector<Even<a>> evens{};\n"
+               "  Odd() = default;\n};\nclass Even<lifetime a> {\npublic:\n  mut std::vector<Odd<a>> odds{};\n"
+               "  mut Guard<a> item;\n  Even(mut Guard<a> item) : item(std::move(item)) {}\n};\n",
+               "struct Odd<'a> { evens: Vec<Even<'a>> }\nstruct Even<'a> { odds: Vec<Odd<'a>>, item: Guard<'a> }\n",
+               f"mut Odd<_> odd{{}}; odd.evens.push_back(Even<_>({GUARD[0]})); out.push_back(std::move(odd));",
+               f"let mut odd = Odd {{ evens: Vec::new() }}; odd.evens.push(Even {{ odds: Vec::new(), item: {GUARD[1]} }}); "
+               "out.push(odd);"),
+    # The guard holds the first lifetime, and in a child the second.
+    "swapped": ("Swap<_, _>",
+                "class Swap<lifetime a, lifetime b> {\npublic:\n  mut Guard<a> item;\n  $H(b) other;\n"
+                "  mut std::vector<Swap<b, a>> kids{};\n"
+                "  Swap(mut Guard<a> item, $H(b) other) : item(std::move(item)), other(other) {}\n};\n",
+                "struct Swap<'a, 'b> { item: Guard<'a>, other: $H(b), kids: Vec<Swap<'b, 'a>> }\n",
+                "out.push_back(Swap<_, _>(Guard<_>($M($V;_)), $M($O;_)));",
+                "out.push(Swap { item: Guard::new($M($V;_)), other: $M($O;_), kids: Vec::new() });")}
+
+
+def nested_guards() -> tuple[Route, ...]:
+    """A guard deep inside what a list holds. Nothing reads it but its destructor."""
+    routes = []
+    for name, (kind, gti, rust, store, rust_store) in NESTED.items():
+        for what, parts in (("reads", READS), ("plain", PLAIN)):
+            routes.append(variant(f"{name}_{what}", T(parts[0] + gti, parts[1] + rust), vector(kind),
+                                  T(f"{{ {store} }}", f"{{ {rust_store} }}"), OUT, holders=ONE,
+                                  imports=("std.utility",), second="keeps" if name == "swapped" else ""))
+    for name, body, rust_body, after, rust_after in (
+            ("by_function", "this.seen = peek(this);", "self.seen = peek(self);",
+             "int peek<lifetime a>(Guard<a>& g) { return read(g.item); }\n",
+             "fn peek<'a>(g: &Guard<'a>) -> i32 { read(&g.item) }\n"),
+            ("by_method", "this.seen = this.get();", "self.seen = self.get();", "",
+             "impl<'a> Guard<'a> { fn get(&self) -> i32 { read(&self.item) } }\n")):
+        parts = guard(body, rust_body)
+        gti = parts[0] if after else parts[0].replace("  ~Guard()", "  int get() { return read(this.item); }\n  ~Guard()")
+        routes.append(variant(name, T(gti + after, parts[1] + rust_after), vector("Guard<_>"),
+                              T(f"out.push_back({GUARD[0]});", f"out.push({GUARD[1]});"), OUT, holders=ONE))
+    return tuple(routes)
+
+
 DESTRUCTORS = Group(
     "`~T()` is `impl Drop for T`. Both run at the end of the scope and on replacement, "
     "before the fields end.", (
@@ -156,6 +251,7 @@ DESTRUCTORS = Group(
                       "out.push(Box::new(Guard::new($M($O;_))));"),
                     Pair("read(out[0u64]->item)", "read(&out[0].item)"),
                     imports=("std.memory",)))),
+        Shape("drop_nested", nested_guards()),
         Shape("drop_on_replace", tuple(
             variant(name, T(*parts), T("mut Guard<_> g = Guard<_>($M($V;_));",
                                        "let mut g = Guard::new($M($V;_));"),
@@ -488,6 +584,32 @@ def picks_through(name: str, result: str, rust: str, **options) -> Route:
         Pair("read(c)", "read(&c)"), None, repeatable=False, second="keeps", **options)
 
 
+def picks_one(name: str, gti: str, rust: str, **options) -> Route:
+    """The interface's method promises its first argument. `b` is unrelated."""
+    return variant(name, T(
+        "interface Choice { $P pick<lifetime a, lifetime b>($P x, $Q y); };\n"
+        f"class Fixed : public Choice {{\npublic:\n  Fixed() = default;\n  {gti}\n}};",
+        "trait Choice { fn pick<'a, 'b>(&self, x: $P, y: $Q) -> $P; }\nstruct Fixed;\n"
+        f"impl Choice for Fixed {{ {rust} }}"), NONE,
+        T("Fixed f{};\n  Choice& from = f;\n  $H(_) c = $M(from.pick($O, $V);_);",
+          "let f = Fixed;\n  let from: &dyn Choice = &f;\n  let c = $M(from.pick($O, $V);_);"),
+        Pair("read(c)", "read(&c)"), None, repeatable=False, holders=ONE, **options)
+
+
+OTHER = dict(never=True, unrelated=True, twin="override_promises.same")
+PROMISES = Shape("override_promises", (
+    picks_one("same", "$P pick<lifetime a, lifetime b>($P x, $Q y) override { return x; }",
+              "fn pick<'a, 'b>(&self, x: $P, y: $Q) -> $P { x }"),
+    picks_one("renamed", "$Q pick<lifetime b, lifetime a>($Q x, $P y) override { return x; }",
+              "fn pick<'b, 'a>(&self, x: $Q, y: $P) -> $Q { x }"),
+    picks_one("returns_other", "$Q pick<lifetime a, lifetime b>($P x, $Q y) override { return y; }",
+              "fn pick<'a, 'b>(&self, x: $P, y: $Q) -> $Q { y }", **OTHER),
+    picks_one("same_text", "$P pick<lifetime a, lifetime b>($P x, $Q y) override { return y; }",
+              "fn pick<'a, 'b>(&self, x: $P, y: $Q) -> $P { y }", **OTHER),
+    picks_one("renamed_returns_other", "$P pick<lifetime b, lifetime a>($Q x, $P y) override { return y; }",
+              "fn pick<'b, 'a>(&self, x: $Q, y: $P) -> $P { y }", **OTHER)))
+
+
 INHERITANCE = Group(
     "A base class is a field of the derived struct, and a base reference is a reference to "
     "that field. An interface is a trait, a call through it a call on `dyn Trait`. A written "
@@ -523,6 +645,7 @@ INHERITANCE = Group(
         Shape("override_returns", (
             picks_through("receiver", "this.own", "self.own"),
             picks_through("parameter", "hint", "hint", never=True, unrelated=True))),
+        PROMISES,
     ))
 
 
@@ -1307,6 +1430,20 @@ LIBRARY = Group(
                            "for item in o.iter() { out.push($M(item;_)); }"),
                           ("read(out[0u64])", "read(&out[0])"), "utility"), owners=("element",)))),
         Shape("exchanged", (
+            variant("swap_in_callee", T(
+                "void both<lifetime a>(mut $H(a)& x, mut $H(a)& y) { std::swap(x, y); }",
+                "fn both<'a>(x: &mut $H(a), y: &mut $H(a)) { std::mem::swap(x, y); }"),
+                T("mut $H(_) out = $M($V;_);", "let mut out = $M($V;_);"),
+                T("{ mut $H(_) other = $M($O;_); both(out, other); }",
+                  "{ let mut other = $M($O;_); both(&mut out, &mut other); }"),
+                Pair("read(out)", "read(&out)"), None, imports=("std.utility",), second="replaces"),
+            variant("swap_fields", T(
+                "struct Kept<lifetime a> {\n  mut $H(a) item;\n  Kept(mut $H(a) item) : item(std::move(item)) {}\n};",
+                "struct Kept<'a> { item: $H(a) }"),
+                T("mut Kept<_> out{$M($V;_)};", "let mut out = Kept { item: $M($V;_) };"),
+                T("{ mut Kept<_> other{$M($O;_)}; std::swap(out.item, other.item); }",
+                  "{ let mut other = Kept { item: $M($O;_) }; std::mem::swap(&mut out.item, &mut other.item); }"),
+                Pair("read(out.item)", "read(&out.item)"), None, imports=("std.utility",), second="replaces"),
             owner("swap", ("mut $H(_) out = $M($V;_);", "let mut out = $M($V;_);"),
                   ("{ mut $H(_) other = $M($O;_); std::swap(out, other); }",
                    "{ let mut other = $M($O;_); std::mem::swap(&mut out, &mut other); }"),
@@ -2398,6 +2535,342 @@ ELIDED = Group(
         Shape("elided_result", elided_forms()),))
 
 
+# Variance and slots ---------------------------------------------------------------------
+
+# An owning type, a local `c` of it that holds a borrow of the owner, and an int read from it.
+OWNING = {
+    "vector": ("std::vector<@>", "Vec<@>", "mut std::vector<$H(_)> c{}; c.push_back($M($O;_));",
+               "let mut c = Vec::new(); c.push($M($O;_));", "read(@[0u64])", "read(&@[0])"),
+    "deque": ("std::deque<@>", "std::collections::VecDeque<@>",
+              "mut std::deque<$H(_)> c{}; c.push_back($M($O;_));",
+              "let mut c = std::collections::VecDeque::new(); c.push_back($M($O;_));",
+              "read(@.front())", "read(@.front().unwrap())"),
+    "queue": ("std::queue<@>", "std::collections::VecDeque<@>",
+              "mut std::queue<$H(_)> c{}; c.push($M($O;_));",
+              "let mut c = std::collections::VecDeque::new(); c.push_back($M($O;_));",
+              "read(@.front())", "read(@.front().unwrap())"),
+    "map": ("std::map<int, @>", "std::collections::BTreeMap<i32, @>",
+            "mut std::map<int, $H(_)> c{}; c.insert(1, $M($O;_));",
+            "let mut c = std::collections::BTreeMap::new(); c.insert(1, $M($O;_));",
+            "read(@.at(1))", "read(&@[&1])"),
+    "unordered_map": ("std::unordered_map<int, @>", "std::collections::HashMap<i32, @>",
+                      "mut std::unordered_map<int, $H(_)> c{}; c.insert_or_assign(1, $M($O;_));",
+                      "let mut c = std::collections::HashMap::new(); c.insert(1, $M($O;_));",
+                      "read(@.at(1))", "read(&@[&1])"),
+    "optional": ("std::optional<@>", "Option<@>",
+                 "mut std::optional<$H(_)> c = std::optional<$H(_)>($M($O;_));",
+                 "let mut c = Some($M($O;_));", "read(@.value())", "read(@.as_ref().unwrap())"),
+    "expected": ("expected<@, int>", "Result<@, i32>", "mut expected<$H(_), int> c = $M($O;_);",
+                 "let mut c: Result<$H(_), i32> = Ok($M($O;_));", "read(@.value())",
+                 "read(@.as_ref().unwrap())"),
+    "pair": ("std::pair<int, @>", "(i32, @)",
+             "mut std::pair<int, $H(_)> c = std::pair<int, $H(_)>(3, $M($O;_));",
+             "let mut c = (3, $M($O;_));", "read(@.second)", "read(&@.1)"),
+    "unique_ptr": ("std::unique_ptr<@>", "Box<@>",
+                   "mut std::unique_ptr<$H(_)> c = std::make_unique<$H(_)>($M($O;_));",
+                   "let mut c = Box::new($M($O;_));", "read(*@)", "read(&@)"),
+    "shared_ptr": ("std::shared_ptr<@>", "std::rc::Rc<@>",
+                   "mut std::shared_ptr<$H(_)> c = std::make_shared<$H(_)>($M($O;_));",
+                   "let mut c = std::rc::Rc::new($M($O;_));", "read(*@)", "read(&@)")}
+for _same in ("list", "forward_list"):
+    OWNING[_same] = tuple(text.replace("std::deque", f"std::{_same}").replace("VecDeque", "LinkedList")
+                          for text in OWNING["deque"])
+OWNING["forward_list"] = tuple(text.replace("push_back", "push_front")
+                               for text in OWNING["forward_list"])
+MODULES = {"expected": "utility", "pair": "utility", "unique_ptr": "memory", "shared_ptr": "memory"}
+HINT = "$H(_) hint = $M($O;_);\n  ", "let hint = $M($O;_);\n  "
+
+
+def shortened(name: str) -> tuple[Route, ...]:
+    """A function returns the container with a shorter lifetime for what it holds."""
+    gti, rust, begin, rust_begin, *first = OWNING[name]
+    long, short = ((gti.replace("@", f"$H({r})"), rust.replace("@", f"$H({r})")) for r in "ab")
+    kept = (f"class Kept<lifetime a> {{\npublic:\n  mut {long[0]} item;\n"
+            f"  Kept({long[0]} item) : item(std::move(item)) {{}}\n}};\n",
+            f"struct Kept<'a> {{ item: {long[1]} }}\n")
+
+    def form(way: str, types: tuple[str, str, str, str], call: tuple[str, str],
+             read: tuple[str, str], hint: bool, before=("", ""), declares=("", ""), imports=(),
+             **options) -> Route:
+        extra = (", $H(a)&<b> hint", ", hint: &'b $H(a)") if hint else ("", "")
+        return variant(f"{name}_{way}", T(
+            f"{declares[0]}{types[1]} shorten<lifetime a, lifetime b>({types[0]} x{extra[0]}) "
+            "{ return x; }",
+            f"{declares[1]}fn shorten<'a, 'b>(x: {types[2]}{extra[1]}) -> {types[3]} {{ x }}"),
+            NONE, T((HINT[0] if hint else "") + begin + before[0] + "\n  " + call[0],
+                    (HINT[1] if hint else "") + rust_begin + before[1] + "\n  " + call[1]),
+            Pair(*(text.replace("@", at) for text, at in zip(first, read))), None,
+            repeatable=False, owners=("int", "string"), holders=ONE,
+            imports=(f"std.{MODULES.get(name, name)}", "std.utility", *imports), **options)
+
+    wrong = dict(never=True, unrelated=True, twin=f"container_variance.{name}_read_only")
+    cells = [form(
+        way, (f"{cell}<{long[0]}>&<b>", f"{cell}<{short[0]}>&<b>", f"&'b {rust_cell}<{long[1]}>",
+              f"&'b {rust_cell}<{short[1]}>"),
+        ("auto& out = shorten(cell);", "let out = shorten(&cell);"), look, False,
+        (f"\n  mut {cell}<{gti.replace('@', '$H(_)')}> cell{{std::move(c)}};",
+         f"\n  let cell = {rust_cell}::new(c);"), imports=(f"std.{module}",), **wrong)
+        for way, module, cell, rust_cell, look in (
+            ("in_ref_cell", "ref_cell", "std::ref_cell", "std::cell::RefCell",
+             ("(*out.borrow())", "(*out.borrow())")),
+            ("in_mutex", "mutex", "std::mutex", "std::sync::Mutex",
+             ("(*out.lock())", "(*out.lock().unwrap())")))]
+    return (
+        form("by_value", (long[0], short[0], long[1], short[1]),
+             ("auto out = shorten(std::move(c), hint);", "let out = shorten(c, &hint);"),
+             ("out", "out"), True),
+        form("read_only", (f"{long[0]}&<b>", f"{short[0]}&<b>", f"&'b {long[1]}", f"&'b {short[1]}"),
+             ("auto& out = shorten(c);", "let out = shorten(&c);"), ("out", "out"), False),
+        form("in_class", ("Kept<a>", "Kept<b>", "Kept<'a>", "Kept<'b>"),
+             ("Kept<_> out = shorten(Kept<_>(std::move(c)), hint);",
+              "let out = shorten(Kept { item: c }, &hint);"), ("out.item", "out.item"), True,
+             declares=kept),
+        form("mut", (f"mut {long[0]}&<b>", f"mut {short[0]}&<b>", f"&'b mut {long[1]}",
+                     f"&'b mut {short[1]}"),
+             ("mut auto& out = shorten(c);", "let out = shorten(&mut c);"), ("out", "out"), False,
+             **wrong), *cells)
+
+
+# In the next two shapes the fault is in a function that nothing calls. `main` is the same in all.
+UNCALLED = dict(repeatable=False, holders=ONE)
+
+
+def uncalled(name: str, functions, imports, wrong: str = "", owners=("int", "string")) -> Route:
+    """`wrong` names the route that is right."""
+    return variant(name, functions, NONE, T("$H(_) out = $M($O;_);", "let out = $M($O;_);"),
+                   Pair("read(out)", "read(&out)"), None, imports=imports, owners=owners,
+                   never=bool(wrong), unrelated=bool(wrong), twin=wrong, **UNCALLED)
+
+
+CALLABLES = "function_ref", "function", "move_only_function", "transfer_function"
+
+
+def signature(result, parameter, kind: str = "") -> str:
+    """A callable's type. Each part is a lifetime, another signature or None for an `int`."""
+    def part(what) -> str:
+        if isinstance(what, tuple):
+            return signature(*what, kind)
+        return f"$H({what})" if what else "int" if kind else "i32"
+    if not kind:  # unwritten in a signature means bound by it
+        result, parameter = ("z" if what == "e" else what for what in (result, parameter))
+    bound = "z" in (result, parameter)
+    argument = part(parameter) if parameter else ""
+    if kind:
+        return f"std::{kind}<{'for<lifetime z> ' * bound}{part(result)}({argument})>"
+    return "for<'z> " * bound + f"fn({argument}) -> {part(result)}"
+
+
+# From, to, and the change that is right if this one is wrong. `a` lives longer than `b`, `z`
+# is bound by the signature and `e` unwritten.
+CHANGES = {
+    "parameter_longer": ((None, "b"), (None, "a"), ""),
+    "parameter_shorter": ((None, "a"), (None, "b"), "parameter_longer"),
+    "result_shorter": (("a", None), ("b", None), ""),
+    "result_longer": (("b", None), ("a", None), "result_shorter"),
+    "both": (("a", "b"), ("b", "a"), ""),
+    "both_longer": (("b", "b"), ("a", "a"), "both"),
+    "result_from_static": (("static", None), ("a", None), ""),
+    "result_to_static": (("a", None), ("static", None), "result_from_static"),
+    "parameter_to_static": ((None, "a"), (None, "static"), ""),
+    "parameter_from_static": ((None, "static"), (None, "a"), "parameter_to_static"),
+    "bound": (("z", "z"), ("z", "z"), ""),
+    "bound_to_written": ((None, "z"), (None, "a"), ""),
+    "written_to_bound": ((None, "a"), (None, "z"), "bound_to_written"),
+    "unwritten_to_written": ((None, "e"), (None, "a"), ""),
+    "written_to_unwritten": ((None, "a"), (None, "e"), "unwritten_to_written"),
+    "nested_shorter": ((None, (None, "a")), (None, (None, "b")), ""),
+    "nested_longer": ((None, (None, "b")), (None, (None, "a")), "nested_shorter"),
+    "same": (("a", "b"), ("a", "b"), "")}
+BASIC = "parameter_longer", "parameter_shorter", "result_shorter", "result_longer"
+# How the callable is handed on: a parameter type and a result type.
+CARRIED = {"by_value": ("@", "@"), "read_only": ("@&<c>", "&'c @"), "mut": ("mut @&<c>", "&'c mut @"),
+           "in_vector": ("std::vector<@>", "Vec<@>"), "in_generic": ("Wrap<@>", "Wrap<@>")}
+WRAP = "struct Wrap<T> {\n  T item;\n  Wrap(T item) : item(std::move(item)) {}\n};\n", "struct Wrap<T> { item: T }\n"
+
+
+def signatures() -> tuple[Route, ...]:
+    routes = []
+    for kind in CALLABLES:
+        for way, carried in CARRIED.items():
+            for change, (given, wanted, right) in CHANGES.items():
+                if way == "mut" and kind == "function_ref":
+                    continue  # what it holds has a slot that cannot be written, so elision ends it
+                if way == "mut" and change in BASIC:
+                    right = "same"
+                elif way != "by_value" and change not in BASIC:
+                    if (way, change) != ("mut", "same"):
+                        continue
+                x, y = (carried[0].replace("@", signature(*s, kind)) for s in (given, wanted))
+                u, v = (carried[1].replace("@", signature(*s)) for s in (given, wanted))
+                value = "x" if "&" in x[-5:] or kind == "function_ref" and way == "by_value" else "std::move(x)"
+                routes.append(uncalled(f"{kind}_{way}_{change}", T(
+                    f"{WRAP[0]}{y} change<lifetime a, lifetime b, lifetime c>({x} x, $H(a)&<b> hint) "
+                    f"{{ return {value}; }}",
+                    f"{WRAP[1]}fn change<'a, 'b, 'c>(x: {u}, hint: &'b $H(a)) -> {v} {{ x }}"),
+                    ("std.functional", "std.utility"),
+                    f"callable_variance.{kind}_{way}_{right}" if right else ""))
+        for change in BASIC:  # the class's own lifetime, kept in a field and handed on by a method
+            given, wanted, right = CHANGES[change]
+            for way, gti, rust in (
+                    ("in_field", f"class Keep<lifetime a, lifetime b> {{\n  {signature(*wanted, kind)} item;\n"
+                     f"public:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : item(std::move(x)) {{}}\n}};",
+                     f"struct Keep<'a, 'b> {{ item: {signature(*wanted)}, rest: [&'b $H(a); 0] }}\n"
+                     f"impl<'a, 'b> Keep<'a, 'b> {{ fn new(x: {signature(*given)}, hint: &'b $H(a)) "
+                     "-> Self { Keep { item: x, rest: [] } } }"),
+                    ("by_method", f"class Keep<lifetime a, lifetime b> {{\n  {signature(*given, kind)} item;\n"
+                     f"  $H(a)&<b> hint;\npublic:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : "
+                     f"item(std::move(x)), hint(hint) {{}}\n  {signature(*wanted, kind)}&<this> get() "
+                     "{ return this.item; }\n};",
+                     f"struct Keep<'a, 'b> {{ item: {signature(*given)}, hint: &'b $H(a) }}\n"
+                     f"impl<'a, 'b> Keep<'a, 'b> {{ fn get(&self) -> &({signature(*wanted)}) {{ &self.item }} }}")):
+                routes.append(uncalled(f"{kind}_{way}_{change}", T(gti, rust),
+                                       ("std.functional", "std.utility"),
+                                       f"callable_variance.{kind}_{way}_{right}" if right else ""))
+    return tuple(routes)
+
+
+# One row for each kind of type that has a lifetime `@`: in GTI, in Rust, how it may change
+# (`+` shorter, `-` longer, `=` not at all) and the modules it needs.
+KIND_ROWS = {
+    "class": ("$H(@)", "$H(@)", "+", ""),
+    "reference": ("int&<@>", "&'@ i32", "+", ""),
+    "mut_reference": ("mut int&<@>", "&'@ mut i32", "+", ""),
+    "string_view": ("std::string_view<@>", "&'@ str", "+", "string_view"),
+    "c_string": ("c_string<@>", "&'@ std::ffi::CStr", "+", ""),
+    "enum": ("Slot<@>", "Slot<'@>", "+", ""),
+    "enum_argument": ("Choice<$H(@)>", "Choice<$H(@)>", "+", ""),
+    "derived": ("Derived<@>", "Derived<'@>", "+", ""),
+    "unused_argument": ("Unused<$H(@)>", "Unused<$H(@)>", "=", ""),
+    "second_argument": ("Two<int, $H(@)>", "Two<i32, $H(@)>", "+", ""),
+    "raw_pointer": ("$H(@)*", "*mut $H(@)", "=", ""),
+    "const_raw_pointer": ("const $H(@)*", "*const $H(@)", "+", ""),
+    "array": ("$H(@)[2]", "[$H(@); 2]", "+", ""),
+    "interface": ("Look<@>&<c>", "&'c (dyn Look<'@> + 'c)", "=", ""),
+    "unique_interface": ("std::unique_ptr<Look<@>>", "Box<dyn Look<'@>>", "=", "memory"),
+    "task": ("std::task<$H(@)>", "std::future::Ready<$H(@)>", "+", "async"),
+    "std_array": ("std::array<$H(@), 2>", "[$H(@); 2]", "+", "array"),
+    "weak_ptr": ("std::weak_ptr<$H(@)>", "std::rc::Weak<$H(@)>", "+", "memory"),
+    "expected_error": ("expected<int, $H(@)>", "Result<i32, $H(@)>", "+", ""),
+    "ref_cell": ("std::ref_cell<$H(@)>", "std::cell::RefCell<$H(@)>", "=", "ref_cell"),
+    "mutex": ("std::mutex<$H(@)>", "std::sync::Mutex<$H(@)>", "=", "mutex"),
+    "span": ("std::span<$H(@), c>", "&'c [$H(@)]", "+", "span"),
+    "span_lifetime": ("std::span<int, @>", "&'@ [i32]", "+", "span"),
+    "mutable_span": ("std::mutable_span<$H(@)>&<c>", "&'c mut [$H(@)]", "=", "span"),
+    "paired_span": ("std::paired_span<$H(@), int>&<c>", "&'c (*mut $H(@), *mut i32)", "=", "paired_span"),
+    "vector_iterator": ("std::vector<$H(@)>::iterator", "std::slice::Iter<'c, $H(@)>", "+", "vector"),
+    "deque_iterator": ("std::deque<$H(@)>::iterator", "std::collections::vec_deque::Iter<'c, $H(@)>", "+", "deque"),
+    "list_iterator": ("std::list<$H(@)>::iterator", "std::collections::linked_list::Iter<'c, $H(@)>", "+", "list"),
+    "map_key": ("std::map<std::string_view<@>, int>", "std::collections::BTreeMap<&'@ str, i32>", "+", "map string_view"),
+    "set": ("std::set<std::string_view<@>>", "std::collections::BTreeSet<&'@ str>", "+", "set string_view"),
+    "unordered_map_key": ("std::unordered_map<std::string_view<@>, int>",
+                          "std::collections::HashMap<&'@ str, i32>", "+", "unordered_map string_view"),
+    "unordered_set": ("std::unordered_set<std::string_view<@>>", "std::collections::HashSet<&'@ str>",
+                      "+", "unordered_set string_view"),
+    "experimental_optional": ("std::experimental::optional<$H(@)>", "Option<$H(@)>", "+",
+                              "experimental.optional"),
+    "arena": ("std::arena<$H(@)>", "Vec<$H(@)>", "+", "memory"),
+    "pool": ("std::pool<$H(@)>", "Vec<$H(@)>", "+", "memory"),
+    "format_pattern": ("std::format_pattern<$H(@)>", "Unused<$H(@)>", "=", "format"),
+    **{name: (gti.replace("@", "$H(@)"), rust.replace("@", "$H(@)"), "+", MODULES.get(name, name))
+       for name, (gti, rust, *_) in OWNING.items()},
+    **{f"{kind}_{part}": (signature(*form, kind).replace("(a)", "(@)"),
+                          f"({signature(*form)})".replace("(a)", "(@)"), way, "functional")
+       for kind in ("function_ptr", *CALLABLES)
+       for part, form, way in (("result", ("a", None), "+"), ("parameter", (None, "a"), "-"))}}
+# The kinds of `SemanticType` and the rows that have them. A kind without slots says why.
+TYPE_KINDS = {
+    "StringView": ("string_view",), "CString": ("c_string",),
+    "RawPointer": ("raw_pointer", "const_raw_pointer"), "Array": ("array",), "Class": ("class", "derived"),
+    "Enum": ("enum", "enum_argument"), "Reference": ("reference", "mut_reference"),
+    "UniqueOwner": ("unique_ptr", "unique_interface"), "SharedPointer": ("shared_ptr",),
+    "FunctionSignature": ("function_result", "function_parameter"),
+    **{kind: "a scalar has no lifetime" for kind in (
+        "Void", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float",
+        "Double", "Bool", "Char", "NullPtr")},
+    **{kind: "a function item has no slot (LC-1)" for kind in ("Function", "FunctionItem", "NativeFunction")},
+    "Unknown": "stands for an error", "TypeName": "names a type and is no value",
+    "TypeParameter": "every row is also an argument of `Wrap` and of `std::vector`",
+    "TypePack": "no row yet", "Lambda": "cannot be named in a signature; see the closure shapes"}
+# The library's generic types without a row of their own name.
+LIBRARY_ROWS = {
+    "span_iterator": "no row yet", "arena_iterator": "no row yet", "vector_consuming_range": "no row yet",
+    "array_iterator": "no row yet", "set_key_iterator": "no row yet", "set_insert_iterator": "no row yet",
+    "unordered_set_key_iterator": "no row yet", "unordered_set_insert_iterator": "no row yet",
+    "paired_span_element": "no row yet", "paired_span_iterator": "no row yet",
+    "resource_vector": "no row yet", "resource_vector_iterator": "no row yet",
+    "resource_storage": "no row yet", "polymorphic_storage": "no row yet", "inline_polymorphic": "no row yet",
+    "buffered_reader": "no row yet", "buffered_writer": "no row yet", "server_connection": "no row yet",
+    "codec": "no row yet", "formatter": "no row yet",
+    **{name: "its argument is a scalar or a value" for name in (
+        "atomic", "atomic_compare_exchange_result", "simd", "simd_iterator", "simd_mut_iterator", "simd_mask",
+        "simd_mask_iterator", "simd_mask_mut_iterator", "sort_less", "text_view_iterator")},
+    **{name: "its argument is a stream buffer" for name in (
+        "basic_ios", "basic_istream", "basic_ostream", "basic_iostream")},
+    **{name: "a part of a type that has a row" for name in (
+        "ref_cell_node", "span_owner", "atomic_storage", "object_producer", "payload_producer", "list_node",
+        "list_slot", "list_sentinel", "deque_node", "deque_slot", "optional_state", "mutex_storage",
+        "thread_result", "resource_prefix_owner", "inline_payload_probe", "storage", "shared_payload_guard",
+        "implicit_weak_guard", "signature_lane")},
+    **{prefix + suffix: "a part of the callables" for prefix in (
+        "", "move_", "once_", "once_move_", "mut_", "mut_move_")
+       for suffix in ("function_target", "function_model")},
+    **{f"{prefix}transfer_function_model": "a part of the callables" for prefix in ("", "mut_", "once_")},
+    **{f"{first}move_{second}reference_{part}": "a part of the callables" for first in ("", "mut_")
+       for second in ("", "mut_") for part in ("target", "model")}}
+SLOT_TYPES = (
+    WRAP[0] + "enum Slot<lifetime a> { none, some(int&<a> n) };\n"
+    "enum Choice<T> { none, some(T item) };\n"
+    "class Base<lifetime a> {\npublic:\n  int&<a> n;\n  Base(int&<a> n) : n(n) {}\n};\n"
+    "class Derived<lifetime a> : public Base<a> {\npublic:\n  Derived(int&<a> n) : Base<a>(n) {}\n};\n"
+    "struct Unused<T> {\n  int n = 0;\n  Unused() {}\n};\n"
+    "struct Two<A, B> {\n  A first;\n  B second;\n"
+    "  Two(A first, B second) : first(std::move(first)), second(std::move(second)) {}\n};\n"
+    "interface Look<lifetime a> { int look(int&<a> at); };\n",
+    WRAP[1] + "enum Slot<'a> { None, Some(&'a i32) }\nenum Choice<T> { None, Some(T) }\n"
+    "struct Base<'a> { n: &'a i32 }\nstruct Derived<'a> { base: Base<'a> }\n"
+    "struct Unused<T> { rest: std::marker::PhantomData<std::cell::Cell<T>> }\n"
+    "struct Two<A, B> { first: A, second: B }\ntrait Look<'a> { fn look(&self, at: &'a i32) -> i32; }\n")
+
+
+def slots() -> tuple[Route, ...]:
+    """Each kind of type is returned with a lifetime that nothing relates to its own."""
+    routes = []
+    for name, (gti, rust, way, modules) in KIND_ROWS.items():
+        for nested, outer, rust_outer in (("", "@", "@"), ("_in_generic", "Wrap<@>", "Wrap<@>"),
+                                          ("_in_vector", "std::vector<@>", "Vec<@>")):
+            if nested and gti.endswith("&<c>"):
+                continue
+            def written(region: str) -> tuple[str, str]:
+                return (outer.replace("@", gti.replace("@", region)),
+                        rust_outer.replace("@", rust.replace("@", region)))
+            value = "x" if not nested and re.search(r"&<.>$|\*$|^std::string_view|^c_string", gti) else "std::move(x)"
+            right = {"+": ("b", "$H(b)&<a>", "&'a $H(b)"), "-": ("b", "$H(a)&<b>", "&'b $H(a)"),
+                     "=": ("a", "int&<a>", "&'a i32")}[way]
+            for suffix, (source, hint, rust_hint), wrong in (
+                    ("_unrelated", ("b", "int&<a>", "&'a i32"), f"type_slot.{name}{nested}"),
+                    ("", right, "")):
+                routes.append(uncalled(f"{name}{nested}{suffix}", T(
+                    SLOT_TYPES[0] + f"{written('a')[0]} pass<lifetime a, lifetime b, lifetime c>("
+                    f"{written(source)[0]} x, {hint} hint) {{ return {value}; }}",
+                    SLOT_TYPES[1] + f"fn pass<'a, 'b, 'c>(x: {written(source)[1]}, hint: {rust_hint}) "
+                    f"-> {written('a')[1]} {{ x }}"),
+                    ("std.utility", "std.vector", *(f"std.{module}" for module in modules.split())),
+                    wrong, owners=("int",)))
+    return tuple(routes)
+
+
+VARIANCE = Group(
+    "What a container holds may get a shorter lifetime as in Rust: by value, behind a read-only "
+    "reference and in a class, never behind a `mut` reference, in `std::ref_cell` or in "
+    "`std::mutex` (LC-4). `std::ref_cell` is `RefCell`, `std::mutex` `Mutex`. A callable is a "
+    "function pointer, because `dyn Fn` allows no change of its signature at all. Its "
+    "parameters go the opposite way and its result the same way. `std::task` is a future of a "
+    "known type and a raw pointer `*mut` or `*const`. Every kind of type is returned with an "
+    "unrelated lifetime, which is accepted only if the checker has no slot for it.", (
+        Shape("container_variance", tuple(route for name in OWNING for route in shortened(name))),
+        Shape("callable_variance", signatures()), Shape("type_slot", slots())))
+
+
 # Decided differences ----------------------------------------------------------------------
 
 OWN_NAME = "a class's own name"
@@ -2551,7 +3024,7 @@ GROUPS: dict[str, Group] = {
     "temporaries": TEMPORARIES, "mut places": MORE_MUT, "async": ASYNC,
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
-    "failures": FAILURES, "unwritten results": ELIDED,
+    "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
     "decided differences": DIFFERENCES}
 SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route

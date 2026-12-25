@@ -96,9 +96,14 @@ RUST_BORROW = frozenset({
     "E0106", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
     "E0597", "E0621", "E0700", "E0712", "E0713", "E0716"})
 RUST_LIFETIME = "lifetime may not live long enough"
+# A function pointer for one lifetime where one for every lifetime is needed. A wrong type has
+# the same code and first line, but not this note.
+RUST_GENERAL = "one type is more general than the other"
 # An override that asks more of its caller than the trait. Any other mismatch of a method
 # and its trait has the same code and first line, so the note has to name lifetimes.
 RUST_OVERRIDE = "method not compatible with trait"
+# rustc's other text for it, which speaks of nothing but lifetimes.
+RUST_SIGNATURE = "`impl` item signature doesn't match `trait` item signature"
 # What rustc says when a signature does not promise what the body needs.
 FUNCTION = "a function"
 RUST_RELATION = frozenset({"lifetime", "E0308", "E0106", "E0521", "E0621", "E0700"})
@@ -257,7 +262,9 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
     codes = sorted({code or "lifetime" for code, _ in errors})
     foreign = [text for code, text in errors
                if code not in RUST_BORROW and not (not code and RUST_LIFETIME in text)
-               and not (text == RUST_OVERRIDE and "lifetime mismatch" in output)]
+               and not (text == RUST_OVERRIDE and "lifetime mismatch" in output)
+               and not (text == RUST_SIGNATURE and "the lifetime requirements from the" in output)
+               and not (code == "E0308" and RUST_GENERAL in output)]
     if foreign or not errors:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
     start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
