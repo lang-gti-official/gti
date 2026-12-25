@@ -11576,6 +11576,38 @@ private:
            !argument->info.traits.containsBorrowedState;
   }
 
+  // Whether `value` is a reference that a static call returns into the storage
+  // of the owned local it is given by reference.
+  [[nodiscard]] bool argumentLendsStorage(const HirValue &value) {
+    if (value.info.category != ValueCategory::Place || !value.functionTarget ||
+        value.borrowOrigin != BorrowOriginKind::Argument ||
+        value.borrowArgument >= value.parameterTypes.size() ||
+        value.parameterTypes[value.borrowArgument].kind !=
+            SemanticType::Reference)
+      return false;
+    const auto arguments = callArgumentValues(value);
+    const MirPlace *selected =
+        value.borrowArgument < arguments.size()
+            ? output.findPlace(placeForValue(arguments[value.borrowArgument]))
+            : nullptr;
+    if (selected == nullptr || selected->root != MirPlaceRootKind::Binding ||
+        selected->type.kind == SemanticType::Reference ||
+        std::any_of(selected->projections.begin(), selected->projections.end(),
+                    [](const MirPlaceProjection &part) {
+                      return part.kind == MirProjectionKind::Dereference;
+                    }))
+      return false;
+    const auto *callee = program.findFunctionInstance(*value.functionTarget);
+    return callee != nullptr &&
+           (std::find(callee->storedOnlyResultParameters.begin(),
+                      callee->storedOnlyResultParameters.end(),
+                      value.borrowArgument) ==
+                callee->storedOnlyResultParameters.end() ||
+            carrierTypes.opaqueBorrows(selected->type)) &&
+           output.findLoan(loanForValue(arguments[value.borrowArgument])) !=
+               nullptr;
+  }
+
   [[nodiscard]] MirPlaceId borrowOriginPlace(const HirValue &value,
                                              const MirInstruction &call) {
     if (!value.borrowFields.empty() &&
@@ -11990,52 +12022,17 @@ private:
         }
         if (borrowsOwningArgument(value))
           return canonicalBorrowSource(selectedArgument);
-        // RFC 0003 M6: an elided reference result through a reference formal
-        // given an owned local may lie in that local's storage, as
-        // `pickown(v)` returning `v[0u64].own` does. What the local holds (its
-        // own stored group) borrows other owners and is not the formal's
-        // referent. No region tells here whether the result lies in what
-        // those owners lend instead, so it keeps the local borrowed, as Rust
-        // keeps the borrow of `&v` for an elided result. The callee's
-        // contract names the formal, not which of its regions a written
-        // result region (`int&<a>`, `int&<b>` for `&<b> v`) is, so a
-        // container of carriers, whose elements no stored reference path
-        // reaches, is kept borrowed for that result too. A carrier's
-        // reference field (`View<o>` relaying `int&<o>`) names its referent.
-        if (value.info.category == ValueCategory::Place &&
-            value.functionTarget &&
-            value.borrowArgument < value.parameterTypes.size() &&
-            value.parameterTypes[value.borrowArgument].kind ==
-                SemanticType::Reference)
-          if (
-              const MirPlace *selected = output.findPlace(selectedArgument);
-              selected != nullptr &&
-              selected->root == MirPlaceRootKind::Binding &&
-              selected->type.kind != SemanticType::Reference &&
-              std::none_of(selected->projections.begin(),
-                           selected->projections.end(),
-                           [](const MirPlaceProjection &part) {
-                             return part.kind == MirProjectionKind::Dereference;
-                           }) &&
-              [&] {
-                const auto *callee =
-                    program.findFunctionInstance(*value.functionTarget);
-                return callee && (!callee->explicitReturnBorrowOrigin ||
-                                  carrierTypes.opaqueBorrows(selected->type));
-              }() &&
-              [&] {
-                // What the local holds is a plain shared group, which the
-                // result does not reborrow. A lifecycle-bound guard's group
-                // is the result's parent instead: its result reborrows what
-                // the guard holds.
-                const MirLoan *argument = output.findLoan(
-                    loanForValue(arguments[value.borrowArgument]));
-                return argument != nullptr &&
-                       (argument->kind != MirLoanKind::Stored ||
-                        (!argument->entry &&
-                         mirPlainSharedDependency(argument)));
-              }())
-            return canonicalBorrowSource(selectedArgument);
+        // RFC 0003 M6: a reference result through a reference formal given
+        // an owned local may lie in that local's storage, as `pickown(v)`
+        // returning `v[0u64].own` does, so it keeps the local borrowed, as
+        // Rust keeps the borrow of `&v`. What the local holds (its own stored
+        // group) borrows other owners, however it was made, and is not the
+        // formal's referent. Only a result written in a region that the
+        // formal's type stores (`int&<a>` for `View<a>& v`) names what that
+        // group refers to. A container of carriers, whose elements no stored
+        // reference path reaches, is kept borrowed for that result too.
+        if (argumentLendsStorage(value))
+          return canonicalBorrowSource(selectedArgument);
         // A text view relayed from a reference formal's text field holds the
         // text of that field, which the function's field contract tracks
         // (L-OWN-02), as a receiver's text field's does: keep the field
@@ -14310,8 +14307,14 @@ private:
             held.kind == MirLoanKind::Stored && !held.entry && reborrowed &&
             reborrowed->access == AccessMode::Mutable &&
             held.source == origin && held.additionalDependencies.empty();
+        // A result in the argument's own storage is no reborrow of what the
+        // argument holds.
+        const bool argumentStorage =
+            kind == MirLoanKind::CallResult && argumentLendsStorage(value) &&
+            origin == canonicalBorrowSource(
+                          placeForValue(arguments[value.borrowArgument]));
         if ((derivedCallResult || derivedOriginCarrier) &&
-            !carrierShellOrigin && !ownedReferent &&
+            !carrierShellOrigin && !ownedReferent && !argumentStorage &&
             !(shellReference && !localTextReferent &&
               held.kind == MirLoanKind::Stored && !exclusiveChild)) {
           parent = originLoan;
@@ -14761,13 +14764,13 @@ private:
                  value.borrowArgument < arguments.size() &&
                  canonicalBorrowSource(placeForValue(
                      arguments[value.borrowArgument])) == origin &&
-                 [&] {
+                 (argumentLendsStorage(value) || [&] {
                    const auto *callee = summaryFor(*value.functionTarget);
                    return callee &&
                           std::ranges::find(callee->ownedContents.parameters,
                                             value.borrowArgument) !=
                               callee->ownedContents.parameters.end();
-                 }()) {
+                 }())) {
         // RFC 0003 M6: a reference into the owned local a formal names,
         // from a callee that reads that formal's owned contents, keeps what
         // the local holds there, as a receiver accessor's result does.
