@@ -2497,40 +2497,61 @@ auto SemanticVisitor::Impl::validateRegionFlow(
     }
     return std::nullopt;
   };
-  // Whether this body destroys the object an argument names, and the object's
-  // cleanup may use its borrows: a destructor may still write what the regions
-  // reach, so a result in one of them cannot leave the body. A reference
-  // parameter's object is the caller's to destroy.
+  // Whether this body destroys an object that an argument is or is part of,
+  // and that object's cleanup may use its borrows: a destructor may still
+  // write what the regions reach, so a result in one of them cannot leave the
+  // body. The destructor can belong to any object on the way, not only to the
+  // part that the argument names. A reference parameter's object is the
+  // caller's to destroy.
   const auto destroyedHere = [&](const Expr *argument) {
-    const ExpressionInfo *info = semanticModel.findExpression(*argument);
-    if (info == nullptr)
-      return true;
-    const SemanticType &type = info->type.kind == SemanticType::Reference &&
-                                       info->type.arguments.size() == 1
-                                   ? info->type.arguments.front()
-                                   : info->type;
-    if (!lifecycleBoundBorrowCarrierFor(type))
-      return false;
-    while (true) {
-      if (const auto *group = exprAs<Grouping>(argument))
-        argument = group->expression().get();
-      else if (const auto *get = exprAs<Get>(argument))
-        argument = get->object().get();
-      else
-        break;
+    bool bound = false;
+    // A local reference can refer to one declared before it only.
+    for (std::size_t alias = 0; alias <= 64; ++alias) {
+      while (true) {
+        const ExpressionInfo *info = semanticModel.findExpression(*argument);
+        if (info == nullptr)
+          return true;
+        bound = bound || lifecycleBoundBorrowCarrierFor(
+                             info->type.kind == SemanticType::Reference &&
+                                     info->type.arguments.size() == 1
+                                 ? info->type.arguments.front()
+                                 : info->type);
+        if (const auto *group = exprAs<Grouping>(argument))
+          argument = group->expression().get();
+        else if (const auto *get = exprAs<Get>(argument))
+          argument = get->object().get();
+        else
+          break;
+      }
+      if (exprAs<This>(argument) != nullptr)
+        return bound;
+      const auto *variable = exprAs<Variable>(argument);
+      const Symbol *symbol =
+          variable == nullptr ? nullptr : regionExpressionSymbol(*variable);
+      if (symbol == nullptr)
+        return true;
+      if (symbol->bindingKind == SemanticBindingKind::Parameter)
+        return bound && std::none_of(syntax.parameters().begin(),
+                                     syntax.parameters().end(),
+                                     [&](const Parameter &parameter) {
+                                       return parameter.name.lexeme ==
+                                                  variable->name().lexeme &&
+                                              parameter.type.reference;
+                                     });
+      // Lowering cannot follow a result through a reference to a local object
+      // yet, so that keeps its error even without a destructor.
+      if (symbol->type.kind != SemanticType::Reference)
+        return bound || alias != 0;
+      // What a local reference names is part of what its initializer names.
+      const auto *initializer =
+          symbol->variableDeclaration == nullptr
+              ? nullptr
+              : symbol->variableDeclaration->initializer().get();
+      if (initializer == nullptr)
+        return true;
+      argument = initializer;
     }
-    const auto *variable = exprAs<Variable>(argument);
-    const Symbol *symbol =
-        variable == nullptr ? nullptr : regionExpressionSymbol(*variable);
-    if (symbol == nullptr ||
-        symbol->bindingKind != SemanticBindingKind::Parameter)
-      return true;
-    return std::none_of(syntax.parameters().begin(), syntax.parameters().end(),
-                        [&](const Parameter &parameter) {
-                          return parameter.name.lexeme ==
-                                     variable->name().lexeme &&
-                                 parameter.type.reference;
-                        });
+    return true;
   };
   const auto typeBoundRegion =
       [&](const Expr *argument, const TypeRef &formal,
