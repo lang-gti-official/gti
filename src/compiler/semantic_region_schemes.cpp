@@ -383,18 +383,37 @@ private:
     // The object whose method this is the result of: its class's name without
     // lifetimes means this object's, as `Self` does in Rust.
     const RegionType *self = nullptr;
+    // Inside the parameters of a callable type. Their lifetimes belong to each
+    // call; the object that stores the callable holds none of them.
+    bool perCall = false;
   };
 
   // A class or enum being built with the others it is mutually recursive with.
   struct Nominal {
     RegionScheme *scheme = nullptr;
+    std::size_t part = 0;
     std::size_t declared = 0;
     std::vector<SchemeRegionInfo> extra;
     Frame frame;
   };
+  // Members that hold each other share their unwritten slots. One that others
+  // name only in a callable's parameters is a part of its own, and is named
+  // there with the slots of its part like any finished type. So the parts are
+  // counted first, those that others hold before their holders.
   struct Group {
     std::map<Key, Nominal> members;
-    std::size_t shared = 0;
+    // The slots of each part: those found so far, and all of them.
+    std::vector<std::size_t> found;
+    std::vector<std::size_t> slots;
+    std::size_t describing = 0;
+    bool counting = false;
+  };
+
+  // The declarations that types name: in the parameters of callable types, and
+  // anywhere else.
+  struct Mentions {
+    std::set<Key> held;
+    std::set<Key> perCall;
   };
 
   struct Substituting {
@@ -548,11 +567,14 @@ private:
   void buildVariable(SymbolId id, RegionScheme &scheme);
   void buildNominals(Key root);
   void openNominal(Key key, Nominal &nominal, Group &group);
+  std::vector<GenericParameter> lifetimesOf(Key key) const;
+  void divide(Group &group) const;
   void describeMembers(Key key, Nominal &nominal);
   RegionType openType(Key key, Nominal &nominal, Frame &frame);
   std::set<Key> component(Key root);
-  void mentioned(const SemanticType &type, std::set<Key> &keys) const;
-  std::set<Key> memberTypes(Key key) const;
+  void mentioned(const SemanticType &type, Mentions &mentions,
+                 bool perCall = false) const;
+  Mentions memberTypes(Key key) const;
   void solveVariance(const std::vector<RegionScheme *> &schemes);
   void visitVariance(const RegionType &type, RegionVariance variance, bool held,
                      RegionScheme &scheme, bool &changed);
@@ -644,7 +666,10 @@ auto SemanticVisitor::Impl::RegionSchemes::withLifetimes(
   RegionType type = build(inner);
   Suppliers terms;
   freeTerms(type, terms);
-  if (regions.size() > 1 &&
+  // While a group's slots are counted, a callable's parameters lack them.
+  const bool counting =
+      frame.perCall && !building.empty() && building.back()->counting;
+  if (regions.size() > 1 && !counting &&
       (used != regions.size() || !terms.parameters.empty()))
     throw Incomplete{"lifetime arguments do not match the type's lifetimes"};
   for (const GenericParameterId parameter : terms.parameters)
@@ -730,9 +755,11 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
       declare(argument);
   }
   inner.elide = [&] { return bind(""); };
+  inner.perCall = true;
   std::vector<RegionType> parameters;
   for (std::size_t index = 0; index + 1 < type.arguments.size(); ++index)
     parameters.push_back(describe(type.arguments[index], inner));
+  inner.perCall = frame.perCall;
 
   std::optional<SchemeRegion> supplied;
   if (!frame.pattern)
@@ -883,7 +910,13 @@ auto SemanticVisitor::Impl::RegionSchemes::ownRegions(
       regions.push_back(index < lifetimes.size()
                             ? named(lifetimes[index], frame)
                             : frame.elide());
-    regions.push_back(allSharedRegions);
+    const std::size_t part = member->second.part;
+    if (!frame.perCall && part == group->describing) {
+      regions.push_back(allSharedRegions);
+    } else if (!frame.perCall || !group->counting) {
+      for (std::size_t index = 0; index < group->slots[part]; ++index)
+        regions.push_back(frame.elide());
+    }
     if (kind == Kind::Class)
       appendPatternRegions(id, arguments, frame, regions);
     return regions;
@@ -1376,6 +1409,7 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
           .regions.push_back(frame.add({.kind = SchemeRegionKind::Bound}));
       return contentsOf(result.binder).regions.back();
     };
+    inner.perCall = true;
     std::vector<RegionType> parameters;
     for (std::size_t index = 1; index < type.arguments.size(); ++index) {
       const SemanticType &parameter = type.arguments[index];
@@ -1383,6 +1417,7 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
       if (parameter.kind == SemanticType::TypePack && !parameter.concretePack)
         parameters.back().packExpansion = true;
     }
+    inner.perCall = frame.perCall;
     std::optional<SchemeRegion> supplied;
     inner.elide = [&] {
       if (!supplied)
@@ -2564,32 +2599,39 @@ void SemanticVisitor::Impl::RegionSchemes::buildVariable(SymbolId id,
 
 // ---- Classes and enums ----------------------------------------------------
 
-void SemanticVisitor::Impl::RegionSchemes::mentioned(
-    const SemanticType &type, std::set<Key> &keys) const {
+void SemanticVisitor::Impl::RegionSchemes::mentioned(const SemanticType &type,
+                                                     Mentions &mentions,
+                                                     bool perCall) const {
+  std::set<Key> &keys = perCall ? mentions.perCall : mentions.held;
   if (type.kind == SemanticType::Class && type.classId != 0)
     keys.emplace(Kind::Class, type.classId);
   if (type.kind == SemanticType::Enum && type.enumId != 0)
     keys.emplace(Kind::Enum, type.enumId);
-  for (const SemanticType &argument : type.arguments)
-    mentioned(argument, keys);
+  // The first argument of a signature is its result, which a callable may take
+  // from what it holds.
+  const bool signature = type.kind == SemanticType::FunctionSignature ||
+                         type.kind == SemanticType::NativeFunction;
+  for (std::size_t index = 0; index < type.arguments.size(); ++index)
+    mentioned(type.arguments[index], mentions,
+              perCall || (signature && index != 0));
 }
 
 auto SemanticVisitor::Impl::RegionSchemes::memberTypes(Key key) const
-    -> std::set<Key> {
-  std::set<Key> keys;
+    -> Mentions {
+  Mentions mentions;
   if (key.first == Kind::Class) {
     if (const auto *info = impl.semanticModel.findClassType(key.second)) {
       for (const auto &base : info->bases)
-        mentioned(base.type, keys);
+        mentioned(base.type, mentions);
       for (const auto &field : info->fields)
-        mentioned(field.type, keys);
+        mentioned(field.type, mentions);
     }
   } else if (const auto *info = impl.semanticModel.findEnumType(key.second)) {
     for (const auto &variant : info->enumerators)
       for (const SemanticType &payload : variant.payloadTypes)
-        mentioned(payload, keys);
+        mentioned(payload, mentions);
   }
-  return keys;
+  return mentions;
 }
 
 // The strongly connected component of `root` among the declarations its
@@ -2603,7 +2645,9 @@ auto SemanticVisitor::Impl::RegionSchemes::component(Key root)
     pending.pop_back();
     if (edges.contains(key) || schemes.contains(key))
       continue;
-    edges[key] = memberTypes(key);
+    Mentions mentions = memberTypes(key);
+    edges[key] = std::move(mentions.held);
+    edges[key].merge(mentions.perCall);
     for (const Key next : edges[key])
       pending.push_back(next);
   }
@@ -2622,6 +2666,13 @@ auto SemanticVisitor::Impl::RegionSchemes::component(Key root)
         pending.push_back(from);
   }
   return component;
+}
+
+auto SemanticVisitor::Impl::RegionSchemes::lifetimesOf(Key key) const
+    -> std::vector<GenericParameter> {
+  return key.first == Kind::Class
+             ? impl.classInfo(key.second).declaration->lifetimeParameters()
+             : impl.enums[key.second - 1].declaration->lifetimeParameters();
 }
 
 auto SemanticVisitor::Impl::RegionSchemes::openType(Key key, Nominal &nominal,
@@ -2693,6 +2744,54 @@ auto SemanticVisitor::Impl::RegionSchemes::openType(Key key, Nominal &nominal,
   return open;
 }
 
+// Gives each member its part. A group is one part unless a callable's
+// parameter names a member.
+void SemanticVisitor::Impl::RegionSchemes::divide(Group &group) const {
+  std::map<Key, std::set<Key>> holds;
+  for (const auto &[key, nominal] : group.members) {
+    Mentions mentions = memberTypes(key);
+    holds[key] = std::move(mentions.held);
+    group.counting |= std::any_of(
+        mentions.perCall.begin(), mentions.perCall.end(),
+        [&](const Key named) { return group.members.contains(named); });
+  }
+  if (!group.counting) {
+    group.slots.resize(1);
+    return;
+  }
+  std::map<Key, std::set<Key>> reaches;
+  for (const auto &[key, nominal] : group.members) {
+    std::vector<Key> pending{key};
+    while (!pending.empty()) {
+      const Key from = pending.back();
+      pending.pop_back();
+      for (const Key next : holds[from])
+        if (group.members.contains(next) && reaches[key].insert(next).second)
+          pending.push_back(next);
+    }
+    reaches[key].insert(key);
+  }
+  // What a member holds reaches less than the member itself, unless they hold
+  // each other and are one part.
+  std::vector<Key> order;
+  for (const auto &[key, reached] : reaches)
+    order.push_back(key);
+  std::stable_sort(order.begin(), order.end(), [&](Key left, Key right) {
+    return reaches[left].size() < reaches[right].size();
+  });
+  std::set<Key> placed;
+  for (const Key key : order) {
+    if (placed.contains(key))
+      continue;
+    for (const Key other : reaches[key])
+      if (reaches[other].contains(key)) {
+        group.members[other].part = group.slots.size();
+        placed.insert(other);
+      }
+    group.slots.push_back(0);
+  }
+}
+
 void SemanticVisitor::Impl::RegionSchemes::openNominal(Key key,
                                                        Nominal &nominal,
                                                        Group &group) {
@@ -2707,14 +2806,12 @@ void SemanticVisitor::Impl::RegionSchemes::openNominal(Key key,
     return static_cast<SchemeRegion>(privateRegion |
                                      (nominal.extra.size() - 1));
   };
-  frame.elide = [&group] {
-    if (group.shared >= maximumRegions)
+  frame.elide = [&group, part = nominal.part] {
+    if (group.found[part] >= maximumRegions)
       throw Incomplete{"it nests too many lifetimes"};
-    return static_cast<SchemeRegion>(sharedRegion | group.shared++);
+    return static_cast<SchemeRegion>(sharedRegion | group.found[part]++);
   };
-  const auto lifetimes =
-      isClass ? impl.classInfo(key.second).declaration->lifetimeParameters()
-              : impl.enums[key.second - 1].declaration->lifetimeParameters();
+  const auto lifetimes = lifetimesOf(key);
   for (std::size_t index = 0; index < lifetimes.size(); ++index)
     frame.names[lifetimes[index].name.lexeme] =
         static_cast<SchemeRegion>(index + 1);
@@ -2803,28 +2900,45 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
 }
 
 void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
-  const std::set<Key> component = this->component(root);
   Group group;
-  for (const Key key : component) {
-    auto &scheme = schemes[key];
-    scheme = std::make_unique<RegionScheme>();
-    scheme->owner = {key.first, key.second};
-    group.members[key] = {
-        .scheme = scheme.get(),
-        .declared =
-            (key.first == Kind::Class
-                 ? impl.classInfo(key.second).declaration->lifetimeParameters()
-                 : impl.enums[key.second - 1].declaration->lifetimeParameters())
-                .size()};
+  for (const Key key : component(root)) {
+    schemes[key] = std::make_unique<RegionScheme>();
+    group.members[key] = {};
   }
+  divide(group);
+  const bool counted = group.counting;
+  const auto describeAll = [&] {
+    group.found.assign(group.slots.size(), 0);
+    for (auto &[key, nominal] : group.members) {
+      RegionScheme &scheme = *schemes[key];
+      scheme = RegionScheme{.owner = {key.first, key.second}};
+      nominal = {.scheme = &scheme,
+                 .part = nominal.part,
+                 .declared = lifetimesOf(key).size()};
+    }
+    for (std::size_t part = 0; part < group.slots.size(); ++part) {
+      group.describing = part;
+      for (auto &[key, nominal] : group.members)
+        if (nominal.part == part)
+          openNominal(key, nominal, group);
+      for (auto &[key, nominal] : group.members)
+        if (nominal.part == part)
+          describeMembers(key, nominal);
+      if (group.counting)
+        group.slots[part] = group.found[part];
+      else if (counted && group.slots[part] != group.found[part])
+        throw Incomplete{"its lifetimes were counted differently"};
+    }
+  };
   building.push_back(&group);
   const auto *before = std::exchange(current, nullptr);
   std::optional<std::string> failure;
   try {
-    for (auto &[key, nominal] : group.members)
-      openNominal(key, nominal, group);
-    for (auto &[key, nominal] : group.members)
-      describeMembers(key, nominal);
+    if (group.counting) {
+      describeAll();
+      group.counting = false;
+    }
+    describeAll();
   } catch (const Incomplete &incomplete) {
     failure = incomplete.reason;
   }
@@ -2840,17 +2954,14 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
     }
     // Final numbers: static, declared, shared slots, then the regions of the
     // argument patterns and of signatures.
-    const auto declaration =
-        key.first == Kind::Class
-            ? impl.classInfo(key.second).declaration->lifetimeParameters()
-            : impl.enums[key.second - 1].declaration->lifetimeParameters();
+    const std::size_t shared = group.found[nominal.part];
     scheme.regions.push_back(
         {.kind = SchemeRegionKind::Static, .name = "static"});
-    for (const GenericParameter &parameter : declaration)
+    for (const GenericParameter &parameter : lifetimesOf(key))
       scheme.regions.push_back(
           {.kind = SchemeRegionKind::Declared, .name = parameter.name.lexeme});
     const auto firstShared = static_cast<SchemeRegion>(scheme.regions.size());
-    scheme.regions.resize(scheme.regions.size() + group.shared);
+    scheme.regions.resize(scheme.regions.size() + shared);
     const auto firstExtra = static_cast<SchemeRegion>(scheme.regions.size());
     scheme.regions.insert(scheme.regions.end(), nominal.extra.begin(),
                           nominal.extra.end());
@@ -2868,7 +2979,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
           regions.push_back(number(region));
           continue;
         }
-        for (std::size_t index = 0; index < group.shared; ++index)
+        for (std::size_t index = 0; index < shared; ++index)
           regions.push_back(firstShared + static_cast<SchemeRegion>(index));
       }
       type.regions = std::move(regions);
@@ -2882,7 +2993,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
         } else if (*region != allSharedRegions) {
           bounds.push_back({number(*region), number(bound.shorter)});
         } else {
-          for (std::size_t index = 0; index < group.shared; ++index)
+          for (std::size_t index = 0; index < shared; ++index)
             bounds.push_back({firstShared + static_cast<SchemeRegion>(index),
                               number(bound.shorter)});
         }

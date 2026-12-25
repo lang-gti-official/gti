@@ -437,6 +437,163 @@ int main() { return 0; }
        {"class Unused", "types: T invariant not held"}});
 }
 
+// Classes that hold each other share their unwritten slots. A callable's
+// parameter holds nothing: a class named there has lifetimes of the call.
+GTI_UNIT_TEST(region_scheme_callback_recursion) {
+  return check(
+      R"(
+import std.functional;
+import std.memory;
+import std.vector;
+class Registry {
+  mut std::vector<std::function<void(mut Context&)>> later{};
+public:
+  Registry() {}
+};
+class Context {
+  mut Registry& registry;
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+};
+class Keeper {
+  mut std::vector<std::function<void(mut Kept&)>> later{};
+  mut std::vector<Kept> kept{};
+public:
+  Keeper() {}
+};
+class Kept {
+  mut Keeper& keeper;
+public:
+  Kept(mut Keeper& keeper) : keeper(keeper) {}
+};
+class Giver {
+  mut std::vector<std::function<Given()>> give{};
+public:
+  Giver() {}
+};
+class Given {
+  mut Giver& giver;
+public:
+  Given(mut Giver& giver) : giver(giver) {}
+};
+using Callback = std::function<void(mut Deep&)>;
+class Nested {
+  mut std::vector<std::function<void(std::function<void(mut Deep&)>)>> takes{};
+  mut std::vector<std::function<void(std::function<Deep()>)>> returns{};
+  mut std::vector<Callback> named{};
+  mut std::vector<std::function<void(Callback)>> inner{};
+public:
+  Nested() {}
+};
+class Deep {
+  mut Nested& nested;
+public:
+  Deep(mut Nested& nested) : nested(nested) {}
+};
+interface Handler { void run(mut Handled& handled) mut; };
+class Handles {
+  mut std::unique_ptr<Handler> handler;
+public:
+  Handles(std::unique_ptr<Handler> handler) : handler(std::move(handler)) {}
+};
+class Handled {
+  mut Handles& handles;
+public:
+  Handled(mut Handles& handles) : handles(handles) {}
+};
+class Node {
+  mut std::vector<std::function<void(Node)>> visit{};
+  int& own;
+public:
+  Node(int& own) : own(own) {}
+};
+enum Event { quiet, call(std::function<void(mut Source&)> action) };
+class Source {
+  Event& event;
+public:
+  Source(Event& event) : event(event) {}
+};
+class Counted {
+  mut std::vector<std::function<void(mut Counts&)>> later{};
+  mut std::vector<std::function<for<lifetime x, lifetime y> void(Counts<x, y>)>> named{};
+  int& own;
+public:
+  Counted(int& own) : own(own) {}
+};
+class Counts {
+  mut Counted& counted;
+public:
+  Counts(mut Counted& counted) : counted(counted) {}
+};
+class Written<lifetime a> {
+  mut std::vector<std::function<void(Writes<a, _>)>> later{};
+public:
+  Written() {}
+};
+class Writes<lifetime a, lifetime r> {
+  mut Written<a>&<r> written;
+public:
+  Writes(mut Written<a>&<r> written) : written(written) {}
+};
+int main() { return 0; }
+)",
+      // Only calls name `Context`, so a registry holds no lifetime of it.
+      {{"class Registry", "self: Registry"},
+       {"class Registry",
+        "field later: std::vector<std::function<for<'1, '2> void(mut "
+        "Context<'2>&<'1>)>>"},
+       {"class Context", "field registry: mut Registry&<'1>"},
+       // Storing the class itself still ties both together, `&'a mut T<'a>`.
+       {"class Keeper", "regions: '1 elided invariant, '2 bound, '3 bound"},
+       {"class Keeper",
+        "field later: std::vector<std::function<for<'2, '3> void(mut "
+        "Kept<'3>&<'2>)>>"},
+       {"class Keeper", "field kept: std::vector<Kept<'1>>"},
+       {"class Kept", "field keeper: mut Keeper<'1>&<'1>"},
+       // A callable may return what it holds.
+       {"class Giver", "field give: std::vector<std::function<Given<'1>()>>"},
+       {"class Given", "field giver: mut Giver<'1>&<'1>"},
+       {"class Nested", "self: Nested"},
+       {"class Nested",
+        "field takes: std::vector<std::function<void(std::function<for<'1, "
+        "'2> void(mut Deep<'2>&<'1>)>)>>"},
+       {"class Nested",
+        "field returns: "
+        "std::vector<std::function<void(std::function<Deep<'static>()>)>>"},
+       {"class Nested",
+        "field named: std::vector<std::function<for<'3, '4> void(mut "
+        "Deep<'4>&<'3>)>>"},
+       {"class Nested",
+        "field inner: std::vector<std::function<void(std::function<for<'5, "
+        "'6> void(mut Deep<'6>&<'5>)>)>>"},
+       {"class Deep", "field nested: mut Nested&<'1>"},
+       // A method's parameter is no member and makes no cycle.
+       {"class Handles", "self: Handles"},
+       {"class Handled", "field handles: mut Handles&<'1>"},
+       {"class Node", "self: Node<'1>"},
+       {"class Node",
+        "field visit: std::vector<std::function<for<'2> void(Node<'2>)>>"},
+       {"enum Event", "payload call.0: std::function<for<'1, '2> void(mut "
+                      "Source<'2>&<'1>)>"},
+       {"class Source", "field event: Event&<'1>"},
+       // The arguments of a callback may name the holder's own lifetime.
+       {"class Written", "self: Written<'a>"},
+       {"class Written",
+        "field later: std::vector<std::function<for<'2> void(Writes<'a, "
+        "'2>)>>"},
+       {"class Writes", "field written: mut Written<'a>&<'r>"},
+       // The holder's own borrow counts wherever the holder is stored.
+       {"class Counted", "self: Counted<'1>"},
+       {"class Counted",
+        "field later: std::vector<std::function<for<'2, '3, '4> void(mut "
+        "Counts<'3, '4>&<'2>)>>"},
+       {"class Counted",
+        "field named: std::vector<std::function<for<'x, 'y> void(Counts<'x, "
+        "'y>)>>"},
+       {"class Counts", "self: Counts<'1, '2>"},
+       {"class Counts", "field counted: mut Counted<'2>&<'1>"}});
+}
+
 GTI_UNIT_TEST(region_scheme_aliases) {
   return check(
       R"(

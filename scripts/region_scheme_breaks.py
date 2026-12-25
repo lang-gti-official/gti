@@ -81,9 +81,9 @@ brk('nominal lifetimes ignored','''    regions.push_back(index < lifetimes.size(
                                                : frame.elide());''','''    regions.push_back(index < lifetimes.size() && !BROKEN ? named(lifetimes[index], frame)
                                                : frame.elide());''')
 brk('recursive nominal lifetimes swapped','''                            : frame.elide());
-    regions.push_back(allSharedRegions);''','''                            : frame.elide());
+    const std::size_t part''','''                            : frame.elide());
     if (BROKEN) std::reverse(regions.begin(), regions.end());
-    regions.push_back(allSharedRegions);''')
+    const std::size_t part''')
 brk('recursive nominal lifetimes ignored','''      regions.push_back(index < lifetimes.size()
                             ? named(''','''      regions.push_back(index < lifetimes.size() && !BROKEN
                             ? named(''')
@@ -121,9 +121,18 @@ brk("own class: lifetimes of the outer type are ignored",'  inner.self = nullptr
 brk("own class: an alias read through another instance",'    inner.self = nullptr;\n  } else if','    if (!BROKEN) inner.self = nullptr;\n  } else if')
 brk("own class: also in a static method",'  if (scheme.receiver) {\n    self =','  if (scheme.receiver || (BROKEN && function.ownerClass != 0)) {\n    self =')
 brk("own class: also in parameters",'  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);','  const std::optional<RegionType> brokenSelf = scheme.receiver ? this->scheme({Kind::Class, function.ownerClass}).receiver : std::nullopt;\n  if (BROKEN && brokenSelf) frame.self = &*brokenSelf;\n  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);')
+# --- classes that recur through a callable's parameters
+brk('callback: its parameters use the lifetimes of the class that stores it', '    if (!frame.perCall && part == group->describing) {', '    if ((BROKEN || !frame.perCall) && part == group->describing) {')
+brk('callback: a parameter is read as stored', '  inner.elide = [&] { return bind(""); };\n  inner.perCall = true;', '  inner.elide = [&] { return bind(""); };\n  inner.perCall = !BROKEN;')
+brk('callback: its result is read as a parameter', '  inner.perCall = frame.perCall;\n\n', '  inner.perCall = frame.perCall || BROKEN;\n\n')
+brk('callback: what its result names is not stored', '              perCall || (signature', '              perCall || (BROKEN && signature) || (signature')
+brk('callback: what its parameters name is stored', '(signature && index != 0));', '(signature && index != 0 && !BROKEN));')
+brk('callback: classes that store each other are apart', '      if (reaches[other].contains(key)) {', '      if (BROKEN ? other == key : reaches[other].contains(key)) {')
+brk('callback: classes are counted before those they store', '    return reaches[left].size() < reaches[right].size();', '    return BROKEN ? reaches[left].size() > reaches[right].size() : reaches[left].size() < reaches[right].size();')
+brk('callback: lifetimes are matched before they are counted', '  if (regions.size() > 1 && !counting &&', '  if (regions.size() > 1 && (!counting || BROKEN) &&')
 # --- unwritten
 brk('two unwritten slots share one region','frame.elide = [add = frame.add] { return add({}); };','frame.elide = [add = frame.add, &scheme] { return BROKEN && scheme.regions.size() > 1 && scheme.regions.back().kind == SchemeRegionKind::Elided ? static_cast<SchemeRegion>(scheme.regions.size() - 1) : add({}); };')
-brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.shared++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.shared > 0 ? group.shared - 1 : group.shared++));')
+brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.found[part]++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.found[part] > 0 ? group.found[part] - 1 : group.found[part]++));')
 # --- signatures
 brk('signature result -> static','''  if (suppliers.regions.empty() && suppliers.parameters.empty())
     return staticSchemeRegion;''','''  if ((suppliers.regions.empty() && suppliers.parameters.empty()) || BROKEN)
@@ -200,7 +209,7 @@ brk("closure's signature: parameters unbound",'    if (region < firstCall || reg
 brk('variable: not static','  frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable','  if (!BROKEN) frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable')
 # --- classes
 brk('own type: declared lifetimes swapped','  open.regions.push_back(allSharedRegions);\n  const auto &parameters','  if (BROKEN) std::reverse(open.regions.begin(), open.regions.end());\n  open.regions.push_back(allSharedRegions);\n  const auto &parameters')
-brk('own type: unwritten slots in another order','regions.push_back(firstShared + static_cast<SchemeRegion>(index));','regions.push_back(firstShared + static_cast<SchemeRegion>(BROKEN && &type == &*scheme.receiver ? group.shared - 1 - index : index));')
+brk('own type: unwritten slots in another order','regions.push_back(firstShared + static_cast<SchemeRegion>(index));','regions.push_back(firstShared + static_cast<SchemeRegion>(BROKEN && &type == &*scheme.receiver ? shared - 1 - index : index));')
 brk('own type: exact pattern regions reversed','        exactPatterns[key.second] = std::move(exact);','        if (BROKEN) std::reverse(exact.regions.begin(), exact.regions.end());\n        exactPatterns[key.second] = std::move(exact);')
 # --- application
 brk('apply: a lifetime is not replaced','    return found == substitution.regions.regions.end() ? region : found->second;','    return found == substitution.regions.regions.end() || BROKEN ? region : found->second;')
