@@ -98,6 +98,11 @@ struct FrontendOptions {
   std::function<void(RegionSchemeProvider &, const HirProgram &,
                      const MirProgram &)>
       inspectMir;
+  // For the same inspection only: an error for which this is true does not end
+  // the analysis and is not in its result, which therefore says nothing about
+  // the program. The errors that the RFC 0021 check replaces hide what it says
+  // about the same program.
+  std::function<bool(const Diagnostic &)> overlook;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;

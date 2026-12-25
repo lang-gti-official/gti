@@ -891,6 +891,27 @@ std::string checkedMirText() {
   return checkedMir;
 }
 
+namespace {
+std::string marked(std::string text, std::string_view mark) {
+  constexpr std::string_view counted = "region-check ";
+  for (std::size_t at = 0; (at = text.find(counted, at)) != std::string::npos;
+       at += mark.size())
+    text.replace(at, counted.size(), mark);
+  return text;
+}
+} // namespace
+
+std::string formatPastRefusal(const std::vector<Diagnostic> &overlooked,
+                              const std::string &report) {
+  std::ostringstream out;
+  out << "region-check NOT JUDGED: refused today: "
+      << overlooked.front().message << '\n';
+  for (const Diagnostic &error : overlooked)
+    out << "past-refusal overlooked " << error.code << " at line "
+        << error.primary.line << ": " << error.message << '\n';
+  return out.str() + marked(report, "past-refusal ");
+}
+
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
@@ -920,15 +941,9 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!report || !result.hirValid)
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
-    std::string beside =
-        formatRegionReport(*report, everyBody, &result.sources);
-    constexpr std::string_view counted = "region-check ";
-    constexpr std::string_view marked = "beside-error ";
-    for (std::size_t at = 0;
-         (at = beside.find(counted, at)) != std::string::npos;
-         at += marked.size())
-      beside.replace(at, counted.size(), marked);
-    return text + beside;
+    return text +
+           marked(formatRegionReport(*report, everyBody, &result.sources),
+                  "beside-error ");
   }
   return formatRegionReport(*report, everyBody, &result.sources);
 }
@@ -970,16 +985,35 @@ std::optional<std::set<std::string>> printRegionCheck(
     report = checkRegions(hir, mir, schemes);
     settleRegionBodies(hir, mir, *report);
   };
+  const std::string_view wanted = requested;
+  std::vector<Diagnostic> overlooked;
+  if (wanted.ends_with("past-refusals"))
+    options.overlook = [&](const Diagnostic &error) {
+      static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
+                                                      "GTI-S2127"};
+      if (error.severity != DiagnosticSeverity::Error ||
+          error.phase != DiagnosticPhase::Semantics ||
+          std::ranges::find(replaced, error.code) == std::end(replaced))
+        return false;
+      // One analysis can report an error again.
+      if (std::ranges::none_of(overlooked, [&](const Diagnostic &known) {
+            return known.code == error.code && known.message == error.message &&
+                   known.primary == error.primary;
+          }))
+        overlooked.push_back(error);
+      return true;
+    };
   const FrontendResult result = analyze(options);
   {
     const std::lock_guard lock(checkedMirMutex);
     checkedMir = std::move(text);
   }
   const RegionCheckReport *checked = report ? &*report : nullptr;
-  const std::string_view wanted = requested;
-  const std::string message =
+  std::string message =
       formatRegionCheck(result, checked, wanted.starts_with("all"),
                         wanted.ends_with("beside-errors"));
+  if (!overlooked.empty())
+    message = formatPastRefusal(overlooked, message);
   std::cerr << message;
   return accountedRegionBodies(
       result,

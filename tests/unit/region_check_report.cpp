@@ -73,6 +73,23 @@ GTI_UNIT_TEST(region_check_not_judged) {
   return failures;
 }
 
+// The errors that this check replaces can be overlooked to see what it says
+// about the same program. No line of that may look like a verdict.
+GTI_UNIT_TEST(region_check_past_refusals) {
+  Diagnostic error;
+  error.code = "GTI-S2127";
+  error.message = "why";
+  error.primary.line = 7;
+  const std::string text = formatPastRefusal(
+      {error}, "region-check summary: mir=yes\nregion-check reject: x\n");
+  if (text == "region-check NOT JUDGED: refused today: why\n"
+              "past-refusal overlooked GTI-S2127 at line 7: why\n"
+              "past-refusal summary: mir=yes\npast-refusal reject: x\n")
+    return 0;
+  std::cerr << text;
+  return 1;
+}
+
 // The check also reads constructors that nothing calls. Their borrows and
 // their classes must be as a call would find them.
 GTI_UNIT_TEST(region_check_uncalled_borrows) {
