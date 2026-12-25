@@ -1,0 +1,12 @@
+// RFC 0021: The same with a literal.
+//@ check-pass
+import std.string;
+import std.string_view;
+mut std::string_view kept = "none";
+void store(std::string_view text) { kept = text; }
+int main() {
+  {
+    store("a literal");
+  }
+  return 0;
+}
