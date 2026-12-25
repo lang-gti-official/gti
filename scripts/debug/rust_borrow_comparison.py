@@ -943,7 +943,8 @@ def named_differences(results: list[Result]) -> tuple[list[str], list[str]]:
     """Lines that count the decided differences between the languages, and failures.
 
     A program differs when rustc accepts what the rule means and rejects the same words. Were
-    it the other way round, the Rust text would not mean what the rule says.
+    it the other way round, the Rust text would not mean what the rule says, unless the route
+    is wrong in itself: there GTI's rule is the stricter one.
     """
     routes: dict[tuple[str, str], list[Result]] = {}
     for result in results:
@@ -952,16 +953,18 @@ def named_differences(results: list[Result]) -> tuple[list[str], list[str]]:
             routes.setdefault((route.difference, parse_key(result.key).route), []).append(result)
     lines, failures = [], []
     for (name, route), group in routes.items():
-        differ = [r for r in group if (r.rust.kind, r.direct.kind) == (ACCEPT, REJECT)]
+        stricter = find_route(route).never
+        differ = [r for r in group if (r.rust.kind, r.direct.kind) == ((REJECT, ACCEPT) if stricter else (ACCEPT, REJECT))]
         codes = sorted({code for r in differ for code in r.direct.codes})
         counts = ", ".join(f"{checker} accepts {sum(r.judged(checker)[0].kind == ACCEPT for r in differ)}"
                            for checker in (CURRENT, NEW) if checker == CURRENT or group[0].new)
-        lines.append(f"  {name}: {route}: {len(differ)} of {len(group)}, {' '.join(codes)}; {counts}")
-        if any(r.rust.kind == ACCEPT for r in group) and not differ:
+        what = "refused in GTI, accepted by rustc" if stricter else " ".join(codes)
+        lines.append(f"  {name}: {route}: {len(differ)} of {len(group)}, {what}; {counts}")
+        if (stricter or any(r.rust.kind == ACCEPT for r in group)) and not differ:
             failures.append(f"no difference: rustc accepts the same words too: {route}")
         failures += [f"the Rust text is not what the rule means: {r.key}" for r in group
                      if (r.rust.kind, r.direct.kind) not in
-                     ((ACCEPT, REJECT), (ACCEPT, ACCEPT), (REJECT, REJECT))]
+                     (((REJECT, ACCEPT),) if stricter else ((ACCEPT, REJECT), (ACCEPT, ACCEPT), (REJECT, REJECT)))]
     return lines, failures
 
 
@@ -1299,7 +1302,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"  {count:>5}  rustc {rust}, {NEW} {said}")
     named, wrongly_named = named_differences(results)
     if named:
-        print("\ndecided differences, valid in GTI and refused by rustc in the same words:")
+        print("\ndecided differences, valid in GTI and refused by rustc in the same words unless a line says otherwise:")
         print("\n".join(named))
     if known:
         print("\nexplained:")

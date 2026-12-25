@@ -1601,6 +1601,16 @@
    "report": "#1496"
   },
   {
+   "name": "i1526_view_of_conditional_temporary",
+   "got": "accept",
+   "report": "#1526"
+  },
+  {
+   "name": "i1526_view_of_propagated_temporary",
+   "got": "accept",
+   "report": "#1526"
+  },
+  {
    "name": "i1508_own_storage_field",
    "got": "accept",
    "report": "#1508"

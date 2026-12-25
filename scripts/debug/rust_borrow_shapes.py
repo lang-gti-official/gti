@@ -5263,6 +5263,9 @@ TASK_EVENTS = {
     "called_again": ("n = n + await $F;", "n += $F.await;"),
     "outside_changed": ('s = std::string("x");', 's = String::from("x");'),
     "outside_moved": ("std::string u = std::move(s); n = n + size(u);", "let u = s; n += size(&u);")}
+TASK_STEPS = ("int m = std::async::run(go()) > 0 ? 1 : 0;", "let m = if run_task(go()) > 0 { 1 } else { 0 };")
+# GTI's rule in Rust: the future borrows the whole closure. tests/ui/async/lambdas/borrow_conflicts.gti asks for it.
+RULED_CLOSURE = "{ let all = (&s, String::new()); async move || { let own = &all; yield_now().await; size(own.0) } }"
 TASK_IN_PLACE = (
     ("$D auto task = $F; ! return n + await std::move(task);", "$D let task = $F; ! n + task.await"),
     ("$D auto task = $F; n = n + await std::move(task); ! return n;", "$D let task = $F; n += task.await; ! n"))
@@ -5274,8 +5277,7 @@ def task_borrows() -> tuple[Route, ...]:
     def add(name: str, wrong: tuple[str, str], right: tuple[str, str], fine: bool = False) -> None:
         for side, texts in (("together" if fine else "wrong", wrong), ("right", right)):
             routes.append(declared(f"{name}_{side}", tuple(a + b for a, b in zip(TASKS, texts)), main,
-                                   ("int m = std::async::run(go()) > 0 ? 1 : 0;", "let m = if run_task(go()) > 0 { 1 } else { 0 };"),
-                                   side == "wrong", f"{name}_right", "task_borrow"))
+                                   TASK_STEPS, side == "wrong", f"{name}_right", "task_borrow"))
 
     # A task can't be assigned or put into a list, so only a function's result outlives the closure.
     for captured, closure in TASK_CLOSURES.items():
@@ -5295,7 +5297,16 @@ def task_borrows() -> tuple[Route, ...]:
                 if event.startswith("outside") and captured != "reads_outside":
                     continue
                 if event == "moved" and captured == "reads_outside":
-                    continue  # Rust copies the reference into the future; GTI's task borrows the closure
+                    # In Rust's own words the future copies the reference, so the closure may move.
+                    direct, right = (tuple(a + b for a, b in zip(TASKS, body(one, text))) for one in TASK_IN_PLACE)
+                    ruled = (direct[0], direct[1].replace(closure[1], RULED_CLOSURE))
+                    name, steps = f"{stored}_{captured}_moved", TASK_STEPS
+                    rule = "a task borrows its closure, also when the closure only holds references"
+                    routes.append(replace(
+                        declared(f"{name}_wrong", ruled, main, steps, True, f"{name}_right", "task_borrow"),
+                        difference=rule, direct=declared(f"{name}_wrong", direct, main, steps, True, f"{name}_right", "task_borrow")))
+                    routes.append(declared(f"{name}_right", right, main, steps, False, "", "task_borrow"))
+                    continue
                 add(f"{stored}_{captured}_{event}", body(TASK_IN_PLACE[0], text), body(TASK_IN_PLACE[1], text),
                     # Two calls may live together if neither changes the closure.
                     fine=event == "called_again" and captured != "changes")
@@ -5308,7 +5319,7 @@ def task_borrows() -> tuple[Route, ...]:
             add(f"{stored}_{captured}_returned", give, owns)
             # The same for a closure that the function got by value.
             much, late, early = ("Mut", " mut", "mut ") if captured == "changes" else ("", "", "")
-            takes = ((f"<F>({early}F f)", f"<F: AsyncFn{much}() -> i32>({early}f: F)") if stored == "typed" else
+            takes = ((f"<F>({early}F f)", f"<F: AsyncFn{much}() -> i32 + 'static>({early}f: F)") if stored == "typed" else
                      (f"({early}std::move_only_function<std::task<int>(){late}> f)", f"({early}f: Stored{much}<'static>)"))
             go = (f"async int go() {{ {declares[0]} return await give(std::move(f)); }}\n",
                   f"async fn go() -> i32 {{ {declares[1]} give(f).await }}\n")

@@ -256,8 +256,8 @@ class VerdictTest(unittest.TestCase):
     def test_a_decided_difference_is_counted_and_has_to_exist(self) -> None:
         key = "int/class/late_receiver.local/once/none/value"
 
-        def differences(rust: str, direct: str) -> tuple[list[str], list[str]]:
-            result = comparison.Result(key, comparison.AGREE, comparison.Verdict("accept"),
+        def differences(rust: str, direct: str, of: str = key) -> tuple[list[str], list[str]]:
+            result = comparison.Result(of, comparison.AGREE, comparison.Verdict("accept"),
                                        comparison.Verdict(rust))
             result.direct = comparison.Verdict(direct, ["E0499"])
             return comparison.named_differences([result])
@@ -269,6 +269,11 @@ class VerdictTest(unittest.TestCase):
         # The Rust text of the route is stricter than the same words: it says something else.
         self.assertEqual(len(differences("reject", "accept")[1]), 1)
         self.assertGreater(len(differences("accept", "other")[1]), 0)
+        # A route that is wrong in itself has a rule stricter than Rust's.
+        stricter = "int/class/task_borrow.typed_reads_outside_moved_wrong/once/none/value"
+        self.assertEqual(differences("reject", "accept", stricter)[1], [])
+        for verdicts in (("reject", "reject"), ("accept", "accept"), ("accept", "reject")):
+            self.assertGreater(len(differences(*verdicts, stricter)[1]), 0)
         for case in model.shape_cases():
             route = model.find_route(case.route)
             self.assertEqual(bool(route.direct), bool(route.difference), case.route)
