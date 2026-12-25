@@ -1,5 +1,6 @@
 // A scalar interface has no source body, so its producer refuses a function
 // that requires more of its callers than its signature says (RFC 0021, LC-7).
+#include "../../src/compiler/mir_staged_program_codec.h"
 #include "../temporary_directory.h"
 #include "gti/compiled_interface_types.h"
 #include "gti/compiled_scalar_unit.h"
@@ -55,6 +56,34 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
   expect(bytes.starts_with("gti.callable-interface.6\n"), bytes);
   expect(decodeCompiledLibraryInterface(bytes) == known,
          "the interface does not read back");
+  // A macro can call the function, and its saved program keeps the row.
+  {
+    using Codec = mir_detail::StagedProgramCodec;
+    mir_detail::StagedLocals locals;
+    (void)mir_detail::stagedInputKey(built.hir, built.failureMetadata,
+                                     built.sourceGraph, built.semantics,
+                                     locals);
+    MirProgram mir = built.mir;
+    const auto row = determinedRegionRelations(
+        "two positions", {{0, 1}, {1, staticRelationPosition}});
+    mir.recordRegionRelations({MirBodyKind::Function, read.id}, row);
+    const auto saved = Codec::encode(mir, built.semantics, locals);
+    const auto restored = Codec::decode(saved, built.hir, built.failureMetadata,
+                                        built.semantics, locals);
+    const RegionRelations *kept =
+        restored ? restored->regionRelations({MirBodyKind::Function, read.id})
+                 : nullptr;
+    expect(kept && *kept == row, "a staged program lost its row");
+    const auto place = saved.find(row.positions);
+    expect(place != std::string::npos, "the row is not in the staged program");
+    if (place != std::string::npos) {
+      auto changed = saved;
+      changed[place + row.positions.size()] = '?';
+      expect(!Codec::decode(changed, built.hir, built.failureMetadata,
+                            built.semantics, locals),
+             "read a damaged row");
+    }
+  }
   auto damaged = bytes;
   damaged.replace(damaged.find(accepted.positions), 1, "x");
   try {

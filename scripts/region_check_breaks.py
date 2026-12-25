@@ -52,6 +52,13 @@ brk('signature: a lifetime from outside is lost', TYPES, '  if (!same)\n    fail
 brk("a computed type drops its input's lifetimes", 'src/compiler/semantic_region_schemes.cpp',
     '  if (isClass && isComputed(id) &&\n', '  if (isClass && isComputed(id) && !BROKEN &&\n')
 
+brk('signature: a class member binds nothing', TYPES,
+    '      substitution.regions.emplace(region, fresh());', '      substitution.regions.emplace(region, BROKEN ? staticRegion : fresh());')
+brk('signature: a parameter binds nothing', TYPES,
+    '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
+brk("a base's slot that nothing names is `static`", 'src/compiler/region_intrinsic_flow.cpp',
+    'std::ranges::find(unnamed, *region) != unnamed.end())', '!BROKEN && std::ranges::find(unnamed, *region) != unnamed.end())')
+
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
     'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')

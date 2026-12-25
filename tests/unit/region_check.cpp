@@ -813,6 +813,26 @@ int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
 )",
                            {{"Any::put", accepted},
                             {"Keeper::put", rejected, "the override needs"}});
+  // The class in between repeats the promise and keeps nothing itself.
+  const int silent = check("an override behind a silent class", keeper + R"(
+interface Sink { void put(int& x) mut; int first(); };
+class Quiet : public Sink {
+public:
+  Quiet() = default;
+  void put(int& x) mut override { int seen = x; }
+  int first() override { return 0; }
+};
+class Keeper<lifetime a> : public Quiet {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
+)",
+                           {{"Quiet::put", accepted},
+                            {"Keeper::put", rejected, "the override needs"}});
   // A signature counts whatever the body does, and may ask for less.
   const int empty = check("overrides that keep nothing", keeper + R"(
 interface Pair { int& pick(int& left, int& right); void put(int& x) mut; };
@@ -850,7 +870,7 @@ public:
 int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
 )",
                               {{"Keeper::put", rejected, "does not say so"}});
-  return kept + dangling + more + middle + empty + unwritten;
+  return kept + dangling + more + middle + silent + empty + unwritten;
 }
 
 // LC-5 and LC-8: replacing a whole object destroys the old value and ends its
@@ -2740,6 +2760,81 @@ GTI_UNIT_TEST(region_check_recursive_types) {
                 {"loudOther", rejected, "conflicts with a borrow"}});
 }
 
+// An associated type keeps the lifetimes of the type that it is taken from.
+GTI_UNIT_TEST(region_check_associated_types) {
+  return check("associated types", R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+concept maker<T> { typename element; int count(T source); };
+struct Fn<R> {
+  std::function_ptr<R()> f;
+  int n = 0;
+  Fn(std::function_ptr<R()> f) : f(f) {}
+};
+for <R> concept maker<Fn<R>> {
+  using element = R;
+  int count(Fn<R> source) { return source.n; }
+};
+int read<lifetime a>(maker<Fn<V<a>>>::element v) { return v.n; }
+void same<lifetime a>(mut maker<Fn<V<a>>>::element& x,
+                      maker<Fn<V<a>>>::element y) { x = y; }
+void store<lifetime a, lifetime b>(mut maker<Fn<V<a>>>::element& x,
+                                   maker<Fn<V<b>>>::element y) { x = y; }
+int main() { return 0; }
+)",
+               {{"read", accepted},
+                {"same", accepted},
+                {"store", rejected, "'b' must outlive 'a'"}});
+}
+
+// The value that reads lies three classes deep, or in every second element.
+GTI_UNIT_TEST(region_check_deep_destruction) {
+  return check("deep destruction", R"(
+import std.memory;
+import std.utility;
+import std.vector;
+class View<lifetime a> { public: int&<a> value;
+  View(int&<a> value) : value(value) {} };
+class Peek<lifetime a> { public: int&<a> value;
+  Peek(int&<a> value) : value(value) {} ~Peek() { int last = this.value; } };
+struct One<lifetime a> { Peek<a> r; One(int&<a> v) : r(Peek<a>(v)) {} };
+struct Two<lifetime a> { One<a> r; Two(int&<a> v) : r(One<a>(v)) {} };
+struct Three<lifetime a> { Two<a> r; Three(int&<a> v) : r(Two<a>(v)) {} };
+struct QuietOne<lifetime a> { View<a> r;
+  QuietOne(int&<a> v) : r(View<a>(v)) {} };
+struct QuietTwo<lifetime a> { QuietOne<a> r;
+  QuietTwo(int&<a> v) : r(QuietOne<a>(v)) {} };
+struct Swap<A, B> { mut A first;
+  mut std::unique_ptr<Swap<B, A>> next = std::unique_ptr<Swap<B, A>>();
+  Swap(mut A first) : first(std::move(first)) {} };
+struct Turn<lifetime a, lifetime b> { int&<a> x; int&<b> y;
+  std::vector<Turn<b, a>> kids;
+  Turn(int&<a> x, int&<b> y) : x(x), y(y), kids() {}
+  ~Turn() { int n = this.x; } };
+int two() { mut std::vector<Two<_>> list{}; int x = 1; list.push_back(Two<_>(x));
+  return 0; }
+int three() { mut std::vector<Three<_>> list{}; int x = 1;
+  list.push_back(Three<_>(x)); return 0; }
+int quiet() { mut std::vector<QuietTwo<_>> list{}; int x = 1;
+  list.push_back(QuietTwo<_>(x)); return 0; }
+int swapped() { mut int x = 1; mut Swap<Peek<_>, View<_>> kept{Peek<_>(x)};
+  x = 2; return 0; }
+int swappedBehind() { mut int x = 1;
+  mut Swap<View<_>, Peek<_>> kept{View<_>(x)}; x = 2; return 0; }
+int turned() { int lng = 1; mut std::vector<Turn<_, _>> list{}; int sh = 2;
+  mut Turn<_, _> top{lng, sh}; top.kids.push_back(Turn<_, _>(sh, lng));
+  list.push_back(std::move(top)); return 0; }
+int main() { return two() + three() + quiet() + swapped() + swappedBehind() +
+  turned(); }
+)",
+               {{"two", rejected},
+                {"three", rejected},
+                {"quiet", accepted},
+                {"swapped", rejected, "conflicts with a borrow"},
+                {"swappedBehind", accepted},
+                {"turned", rejected}});
+}
+
 // The same for what a destructor may write, and the limits of both answers.
 GTI_UNIT_TEST(region_check_destruction_of_types) {
   std::string nested = "class Deep0<lifetime a> { public: View<a> item; "
@@ -3302,6 +3397,21 @@ int quantified(std::function<for<lifetime a> void(V<a>)>& f) { return 1; }
 int several(std::function<V<_>(V<_>, V<_>)>& f) { return 1; }
 int text(std::function<std::string_view()>& f) { return 1; }
 int scalars(std::function<int(int)>& f) { return 1; }
+class Unnamed {
+  std::function_ref<void(V<_>)> f;
+public:
+  int n = 1;
+  Unnamed(std::function_ref<void(V<_>)> f) : f(f) {}
+  int count() { return this.n; }
+};
+class Store<R(A)> {
+public:
+  mut A* kept = nullptr;
+  int n = 0;
+  Store() = default;
+  int count() { return this.n; }
+};
+int stored(Store<void(V<_>)>& s) { return s.count(); }
 int main() {
   return 0;
 }
@@ -3334,7 +3444,12 @@ int main() {
                 {"quantified", accepted},
                 {"several", accepted},
                 {"text", accepted},
-                {"scalars", accepted}});
+                {"scalars", accepted},
+                // What the signature binds is new at each call.
+                {"Unnamed::count", accepted},
+                // The class holds what its pattern takes from a signature.
+                {"Store::count", unsupported, "comes from a callable's"},
+                {"stored", unsupported}});
 }
 
 // A field that keeps an unwritten lifetime takes what `add` gives it, so the

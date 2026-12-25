@@ -34,7 +34,9 @@ std::size_t firstCapture(const SemanticType &closure) {
 }
 
 // Nesting past this depth belongs to a type that keeps growing (`Node<T>`
-// holding `Node<Two<T>>`); the answer then assumes the worst.
+// holding `Node<Two<T>>`); the answer then assumes the worst. A class
+// with a destructor of its own is answered before the limit is asked, so such
+// a chain may be one class longer than one without.
 constexpr std::size_t depthLimit = 24;
 
 } // namespace
@@ -412,7 +414,7 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
   for (SchemeRegion region = 1; region < scheme->regions.size(); ++region)
     if (!substitution.regions.contains(region)) {
       if (scheme->regions[region].kind != SchemeRegionKind::Bound)
-        fail("a class lifetime that its own type does not list");
+        defect("a class lifetime that its own type does not list");
       substitution.regions.emplace(region, fresh());
     }
   std::vector<Region> slotOf;
@@ -456,7 +458,7 @@ std::vector<std::pair<Region, Region>> TypeTable::bounds(const Typed &object) {
   const RegionTypes actual =
       schemes.freshRegionType(object.type, [&] { return ++next; });
   if (actual.incomplete) {
-    fail("a type without lifetimes: " + *actual.incomplete);
+    defect("a type without lifetimes: " + *actual.incomplete);
     return result;
   }
   std::vector<Region> numbers;
@@ -466,7 +468,7 @@ std::vector<std::pair<Region, Region>> TypeTable::bounds(const Typed &object) {
   if (numbers.size() != object.regions.size() ||
       !bindRegionType(*scheme->receiver, actual.types.front(), use,
                       remainder)) {
-    fail("a class scheme that does not describe its application");
+    defect("a class scheme that does not describe its application");
     return result;
   }
   // Slots of the object by their number, and those of a term.
@@ -866,8 +868,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const bool longerBound = longerRegion && bound(*longerRegion);
     if (bound(relation.shorter) || longerBound) {
       if (longerRegion && longerBound != bound(relation.shorter))
-        fail("a relation between a lifetime that a signature binds and one "
-             "from outside");
+        defect("a relation between a lifetime that a signature binds and one "
+               "from outside");
       continue;
     }
     const auto regionsOf = [&](SchemeRegion region) -> std::vector<Region> {

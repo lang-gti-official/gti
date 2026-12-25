@@ -866,10 +866,18 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
 
 std::string regionInternalErrors(const RegionCheckReport &report) {
   std::string out;
-  for (const RegionBodyReport &body : report.bodies)
+  const auto add = [&](const RegionBodyReport &body, std::string_view what) {
+    out += "region-check internal error: " + body.name + ": ";
+    out += what;
+    out += '\n';
+  };
+  for (const RegionBodyReport &body : report.bodies) {
     if (body.verification)
-      out += "region-check internal error: " + body.name + ": " +
-             *body.verification + '\n';
+      add(body, *body.verification);
+    for (const auto &[reason, count] : body.unsupported)
+      if (reason.starts_with(internalErrorReason))
+        add(body, std::string_view(reason).substr(internalErrorReason.size()));
+  }
   return out;
 }
 
