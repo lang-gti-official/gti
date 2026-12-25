@@ -316,4 +316,11 @@ std::optional<std::string> settleRegionCheckSetting() {
   return message + "or 0 or off for no check";
 }
 
+void printUncompiledBuildScript(const std::filesystem::path &script) {
+  if (regionCheckRequested())
+    std::cerr << "region-check NOT JUDGED: this command does not compile the "
+                 "build script "
+              << script.string() << '\n';
+}
+
 } // namespace lang

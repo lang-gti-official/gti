@@ -9,6 +9,7 @@
 #include "gti/region_scheme.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
@@ -199,6 +200,10 @@ formatLinkedBodies(const FrontendResult &built,
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
+
+// With the variable set, says that this command does not compile a package's
+// build script. `gti build` judges the script's program.
+void printUncompiledBuildScript(const std::filesystem::path &script);
 
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the

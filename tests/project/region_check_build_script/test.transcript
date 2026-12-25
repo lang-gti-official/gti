@@ -1,9 +1,22 @@
 // The RFC 0021 check judges a package's build script in every build, although
-// its program from the build before still runs. The script calls `prepare`.
-env GTI_REGION_CHECK=all
+// its program from the build before still runs. `gti check` and the build of a
+// package library don't compile the script, and say so.
+env GTI_REGION_CHECK=1
 $ gti build
-stderr: region-check body prepare
-stderr: region-check body main
+stderr: region-check reject: kind=not-static function=Third::name
 $ gti build
-stderr: region-check body prepare
-stderr: region-check body main
+stderr: region-check reject: kind=not-static function=Third::name
+$ gti run
+stderr: region-check reject: kind=not-static function=Third::name
+$ gti check
+stderr: region-check NOT JUDGED: this command does not compile the build script
+stderr: /build.gti
+!stderr: Third::name
+$ cd kit
+$ gti build
+stderr: region-check NOT JUDGED: this command does not compile the build script
+stderr: /kit/build.gti
+$ cd ..
+unset GTI_REGION_CHECK
+$ gti check
+!stderr: region-check
