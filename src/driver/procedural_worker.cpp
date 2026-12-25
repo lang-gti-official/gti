@@ -2156,7 +2156,7 @@ void delayResidentCompilationForTest(unsigned milliseconds) {
 }
 #endif
 void disableLibraryCache() { cacheEnabled = false; }
-void allowSaving(bool allowed) { savingAllowed = allowed; }
+bool allowSaving(bool allowed) { return savingAllowed.exchange(allowed); }
 void endWorkers() {
 #if defined(__APPLE__) || defined(__linux__)
   residentHost().shutdown();

@@ -334,6 +334,21 @@ brk('a closure owns the lifetimes of what is around it', WRITTEN,
 brk('a variable called in a closure is taken for a type', WRITTEN,
     '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
 
+# --- the check in the build's own analysis
+HIR, FRONTEND, LOWERING = (f'src/compiler/{name}.cpp' for name in ('hir_lowering', 'frontend', 'mir_body_lowering'))
+brk('the build compiles what only the check needs', HIR,
+    '    output.program = std::move(finished);\n', '    if (!BROKEN)\n      output.program = std::move(finished);\n    else\n      output.program = made.program;\n')
+brk('the build does not judge a constructor that nothing calls', HIR,
+    '    if (inspectsApart && output.program.valid_)', '    if (!BROKEN && inspectsApart && output.program.valid_)')
+brk('the statistics count what only the check needs', HIR,
+    '    const UncountedWork uncounted;', '    const UncountedWork uncounted(!BROKEN);')
+brk('the apart MIR has no scopes', FRONTEND,
+    '    apart.recordScopeEnds = true;', '    apart.recordScopeEnds = !BROKEN;')
+brk('the MIR of the build has no scopes', FRONTEND,
+    '  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);', '  lowerer.recordScopeEnds = !BROKEN && options.inspectMir;')
+brk('only one variable of a scope ends with it', LOWERING,
+    '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
+
 
 def broken_sources():
     texts = {}

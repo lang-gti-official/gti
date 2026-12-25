@@ -13,6 +13,8 @@
 #include "gti/hir.h"
 #include "gti/mir_printer.h"
 #include "gti/region_check.h"
+#include "gti/support.h"
+#include "gti/work_census.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -1256,13 +1258,88 @@ void printUnreachedTarget(std::string_view target) {
               << target << '\n';
 }
 
+struct BuildRegionCheck::State {
+  std::string setting;
+  // One analysis can lower a program again; the last MIR counts.
+  std::optional<RegionCheckReport> report;
+  std::string text;
+  bool keepsText = false;
+  ConstantBodies constants;
+  std::vector<Diagnostic> overlooked;
+
+  bool asks(std::string_view name) const {
+    return (',' + setting + ',').find(',' + std::string(name) + ',') !=
+           std::string::npos;
+  }
+
+  void inspect(FrontendOptions &options) {
+    keepsText = [] {
+      const std::lock_guard lock(checkedMirMutex);
+      return checkedMirWanted;
+    }();
+    options.onConstantProgram = [this](const HirProgram &program,
+                                       const FunctionDecl *entry) {
+      constants.note(program, entry);
+    };
+    options.inspectMir = [this](RegionSchemeProvider &schemes,
+                                const HirProgram &hir, const MirProgram &mir) {
+      if (keepsText)
+        text = MirPrinter().print(mir);
+      const PhaseTimeScope timeScope("region-check");
+      const UncountedWork uncounted;
+      report = checkRegions(hir, mir, schemes);
+      settleRegionBodies(hir, mir, *report);
+      report->constantOnly = constants.notIn(hir);
+    };
+  }
+
+  std::set<std::string> print(const FrontendResult &result) {
+    {
+      const std::lock_guard lock(checkedMirMutex);
+      checkedMir = std::move(text);
+    }
+    const RegionCheckReport *checked = report ? &*report : nullptr;
+    std::string message =
+        formatRegionCheck(result, checked, asks("all"), asks("beside-errors"));
+    if (!overlooked.empty())
+      message = formatPastRefusal(overlooked, message);
+    std::cerr << message;
+    const bool judged = !message.starts_with("region-check NOT JUDGED");
+    if (judged && !result.inspectionGap.empty())
+      std::cerr << "region-check NOT JUDGED: constructors that nothing calls: "
+                << result.inspectionGap << '\n';
+    return accountedRegionBodies(result, judged ? checked : nullptr);
+  }
+};
+
+BuildRegionCheck::BuildRegionCheck() = default;
+BuildRegionCheck::~BuildRegionCheck() = default;
+
+bool BuildRegionCheck::attach(FrontendOptions &options) {
+  const char *requested = std::getenv("GTI_REGION_CHECK");
+  if (!requested)
+    return false;
+  auto made = std::make_unique<State>();
+  made->setting = requested;
+  // An analysis that overlooks errors says nothing about the program.
+  if (made->asks("second") || made->asks("past-refusals"))
+    return false;
+  state = std::move(made);
+  state->inspect(options);
+  options.inspectionOnly = false;
+  return true;
+}
+
+std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
+  return state->print(result);
+}
+
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
   const char *requested = std::getenv("GTI_REGION_CHECK");
   if (!requested)
     return std::nullopt;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.rawPointerAudit = RawPointerAuditMode::Off;
   options.retainBodyQueryContext = false;
   options.deferPreambleBuild = false;
@@ -1278,32 +1355,10 @@ std::optional<std::set<std::string>> printRegionCheck(
   // only they are judged. A plain check lowers and judges every body.
   if (options.lowerLibraryReachableOnly)
     options.trustedBodies = TrustedBodyAnalysis::Reachable;
-  // One analysis can lower a program again; the last MIR counts.
-  std::optional<RegionCheckReport> report;
-  std::string text;
-  const bool keepsText = [] {
-    const std::lock_guard lock(checkedMirMutex);
-    return checkedMirWanted;
-  }();
-  ConstantBodies constants;
-  options.onConstantProgram = [&](const HirProgram &program,
-                                  const FunctionDecl *entry) {
-    constants.note(program, entry);
-  };
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    if (keepsText)
-      text = MirPrinter().print(mir);
-    report = checkRegions(hir, mir, schemes);
-    settleRegionBodies(hir, mir, *report);
-    report->constantOnly = constants.notIn(hir);
-  };
-  const std::string wanted = ',' + std::string(requested) + ',';
-  const auto asks = [&](std::string_view name) {
-    return wanted.find(',' + std::string(name) + ',') != std::string::npos;
-  };
-  std::vector<Diagnostic> overlooked;
-  if (asks("past-refusals"))
+  BuildRegionCheck::State state;
+  state.setting = requested;
+  state.inspect(options);
+  if (state.asks("past-refusals"))
     options.overlook = [&](const Diagnostic &error) {
       static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
                                                       "GTI-S2127"};
@@ -1312,27 +1367,15 @@ std::optional<std::set<std::string>> printRegionCheck(
           std::ranges::find(replaced, error.code) == std::end(replaced))
         return false;
       // One analysis can report an error again.
-      if (std::ranges::none_of(overlooked, [&](const Diagnostic &known) {
+      if (std::ranges::none_of(state.overlooked, [&](const Diagnostic &known) {
             return known.code == error.code && known.message == error.message &&
                    known.primary == error.primary;
           }))
-        overlooked.push_back(error);
+        state.overlooked.push_back(error);
       return true;
     };
-  const FrontendResult result = analyze(options);
-  {
-    const std::lock_guard lock(checkedMirMutex);
-    checkedMir = std::move(text);
-  }
-  const RegionCheckReport *checked = report ? &*report : nullptr;
-  std::string message =
-      formatRegionCheck(result, checked, asks("all"), asks("beside-errors"));
-  if (!overlooked.empty())
-    message = formatPastRefusal(overlooked, message);
-  std::cerr << message;
-  return accountedRegionBodies(
-      result,
-      message.starts_with("region-check NOT JUDGED") ? nullptr : checked);
+  const UncountedWork uncounted;
+  return state.print(analyze(options));
 }
 
 } // namespace lang

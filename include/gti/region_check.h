@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -217,6 +218,29 @@ void printUncompiledBuildScript(const std::filesystem::path &script);
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+
+// The same check in the analysis of the build itself, whose result it leaves
+// as it is. `attach` says whether it applies: the variable is set, and neither
+// `past-refusals` nor `second` is among its words. `second` asks for the
+// analysis of its own that printRegionCheck makes, to compare the two. `print`
+// takes the result of the last analysis with these options.
+class BuildRegionCheck {
+public:
+  BuildRegionCheck();
+  ~BuildRegionCheck();
+  BuildRegionCheck(const BuildRegionCheck &) = delete;
+  BuildRegionCheck &operator=(const BuildRegionCheck &) = delete;
+
+  [[nodiscard]] bool attach(FrontendOptions &options);
+  std::set<std::string> print(const FrontendResult &result);
+
+private:
+  struct State;
+  friend std::optional<std::set<std::string>> printRegionCheck(
+      FrontendOptions options,
+      const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+  std::unique_ptr<State> state;
+};
 
 // The text of the last program `printRegionCheck` checked, printed by
 // `MirPrinter` without the check. `--emit-mir` writes it when today's checker
