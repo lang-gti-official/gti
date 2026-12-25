@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "words"
+version = "1.0.0"
+[modules]
+words = "src/api.gti"
+[targets.words]
+kind = "gti-library"
+root = "src/api.gti"
+library-profile = "package"

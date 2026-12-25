@@ -4089,6 +4089,8 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     validateOperatorDeclaration(stmt, methodDeclaration);
     if (functionInfo != nullptr && !instanceAnalysisActive)
       validateSignatureRegions(stmt, *functionInfo);
+    if (functionInfo != nullptr)
+      validateWrittenTextOverride(stmt, *functionInfo);
   }
   // RFC 0004: a signature whose elision yields a complete contract has one.
   const bool hasReturnBorrowSummary =
