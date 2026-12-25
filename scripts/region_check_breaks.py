@@ -326,6 +326,13 @@ brk('a consumed object lends what one of its alternatives holds', BODY,
 brk('the end of a consumed object is not looked for', BODY,
     '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))',
     unnoticed='MIR drops every consumed object that has a destructor in the body that consumes it')
+brk('what a closure writes in its signature is not described', WRITTEN,
+    '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
+brk('a closure owns the lifetimes of what is around it', WRITTEN,
+    '                                                SchemeRegionKind::Declared;',
+    '                                                (BROKEN ? SchemeRegionKind::Bound : SchemeRegionKind::Declared);')
+brk('a variable called in a closure is taken for a type', WRITTEN,
+    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
 
 
 def broken_sources():

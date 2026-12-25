@@ -839,9 +839,12 @@ private:
         owner = {Owner::Lambda, closure->declaration};
     }
     const HirBody *body = sourceBody(key);
+    const HirLambda *closure =
+        key.first == MirBodyKind::Lambda ? hir.findLambda(key.second) : nullptr;
     return writes
-        .emplace(key, owner && body ? findWrites(*body, *owner, hir, schemes)
-                                    : BodyWrites{})
+        .emplace(key, owner && body
+                          ? findWrites(*body, *owner, hir, schemes, closure)
+                          : BodyWrites{})
         .first->second;
   }
 
