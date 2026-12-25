@@ -13,7 +13,7 @@ public:
   Growing(mut std::vector<int>&<a> values) : values(values) {}
   ~Growing() { this.values.reserve(4096u64); }
 };
-void first<lifetime a>(Growing<a> growing, mut View<a>& out) { out = View<_>(growing.values[0u64]); }
+void first<lifetime a>(Growing<a> growing, mut View<a>& out) { out = View<_>(growing.values[0u64]); }  //~ ERROR GTI-S2017
 int main() {  //~ ERROR GTI-S2017
   mut std::vector<int> values{};
   values.push_back(0);
