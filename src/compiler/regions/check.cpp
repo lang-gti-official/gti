@@ -1008,6 +1008,14 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " generate-us=" << total.generateMicroseconds
       << " solve-us=" << total.solveMicroseconds
       << " verify-us=" << total.verifyMicroseconds << '\n';
+  if (!report.constantOnly.empty())
+    out << "region-check constant only: bodies=" << report.constantOnly.size()
+        << '\n';
+  std::map<std::string, std::size_t> constants;
+  for (const std::string &name : report.constantOnly)
+    ++constants[name];
+  for (const auto &[name, count] : constants)
+    out << "region-check constant only: " << name << " x" << count << '\n';
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
@@ -1130,11 +1138,17 @@ std::optional<std::set<std::string>> printRegionCheck(
   // One analysis can lower a program again; the last MIR counts.
   std::optional<RegionCheckReport> report;
   std::string text;
+  ConstantBodies constants;
+  options.onConstantProgram = [&](const HirProgram &program,
+                                  const FunctionDecl *entry) {
+    constants.note(program, entry);
+  };
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     text = MirPrinter().print(mir);
     report = checkRegions(hir, mir, schemes);
     settleRegionBodies(hir, mir, *report);
+    report->constantOnly = constants.notIn(hir);
   };
   const std::string_view wanted = requested;
   std::vector<Diagnostic> overlooked;

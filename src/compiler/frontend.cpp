@@ -3207,6 +3207,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                       options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
+    semantic.setConstantProgramObserver(options.onConstantProgram);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);

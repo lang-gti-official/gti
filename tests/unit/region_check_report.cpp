@@ -207,6 +207,50 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
   return failures;
 }
 
+// What only a constant runs is not in the program and has no verdict. The
+// report names it, once for each instance.
+GTI_UNIT_TEST(region_check_constant_only_bodies) {
+  const std::string source =
+      "constexpr T both<T>(T value) { return value; }\n"
+      "constexpr T early<T>(T value) { return value; }\n"
+      "constexpr int plain(int value) { return value; }\n"
+      "class Box<T> { T value; public:\n"
+      "  constexpr Box(T value) : value(value) {}\n"
+      "  constexpr T get() { return this.value; } };\n"
+      "constexpr int many = early<int>(1) + early<int>(2) + plain(3) +\n"
+      "    Box<int>(4).get();\n"
+      "static_assert(both<int>(1) == 1 && both<bool>(true));\n"
+      "int main() { return both<int>(many) - 10; }\n";
+  std::optional<RegionCheckReport> report;
+  ConstantBodies constants;
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.onConstantProgram = [&](const HirProgram &program,
+                                  const FunctionDecl *entry) {
+    constants.note(program, entry);
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+    report->constantOnly = constants.notIn(hir);
+  };
+  const FrontendResult checked = Frontend(options).analyze("main.gti", source);
+  std::vector<std::string> names;
+  if (report)
+    for (const std::string &name : report->constantOnly)
+      names.push_back(name.substr(0, name.find(" (")));
+  const std::vector<std::string> expected{"both", "constructor Box", "early",
+                                          "get"};
+  if (!checked.canGenerateCode() || names != expected ||
+      !formatRegionReport(*report, false)
+           .contains("region-check constant only: bodies=4\n")) {
+    for (const std::string &name : names)
+      std::cerr << "constant only: " << name << '\n';
+    return 1;
+  }
+  return 0;
+}
+
 namespace {
 
 // The check's verdicts on `source`, as the report has them.
