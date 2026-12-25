@@ -211,6 +211,9 @@ public:
     return true;
   }
 
+  // Whether a signature asks more of a call than its types alone do: an input
+  // that is `static`, a lifetime that two inputs share, or a written relation.
+  [[nodiscard]] bool asksOfCallers(const SignatureShape &signature);
   // What a class's own clauses say about the slots of an object.
   [[nodiscard]] std::vector<std::pair<Region, Region>>
   bounds(const Typed &object);

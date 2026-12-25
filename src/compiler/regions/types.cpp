@@ -986,6 +986,32 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   return shape;
 }
 
+bool TypeTable::asksOfCallers(const SignatureShape &signature) {
+  std::vector<const Typed *> inputs;
+  if (signature.receiver)
+    inputs.push_back(&*signature.receiver);
+  for (const Typed &parameter : signature.parameters)
+    inputs.push_back(&parameter);
+  std::unordered_set<Region> named;
+  std::set<std::pair<Region, Region>> implied;
+  for (const Typed *input : inputs) {
+    for (const Region region : input->regions)
+      if (region == staticRegion || !named.insert(region).second)
+        return true;
+    Typed value = *input;
+    while (value.type.kind == Kind::Reference) {
+      for (const Region region : value.regions)
+        implied.emplace(region, value.regions.front());
+      value = referent(value);
+    }
+    for (const auto &bound : bounds(value))
+      implied.insert(bound);
+  }
+  return std::ranges::any_of(signature.declared, [&](const auto &relation) {
+    return !implied.contains(relation);
+  });
+}
+
 const IntrinsicShape &
 TypeTable::intrinsic(IntrinsicKind kind,
                      const std::vector<SemanticType> &parameters,

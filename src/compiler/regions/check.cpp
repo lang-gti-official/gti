@@ -329,6 +329,17 @@ private:
           if (instruction.constructorTarget)
             list.emplace_back(MirBodyKind::Constructor,
                               *instruction.constructorTarget);
+          // What a function needs also counts where it becomes a callable.
+          if (instruction.functionPointerFunctionTarget)
+            list.emplace_back(MirBodyKind::Function,
+                              *instruction.functionPointerFunctionTarget);
+          if (instruction.functionPointerLambdaTarget)
+            list.emplace_back(MirBodyKind::Lambda,
+                              *instruction.functionPointerLambdaTarget);
+          if (instruction.nativeCallbackAdapter)
+            if (const auto *adapter = program.findNativeCallbackAdapter(
+                    *instruction.nativeCallbackAdapter))
+              list.emplace_back(MirBodyKind::Function, adapter->target);
           // Making a closure does not run it.
           if (instruction.lambdaTarget &&
               instruction.kind == MirInstructionKind::Call)

@@ -2253,6 +2253,97 @@ int main() {
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
 }
 
+// Whoever calls through a callable sees only its signature. A function whose
+// body or signature asks for more is not accepted where it becomes one, also
+// if nothing in sight calls it. Each has a twin that asks for nothing.
+GTI_UNIT_TEST(region_check_lost_needs) {
+  const std::string text = R"(
+import std.functional;
+import std.string;
+class List<lifetime a> {
+public:
+  mut std::string_view<a> text;
+  List() : text("") {}
+};
+class Look<lifetime a, lifetime b> {
+public:
+  List<a>&<b> list;
+  Look(List<a>&<b> list) : list(list) {}
+};
+class Kept { public: static mut c_string text = nullptr; };
+using Report = (int, c_string) -> void;
+using Put = std::function_ptr<void(mut List<_>&, std::string_view)>;
+using Show = std::function_ptr<void(std::string_view)>;
+
+// Before their functions, which have to be judged first all the same.
+void beforeStores() { Put put{stores}; }
+void beforeKeeps() { Report report = keeps; }
+
+void stores(mut List<_>& list, std::string_view text) { list.text = text; }
+void reads(mut List<_>& list, std::string_view text) {}
+void shares<lifetime a>(mut List<a>& list, std::string_view<a> text) {}
+void relates<lifetime a, lifetime b>(mut List<a>& list, std::string_view<b> text)
+    requires outlives<b, a> {}
+void fixed(std::string_view<static> text) {}
+void open(std::string_view text) {}
+int nested(Look<_, _>& look) { return 0; }
+void keeps(int code, c_string text) { unsafe { Kept::text = text; } }
+void passes(int code, c_string text) { keeps(code, text); }
+void looks(int code, c_string text) {}
+
+void fromStores() { Put put{stores}; }
+void fromReads() { Put put{reads}; }
+void fromShares() { Put put{shares}; }
+void fromRelates() { Put put{relates}; }
+void fromFixed() { Show show{fixed}; }
+void fromOpen() { Show show{open}; }
+void fromNested() { std::function_ptr<int(Look<_, _>&)> look{nested}; }
+void fromStoring() {
+  Put put{[](mut List<_>& list, std::string_view text) { list.text = text; }};
+}
+void fromReading() {
+  Put put{[](mut List<_>& list, std::string_view text) {}};
+}
+void fromKeeps() { Report report = keeps; }
+void fromPasses() { Report report = passes; }
+void fromLooks() { Report report = looks; }
+int main() { return 0; }
+)";
+  const std::string_view lost = "cannot say what the function needs";
+  const std::string_view through = "a body that is not covered";
+  return check("lost needs", text,
+               {{"stores", accepted},
+                {"beforeStores", unsupported, through},
+                {"beforeKeeps", unsupported, lost},
+                {"fromStores", unsupported, through},
+                {"fromReads", accepted},
+                {"fromShares", unsupported, through},
+                {"fromRelates", unsupported, through},
+                {"fromFixed", unsupported, through},
+                {"fromOpen", accepted},
+                {"fromNested", accepted},
+                {"fromStoring", unsupported, through},
+                {"fromReading", accepted},
+                {"keeps", accepted},
+                {"fromKeeps", unsupported, lost},
+                {"fromPasses", unsupported, lost},
+                {"fromLooks", accepted}},
+               {}, {}, true) +
+             // Nobody knows what a function needs whose body is not judged.
+             check("the needs of a body that is not judged", R"(
+import std.functional;
+import std.string;
+using Show = std::function_ptr<void(std::string_view)>;
+void unsure(Show& show, std::string_view text) { show(text); }
+void convert() { std::function_ptr<void(Show&, std::string_view)> p{unsure}; }
+int main() { return 0; }
+)",
+                   {{"unsure", unsupported},
+                    {"function_ptr::constructor", unsupported, through},
+                    {"convert", unsupported, through}}) !=
+         0;
+}
+
 // A body's verdict comes from the body and from the signatures and published
 // relations of what it calls, never from a callee's code. Each pair differs
 // only in a callee, and the caller's result has to be the same.

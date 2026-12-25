@@ -2891,6 +2891,48 @@ private:
     return positions;
   }
 
+  // LC-7: whoever calls through the callable sees only its signature, so what
+  // the target needs beyond the types would be lost. This has to be decided
+  // where the callable is made: no borrow passes there, and its calls can be
+  // out of sight.
+  void convert(const SignatureShape *signature,
+               std::pair<MirBodyKind, std::size_t> key) {
+    if (!signature)
+      return;
+    const auto found = inferred.find(key);
+    if (!types.asksOfCallers(*signature) &&
+        (found == inferred.end() || found->second.empty()))
+      return;
+    unsupported("a conversion to a callable that cannot say what the function "
+                "needs");
+  }
+
+  void convertFunction(const MirFunctionInstance *target) {
+    if (!target)
+      return unsupported("a conversion without its function");
+    const MirClassInstance *owner =
+        target->owner ? program.findClassInstance(*target->owner) : nullptr;
+    const SignatureShape *signature = types.signature(
+        {SchemeOwner::Kind::Function, target->declaration},
+        MirBodyKind::Function, target->id, owner ? &owner->type : nullptr,
+        target->typeArguments, target->parameterTypes, &target->returnType);
+    // The declaration of an `extern` function is all there is.
+    if (signature && target->linkage == LanguageLinkage::Gti)
+      needBody(target->definitionKind == MirDefinitionKind::Source,
+               target->body, *signature, {MirBodyKind::Function, target->id});
+    convert(signature, {MirBodyKind::Function, target->id});
+  }
+
+  void convertClosure(const MirLambdaInstance *target) {
+    if (!target)
+      return unsupported("a conversion without its closure");
+    const SignatureShape *signature = types.signature(*target);
+    if (signature)
+      needBody(true, target->body, *signature,
+               {MirBodyKind::Lambda, target->id});
+    convert(signature, {MirBodyKind::Lambda, target->id});
+  }
+
   void call(const MirInstruction &instruction, Point at) {
     const MirLoan *made =
         instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
@@ -3231,6 +3273,16 @@ private:
                  Point at) {
     const IntrinsicKind kind = instruction.intrinsic;
     const IntrinsicEffect effect = effectOf(kind);
+    if (kind == IntrinsicKind::FunctionPointerFromItem) {
+      if (instruction.functionPointerLambdaTarget)
+        convertClosure(
+            program.findLambda(*instruction.functionPointerLambdaTarget));
+      else
+        convertFunction(instruction.functionPointerFunctionTarget
+                            ? program.findFunctionInstance(
+                                  *instruction.functionPointerFunctionTarget)
+                            : nullptr);
+    }
     const std::vector<Typed> given = values;
     const auto operandOf = [&](std::size_t value) -> const MirOperand & {
       if (!instruction.receiver)
@@ -3355,6 +3407,15 @@ private:
     case MirOperation::EnumConstant:
     case MirOperation::FunctionItem:
     case MirOperation::NativeCallback:
+      if (instruction.operation == MirOperation::NativeCallback) {
+        const MirNativeCallbackAdapter *adapter =
+            instruction.nativeCallbackAdapter
+                ? program.findNativeCallbackAdapter(
+                      *instruction.nativeCallbackAdapter)
+                : nullptr;
+        convertFunction(adapter ? program.findFunctionInstance(adapter->target)
+                                : nullptr);
+      }
       evaluateAll();
       if (instruction.result)
         defineResult(instruction, at, constant(instruction.info.type),

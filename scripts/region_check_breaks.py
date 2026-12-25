@@ -275,6 +275,30 @@ brk('an operand borrows the receiver in its first block only', BODY,
 brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
     unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
 
+brk('a function pointer hides what its function needs', BODY,
+    '    if (kind == IntrinsicKind::FunctionPointerFromItem) {', '    if (!BROKEN && kind == IntrinsicKind::FunctionPointerFromItem) {')
+brk('a native callback hides what its function needs', BODY,
+    '      if (instruction.operation == MirOperation::NativeCallback) {',
+    '      if (!BROKEN && instruction.operation == MirOperation::NativeCallback) {')
+brk('a callable hides what the body of its function needs', BODY,
+    '    const auto found = inferred.find(key);\n    if (!types', '    const auto found = BROKEN ? inferred.end() : inferred.find(key);\n    if (!types')
+brk('a callable hides an input that is `static`', TYPES,
+    '      if (region == staticRegion || !named', '      if ((!BROKEN && region == staticRegion) || !named')
+brk('a callable hides a lifetime that two inputs share', TYPES,
+    ' || !named.insert(region).second)', ' || (!BROKEN && !named.insert(region).second))')
+brk('a callable hides a written relation', TYPES,
+    '    return !implied.contains(relation);', '    return !BROKEN && !implied.contains(relation);')
+brk('what a class implies counts as a written relation', TYPES,
+    '    for (const auto &bound : bounds(value))\n      implied', '    for (const auto &bound : BROKEN ? decltype(bounds(value)){} : bounds(value))\n      implied')
+brk('what a reference implies counts as a written relation', TYPES,
+    '        implied.emplace(region, value.regions.front());', '        if (!BROKEN)\n          implied.emplace(region, value.regions.front());')
+brk('a converted function is not followed', CHECK,
+    '          if (instruction.functionPointerFunctionTarget)', '          if (instruction.functionPointerFunctionTarget && !BROKEN)')
+brk('a converted closure is not followed', CHECK,
+    '          if (instruction.functionPointerLambdaTarget)', '          if (instruction.functionPointerLambdaTarget && !BROKEN)')
+brk('a native callback is not followed', CHECK,
+    '          if (instruction.nativeCallbackAdapter)', '          if (instruction.nativeCallbackAdapter && !BROKEN)')
+
 
 def broken_sources():
     texts = {}
