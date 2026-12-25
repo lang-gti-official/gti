@@ -371,7 +371,9 @@ private:
       const auto &node = static_cast<const ConceptTest &>(expression);
       return std::make_unique<ConceptTest>(
           ConceptApplication{.name = path(node.application().name),
-                             .arguments = types(node.application().arguments)},
+                             .arguments = types(node.application().arguments),
+                             .lifetimeArguments =
+                                 types(node.application().lifetimeArguments)},
           tok(node.close()));
     }
     case ExprKind::LiteralExpr: {
