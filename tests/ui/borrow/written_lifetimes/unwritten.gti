@@ -1,6 +1,6 @@
-//@ run-pass
 // `_` says nothing about a lifetime. It stays allowed where a name is not:
 // before `::` of a definition, on a specialization and in a concept test.
+//@ run-pass
 class View<lifetime a> {
 public:
   int&<a> value;
