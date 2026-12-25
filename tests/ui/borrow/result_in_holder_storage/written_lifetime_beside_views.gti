@@ -1,0 +1,104 @@
+// A result written in the lifetime that the object stores outlives the object,
+// also when the object holds a list of views (rustc accepts all of these).
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+// Refers to one integer, owns a list and holds a list of views.
+class Keeper<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut std::vector<View<a>> views{};
+  int&<a> link;
+  Keeper(int&<a> link) : link(link) { this.own.push_back(41); }
+};
+
+// Refers to one integer, owns a list and holds a list of lists of views.
+class Nested<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut std::vector<std::vector<View<a>>> views{};
+  int&<a> link;
+  Nested(int&<a> link) : link(link) { this.own.push_back(41); }
+};
+
+int&<a> link_of<lifetime a>(Keeper<a>& k) {
+  return k.link;
+}
+
+int&<a> nested_link_of<lifetime a>(Nested<a>& k) {
+  return k.link;
+}
+
+void take(Keeper k) {}
+void take_nested(Nested k) {}
+
+int list_ended() {
+  int item = 1;
+  int other = 0;
+  mut View<_> kept = View<_>(other);
+  {
+    Keeper<_> k{item};
+    kept = View<_>(link_of(k));
+  }
+  return kept.value - 1;
+}
+
+int list_changed() {
+  int item = 1;
+  mut Keeper<_> k{item};
+  int& link = link_of(k);
+  k.own.clear();
+  return link - 1;
+}
+
+int list_moved() {
+  int item = 1;
+  Keeper<_> k{item};
+  int& link = link_of(k);
+  take(std::move(k));
+  return link - 1;
+}
+
+int nested_ended() {
+  int item = 1;
+  int other = 0;
+  mut View<_> kept = View<_>(other);
+  {
+    Nested<_> k{item};
+    kept = View<_>(nested_link_of(k));
+  }
+  return kept.value - 1;
+}
+
+int nested_changed() {
+  int item = 1;
+  mut Nested<_> k{item};
+  int& link = nested_link_of(k);
+  k.own.clear();
+  return link - 1;
+}
+
+int nested_moved() {
+  int item = 1;
+  Nested<_> k{item};
+  int& link = nested_link_of(k);
+  take_nested(std::move(k));
+  return link - 1;
+}
+
+int main() {
+  return list_ended() +
+         list_changed() +
+         list_moved() +
+         nested_ended() +
+         nested_changed() +
+         nested_moved();
+}
