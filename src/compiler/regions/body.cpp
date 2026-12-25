@@ -60,8 +60,6 @@ public:
   GeneratedBody run() {
     if (body.async)
       unsupported("an async body");
-    if (body.kind == MirBodyKind::Lambda)
-      unsupported("a closure body");
     if (body.kind == MirBodyKind::HostedStartup)
       return std::move(output);
     index();
@@ -834,6 +832,14 @@ private:
     return addStorage(Root::Loan, id, std::move(type), true);
   }
 
+  std::uint32_t receiverStorage(const MirPlace &place) {
+    const auto found = storageIndex.find({Root::This, 0});
+    if (found != storageIndex.end())
+      return found->second;
+    unsupported("a receiver its scheme does not describe");
+    return addStorage(Root::This, 0, place.type, false);
+  }
+
   std::uint32_t rootStorage(const MirPlace &place) {
     const auto existing = [&](Root root, std::size_t id,
                               const auto &type) -> std::uint32_t {
@@ -863,8 +869,6 @@ private:
       });
     case MirPlaceRootKind::Symbol:
       return existing(Root::Symbol, place.symbol, [&] {
-        if (place.capture != 0)
-          unsupported("a captured variable");
         for (const MirPlace &other : body.places)
           if (other.root == MirPlaceRootKind::Symbol &&
               other.symbol == place.symbol && other.projections.empty())
@@ -875,13 +879,11 @@ private:
           return scheme->variable->erased;
         return SemanticType(Kind::Unknown);
       });
-    case MirPlaceRootKind::This: {
-      const auto found = storageIndex.find({Root::This, 0});
-      if (found != storageIndex.end())
-        return found->second;
-      unsupported("a receiver its scheme does not describe");
-      return addStorage(Root::This, 0, place.type, false);
-    }
+    case MirPlaceRootKind::This:
+      // A closure's receiver is the closure, not a captured `this`.
+      if (body.kind == MirBodyKind::Lambda)
+        unsupported("an object that the closure does not capture");
+      return receiverStorage(place);
     case MirPlaceRootKind::Value:
       return valueStorage(place.value);
     case MirPlaceRootKind::Loan:
@@ -921,6 +923,21 @@ private:
     at.typed = types.referent(at.typed);
   }
 
+  // A captured variable is a part of the closure, which the body reaches
+  // through its receiver.
+  void enterCapture(Resolved &at, std::size_t index) {
+    if (at.typed.type.kind == Kind::Reference)
+      stepThrough(at);
+    if (at.typed.type.kind != Kind::Lambda ||
+        index >= types.captures(at.typed.type)) {
+      unsupported("a captured variable that its closure does not list");
+      at.typed = {};
+      return;
+    }
+    at.typed = types.capture(at.typed, index);
+    at.place.projections.push_back(capturePart(index));
+  }
+
   const Resolved &resolve(MirPlaceId id) {
     const auto known = places.find(id);
     if (known != places.end())
@@ -932,12 +949,16 @@ private:
       return places.emplace(id, std::move(at)).first->second;
     }
     const MirPlace &place = *found;
-    at.storage = rootStorage(place);
+    at.storage =
+        place.capture != 0 ? receiverStorage(place) : rootStorage(place);
     at.place.root = at.storage;
     at.typed = storages[at.storage].typed;
-    if (storages[at.storage].implicit || place.root == MirPlaceRootKind::Loan ||
-        (place.root == MirPlaceRootKind::This &&
-         at.typed.type.kind == Kind::Reference))
+    if (place.capture != 0)
+      enterCapture(at, place.capture - 1);
+    else if (storages[at.storage].implicit ||
+             place.root == MirPlaceRootKind::Loan ||
+             (place.root == MirPlaceRootKind::This &&
+              at.typed.type.kind == Kind::Reference))
       if (at.typed.type.kind == Kind::Reference)
         stepThrough(at);
     for (const MirPlaceProjection &step : place.projections) {
@@ -1839,6 +1860,7 @@ private:
     const std::vector<SemanticType> *parameters = nullptr;
     const std::vector<HirBindingId> *bindings = nullptr;
     const SemanticType *result = nullptr;
+    const MirLambdaInstance *closure = nullptr;
     static const std::vector<SemanticType> noTypes;
     const std::vector<SemanticType> *typeArguments = &noTypes;
     static const std::vector<HirBindingId> noBindings;
@@ -1898,12 +1920,19 @@ private:
     case MirBodyKind::ThreadLocalInitializer:
     case MirBodyKind::HostedStartup:
       return;
-    case MirBodyKind::Lambda:
-      return;
+    case MirBodyKind::Lambda: {
+      closure = program.findLambda(address.owner);
+      if (!closure)
+        return unsupported("a body without its instance");
+      bindings = &closure->parameterBindings;
+      break;
     }
-    const SignatureShape *shape = types.signature(
-        scheme, address.kind, address.owner, owner, *typeArguments,
-        parameters ? *parameters : noTypes, result);
+    }
+    const SignatureShape *shape =
+        closure ? types.signature(*closure)
+                : types.signature(scheme, address.kind, address.owner, owner,
+                                  *typeArguments,
+                                  parameters ? *parameters : noTypes, result);
     if (!shape)
       return;
     output.signature = shape;
@@ -1961,6 +1990,9 @@ private:
       // that only `return` needs is told apart from one a store needs.
       declaredResult = renamed(*shape->result, positions);
       hasResult = true;
+      // The callers of a closure provide what its result needs, too.
+      if (closure)
+        return;
       const TypeLayout layout = types.layout(declaredResult.type);
       for (std::size_t i = 0; i < declaredResult.regions.size(); ++i) {
         Region &region = declaredResult.regions[i];
@@ -2196,11 +2228,9 @@ private:
 
   // LC-10: without the callee's body, a relation that it needs and does not
   // write is unknown, not absent.
-  template <typename Instance>
-  void needBody(const Instance &callee, const SignatureShape &shape) {
-    if ((callee.definitionKind != MirDefinitionKind::Source ||
-         callee.body.blocks.empty()) &&
-        shape.canInfer())
+  void needBody(bool source, const MirBody &callee,
+                const SignatureShape &shape) {
+    if ((!source || callee.blocks.empty()) && shape.canInfer())
       unsupported("a call of a function without a body here");
   }
 
@@ -2242,10 +2272,13 @@ private:
       intrinsic(instruction, values, at);
       return;
     }
+    if (!callee && instruction.lambdaTarget) {
+      callClosure(instruction, values, at);
+      return;
+    }
     if (!callee) {
       if (!borrowsNothing(values, instruction))
-        unsupported(instruction.lambdaTarget ? "a call of a closure"
-                                             : "a call through a callable");
+        unsupported("a call through a callable");
       return;
     }
     if (callee->async) {
@@ -2267,45 +2300,75 @@ private:
     // Callers of a virtual method have its signature, and each override is
     // compared with that.
     if (!callee->virtualMethod && !callee->overrideMethod)
-      needBody(*callee, *signature);
-    const std::vector<Region> positions =
-        applySignature(*signature, {MirBodyKind::Function, callee->id}, at);
+      needBody(callee->definitionKind == MirDefinitionKind::Source,
+               callee->body, *signature);
+    if (instruction.receiver && !signature->receiver &&
+        !values[0].regions.empty() && !callee->staticMember)
+      unsupported("a receiver its scheme does not describe");
+    if (applyCall(instruction, values, *signature,
+                  {MirBodyKind::Function, callee->id}, callee->returnType, at))
+      if (twoPhase && reservation && instruction.result)
+        loanReservations.insert_or_assign(*instruction.loan, *reservation);
+  }
+
+  // A call of a closure names the function it runs, so it is a call of that
+  // function with the closure as its receiver.
+  void callClosure(const MirInstruction &instruction,
+                   const std::vector<Typed> &values, Point at) {
+    const MirLambdaInstance *callee =
+        program.findLambda(*instruction.lambdaTarget);
+    if (!callee || !instruction.receiver)
+      return unsupported("a call of a closure without its definition");
+    if (callee->async)
+      return unsupported("a call of an async function");
+    const SignatureShape *signature = types.signature(*callee);
+    if (!signature)
+      return;
+    needBody(true, callee->body, *signature);
+    (void)applyCall(instruction, values, *signature,
+                    {MirBodyKind::Lambda, callee->id}, callee->returnType, at);
+  }
+
+  // Passes the values and takes the result. False if there is none.
+  bool applyCall(const MirInstruction &instruction,
+                 const std::vector<Typed> &values,
+                 const SignatureShape &signature,
+                 std::pair<MirBodyKind, std::size_t> callee,
+                 const SemanticType &returned, Point at) {
+    const std::vector<Region> positions = applySignature(signature, callee, at);
     std::size_t next = 0;
     if (instruction.receiver) {
-      if (signature->receiver)
-        pass(at, renamed(*signature->receiver, positions), values[0],
+      if (signature.receiver)
+        pass(at, renamed(*signature.receiver, positions), values[0],
              *instruction.receiver);
-      else if (!values[0].regions.empty() && !callee->staticMember)
-        unsupported("a receiver its scheme does not describe");
       next = 1;
     }
-    if (values.size() - next != signature->parameters.size()) {
+    if (values.size() - next != signature.parameters.size()) {
       unsupported("a call with a different number of arguments");
-      return;
+      return false;
     }
-    for (std::size_t i = 0; i < signature->parameters.size(); ++i)
-      pass(at, renamed(signature->parameters[i], positions), values[next + i],
+    for (std::size_t i = 0; i < signature.parameters.size(); ++i)
+      pass(at, renamed(signature.parameters[i], positions), values[next + i],
            instruction.operands[i]);
-    if (!signature->result) {
-      if (types.slots(callee->returnType) != 0)
+    if (!signature.result) {
+      if (types.slots(returned) != 0)
         unsupported("a call whose result its scheme does not describe");
-      return;
+      return false;
     }
-    const Typed result = renamed(*signature->result, positions);
+    const Typed result = renamed(*signature.result, positions);
     std::unordered_set<Region> shown;
-    if (signature->receiver)
-      for (const Region region : signature->receiver->regions)
+    if (signature.receiver)
+      for (const Region region : signature.receiver->regions)
         shown.insert(region);
-    for (const Typed &parameter : signature->parameters)
+    for (const Typed &parameter : signature.parameters)
       shown.insert(parameter.regions.begin(), parameter.regions.end());
     std::vector<Region> pointed;
-    behindPointers(*signature->result, false, pointed);
+    behindPointers(*signature.result, false, pointed);
     for (const Region region : pointed)
       if (region != staticRegion && !shown.contains(region))
         regained.push_back(positions[region - 1]);
     finishResult(instruction, result, at);
-    if (twoPhase && reservation && instruction.result)
-      loanReservations.insert_or_assign(*instruction.loan, *reservation);
+    return true;
   }
 
   void behindPointers(const Typed &value, bool behind,
@@ -2455,7 +2518,8 @@ private:
       unsupported("a call with a different number of arguments");
       return std::nullopt;
     }
-    needBody(*callee, *signature);
+    needBody(callee->definitionKind == MirDefinitionKind::Source, callee->body,
+             *signature);
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Constructor, callee->id}, at);
     for (std::size_t i = 0; i < values.size(); ++i)

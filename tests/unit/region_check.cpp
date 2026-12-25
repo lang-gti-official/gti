@@ -1942,6 +1942,7 @@ int main() { return endless(3); }
 // A call through a base may run an override that the check does not cover.
 GTI_UNIT_TEST(region_check_doubted_overrides) {
   return check("doubted overrides", classes + R"(
+mut int calls = 1;
 class Shape {
 public:
   mut int n = 0;
@@ -1955,8 +1956,8 @@ class Odd : public Shape {
 public:
   Odd() = default;
   View<a> look<lifetime a>(int&<a> from) mut override {
-    auto add = [&from](int n) { return from + n; };
-    this.n = add(1);
+    int& seen = calls;
+    this.n = from + seen;
     return View<_>(from);
   }
 };
@@ -3227,6 +3228,250 @@ int main() { return 0; }
                 {"movedGuard", rejected},
                 {"ownDestructor", rejected},
                 {"quiet", accepted}});
+}
+
+// The slots of a closure are those of its captures (LC-1). Its body is judged
+// like a method of the closure, and a call of it like a call of that method.
+GTI_UNIT_TEST(region_check_closures) {
+  return check("closures", R"(
+import std.string;
+import std.string_view;
+import std.vector;
+class Meter {
+  mut int32_t n;
+public:
+  Meter(int32_t n) : n(n) {}
+  int32_t read() { return this.n; }
+  void set(int32_t to) mut { this.n = to; }
+  int32_t twice() {
+    auto f = [&this]() -> int32_t { return this.n + this.read(); };
+    return f();
+  }
+  void both() mut {
+    mut auto f = [mut &this]() -> void { this.n += 1; };
+    this.n = 4;
+    f();
+  }
+};
+int32_t captures() {
+  mut int32_t total = 0;
+  Meter meter{1};
+  int32_t k = 3;
+  mut auto add = [mut &total](int32_t x) -> void { total += x; };
+  add(4);
+  auto get = [&meter, k, n = meter.read()]() -> int32_t {
+    return meter.read() + k + n;
+  };
+  return get() + total;
+}
+int32_t writtenWhileCaptured() {
+  mut int32_t n = 0;
+  mut auto f = [mut &n]() -> void { n += 1; };
+  n = 4;
+  f();
+  return n;
+}
+int32_t writtenWhileRead() {
+  mut int32_t n = 0;
+  auto f = [&n]() -> int32_t { return n; };
+  n = 4;
+  return f();
+}
+int32_t writtenAfterLastCall() {
+  mut int32_t n = 0;
+  auto f = [&n]() -> int32_t { return n; };
+  int32_t first = f();
+  n = 4;
+  return first + n;
+}
+int32_t copiedView() {
+  mut std::string text{"abc"};
+  std::string_view view = text.view();
+  auto f = [view]() -> std::string_view { return view; };
+  text.clear();
+  return int32_t(f().size());
+}
+int32_t returnedView() {
+  mut std::string text{"abc"};
+  std::string_view view = text.view();
+  auto f = [view]() -> std::string_view { return view; };
+  std::string_view got = f();
+  text.clear();
+  return int32_t(got.size());
+}
+int32_t stores() {
+  std::string text{"abc"};
+  mut std::vector<std::string_view> list{};
+  mut auto push = [mut &list](std::string_view s) -> void { list.push_back(s); };
+  push(text.view());
+  return int32_t(list.size());
+}
+int32_t storesTooShort() {
+  mut std::vector<std::string_view> list{};
+  {
+    std::string text{"abc"};
+    mut auto push = [mut &list](std::string_view s) -> void { list.push_back(s); };
+    push(text.view());
+  }
+  return int32_t(list.size());
+}
+int32_t swaps() {
+  mut std::string_view kept = "";
+  {
+    std::string text{"abc"};
+    auto swap = [](mut std::string_view& to, std::string_view from) -> void { to = from; };
+    swap(kept, text.view());
+  }
+  return int32_t(kept.size());
+}
+int32_t unsafeBeside() {
+  mut std::string_view kept = "";
+  {
+    std::string text{"abc"};
+    unsafe { kept = ""; }
+    auto swap = [](mut std::string_view& to, std::string_view from) -> void { to = from; };
+    swap(kept, text.view());
+  }
+  return int32_t(kept.size());
+}
+int32_t inside() {
+  auto f = []() -> int32_t {
+    mut int32_t n = 1;
+    int32_t& seen = n;
+    n = 2;
+    return seen;
+  };
+  return f();
+}
+// The result of `outer` borrows what `inner` captured, not `inner`.
+int32_t chain() {
+  std::string text{"abc"};
+  mut std::string_view kept = "";
+  {
+    std::string_view view = text.view();
+    auto inner = [view]() -> std::string_view { return view; };
+    auto outer = [&inner]() -> std::string_view { return inner(); };
+    kept = outer();
+  }
+  return int32_t(kept.size());
+}
+int32_t chainTooShort() {
+  mut std::string_view kept = "";
+  {
+    std::string text{"abc"};
+    std::string_view view = text.view();
+    auto inner = [view]() -> std::string_view { return view; };
+    auto outer = [&inner]() -> std::string_view { return inner(); };
+    kept = outer();
+  }
+  return int32_t(kept.size());
+}
+mut std::string_view last = "";
+void literal() {
+  std::string_view name = "abc";
+  auto keep = [name]() -> void { last = name; };
+  keep();
+}
+void localText() {
+  std::string text{"abc"};
+  std::string_view name = text.view();
+  auto keep = [name]() -> void { last = name; };
+  keep();
+}
+int main() {
+  literal();
+  localText();
+  mut Meter meter{1};
+  meter.both();
+  return captures() + writtenWhileCaptured() + writtenWhileRead() +
+         writtenAfterLastCall() + copiedView() + returnedView() + stores() +
+         storesTooShort() + swaps() + unsafeBeside() + inside() + meter.twice() +
+         chain() + chainTooShort();
+}
+)",
+               {{"Meter::twice", accepted},
+                {"Meter::both", rejected, "conflicts with a borrow"},
+                {"captures", accepted},
+                {"writtenWhileCaptured", rejected, "an assignment"},
+                {"writtenWhileRead", rejected, "an assignment"},
+                {"writtenAfterLastCall", accepted},
+                {"copiedView", rejected},
+                {"returnedView", rejected},
+                {"stores", accepted},
+                {"storesTooShort", rejected},
+                {"swaps", rejected},
+                {"unsafeBeside", rejected},
+                {"inside", accepted},
+                {"chain", accepted},
+                {"chainTooShort", rejected},
+                {"literal", accepted},
+                {"localText", rejected}});
+}
+
+// A callee that takes a closure as `F` sees only its captures' slots. What the
+// closure stores is a relation between the callee's argument and one of them,
+// and each call inside is judged by itself.
+GTI_UNIT_TEST(region_check_closure_argument) {
+  constexpr std::string_view head = R"(
+import std.string;
+import std.string_view;
+)";
+  constexpr std::string_view keeps = R"(
+int32_t user() {
+  mut std::string_view last = "";
+  std::string text{"abc"};
+  int32_t done = run([mut &last](std::string_view s) -> void { last = s; },
+                     text.view());
+  return done + int32_t(last.size());
+}
+int main() { return user(); }
+)";
+  constexpr std::string_view reads = R"(
+int32_t user() {
+  mut int32_t n = 0;
+  std::string text{"abc"};
+  int32_t done = run([mut &n](std::string_view s) -> void { n += int32_t(s.size()); },
+                     text.view());
+  return done + n;
+}
+int main() { return user(); }
+)";
+  constexpr std::string_view one = R"(
+int32_t run<F>(mut F f, std::string_view a) { f(a); f("static"); return 1; }
+)";
+  constexpr std::string_view two = R"(
+int32_t run<F>(mut F f, std::string_view a) {
+  f(a);
+  {
+    std::string own{"own"};
+    f(own.view());
+  }
+  f("static");
+  return 1;
+}
+)";
+  constexpr std::string_view dies = R"(
+int32_t user() {
+  mut std::string_view last = "";
+  {
+    std::string text{"abc"};
+    [[discard]] run([mut &last](std::string_view s) -> void { last = s; },
+                    text.view());
+  }
+  return int32_t(last.size());
+}
+int main() { return user(); }
+)";
+  const auto program = [&](std::string_view run, std::string_view user) {
+    return std::string(head) + std::string(run) + std::string(user);
+  };
+  return check("keeps one", program(one, keeps),
+               {{"run", accepted}, {"user", accepted}}) +
+         check("keeps two", program(two, keeps), {{"run", rejected}}) +
+         check("reads two", program(two, reads),
+               {{"run", accepted}, {"user", accepted}}) +
+         check("keeps too short", program(one, dies),
+               {{"run", accepted}, {"user", rejected}});
 }
 
 // A field that keeps an unwritten lifetime takes what `add` gives it, so the

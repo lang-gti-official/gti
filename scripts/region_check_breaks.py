@@ -155,6 +155,13 @@ brk('a type inside itself writes nothing', TYPES, '  if (depth >= depthLimit)\n 
 brk('a type inside itself always writes', TYPES, 'if (runsDestructor(value, met, 0))\n        found', 'if (BROKEN || runsDestructor(value, met, 0))\n        found')
 brk('the class behind an owner is known when it writes', TYPES, '      if (open(owned.type)) {\n        path', '      if (open(owned.type) && !BROKEN) {\n        path')
 
+# --- closures
+brk('a captured variable is another capture', BODY, 'enterCapture(at, place.capture - 1);', 'enterCapture(at, BROKEN ? 0 : place.capture - 1);')
+brk('a closure publishes nothing to its callers', CHECK, '        key.first == MirBodyKind::Lambda)\n      return true;', '        key.first == MirBodyKind::Lambda)\n      return !BROKEN;')
+brk('a closure must not need `static` of a capture', CHECK, '          (key.first != MirBodyKind::Lambda ||', '          (key.first != MirBodyKind::Lambda || BROKEN ||')
+brk("a closure's result borrows from everything it takes", TYPES, '    if (closure && !inputs.contains', '    if (closure && !BROKEN && !inputs.contains')
+brk('a closure is checked after its callers', CHECK, '          if (instruction.lambdaTarget &&\n', '          if (instruction.lambdaTarget && !BROKEN &&\n')
+
 # --- the two places of an error
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
 brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')

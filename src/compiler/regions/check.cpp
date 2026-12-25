@@ -279,6 +279,10 @@ private:
           if (instruction.constructorTarget)
             list.emplace_back(MirBodyKind::Constructor,
                               *instruction.constructorTarget);
+          // Making a closure does not run it.
+          if (instruction.lambdaTarget &&
+              instruction.kind == MirInstructionKind::Call)
+            list.emplace_back(MirBodyKind::Lambda, *instruction.lambdaTarget);
         }
       std::sort(list.begin(), list.end());
       list.erase(std::unique(list.begin(), list.end()), list.end());
@@ -309,7 +313,8 @@ private:
 
   // Whether callers read the body's inferred relations.
   bool publishes(const Key &key) const {
-    if (key.first == MirBodyKind::Constructor)
+    if (key.first == MirBodyKind::Constructor ||
+        key.first == MirBodyKind::Lambda)
       return true;
     if (key.first != MirBodyKind::Function)
       return false;
@@ -494,7 +499,8 @@ private:
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
     if (key.first == MirBodyKind::Function ||
-        key.first == MirBodyKind::Constructor) {
+        key.first == MirBodyKind::Constructor ||
+        key.first == MirBodyKind::Lambda) {
       const SignatureShape *signature = generated.signature;
       // A pointer in the result can hide what a body does with it, too.
       if (!signature || signature->mayRelate() ||
@@ -586,7 +592,12 @@ private:
       return;
     std::pair relation{longer->second, staticSlotPosition};
     if (missing.shorter == staticRegion) {
-      if (longer->second < generated.signature->names.size())
+      // Nothing can be written for what a closure captures, either.
+      const std::vector<Region> &own = generated.signature->receiver->regions;
+      if (longer->second < generated.signature->names.size() &&
+          (key.first != MirBodyKind::Lambda ||
+           std::find(own.begin() + 1, own.end(), longer->second + 1) ==
+               own.end()))
         return;
     } else {
       if (shorter == generated.positionOf.end() ||
@@ -668,6 +679,11 @@ private:
       const auto *destructor = hir.findDestructorInstance(key.second);
       if (destructor && destructor->source)
         return tokenSpan(destructor->source->name());
+    }
+    if (key.first == MirBodyKind::Lambda) {
+      const auto *lambda = hir.findLambda(key.second);
+      if (lambda && lambda->source)
+        return tokenSpan(lambda->source->bracket());
     }
     return std::nullopt;
   }

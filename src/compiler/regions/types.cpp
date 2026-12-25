@@ -424,21 +424,39 @@ std::vector<std::pair<Region, Region>> TypeTable::bounds(const Typed &object) {
   return result;
 }
 
+const SignatureShape *TypeTable::signature(const MirLambdaInstance &closure) {
+  return signature({MirBodyKind::Lambda, closure.id}, [&] {
+    const RegionScheme &found = schemes.lambdaScheme(closure.type);
+    if (!found.incomplete)
+      return makeSignature(found, &closure.type, {}, closure.parameterTypes,
+                           &closure.returnType);
+    fail("incomplete scheme of a lambda: " + *found.incomplete);
+    return std::optional<SignatureShape>{};
+  });
+}
+
 const SignatureShape *TypeTable::signature(
     SchemeOwner owner, MirBodyKind kind, std::size_t instance,
     const SemanticType *object, const std::vector<SemanticType> &typeArguments,
     const std::vector<SemanticType> &parameters, const SemanticType *result) {
-  const std::pair key{kind, instance};
+  return signature({kind, instance}, [&] {
+    const RegionScheme *found = scheme(owner.kind, owner.id);
+    return found ? makeSignature(*found, object, typeArguments, parameters,
+                                 result)
+                 : std::nullopt;
+  });
+}
+
+const SignatureShape *TypeTable::signature(
+    const std::pair<MirBodyKind, std::size_t> &key,
+    const std::function<std::optional<SignatureShape>()> &make) {
   const auto known = signatures.find(key);
   if (known == signatures.end()) {
     std::set<std::string> failures;
     const Report outer = std::exchange(report, [&](std::string reason) {
       failures.insert(std::move(reason));
     });
-    const RegionScheme *found = scheme(owner.kind, owner.id);
-    signatures.emplace(key, found ? makeSignature(*found, object, typeArguments,
-                                                  parameters, result)
-                                  : std::nullopt);
+    signatures.emplace(key, make());
     report = outer;
     if (!failures.empty())
       signatureFailures.emplace(key, std::move(failures));
@@ -456,6 +474,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
                          const std::vector<SemanticType> &typeArguments,
                          const std::vector<SemanticType> &parameters,
                          const SemanticType *result) {
+  const bool closure = object && object->kind == Kind::Lambda;
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
   RegionSubstitution substitution;
@@ -467,8 +486,10 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // then the declaration's own. The object also says which of the class's
   // lifetimes are one: `Box<int&>` may name its argument's in its own slots.
   if (object)
-    if (const RegionScheme *owner = declaration(*object)) {
+    if (const RegionScheme *owner = closure ? &scheme : declaration(*object)) {
       const RegionType *open = owner->receiver ? &*owner->receiver : nullptr;
+      // The type of a closure states its call as well, so it also says what
+      // the type parameters around it stand for.
       if (scheme.receiver)
         open = scheme.receiver->erased.kind == Kind::Reference
                    ? &scheme.receiver->arguments.front()
@@ -571,6 +592,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       taken = typeArguments.size();
     } else if (taken < typeArguments.size()) {
       actual = typeArguments[taken++];
+    } else if (closure) {
+      // Nothing in the closure names it.
+      continue;
     } else {
       fail("an instance without all its type arguments");
       return std::nullopt;
@@ -770,7 +794,18 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     }
     shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);
   }
+  // What the result of a closure may hold is not written anywhere, and its
+  // body says more than the rule for unwritten results.
+  std::unordered_set<SchemeRegion> inputs;
+  if (closure) {
+    collect(*scheme.receiver, inputs);
+    for (const RegionType &parameter : scheme.parameters)
+      collect(parameter, inputs);
+  }
   for (const SchemeOutlives &relation : scheme.declared) {
+    if (closure && !inputs.contains(relation.shorter) &&
+        scheme.regions[relation.shorter].kind == SchemeRegionKind::Elided)
+      continue;
     const auto regionsOf = [&](SchemeRegion region) -> std::vector<Region> {
       if (const auto lanes = laneRegions.find(region);
           lanes != laneRegions.end())
@@ -1190,7 +1225,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
     return;
   case Kind::Lambda:
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      inner(capture(value, i), {.kind = Projection::Kind::Part, .id = i});
+      inner(capture(value, i), capturePart(i));
     return;
   case Kind::Class:
   case Kind::Enum: {

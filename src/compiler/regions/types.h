@@ -46,6 +46,10 @@ struct Typed {
           (std::uint64_t{variant} << 20 | element) * 4 + 2};
 }
 
+[[nodiscard]] inline Projection capturePart(std::size_t position) {
+  return {Projection::Kind::Part, std::uint64_t{position} * 4 + 3};
+}
+
 struct TypeLayout {
   // Slots the constructor itself adds.
   std::size_t own = 0;
@@ -165,6 +169,10 @@ public:
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
 
+  // That of a closure's call, with the closure as its receiver.
+  [[nodiscard]] const SignatureShape *
+  signature(const MirLambdaInstance &closure);
+
   [[nodiscard]] const IntrinsicShape &
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
@@ -254,6 +262,9 @@ private:
     if (report)
       report(std::move(reason));
   }
+  [[nodiscard]] const SignatureShape *
+  signature(const std::pair<MirBodyKind, std::size_t> &key,
+            const std::function<std::optional<SignatureShape>()> &make);
   [[nodiscard]] TypeLayout makeLayout(const SemanticType &type);
   [[nodiscard]] const RegionScheme *declaration(const SemanticType &type);
   [[nodiscard]] const Members &memberShape(const SemanticType &type);
