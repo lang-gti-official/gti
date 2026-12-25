@@ -719,12 +719,12 @@ public:
 
 class expected<T&<data>, E> {
   static_assert(gti_internal::meta_type_kind<E>() != uint64_t(17), "An 'expected' error type cannot be 'void'.");
-  mut std::detail::expected_state<T&, E> state;
+  mut std::detail::expected_state<T&<data>, E> state;
 public:
-  implicit expected(T& value)
-      : state(std::detail::expected_state<T&, E>::value(value)) {}
+  implicit expected(T&<data> value)
+      : state(std::detail::expected_state<T&<data>, E>::value(value)) {}
   implicit expected(mut std::unexpected_value<E> failure)
-      : state(std::detail::expected_state<T&, E>::error(std::move(failure).error())) {}
+      : state(std::detail::expected_state<T&<data>, E>::error(std::move(failure).error())) {}
 
   bool has_value() {
     switch (this.state) {
