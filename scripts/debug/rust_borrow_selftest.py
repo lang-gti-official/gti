@@ -318,6 +318,8 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(result(other, ("A::put", "accepted"), ("main", "unsupported"),
                                 functions=("put",)).accepted_wrong, ["put"])
         self.assertFalse(result(other, *half, functions=("put",)).accepted_wrong)
+        self.assertEqual(result(other, ("A::constructor", "accepted"), ("main", "unsupported"),
+                                functions=("new",)).accepted_wrong, ["new"])
         self.assertFalse(result(other, ("A::put", "accepted"), ("B::put", "unsupported"),
                                 functions=("put",)).accepted_wrong)
         blamed_caller = result(other, ("A::put", "accepted"), ("main", "rejected"), functions=("put",))

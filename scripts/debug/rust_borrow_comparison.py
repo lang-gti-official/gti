@@ -273,7 +273,7 @@ def judge_new(status: int, output: str, source: str, mir: str | None
         return Verdict(NOT_REACHED), report
     if report.counts["rejected"]:
         return Verdict(REJECT, sorted({r.kind for r in report.rejections}), functions=sorted(
-            {name.rsplit("::", 1)[-1] for name, verdict in report.bodies.values() if verdict == "rejected"})), report
+            {rust_name(name) for name, verdict in report.bodies.values() if verdict == "rejected"})), report
     if report.taken_back:
         return Verdict(TAKEN_BACK, message=report.reasons[0]), report
     kind, message = ACCEPT, ""
@@ -289,6 +289,12 @@ def judge_new(status: int, output: str, source: str, mir: str | None
                    if report.counts["unsupported"] else []), report
 
 
+def rust_name(body: str) -> str:
+    """What the Rust programs call the function of a body, without its class."""
+    name = body.rsplit("::", 1)[-1]
+    return {"constructor": "new", "destructor": "drop"}.get(name, name)
+
+
 def accepted_functions(report: region_check.Report) -> list[str]:
     """The names, without their class, of which every body is accepted.
 
@@ -296,7 +302,7 @@ def accepted_functions(report: region_check.Report) -> list[str]:
     """
     verdicts: dict[str, set[str]] = {}
     for name, verdict in report.bodies.values():
-        verdicts.setdefault(name.rsplit("::", 1)[-1], set()).add(verdict)
+        verdicts.setdefault(rust_name(name), set()).add(verdict)
     if "main_task" in verdicts:
         verdicts.pop("main", None)
     return sorted(name for name, found in verdicts.items() if found == {"accepted"})
