@@ -3782,6 +3782,10 @@ VARIANCE = Group(
 
 OWN_NAME = "a class's own name"
 LATE = "a receiver borrowed after the arguments"
+# Pairs that both languages refuse at different places. A function stores a borrow where only a
+# `static` one is right, and its parameter leaves the lifetime unwritten. LC-7 infers that the input
+# must be `static` and blames the caller. Rust never infers and blames the function.
+CALLER_BLAMED = ("*/callable_owns_list.*_returned_longer/*", "*/callable_owns_list.*_returned_ended/*")
 
 
 def own_name(name: str, method: tuple[str, str], store: tuple[str, str], direct: str = "",

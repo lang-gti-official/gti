@@ -2638,26 +2638,6 @@
    "report": "#1202"
   },
   {
-   "name": "raw_pointer_text_returned",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
-  },
-  {
-   "name": "raw_pointer_text_returned_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
-  },
-  {
-   "name": "raw_pointer_object_returned",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
-  },
-  {
-   "name": "raw_pointer_object_returned_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
-  },
-  {
    "name": "raw_pointer_reference_returned",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2017)"
@@ -2668,29 +2648,19 @@
    "report": "refused before the checker (GTI-S2017)"
   },
   {
-   "name": "raw_pointer_text_of_object",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
-  },
-  {
-   "name": "raw_pointer_text_of_object_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
-  },
-  {
    "name": "global_store_of_literal_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+   "got": "unsupported",
+   "report": "RFC 0021: a read of a mutable global is not covered yet"
   },
   {
    "name": "global_store_of_dead_text",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+   "got": "unsupported",
+   "report": "RFC 0021: a read of a mutable global is not covered yet"
   },
   {
    "name": "global_store_then_reset",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+   "got": "unsupported",
+   "report": "RFC 0021: a read of a mutable global is not covered yet"
   },
   {
    "name": "i1455_stored_lambda_owns_text_list_ok",
