@@ -2,7 +2,7 @@
  "about": "What stands between RFC 0021's checker and becoming the only one. Provisional: measured on ec0e1667d, for the 682 pairs that today's checks refuse and past-refusals (GTI_REGION_CHECK) didn't judge.",
  "rule": "Whenever a type or a form below is opened, its wrong programs are judged first. Only then do its right programs count.",
  "counts": "wrong: rustc rejects the pair. right: rustc accepts it, so the refusal is a wrong rejection for gate 4. Every pair is sorted by the LAST line of the setting; an earlier table used the first refusal and was wrong.",
- "internal_errors": "None of the 295 crashes the compiler today: today's refusal comes first. They appear when that refusal goes. `same_message` lists open issues that quote the same verifier message. The message alone doesn't prove the same cause.",
+ "internal_errors": "None of the 295 crashes the compiler today: today's refusal comes first. They appear when that refusal goes. `same_message` lists open issues that quote the same verifier message. The message alone doesn't prove the same cause. All are in #1495. The `*.local_returned` functions of `borrow_library.py` belong here too: with the setting, eight of nine stop at `source HIR body has no collected lexical facts`, and `string` is rejected as it must be.",
  "totals": {
   "type rule": {
    "wrong": 141,
