@@ -11,7 +11,7 @@ struct View {
   View(int& value) : value(value) {}
 };
 int& part<lifetime a>(Pair<a>& pair) { return pair.count; }
-void keep(mut std::vector<View>& out, Pair pair) { out.push_back(View(part(pair))); }
+void keep(mut std::vector<View>& out, Pair pair) { out.push_back(View(part(pair))); }  //~ ERROR GTI-S2045
 int main() {
   int owner = 0;
   mut std::vector<View> out{};

@@ -12,7 +12,7 @@ struct Slot {
 };
 void keep(mut std::vector<Slot>& slots, Holder source) {
   Holder local = source;
-  slots.push_back(Slot(local));
+  slots.push_back(Slot(local));  //~ ERROR GTI-S2045
 }
 int main() {
   int owner = 7;

@@ -2,7 +2,7 @@
 import std.vector;
 enum class V { none, some(int& value) };
 int read(V& v) { switch (v) { case V::some(auto& value): return value; default: return 1; } }
-void bad(mut std::vector<V>& list, int& owner) { list.push_back(V::some(owner)); }
+void bad(mut std::vector<V>& list, int& owner) { list.push_back(V::some(owner)); }  //~ ERROR GTI-S2045
 int main() {
   mut std::vector<V> list{};
   { int inner = 0; bad(list, inner); }

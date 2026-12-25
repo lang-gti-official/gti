@@ -7,7 +7,7 @@ struct Slot {
 };
 void keep(mut std::vector<Slot>& slots, std::string_view text) {
   std::string_view local = text;
-  slots.push_back(Slot(local));
+  slots.push_back(Slot(local));  //~ ERROR GTI-S2045
 }
 int main() {
   mut std::vector<Slot> slots{};

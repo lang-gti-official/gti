@@ -6,7 +6,7 @@ struct Slot {
   Slot(std::string_view& view) : view(view) {}
 };
 void keep(mut std::vector<Slot>& slots, std::string_view text) {
-  slots.push_back(Slot(text));
+  slots.push_back(Slot(text));  //~ ERROR GTI-S2045
 }
 int main() {
   mut std::vector<Slot> slots{};

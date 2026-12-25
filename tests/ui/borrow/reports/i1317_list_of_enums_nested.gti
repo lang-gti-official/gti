@@ -8,7 +8,7 @@ void keep(mut std::vector<std::vector<View>>& list) {
   int local = 0;
   mut std::vector<View> inner{};
   inner.push_back(View::some(local));
-  list.push_back(std::move(inner));
+  list.push_back(std::move(inner));  //~ ERROR GTI-S2045
 }
 int main() {
   mut std::vector<std::vector<View>> list{};
