@@ -7062,12 +7062,76 @@ auto SemanticVisitor::Impl::hasAssignmentOperator(
       });
 }
 
+auto SemanticVisitor::Impl::assignmentTarget(const SemanticPlace &target) const
+    -> AssignmentTarget {
+  if (target.root == nullptr)
+    return AssignmentTarget::Object;
+  if (target.root->valueState == ValueState::Moved)
+    return AssignmentTarget::Empty;
+  AssignmentTarget found = target.root->valueState == ValueState::Available
+                               ? AssignmentTarget::Object
+                               : AssignmentTarget::Uncertain;
+  for (const ProjectedValueState &part : target.root->projectedValueStates) {
+    if (part.state == ValueState::Available)
+      continue;
+    const PlaceRelationResult relation = placeRelation(
+        projectedPlaceKey(target, part.projections), placeKey(target));
+    if (relation.compatibleDomain &&
+        relation.relation == PlaceRelation::Disjoint)
+      continue;
+    if (relation.compatibleDomain &&
+        relation.relation != PlaceRelation::MayAlias &&
+        part.state == ValueState::Moved)
+      return AssignmentTarget::Empty;
+    found = AssignmentTarget::Uncertain;
+  }
+  return found;
+}
+
+auto SemanticVisitor::Impl::assignsWithOperator(
+    const SemanticType &targetType, const SemanticType &valueType,
+    const SemanticPlace &target) const -> bool {
+  return hasAssignmentOperator(targetType, valueType) &&
+         (targetType != valueType ||
+          assignmentTarget(target) != AssignmentTarget::Empty);
+}
+
+auto SemanticVisitor::Impl::requireAssignmentTarget(const Token &oper,
+                                                    const SemanticPlace &target)
+    -> bool {
+  const AssignmentTarget found = assignmentTarget(target);
+  if (found == AssignmentTarget::Object)
+    return true;
+  if (bodyFlow.deferredGenericFlow)
+    return false;
+  const ProjectedValueState *part = unavailableProjectedState(target, true);
+  const ProjectedValueState whole{.projections = {},
+                                  .state = target.root->valueState,
+                                  .moveOrigins = target.root->moveOrigins};
+  if (whole.state != ValueState::Available || part == nullptr)
+    part = &whole;
+  reportUnavailablePlace(oper, *part, &target);
+  diagnostics.back().hints = {
+      found == AssignmentTarget::Empty
+          ? "Assign a value of its own type first. That initializes it without "
+            "calling operator=."
+          : "Its class declares operator=, which can only be called on an "
+            "object. Assign the new value directly after the move, on the same "
+            "path, or use a new variable."};
+  // The value is not lost for what follows, so it is not reported again.
+  if (found == AssignmentTarget::Uncertain) {
+    if (target.projections.empty())
+      target.root->valueState = ValueState::Available;
+    reinitializePlace(target);
+  }
+  return false;
+}
+
 auto SemanticVisitor::Impl::callAssignmentOperator(
     const Expr &expr, const Token &oper, const ExprPtr &receiver,
     const SemanticType &targetType, const SemanticType &valueType,
     const ExprPtr &value, const SemanticPlace &target) -> void {
-  if (const ProjectedValueState *state = unavailableProjectedState(target)) {
-    reportUnavailablePlace(oper, *state, &target);
+  if (!requireAssignmentTarget(oper, target)) {
     currentType = SemanticType::Unknown;
     return;
   }

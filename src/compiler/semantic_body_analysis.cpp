@@ -8641,7 +8641,16 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
       contextualInitializerType = targetType;
     valueType = analyzeExpectedCallableResult(expr.value(), targetType);
     contextualInitializerType = enclosingInitializerType;
-    if (hasAssignmentOperator(targetType, valueType)) {
+    // Analyzing the value can move the storage of the target's symbol.
+    placeTarget = qualified ? resolveQualifiedPlaceSymbol(expr.path())
+                            : resolvePlaceSymbol(expr.name());
+    targetPlace =
+        placeTarget == nullptr ? SemanticPlace{} : placeForSymbol(*placeTarget);
+    if (assignsWithOperator(targetType, valueType, targetPlace)) {
+      if (!requireAssignmentTarget(expr.oper(), targetPlace)) {
+        currentType = SemanticType::Unknown;
+        return;
+      }
       ExprPtr receiver;
       if (expr.path().segments.size() == 1) {
         receiver = std::make_unique<Variable>(expr.name());
@@ -11784,7 +11793,8 @@ auto SemanticVisitor::Impl::visitDereferenceSetExpr(const DereferenceSet &expr)
     if (targetPlace.root != nullptr) {
     }
   }
-  if (simpleAssignment && hasAssignmentOperator(valueTarget, valueType)) {
+  if (simpleAssignment &&
+      assignsWithOperator(valueTarget, valueType, targetPlace)) {
     currentType = SemanticType::Unknown;
     if (mutableTarget)
       callAssignmentOperator(expr, expr.oper(), expr.object(), valueTarget,
@@ -11905,7 +11915,8 @@ auto SemanticVisitor::Impl::visitPlaceSetExpr(const PlaceSet &expr) -> void {
                            : SemanticType::Unknown;
     return;
   }
-  if (simpleAssignment && hasAssignmentOperator(targetType, valueType)) {
+  if (simpleAssignment &&
+      assignsWithOperator(targetType, valueType, targetPlace)) {
     callAssignmentOperator(expr, expr.oper(), expr.target(), targetType,
                            valueType, expr.value(), targetPlace);
     return;
@@ -12379,7 +12390,8 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
     }
   } else if (!overloadedMutation) {
   }
-  if (simpleAssignment && hasAssignmentOperator(elementType, valueType)) {
+  if (simpleAssignment &&
+      assignsWithOperator(elementType, valueType, targetPlace)) {
     currentType = SemanticType::Unknown;
     if (mutableElement && targetStateValid && !directSelfMove &&
         !uncertainMoveAlias)
@@ -15074,7 +15086,8 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
     }
   } else if (!overloadedMutation) {
   }
-  if (simpleAssignment && hasAssignmentOperator(targetType, valueType)) {
+  if (simpleAssignment &&
+      assignsWithOperator(targetType, valueType, targetPlace)) {
     currentType = SemanticType::Unknown;
     if (resolvedMember.assignable && mutableReceiver && targetStateValid &&
         !directSelfMove)
