@@ -5594,6 +5594,85 @@ int main() { return 0; }
                {}, {}, true);
 }
 
+// A written lifetime binds the type of the expression it is in or the variable
+// it declares. A variable with an inferred type takes the value, and
+// `V<static>` is a value that can also live shorter. rustc 1.99 says the same
+// of `let mut v = Vec::<V<'static>>::new()` and `let mut v: Vec<V<'static>>`.
+GTI_UNIT_TEST(region_check_written_lifetime_of_a_value) {
+  return check("a lifetime written in the value of an `auto` variable", R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int inferred<lifetime b>(V<b> y) {
+  mut auto v = std::vector<V<static>>(); v.push_back(y); return int(v.size());
+}
+int annotated<lifetime b>(V<b> y) {
+  mut std::vector<V<static>> v{}; v.push_back(y); return int(v.size());
+}
+int both<lifetime b>(V<b> y) {
+  mut std::vector<V<static>> v = std::vector<V<static>>(); v.push_back(y);
+  return int(v.size());
+}
+int main() { return 0; }
+)",
+               {{"inferred", accepted},
+                {"annotated", rejected, "must outlive static"},
+                {"both", rejected, "must outlive static"}},
+               {}, {}, true);
+}
+
+// The definitions of tests/ui/borrow/declared_stores/referent_escape_through
+// keep one unwritten input in another. rustc 1.99 rejects them, because a
+// signature must say that the one outlives the other. Here nothing is written,
+// so the signature leaves the relation to its callers (LC-7), and each of them
+// has to provide it: what the object keeps ends no sooner than the object is
+// last used. A signature that names both lifetimes is held to its text.
+GTI_UNIT_TEST(region_check_unwritten_inputs_kept_in_inputs) {
+  return check("an unwritten input kept in another one", R"(
+class Pt { public: mut int x; Pt(int x) : x(x) {} };
+class PV { public: Pt& p; PV(Pt& p) : p(p) {} };
+class Holder {
+  PV lease;
+public:
+  Holder(Pt& p) : lease(PV(p)) {}
+  void lend(mut PV& h) { h = PV(this.lease.p); }
+};
+class Ctx {
+  Pt& r;
+public:
+  Ctx(Pt& r) : r(r) {}
+  void lend(mut PV& h) { h = PV(this.r); }
+};
+void rebuild(mut PV& h, PV src) { h = PV(src.p); }
+void throughLambda(mut PV& h, Pt& s) {
+  auto f = [](mut PV& o, Pt& q) -> void { o = PV(q); };
+  f(h, s);
+}
+void named<lifetime a, lifetime b, lifetime c>(mut PV<a>&<c> h, PV<b> src) { h = PV(src.p); }
+int lives() {
+  Pt first{1}; Pt second{2}; mut PV view{first};
+  Holder(second).lend(view); Ctx(second).lend(view);
+  rebuild(view, PV(second)); throughLambda(view, second);
+  return view.p.x;
+}
+int deadHolder() { Pt a{1}; mut PV view{a}; { Pt b{2}; Holder(b).lend(view); } return view.p.x; }
+int deadCtx() { Pt a{1}; mut PV view{a}; { Pt b{2}; Ctx(b).lend(view); } return view.p.x; }
+int deadRebuild() { Pt a{1}; mut PV view{a}; { Pt b{2}; rebuild(view, PV(b)); } return view.p.x; }
+int deadLambda() { Pt a{1}; mut PV view{a}; { Pt b{2}; throughLambda(view, b); } return view.p.x; }
+int main() { return 0; }
+)",
+               {{"Holder::lend", accepted},
+                {"Ctx::lend", accepted},
+                {"rebuild", accepted},
+                {"throughLambda", accepted},
+                {"named", rejected, "must outlive"},
+                {"lives", accepted},
+                {"deadHolder", rejected, "the end of its value"},
+                {"deadCtx", rejected, "the end of its value"},
+                {"deadRebuild", rejected, "the end of its value"},
+                {"deadLambda", rejected, "the end of its value"}},
+               {}, {}, true);
+}
+
 // A constructor can choose what its one reference refers to among several
 // parameters. Bodies are lowered for the check whether or not a construction
 // reaches them, with the suppliers that a construction would name.
