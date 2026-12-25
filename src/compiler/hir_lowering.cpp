@@ -8420,7 +8420,11 @@ private:
         value.place = qualifyPlace(*place, body.placeDomain);
       }
     }
-    if (const OwnershipEvent *event = model.findOwnershipEvent(*raw)) {
+    // In a generic body the assignment of an open T replaces the value. For
+    // this T it calls the operator, which only uses the target.
+    const OwnershipEvent *event =
+        loweredAssignmentCall ? nullptr : model.findOwnershipEvent(*raw);
+    if (event != nullptr) {
       value.ownership = qualifyOwnershipEvent(*event, body.placeDomain);
       if (!value.place) {
         value.place = value.ownership->place;

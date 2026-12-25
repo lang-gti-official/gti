@@ -1,0 +1,39 @@
+// A generic body calls the operator= of the class that T is, for a local, a parameter and a field.
+//@ run-pass
+struct Counted {
+  mut int calls = 0;
+  int id = 0;
+  Counted(int id) : id(id) {}
+  Counted& operator=(Counted other) mut {
+    this.calls += 100 + other.id;
+    return this;
+  }
+};
+T replaced<T>(T first, T& next) {
+  mut T kept = first;
+  kept = next;
+  return kept;
+}
+void put<T>(mut T& target, T& next) { target = next; }
+class Cell<T> {
+public:
+  mut T item;
+  Cell(T item) : item(item) {}
+  T swapped(T next) mut {
+    T old = this.item;
+    this.item = next;
+    return old;
+  }
+};
+int main() {
+  Counted two{2};
+  if (replaced(Counted(0), two).calls != 102) { return 1; }
+  mut Counted target{0};
+  put(target, two);
+  if (target.calls != 102) { return 2; }
+  mut Cell<Counted> cell{Counted(0)};
+  Counted old = cell.swapped(two);
+  if (old.calls != 0 || cell.item.calls != 102) { return 3; }
+  mut Cell<int> number{1};
+  return number.swapped(4) == 1 && number.item == 4 ? 0 : 4;
+}

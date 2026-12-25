@@ -1,0 +1,42 @@
+// An operator= that keeps its argument is tracked for a field and an element as for a local.
+//@ check-fail
+import std.string;
+import std.vector;
+
+struct View<lifetime a> {
+  mut std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) {}
+  void operator=(std::string_view<a> other) mut { this.text = other; }
+};
+class Views<lifetime a> {
+public:
+  mut View<a> view;
+  Views(std::string_view<a> text) : view(View<a>(text)) {}
+};
+
+int stored() {
+  mut Views<_> views{"first"};
+  {
+    std::string second = std::string("second");
+    views.view = second.view();
+  }
+  return int(views.view.text.size());  //~ ERROR GTI-S2017
+}
+int stored_in_list() {
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>("first"));
+  {
+    std::string second = std::string("second");
+    views[0u64] = second.view();
+  }
+  return int(views[0u64].text.size());  //~ ERROR GTI-S2017
+}
+int stored_in_local() {
+  mut View<_> view{"first"};
+  {
+    std::string second = std::string("second");
+    view = second.view();
+  }
+  return int(view.text.size());  //~ ERROR GTI-S2017
+}
+int main() { return stored() + stored_in_list() + stored_in_local(); }

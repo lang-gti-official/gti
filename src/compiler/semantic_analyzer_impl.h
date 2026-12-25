@@ -4938,9 +4938,32 @@ private:
       bool projection);
 
   [[nodiscard]] bool
-  hasExactOperatorCandidate(OverloadedOperator kind,
-                            const SemanticType &receiverType,
-                            const SemanticType &argumentType) const;
+  hasAssignmentOperator(const SemanticType &receiverType,
+                        const SemanticType &argumentType) const;
+
+  // What an assignment finds in its target. A moved-from target, or one with
+  // a moved-from part, holds no object that an operator= could be called on.
+  enum class AssignmentTarget { Object, Empty, Uncertain };
+  [[nodiscard]] AssignmentTarget
+  assignmentTarget(const SemanticPlace &target) const;
+
+  // Whether `target = value` calls an operator= that the target's class
+  // declares. A value of the class itself initializes an empty target.
+  [[nodiscard]] bool assignsWithOperator(const SemanticType &targetType,
+                                         const SemanticType &valueType,
+                                         const SemanticPlace &target) const;
+
+  // Reports a target that holds no object for its operator=, or may not.
+  [[nodiscard]] bool requireAssignmentTarget(const Token &oper,
+                                             const SemanticPlace &target);
+
+  // Resolves a checked `target = value` as a call of the target's operator=.
+  void callAssignmentOperator(const Expr &expr, const Token &oper,
+                              const ExprPtr &receiver,
+                              const SemanticType &targetType,
+                              const SemanticType &valueType,
+                              const ExprPtr &value,
+                              const SemanticPlace &target);
 
   [[nodiscard]] bool
   exactOperatorArgumentMatches(const SemanticType &parameterType,
