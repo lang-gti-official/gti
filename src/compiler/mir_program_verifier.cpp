@@ -2417,27 +2417,37 @@ mirFieldTypeThroughBases(const MirProgram &program,
             functionTarget->returnType.kind != SemanticType::Reference &&
             functionTarget->returnBorrowOrigin == BorrowOriginKind::None &&
             !instruction.info.traits.containsBorrowedState;
-        // A task reads the temporary until it finishes. Its Stored loan must
-        // name the temporary's own place, so loan flow rejects a task that
-        // the end of the full expression would leave without its receiver. A
-        // call whose task is narrowed to other suppliers is proven below.
-        const bool taskObservation = [&] {
-          if (functionTarget == nullptr || receiverPlace == nullptr ||
-              !exactMirCapabilityClass(program, functionTarget->returnType,
-                                       CompilerCapabilityTypeKind::AsyncTask))
-            return false;
-          if (instruction.borrowOrigin != BorrowOriginKind::Receiver)
-            return true;
+        // The result's Stored loan must name the temporary's own place, so that
+        // loan flow rejects a result that the end of the full expression would
+        // leave without its receiver.
+        const auto borrowsTemporary = [&] {
           const MirLoan *loan =
               instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
-          return loan != nullptr && loan->kind == MirLoanKind::Stored &&
+          return receiverPlace != nullptr && loan != nullptr &&
+                 loan->kind == MirLoanKind::Stored &&
                  (loan->source == receiverPlace->id ||
                   std::any_of(loan->additionalDependencies.begin(),
                               loan->additionalDependencies.end(),
                               [&](const MirLoanDependency &dependency) {
                                 return dependency.source == receiverPlace->id;
                               }));
-        }();
+        };
+        // A task reads the temporary until it finishes. A call whose task is
+        // narrowed to other suppliers is proven below.
+        const bool taskObservation =
+            functionTarget != nullptr && receiverPlace != nullptr &&
+            exactMirCapabilityClass(program, functionTarget->returnType,
+                                    CompilerCapabilityTypeKind::AsyncTask) &&
+            (instruction.borrowOrigin != BorrowOriginKind::Receiver ||
+             borrowsTemporary());
+        // An object that holds a view of the temporary.
+        const bool viewObservation =
+            functionTarget != nullptr && !mutableInput && !borrowedCarrier &&
+            functionTarget->returnType.kind != SemanticType::Reference &&
+            functionTarget->returnBorrowOrigin == BorrowOriginKind::Receiver &&
+            instruction.info.traits.containsBorrowedState &&
+            instruction.borrowOrigin == BorrowOriginKind::Receiver &&
+            borrowsTemporary();
         // A call that publishes one by-value text argument into a field of
         // its fresh result (L-OWN-02) borrows that argument's owner, never
         // the temporary receiver: the result is owned with respect to the
@@ -2508,7 +2518,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
             receiverObligations != 1 ||
             (!readObservation && !mutableObservation && !ownedResult &&
              !externalConsumingReference && !argumentTextPublication &&
-             !classRegionRelay && !taskObservation) ||
+             !classRegionRelay && !taskObservation && !viewObservation) ||
             (borrowedCarrier && !mutableObservation &&
              !externalConsumingReference && !textFieldRelay &&
              !classRegionRelay &&
