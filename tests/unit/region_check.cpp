@@ -6,8 +6,10 @@
 #include "unit_test.h"
 
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -39,13 +41,19 @@ void remove(MirProgram &program, MirInstructionKind kind) {
           const_cast<MirInstruction &>(instruction).tombstone = true;
 }
 
-// `library` takes the place of `std.array`, for code that only the standard
+// `library` takes the place of `libraryFile`, for code that only the standard
 // library can contain.
 int check(std::string_view what, const std::string &source,
           const std::vector<Expected> &expected, const Edit &edit = {},
-          const std::string &library = {}, bool pastRefusals = false) {
+          const std::string &library = {}, bool pastRefusals = false,
+          const char *libraryFile = "std/array.gti") {
   RegionCheckReport report;
   FrontendOptions options;
+  if (std::string_view(libraryFile) == "std/mutex.gti") {
+    options.target = TargetInfo::host();
+    options.target.executionProfile = ExecutionProfile::Concurrent;
+    options.target.runtimeCapabilities.threads = true;
+  }
   // The program is one that the compiler refuses today for the same reason.
   if (pastRefusals)
     options.overlook = [](const Diagnostic &error) {
@@ -70,7 +78,7 @@ int check(std::string_view what, const std::string &source,
   std::unordered_map<std::string, std::string> overlay;
   if (!library.empty())
     overlay.emplace(
-        std::filesystem::weakly_canonical(root / "std" / "array.gti").string(),
+        std::filesystem::weakly_canonical(root / libraryFile).string(),
         library);
   const FrontendResult result = Frontend(options).analyze(
       std::filesystem::current_path() / "regions.gti", source,
@@ -4093,17 +4101,17 @@ int main() {
                 {"writtenWhileCaptured", rejected, "an assignment"},
                 {"writtenWhileRead", rejected, "an assignment"},
                 {"writtenAfterLastCall", accepted},
-                {"copiedView", rejected},
-                {"returnedView", rejected},
+                {"copiedView", rejected, "first use of a mutable borrow"},
+                {"returnedView", rejected, "first use of a mutable borrow"},
                 {"stores", accepted},
-                {"storesTooShort", rejected},
-                {"swaps", rejected},
-                {"unsafeBeside", rejected},
+                {"storesTooShort", rejected, "the end of its value"},
+                {"swaps", rejected, "the end of its value"},
+                {"unsafeBeside", rejected, "the end of its value"},
                 {"inside", accepted},
                 {"chain", accepted},
-                {"chainTooShort", rejected},
+                {"chainTooShort", rejected, "the end of its value"},
                 {"literal", accepted},
-                {"localText", rejected}});
+                {"localText", rejected, "the end of its value"}});
 }
 
 // A closure's text is a part of the function around it. A lifetime written in
@@ -4202,11 +4210,12 @@ int main() { return user(); }
   };
   return check("keeps one", program(one, keeps),
                {{"run", accepted}, {"user", accepted}}) +
-         check("keeps two", program(two, keeps), {{"run", rejected}}) +
+         check("keeps two", program(two, keeps),
+               {{"run", rejected, "the end of its value"}}) +
          check("reads two", program(two, reads),
                {{"run", accepted}, {"user", accepted}}) +
          check("keeps too short", program(one, dies),
-               {{"run", accepted}, {"user", rejected}});
+               {{"run", accepted}, {"user", rejected, "the end of its value"}});
 }
 
 // The same where the lifetime reaches the signature through a type parameter,
@@ -5091,4 +5100,83 @@ T& local<T>(T value) { return value; }
 int main() { return local<int>(2); }
 )",
                {{"local", rejected, "conflicts"}}, {}, {}, true);
+}
+
+// A function of the library that returns a borrow of its own local. Only the
+// library can use the operations below its owners, so each owner gets `peek`.
+GTI_UNIT_TEST(region_check_library_returns_a_local) {
+  struct Case {
+    const char *name;
+    const char *file;
+    const char *line;
+    std::string peek;
+    std::string main;
+  };
+  const std::string copy = " peek(T extra) mut requires std::copyable<T> ";
+  const std::vector<Case> cases{
+      {"unique_ptr", "std/detail/memory_core.gti",
+       "export class unique_ptr<T> {",
+       "T&" + copy + "{ mut unique_ptr<T> own{}; return *own; }",
+       "import std.memory;\nint main() { mut std::unique_ptr<int> o = "
+       "std::make_unique<int>(1); [[discard]] o.peek(3); return 0; }"},
+      {"shared_ptr", "std/memory.gti", "class shared_ptr<T> {",
+       "T&" + copy + "{ mut shared_ptr<T> own{}; return *own; }",
+       "import std.memory;\nint main() { mut std::shared_ptr<int> o = "
+       "std::make_shared<int>(1); [[discard]] o.peek(3); return 0; }"},
+      {"vector", "std/vector.gti",
+       "export class vector<std::vector_element T> {",
+       "T&" + copy + "{ mut vector<T> own{}; return own.front(); }",
+       "import std.vector;\nint main() { mut std::vector<int> o{}; "
+       "o.push_back(1); [[discard]] o.peek(3); return 0; }"},
+      {"list", "std/list.gti", "export class list<T> {",
+       "T&" + copy + "{ mut list<T> own{}; return own.front(); }",
+       "import std.list;\nint main() { mut std::list<int> o{}; "
+       "o.push_back(1); [[discard]] o.peek(3); return 0; }"},
+      {"deque", "std/deque.gti", "export class deque<T> {",
+       "T&" + copy + "{ mut deque<T> own{}; return own.front(); }",
+       "import std.deque;\nint main() { mut std::deque<int> o{}; "
+       "o.push_back(1); [[discard]] o.peek(3); return 0; }"},
+      {"map", "std/map.gti", "export class map<K, V, Compare = std::less<K>> {",
+       "V& peek(V extra) mut requires std::copyable<V> "
+       "{ mut unique_ptr<V> own{}; return *own; }",
+       "import std.map;\nint main() { mut std::map<int, int> o{}; o[1] = 1; "
+       "[[discard]] o.peek(3); return 0; }"},
+      {"optional", "std/optional.gti",
+       "export class optional<std::move_constructible T> {",
+       "T&" + copy + "{ mut optional<T> own{}; return own.value(); }",
+       "import std.optional;\nint main() { mut std::optional<int> o = 1; "
+       "[[discard]] o.peek(3); return 0; }"},
+      {"string", "std/string.gti", "export class string {",
+       "char& peek(char extra) mut { mut string own = \"cd\"; return "
+       "own.at(0u64); }",
+       "import std.string;\nint main() { mut std::string o = \"ab\"; "
+       "[[discard]] o.peek('c'); return 0; }"},
+      {"mutex", "std/mutex.gti", "class mutex<std::movable T> {",
+       "T&" + copy + "{ mut auto guard = this.lock(); return guard.get(); }",
+       "import std.mutex;\nint main() { mut std::mutex<int> o{1}; "
+       "[[discard]] o.peek(3); return 0; }"},
+  };
+  int failures = 0;
+  for (const Case &one : cases) {
+    std::ifstream file(std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib" / one.file);
+    std::string library((std::istreambuf_iterator<char>(file)), {});
+    const std::string_view access = "public:\n";
+    const std::size_t at =
+        library.find(access, library.find(std::string(one.line) + "\n"));
+    if (at == std::string::npos) {
+      std::cerr << one.name << ": the library has no such class\n";
+      ++failures;
+      continue;
+    }
+    library.insert(at + access.size(), one.peek + "\n");
+    failures += check(one.name, one.main,
+                      {{std::string(one.name) + "::peek", rejected,
+                        "conflicts with a borrow"}},
+                      {}, library, true, one.file);
+  }
+  return failures;
 }
