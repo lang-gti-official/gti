@@ -1088,6 +1088,21 @@ std::string formatPastRefusal(const std::vector<Diagnostic> &overlooked,
   return out.str() + marked(report, "past-refusal ");
 }
 
+namespace {
+// Says all of it on one line: the build may accept the same program.
+std::string refusal(const Diagnostic &error) {
+  std::string text = "refused today: " + error.message + " " + error.code +
+                     " at " + error.primary.source + ":" +
+                     std::to_string(error.primary.line);
+  for (const std::string &hint : error.hints)
+    text += "; " + hint;
+  for (const RelatedDiagnostic &related : error.related)
+    text += "; " + related.span.source + ":" +
+            std::to_string(related.span.line) + ": " + related.message;
+  return text;
+}
+} // namespace
+
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
@@ -1106,8 +1121,7 @@ std::string formatRegionCheck(const FrontendResult &result,
   if (internal)
     reason = "internal error: " + internal->message;
   else if (!report || !result.hirValid) // Or only an abandoned attempt did.
-    reason = first ? "refused today: " + first->message
-                   : "the analysis ended before the check";
+    reason = first ? refusal(*first) : "the analysis ended before the check";
   else if (report->bodies.empty() && report->skipped.contains("omitted"))
     reason = "every body that the program needs was left out";
   if (!reason.empty()) {

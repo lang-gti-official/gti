@@ -48,6 +48,7 @@ public:
         packageConstructors(scope.packageConstructors),
         uncalledConstructors(scope.uncalledConstructors),
         retainMadeSyntax(scope.retainMadeSyntax),
+        overlook(std::move(scope.overlook)),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -2863,6 +2864,8 @@ private:
         diagnostic.related.push_back(
             {*origin, "First required by this non-generic use."});
       }
+      if (overlook && overlook(diagnostic))
+        continue;
       if (!reanchored || !mergeLibraryReport(diagnostic))
         output.diagnostics.push_back(std::move(diagnostic));
     }
@@ -9492,6 +9495,7 @@ private:
   bool packageConstructors = false;
   bool uncalledConstructors = false;
   bool retainMadeSyntax = false;
+  std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

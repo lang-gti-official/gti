@@ -90,6 +90,37 @@ GTI_UNIT_TEST(region_check_past_refusals) {
   return 1;
 }
 
+// The analysis of an instance finds some of these errors. With one overlooked
+// the instances still count as lowered, and otherwise it stays an error.
+GTI_UNIT_TEST(region_check_overlooked_in_instance) {
+  const std::string source =
+      "class Field<T> { public: T item; Field(T item) : item(item) {} };\n"
+      "int first<lifetime a>(int&<a> x) { Field<int&<a>> f{x}; return 1; }\n"
+      "int main() { int n = 1; return first(n); }\n";
+  int failures = 0;
+  for (const bool overlooking : {false, true}) {
+    std::size_t overlooked = 0;
+    FrontendOptions options;
+    if (overlooking)
+      options.overlook = [&](const Diagnostic &error) {
+        overlooked += error.code == "GTI-S2017";
+        return error.code == "GTI-S2017";
+      };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    const bool reported =
+        std::ranges::any_of(result.diagnostics, [](const Diagnostic &error) {
+          return error.code == "GTI-S2017";
+        });
+    if (result.hirValid != overlooking || reported == overlooking ||
+        (overlooked != 0) != overlooking) {
+      std::cerr << "overlooking=" << overlooking << " hir=" << result.hirValid
+                << " reported=" << reported << '\n';
+      ++failures;
+    }
+  }
+  return failures;
+}
+
 // An analysis that runs twice over the same syntax reports an error once. That
 // must stay so when nothing is overlooked, and beside what is.
 GTI_UNIT_TEST(region_check_repeated_errors) {

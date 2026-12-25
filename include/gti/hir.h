@@ -1427,6 +1427,9 @@ struct HirLoweringScope {
   // Keep the syntax that the analysis of an instance makes as long as the
   // program, for an inspection that reads the sources of values.
   bool retainMadeSyntax = false;
+  // Drops an error that the analysis of an instance found, as
+  // FrontendOptions::overlook does for the others.
+  std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.
