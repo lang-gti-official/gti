@@ -1,0 +1,23 @@
+import kit;
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+int main() {
+  mut std::string owner{"a text that is long enough to need the heap"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  add(list, source.as_span());
+  add_all(list, one(owner.view()));
+  mut Names names{};
+  names.add(source.as_span());
+  mut std::vector<int> numbers{};
+  numbers.push_back(5);
+  mut std::vector<View<_>> views{};
+  mut Sink<_, _> sink{views};
+  add_view(sink, View<_>(numbers[0u64]));
+  if (views[0u64].value != 5) return 1;
+  return int(list[0u64].size() + list[1u64].size() + names.list[0u64].size()) - 126;
+}

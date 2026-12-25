@@ -6906,8 +6906,9 @@ MirRetainingStoreEffects importedEffects(const Callable &function,
       continue;
     }
     // What a text result holds, the receiver field a method returns and
-    // what each input may keep are the text contracts' records.
-    if (field.starts_with("t:") || field.starts_with("r:") ||
+    // what each input may keep are the text contracts' records. That every
+    // store is named is for KeptInputs.
+    if (field == "n" || field.starts_with("t:") || field.starts_with("r:") ||
         field.starts_with("k:") || field.starts_with("h:"))
       continue;
     std::istringstream input(field);

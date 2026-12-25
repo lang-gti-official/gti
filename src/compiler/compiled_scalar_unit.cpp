@@ -6,6 +6,7 @@
 #include "gti/source_graph.h"
 #include "lowered_program_closure.h"
 #include "mir_carrier_flow.h"
+#include "mir_kept_inputs.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
@@ -27,6 +28,14 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
   const auto summaries = nativePackageStorageSummaries(mir);
   const auto &closed = summaries.functions;
   MirCarrierAnalysis carriers(mir);
+  std::map<const MirBody *, MirCarrierFlow> flows;
+  mir_detail::KeptInputs kept(
+      mir, carriers, [&](const MirBody &body) -> const MirCarrierFlow & {
+        const auto [flow, fresh] = flows.try_emplace(&body);
+        if (fresh)
+          flow->second = carriers.flow(body);
+        return flow->second;
+      });
   std::set<std::string> names, duplicates;
   std::set<SymbolId> constants;
   const auto share = [&](SymbolId id) {
@@ -98,9 +107,9 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
     // takes.
     if (function && !function->mayRaiseDefinedFailure)
       continue;
-    auto retention = function ? packageRetention(mir, *function,
-                                                 carriers.retainingStores(f.id))
-                              : std::nullopt;
+    auto retention =
+        function ? kept.packageRecord(*function, carriers.retainingStores(f.id))
+                 : std::nullopt;
     // A caller inspects the body of a function that copies what an argument
     // holds or returns a reference to a value that an owner holds, and of one
     // that relays text into its result, whose relays it verifies.
