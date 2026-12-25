@@ -111,7 +111,7 @@ MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
                    returnType, blocks, places, loans, fullExpressions,
                    cleanupBoundaries, dropObligations, failureRecords,
                    programConstantSubstitutions, rangeIterations, referentStores,
-                   values, valueUses, sourceDebug)
+                   values, valueUses, sourceDebug, scopeEnds)
 #define MIR_BODY_ADDRESS_MEMBERS(idOf) kind, idOf(BodyOwner, owner)
 MIR_LABELED_RECORD(MirBodyAddress, MIR_BODY_ADDRESS_MEMBERS)
 #undef MIR_BODY_ADDRESS_MEMBERS

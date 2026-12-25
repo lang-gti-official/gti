@@ -2244,35 +2244,24 @@ private:
     findDormantLoans();
     findRangeReads();
     findLoopElements();
-    if (!body.sourceDebug.tables) {
-      if (bindingTypes.empty())
-        return;
-      unsupported("a body without its variables' scopes");
+    if (!body.scopeEnds.recorded) {
+      if (!bindingTypes.empty())
+        unsupported("a body without its variables' scopes");
       return;
     }
-    std::unordered_map<SourceLocalId, HirBindingId> locals;
-    for (const MirSourceLocal &local : body.sourceDebug.tables->locals) {
-      locals.emplace(local.declaration.id, local.declaration.binding);
-      if (local.declaration.binding != 0)
-        bindingTypes.try_emplace(local.declaration.binding,
-                                 local.declaration.type);
-    }
-    std::map<std::pair<MirBlockId, MirInstructionId>, std::vector<HirBindingId>>
+    // A variable without a place holds nothing and nothing borrows it.
+    std::map<std::pair<MirBlockId, MirInstructionId>, std::set<HirBindingId>>
         scopes;
-    for (const MirSourceLocalEnd &end : body.sourceDebug.tables->localEnds)
-      if (const auto local = locals.find(end.local); local != locals.end())
-        scopes[{end.point.block, end.point.instruction}].push_back(
-            local->second);
-      else
-        unsupported("a scope that ends an unknown variable");
+    for (const MirScopeEnd &end : body.scopeEnds.ends)
+      if (bindingTypes.contains(end.binding))
+        scopes[{end.point.block, end.point.instruction}].insert(end.binding);
     std::unordered_set<HirBindingId> dropped;
     for (const MirDropObligation &drop : body.dropObligations)
       if (drop.binding != 0)
         dropped.insert(drop.binding);
-    for (auto &[after, bindings] : scopes) {
-      std::sort(bindings.begin(), bindings.end());
-      placeEnds(after.first, after.second, bindings, dropped);
-    }
+    for (const auto &[after, bindings] : scopes)
+      placeEnds(after.first, after.second, {bindings.begin(), bindings.end()},
+                dropped);
   }
 
   // `grid[0][1] = value` evaluates `grid[0]` for a reference that is only used

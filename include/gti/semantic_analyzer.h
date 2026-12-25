@@ -242,6 +242,8 @@ public:
   // succeeded and until takeModel().
   [[nodiscard]] const RegionScheme &
   regionScheme(const SchemeOwner &owner) override;
+  [[nodiscard]] PersistentInstanceIdentities
+  instanceIdentities(const HirProgram &program) const override;
   [[nodiscard]] RegionTypes
   substituteRegionTypes(const std::vector<RegionType> &types,
                         const RegionSubstitution &substitution,

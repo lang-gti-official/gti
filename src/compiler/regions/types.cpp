@@ -634,8 +634,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       }
     }
 
-  // LC-7: a constructor's object is an input, and its lifetimes are written
-  // only where a parameter names them.
+  // LC-7: a constructor's object is an input. An unwritten lifetime may have
+  // to outlive one of its class's that no parameter names; a written one says
+  // that itself.
   std::unordered_set<SchemeRegion> named;
   const std::function<void(const RegionType &)> name =
       [&](const RegionType &type) {
@@ -648,9 +649,10 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
 
   // Regions bound by a signature belong to no slot. The rest have a number
   // before any type is applied, so the first occurrence does not decide.
+  enum class Writing { None, Class, Signature };
   struct Own {
     Region region = staticRegion;
-    bool written = false;
+    Writing writing = Writing::None;
     std::string name;
   };
   std::vector<Own> own;
@@ -664,17 +666,23 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const Region number =
         known == substitution.regions.end() ? fresh() : known->second;
     substitution.regions[region] = number;
-    const bool written = info.kind != SchemeRegionKind::Elided &&
-                         (scheme.owner.kind != SchemeOwner::Kind::Constructor ||
-                          named.contains(region));
+    const Writing writing =
+        info.kind == SchemeRegionKind::Elided ? Writing::None
+        : scheme.owner.kind == SchemeOwner::Kind::Constructor &&
+                !named.contains(region)
+            ? Writing::Class
+            : Writing::Signature;
     const auto same =
         std::find_if(own.begin(), own.end(),
                      [&](const Own &other) { return other.region == number; });
     if (same == own.end()) {
-      own.push_back({number, written, info.name});
+      own.push_back({number, writing, info.name});
       continue;
     }
-    same->written |= written;
+    // What the signature names is written for both, and what has no name
+    // anywhere else is unwritten.
+    if (same->writing == Writing::Class || writing == Writing::Signature)
+      same->writing = writing;
     if (same->name.empty())
       same->name = info.name;
   }
@@ -795,7 +803,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const Region made = fresh();
     if (!laneOrder.empty())
       laneRegions[laneOrder[laneCalls++ % laneOrder.size()]].push_back(made);
-    own.push_back({made, false, {}});
+    own.push_back({made, Writing::None, {}});
     return made;
   };
 
@@ -857,8 +865,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     positionOf[region] = static_cast<Region>(shape.unwritten.size());
   };
   for (const Own &one : own) {
-    number(one.region, !one.written);
+    number(one.region, one.writing == Writing::None);
     shape.names.push_back(one.name);
+    shape.ofClass.push_back(one.writing == Writing::Class);
   }
   const auto slotsOf = [&](GenericParameterId id) {
     std::vector<Region> regions;

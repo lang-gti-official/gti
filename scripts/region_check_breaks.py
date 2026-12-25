@@ -333,6 +333,30 @@ brk('a closure owns the lifetimes of what is around it', WRITTEN,
     '                                                (BROKEN ? SchemeRegionKind::Bound : SchemeRegionKind::Declared);')
 brk('a variable called in a closure is taken for a type', WRITTEN,
     '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
+brk("a constructor's own lifetime need not say that it outlives the class's", TYPES + '|h',
+    'ofClass[shorter] && unwritten[longer]);', 'ofClass[shorter] && (BROKEN || unwritten[longer]));')
+brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
+    '(shorter < ofClass.size() &&', '(!BROKEN && shorter < ofClass.size() &&')
+
+# --- the check in the build's own analysis
+HIR, FRONTEND, LOWERING = (f'src/compiler/{name}.cpp' for name in ('hir_lowering', 'frontend', 'mir_body_lowering'))
+CHECKED, LINKED = 'src/compiler/regions/check.cpp', 'src/compiler/region_check_linked.cpp'
+brk('an error has no place without debug information', CHECKED,
+    'if (!source || id == 0)', 'if (!source || id == 0 || (BROKEN && !body.sourceDebug.tables))')
+brk('a function that nothing calls has no name for the linked program', LINKED,
+    'names.instance(address),\n', 'BROKEN && address.owner > 1 ? std::string() : names.instance(address),\n')
+brk('the build compiles what only the check needs', HIR,
+    '    output.program = std::move(finished);\n', '    if (!BROKEN)\n      output.program = std::move(finished);\n    else\n      output.program = made.program;\n')
+brk('the build does not judge a constructor that nothing calls', HIR,
+    '    if (inspectsApart && output.program.valid_)', '    if (!BROKEN && inspectsApart && output.program.valid_)')
+brk('the statistics count what only the check needs', HIR,
+    '    const UncountedWork uncounted;', '    const UncountedWork uncounted(!BROKEN);')
+brk('the apart MIR has no scopes', FRONTEND,
+    '    apart.recordScopeEnds = true;', '    apart.recordScopeEnds = !BROKEN;')
+brk('the MIR of the build has no scopes', FRONTEND,
+    '  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);', '  lowerer.recordScopeEnds = !BROKEN && options.inspectMir;')
+brk('only one variable of a scope ends with it', LOWERING,
+    '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
 
 
 def broken_sources():
