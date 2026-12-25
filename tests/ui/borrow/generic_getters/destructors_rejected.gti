@@ -1,8 +1,9 @@
-// The destructor of a local or a temporary runs without being written. It can
-// make a T from the getter's own storage, so such a getter's result may be a
-// borrow of its object.
+// A destructor runs without being written: that of a local, a temporary, or the
+// old value of a field. It can make a T from the getter's own storage, so such a
+// getter's result may be a borrow of its object.
 //@ check-fail
 import std.meta;
+import std.utility;
 
 struct Num<lifetime a> {
   int&<a> value;
@@ -106,6 +107,59 @@ void mix_unnamed<T>(mut Kept<T>& to, mut Unnamed<T>& from) {
   to.set(from.get());  //~ ERROR GTI-S2045
 }
 
+class Armed<T> {
+  T* into = nullptr;
+  int* number = nullptr;
+
+public:
+  Armed() = default;
+  Armed(T* into, int* number) : into(into), number(number) {}
+  ~Armed() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      if (this.into != nullptr) {
+        unsafe { *this.into = T(*this.number); }
+      }
+    }
+  }
+};
+class Replaced<T> {
+  mut T item;
+  mut int own = 7;
+  mut Armed<T> armed;
+
+public:
+  Replaced(T item) : item(item), armed(Armed<T>()) {}
+  void arm() mut { this.armed = Armed<T>(&this.item, &this.own); }
+  T get(Armed<T> next) mut {
+    this.armed = std::move(next);
+    return this.item;
+  }
+};
+void mix_replaced<T>(mut Kept<T>& to, mut Replaced<T>& from) {
+  to.set(from.get(Armed<T>()));  //~ ERROR GTI-S2045
+}
+
+enum class Slot<T> {
+  none,
+  some(Armed<T> armed),
+};
+class Reset<T> {
+  mut T item;
+  mut int own = 7;
+  mut Slot<T> slot;
+
+public:
+  Reset(T item) : item(item), slot(Slot<T>::none) {}
+  void arm() mut { this.slot = Slot<T>::some(Armed<T>(&this.item, &this.own)); }
+  T get() mut {
+    this.slot = Slot<T>::none;
+    return this.item;
+  }
+};
+void mix_reset<T>(mut Kept<T>& to, mut Reset<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
 int main() {
   int number = 1;
   mut Kept<Num<_>> to = Kept<Num<_>>(Num<_>(number));
@@ -120,6 +174,16 @@ int main() {
   {
     mut Unnamed<Num<_>> from = Unnamed<Num<_>>(Num<_>(number));
     mix_unnamed(to, from);
+  }
+  {
+    mut Replaced<Num<_>> from = Replaced<Num<_>>(Num<_>(number));
+    from.arm();
+    mix_replaced(to, from);
+  }
+  {
+    mut Reset<Num<_>> from = Reset<Num<_>>(Num<_>(number));
+    from.arm();
+    mix_reset(to, from);
   }
   return to.peek().value - 1;
 }

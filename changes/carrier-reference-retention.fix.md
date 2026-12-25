@@ -10,5 +10,5 @@ a dangling reference.
 A generic getter can make its result from the object's own storage, in an
 `if constexpr` branch or in code that it calls. Storing such a result past the
 object is now an error as well. A result may be stored where the getter only
-reads, copies and moves values, as `T get() { return this.item; }` does. Where
-it does more, store the result of a getter that returns a `T&`.
+reads and copies values, as `T get() { return this.item; }` does. Where it does
+more, store the result of a getter that returns a `T&`.

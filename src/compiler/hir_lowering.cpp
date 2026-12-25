@@ -4326,10 +4326,10 @@ private:
     }
   }
 
-  // Whether running `body` can do no more than read, copy and move values that
-  // are there. This is a list of what is allowed: anything else may run code
-  // that makes a value from the storage of an input, as a call, a compile-time
-  // branch, a closure or the destructor of a local can.
+  // Whether running `body` can do no more than read and copy values that are
+  // there. This is a list of what is allowed: anything else may run code that
+  // makes a value from the storage of an input, as a call, a compile-time
+  // branch, a closure or a destructor can. `std::move` is not on it.
   [[nodiscard]] static bool onlyPassesValues(const HirBody &body) {
     return body.contextualConstructions.empty() &&
            body.emptyReturnConstructions.empty() &&
@@ -4366,14 +4366,17 @@ private:
                return false;
              switch (value.kind) {
              case HirValueKind::Assignment:
+             case HirValueKind::MemberSet:
+               // An object's assignment also ends its old value, which can run
+               // a destructor.
+               return value.info.type.kind >= SemanticType::Int8 &&
+                      value.info.type.kind <= SemanticType::Char;
              case HirValueKind::Binary:
              case HirValueKind::Conditional:
              case HirValueKind::Grouping:
              case HirValueKind::Literal:
              case HirValueKind::Logical:
              case HirValueKind::MemberAccess:
-             case HirValueKind::MemberSet:
-             case HirValueKind::Move:
              case HirValueKind::Postfix:
              case HirValueKind::This:
              case HirValueKind::Unary:
