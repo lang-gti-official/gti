@@ -4415,6 +4415,61 @@ WITH_FUNCTION = (
      (("sum = v;", "sum = *v;"), ("bag.n = 1;", "bag.n = 1;"))))
 
 
+# The result borrows from `n`, whose text or number changes.
+TEXT = ("import std.string;\nimport std.string_view;\n", "std::string_view<_> v = $;", ("int m = int(v.size());", "let m = v.len();"),
+        ("n.s.push_back('c');", "n.s.push('c');"))
+OWNS_TEXT = ("class Num {\npublic:\n  mut std::string s = std::string(\"a\");\n  Num() = default;\n  %s\n};",
+             "struct Num { s: String }\nimpl Num {\n  fn new() -> Num { Num { s: String::from(\"a\") } }\n"
+             "  fn act(&self) -> &str { &self.s }\n}\n%s")
+
+
+def lending_forms() -> tuple[tuple, ...]:
+    made = []
+
+    def text(name: str, member: str, beside: str, use: str, rust_beside: str = "", rust_use: str = "n.act()",
+             binds: str = "", rust_binds: str = "") -> None:
+        gti, rust = OWNS_TEXT[0] % member, OWNS_TEXT[1] % rust_beside
+        binds, rust_binds = binds or TEXT[1].replace("$", use), rust_binds or f"let v = {rust_use};"
+        run = f"{TEXT[0]}{gti}\n{beside}\nint run() {{\n  mut Num n{{}};\n  {binds}\n  $1\n  $2\n  return 1;\n}}"
+        made.append((name, run, f"{rust}\nfn run() -> i32 {{\n  let mut n = Num::new();\n  {rust_binds}\n  $1\n  $2\n  1\n}}",
+                     (TEXT[2], TEXT[3])))
+    for name, operator, use in (("binary", "+(int k)", "n + 1"), ("unary", "-()", "-n"), ("index", "[](int k)", "n[0]")):
+        text(f"lends_text_{name}", f"std::string_view<this> operator{operator} {{ return this.s.view(); }}", "", use)
+    text("lends_text_binding", "", "struct Two<lifetime a> { std::string_view<a> l; int r; "
+         "Two(std::string_view<a> l, int r) : l(l), r(r) {} };", "", "struct Two<'a> { l: &'a str, r: i32 }",
+         binds="auto [v, k] = Two<_>(n.s.view(), 1);", rust_binds="let Two { l: v, r: _k } = Two { l: n.act(), r: 1 };")
+    made.append(("lends_text_question",
+                 "import std.string;\nimport std.string_view;\n"
+                 "expected<std::string_view<a>, int> find<lifetime a>(std::string&<a> x) { return x.view(); }\n"
+                 "expected<int, int> tried() {\n  mut std::string n = std::string(\"a\");\n"
+                 "  std::string_view<_> v = ?find(n);\n  $1\n  $2\n  return 1;\n}\nint run() { return tried().value(); }",
+                 "fn find<'a>(x: &'a String) -> Result<&'a str, i32> { Ok(x) }\n"
+                 "fn tried() -> Result<i32, i32> {\n  let mut n = String::from(\"a\");\n  let v = find(&n)?;\n"
+                 "  $1\n  $2\n  Ok(1)\n}\nfn run() -> i32 { tried().unwrap() }",
+                 (TEXT[2], ("n.push_back('c');", "n.push('c');"))))
+    view = ("struct Lent<lifetime a> {\n  int&<a> value;\n  implicit Lent(int&<a> value) : value(value) {}\n};\n",
+            "struct Lent<'a> { value: &'a i32 }\n")
+    body = "  $1\n  $2\n"
+    for name, gti, use, rust, rust_use in (
+            ("function", "Lent<a> pass<lifetime a>(Lent<a> v) { return v; }", "pass(n)",
+             "fn pass<'a>(v: Lent<'a>) -> Lent<'a> { v }", "pass(Lent { value: &n })"),
+            ("method", "class Box {\npublic:\n  Box() = default;\n  Lent<a> pass<lifetime a>(Lent<a> v) { return v; }\n};",
+             "Box().pass(n)", "struct Box0;\nimpl Box0 { fn pass<'a>(&self, v: Lent<'a>) -> Lent<'a> { v } }",
+             "Box0.pass(Lent { value: &n })")):
+        made.append((f"lends_converted_argument_{name}",
+                     f"{view[0]}{gti}\nint run() {{\n  mut int n = 1;\n  Lent<_> v = {use};\n{body}  return 1;\n}}",
+                     f"{view[1]}{rust}\nfn run() -> i32 {{\n  let mut n = 1;\n  let v = {rust_use};\n{body}  1\n}}",
+                     (("int m = v.value;", "let m = *v.value;"), ("n = 2;", "n = 2;"))))
+    made.append(("lends_reference_question",
+                 "expected<int&<a>, int> find<lifetime a>(int&<a> x) { return x; }\n"
+                 f"expected<int, int> tried() {{\n  mut int n = 1;\n  int& v = ?find(n);\n{body}  return 1;\n}}\n"
+                 "int run() { return tried().value(); }",
+                 "fn find<'a>(x: &'a i32) -> Result<&'a i32, i32> { Ok(x) }\n"
+                 f"fn tried() -> Result<i32, i32> {{\n  let mut n = 1;\n  let v = find(&n)?;\n{body}  Ok(1)\n}}\n"
+                 "fn run() -> i32 { tried().unwrap() }",
+                 (("int m = v;", "let m = *v;"), ("n = 2;", "n = 2;"))))
+    return tuple(made)
+
 def call_forms() -> tuple[Route, ...]:
     routes = []
 
@@ -4450,7 +4505,7 @@ def call_forms() -> tuple[Route, ...]:
             f"void put(int& o) mut {{ this.n = o; }}\n  {member}", f"fn put(&mut self, o: &i32) {{ self.n = *o; }}\n  {rust}"),
             ("mut Num x{1};\n  x.both();", "let mut x = Num::new(1);\n  x.both();"), after, name == "wrong",
             "own_unwritten_receiver_right", "call_form"))
-    for name, gti, rust, texts_of in WITH_FUNCTION:
+    for name, gti, rust, texts_of in WITH_FUNCTION + lending_forms():
         for suffix, (first, second) in (("right", texts_of), ("wrong", texts_of[::-1])):
             functions = tuple(text.replace("$1", a).replace("$2", b) for text, a, b in zip((gti, rust), first, second))
             routes.append(declared(f"{name}_{suffix}", functions,
