@@ -144,6 +144,12 @@ public:
     return layout(type).count;
   }
 
+  // Nothing should lead here. The body is unsupported, and the report names an
+  // internal error.
+  void defect(const std::string &what) {
+    fail(std::string(internalErrorReason) + what);
+  }
+
   // The slots leave out what a callable's signature names. That loses nothing
   // where the signature binds it, as if nothing were written: such a lifetime
   // is new at each call. A caller's or class's own lifetime, a `static` one or

@@ -34,6 +34,18 @@ GTI_UNIT_TEST(region_check_not_judged) {
   result.hirValid = false;
   expect(&report, false, "only an abandoned attempt reached the check");
   result.hirValid = true;
+  if (!regionInternalErrors(report).empty()) {
+    std::cerr << "a clean report has an internal error\n";
+    ++failures;
+  }
+  RegionCheckReport broken = report;
+  broken.bodies.front().unsupported[std::string(internalErrorReason) + "why"] =
+      1;
+  if (!formatRegionCheck(result, &broken, false)
+           .contains("region-check internal error: : why\n")) {
+    std::cerr << "an internal error is reported as an ordinary reason\n";
+    ++failures;
+  }
   RegionCheckReport omitted;
   omitted.programBodies = omitted.skipped["omitted"] = 3;
   expect(&omitted, false, "every body was left out");
@@ -58,6 +70,47 @@ GTI_UNIT_TEST(region_check_not_judged) {
   };
   beside(&report, "beside-error total: ", "a report beside an internal error");
   beside(nullptr, "beside-error NO MIR", "an internal error before the check");
+  return failures;
+}
+
+// The errors that this check replaces can be overlooked to see what it says
+// about the same program. No line of that may look like a verdict.
+GTI_UNIT_TEST(region_check_past_refusals) {
+  Diagnostic error;
+  error.code = "GTI-S2127";
+  error.message = "why";
+  error.primary.line = 7;
+  const std::string text = formatPastRefusal(
+      {error}, "region-check summary: mir=yes\nregion-check reject: x\n");
+  if (text == "region-check NOT JUDGED: refused today: why\n"
+              "past-refusal overlooked GTI-S2127 at line 7: why\n"
+              "past-refusal summary: mir=yes\npast-refusal reject: x\n")
+    return 0;
+  std::cerr << text;
+  return 1;
+}
+
+// An analysis that runs twice over the same syntax reports an error once. That
+// must stay so when nothing is overlooked, and beside what is.
+GTI_UNIT_TEST(region_check_repeated_errors) {
+  const std::string source =
+      "class Box<T> { using hidden = T; public: Box() = default; };\n"
+      "using Bad = Box<int>::hidden;\nint main() { return 0; }\n";
+  int failures = 0;
+  for (const bool overlooking : {false, true}) {
+    FrontendOptions options;
+    if (overlooking)
+      options.overlook = [](const Diagnostic &) { return false; };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    const auto errors =
+        std::ranges::count_if(result.diagnostics, [](const Diagnostic &error) {
+          return error.code == "GTI-S2007";
+        });
+    if (errors != 1) {
+      std::cerr << "reported " << errors << " times\n";
+      ++failures;
+    }
+  }
   return failures;
 }
 

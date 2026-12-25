@@ -24,9 +24,9 @@ import time
 import region_scheme_breaks as shared
 
 ROOT = shared.ROOT
-BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE = (
+BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN = (
     f"src/compiler/regions/{name}.cpp"
-    for name in ("body", "types", "solver", "check", "solution_verifier", "override"))
+    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written"))
 breaks = []  # (name, file, anchor, replacement)
 known = {}  # name -> why no test can catch it yet
 
@@ -51,6 +51,11 @@ brk('signature: a lifetime from outside is lost', TYPES, '  if (!same)\n    fail
 
 brk("a computed type drops its input's lifetimes", 'src/compiler/semantic_region_schemes.cpp',
     '  if (isClass && isComputed(id) &&\n', '  if (isClass && isComputed(id) && !BROKEN &&\n')
+
+brk('signature: a class member binds nothing', TYPES,
+    '      substitution.regions.emplace(region, fresh());', '      substitution.regions.emplace(region, BROKEN ? staticRegion : fresh());')
+brk('signature: a parameter binds nothing', TYPES,
+    '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
 
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
@@ -118,13 +123,13 @@ brk('an object passed by value is not borrowed', BODY, '        argument.type.ki
     '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
 brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
 brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
-    'every use starts it now; this guards the next change')
+    'lowering starts every reserved borrow; testable once it moves the borrow of a receiver behind the arguments')
 brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
     'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
 brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
 brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
-brk('a body that was not lowered completely is accepted', CHECK, '    if (incomplete.contains(&body) &&\n', '    if (!BROKEN && incomplete.contains(&body) &&\n')
+brk('a body that was not lowered completely is accepted', CHECK, 'if (incomplete.contains(&body))', 'if (incomplete.contains(&body) && !BROKEN)')
 brk('callers through a base are not in doubt', CHECK, '      if (key.first == MirBodyKind::Function)\n        for (const FunctionId root', '      if (key.first == MirBodyKind::Function && !BROKEN)\n        for (const FunctionId root')
 
 # --- signatures and inferred relations (LC-7, LC-9)
@@ -166,6 +171,18 @@ brk('a type that nests too deeply observes nothing', TYPES, '      into.tooDeep 
 brk('a type inside itself writes nothing', TYPES, '  if (depth >= depthLimit)\n    return true;', '  if (BROKEN)\n    return false;\n  if (depth >= depthLimit)\n    return true;')
 brk('a type inside itself always writes', TYPES, 'if (runsDestructor(value, met, 0))\n        found', 'if (BROKEN || runsDestructor(value, met, 0))\n        found')
 brk('the class behind an owner is known when it writes', TYPES, '      if (open(owned.type)) {\n        path', '      if (open(owned.type) && !BROKEN) {\n        path')
+
+brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
+brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
+brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
+brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
+brk('a type called by its name is not looked at', WRITTEN, 'name && !values.contains(name->name().lexeme))', 'name && !BROKEN && !values.contains(name->name().lexeme))')
+brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
+brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
+brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
+brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
+brk("a static call's class lifetimes are not missed", BODY, 'if (callee->staticMember && owner && types.slots(owner->type) != 0)', 'if (!BROKEN && callee->staticMember && owner && types.slots(owner->type) != 0)')
+brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.source && !seen.contains(value.source))', 'if (value.source && !seen.contains(value.source) && !BROKEN)')
 
 # --- the two places of an error
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
@@ -217,7 +234,7 @@ def caught_by(binary, cases, number):
         if fails(binary, case, number):
             return [case]
     name = breaks[number - 1][0]
-    return [f"nothing yet: {known[name]}"] if name in known else []
+    return [shared.NOTHING_YET + known[name]] if name in known else []
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@
 namespace lang {
 
 class Expr;
+class Stmt;
 class VariableDecl;
 
 enum class IntrinsicKind;
@@ -36,6 +37,10 @@ enum class IntrinsicKind;
 // (LC-4). tests/unit/storage_capability.cpp pins what that needs of them.
 inline constexpr std::array<std::string_view, 2> elementStorageClasses{
     "raw_buffer", "sparse_slots"};
+
+// A reason of the RFC 0021 check to leave a body unsupported that no program
+// should lead to starts with this.
+inline constexpr std::string_view internalErrorReason = "internal error: ";
 
 // Indexes RegionScheme::regions. Region 0 of every scheme is `static`.
 using SchemeRegion = std::uint32_t;
@@ -364,6 +369,10 @@ public:
   // operation for different types.
   [[nodiscard]] virtual std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) = 0;
+
+  // Every type alias, class, enum, function, concept and conformance of the
+  // program, in no particular order.
+  [[nodiscard]] virtual std::vector<const Stmt *> declarations() = 0;
 };
 
 } // namespace lang

@@ -996,7 +996,7 @@ class Keeper<lifetime a> : public Sink<a> {
 public:
   mut std::vector<View<a>> items{};
   Keeper() = default;
-  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  void put(int&<a> x) mut override { this.items.push_back(View<_>(x)); }
   int first() override { return this.items[0u64].get(); }
 };
 void send<lifetime a>(mut Sink<a>& s, int&<a> x) { s.put(x); }
@@ -1009,7 +1009,7 @@ class Keeper<lifetime a> : public Sink<a> {
 public:
   mut std::vector<View<a>> items{};
   Keeper() = default;
-  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  void put(int&<a> x) mut override { this.items.push_back(View<_>(x)); }
   int first() override { return this.items[0u64].get(); }
 };
 void send<lifetime a>(mut Sink<a>& s, int&<a> x) { s.put(x); }
@@ -1026,7 +1026,7 @@ class Keeper<lifetime a> : public Sink {
 public:
   mut std::vector<View<a>> items{};
   Keeper() = default;
-  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  void put(int&<a> x) mut override { this.items.push_back(View<_>(x)); }
   int first() override { return this.items[0u64].get(); }
 };
 void send(mut Sink& s, int& x) { s.put(x); }
@@ -1050,12 +1050,32 @@ class Keeper<lifetime a> : public Any<a> {
 public:
   mut std::vector<View<a>> items{};
   Keeper() = default;
-  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  void put(int&<a> x) mut override { this.items.push_back(View<_>(x)); }
   int first() override { return this.items[0u64].get(); }
 };
 int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
 )",
                            {{"Any::put", accepted},
+                            {"Keeper::put", rejected, "the override needs"}});
+  // The class in between repeats the promise and keeps nothing itself.
+  const int silent = check("an override behind a silent class", keeper + R"(
+interface Sink { void put(int& x) mut; int first(); };
+class Quiet : public Sink {
+public:
+  Quiet() = default;
+  void put(int& x) mut override { int seen = x; }
+  int first() override { return 0; }
+};
+class Keeper<lifetime a> : public Quiet {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<_>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
+)",
+                           {{"Quiet::put", accepted},
                             {"Keeper::put", rejected, "the override needs"}});
   // A signature counts whatever the body does, and may ask for less.
   const int empty = check("overrides that keep nothing", keeper + R"(
@@ -1094,7 +1114,7 @@ public:
 int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
 )",
                               {{"Keeper::put", rejected, "does not say so"}});
-  return kept + dangling + more + middle + empty + unwritten;
+  return kept + dangling + more + middle + silent + empty + unwritten;
 }
 
 // LC-5 and LC-8: replacing a whole object destroys the old value and ends its
@@ -2521,13 +2541,13 @@ public:
 class Outer<lifetime a> {
 public:
   mut Guard<a> inner;
-  Outer(mut int&<a> v) : inner(Guard<a>(v)) {}
+  Outer(mut int&<a> v) : inner(Guard<_>(v)) {}
 };
 class Hold<lifetime a> {
 public:
   mut Guard<a> guard;
   mut int&<a> other;
-  Hold(mut int&<a> v, mut int&<a> w) : guard(Guard<a>(v)), other(w) {}
+  Hold(mut int&<a> v, mut int&<a> w) : guard(Guard<_>(v)), other(w) {}
 };
 class Quiet<lifetime a> {
 public:
@@ -2541,29 +2561,29 @@ public:
   ~Reads() { int n = this.owner; }
 };
 mut int&<a> field<lifetime a>(mut int&<a> s) {
-  mut Guard<a> v = Guard<a>(s);
+  mut Guard<_> v = Guard<_>(s);
   return v.owner;
 }
 mut int&<a> parameter<lifetime a>(mut Guard<a> v) { return v.owner; }
 mut int&<a> nested<lifetime a>(mut int&<a> s) {
-  mut Outer<a> v = Outer<a>(s);
+  mut Outer<_> v = Outer<_>(s);
   return v.inner.owner;
 }
 mut int&<a> branches<lifetime a>(mut int&<a> s, bool b) {
-  mut Guard<a> v = Guard<a>(s);
+  mut Guard<_> v = Guard<_>(s);
   if (b) { return v.owner; }
   return s;
 }
 mut int&<a> beside<lifetime a>(mut int&<a> s, mut int&<a> t) {
-  mut Hold<a> v = Hold<a>(s, t);
+  mut Hold<_> v = Hold<_>(s, t);
   return v.other;
 }
 mut int&<a> quiet<lifetime a>(mut int&<a> s) {
-  mut Quiet<a> v = Quiet<a>(s);
+  mut Quiet<_> v = Quiet<_>(s);
   return v.owner;
 }
 int&<a> reads<lifetime a>(int&<a> s) {
-  Reads<a> v = Reads<a>(s);
+  Reads<_> v = Reads<_>(s);
   return v.owner;
 }
 int main() { return 0; }
@@ -2734,18 +2754,18 @@ public:
   ~Reads() { int n = this.owner; }
 };
 std::vector<View<a>> list_of<lifetime a>(int&<a> x) {
-  mut std::vector<View<a>> list{};
-  list.push_back(View<a>(x));
+  mut std::vector<View<_>> list{};
+  list.push_back(View<_>(x));
   return list;
 }
 std::vector<View<a>> both<lifetime a>(mut int&<a> x) {
-  return yes() ? list_of(Guard<a>(x).owner) : list_of(Guard<a>(x).owner);
+  return yes() ? list_of(Guard<_>(x).owner) : list_of(Guard<_>(x).owner);
 }
 std::vector<View<a>> one<lifetime a>(mut int&<a> x, int&<a> y) {
-  return yes() ? list_of(y) : list_of(Guard<a>(x).owner);
+  return yes() ? list_of(y) : list_of(Guard<_>(x).owner);
 }
 std::vector<View<a>> reads<lifetime a>(int&<a> x) {
-  return yes() ? list_of(Reads<a>(x).owner) : list_of(Reads<a>(x).owner);
+  return yes() ? list_of(Reads<_>(x).owner) : list_of(Reads<_>(x).owner);
 }
 int main() {
   mut int x = 1; int y = 2;
@@ -3271,6 +3291,81 @@ GTI_UNIT_TEST(region_check_recursive_types) {
                 {"loudOther", rejected, "conflicts with a borrow"}});
 }
 
+// An associated type keeps the lifetimes of the type that it is taken from.
+GTI_UNIT_TEST(region_check_associated_types) {
+  return check("associated types", R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+concept maker<T> { typename element; int count(T source); };
+struct Fn<R> {
+  std::function_ptr<R()> f;
+  int n = 0;
+  Fn(std::function_ptr<R()> f) : f(f) {}
+};
+for <R> concept maker<Fn<R>> {
+  using element = R;
+  int count(Fn<R> source) { return source.n; }
+};
+int read<lifetime a>(maker<Fn<V<a>>>::element v) { return v.n; }
+void same<lifetime a>(mut maker<Fn<V<a>>>::element& x,
+                      maker<Fn<V<a>>>::element y) { x = y; }
+void store<lifetime a, lifetime b>(mut maker<Fn<V<a>>>::element& x,
+                                   maker<Fn<V<b>>>::element y) { x = y; }
+int main() { return 0; }
+)",
+               {{"read", accepted},
+                {"same", accepted},
+                {"store", rejected, "'b' must outlive 'a'"}});
+}
+
+// The value that reads lies three classes deep, or in every second element.
+GTI_UNIT_TEST(region_check_deep_destruction) {
+  return check("deep destruction", R"(
+import std.memory;
+import std.utility;
+import std.vector;
+class View<lifetime a> { public: int&<a> value;
+  View(int&<a> value) : value(value) {} };
+class Peek<lifetime a> { public: int&<a> value;
+  Peek(int&<a> value) : value(value) {} ~Peek() { int last = this.value; } };
+struct One<lifetime a> { Peek<a> r; One(int&<a> v) : r(Peek<a>(v)) {} };
+struct Two<lifetime a> { One<a> r; Two(int&<a> v) : r(One<a>(v)) {} };
+struct Three<lifetime a> { Two<a> r; Three(int&<a> v) : r(Two<a>(v)) {} };
+struct QuietOne<lifetime a> { View<a> r;
+  QuietOne(int&<a> v) : r(View<a>(v)) {} };
+struct QuietTwo<lifetime a> { QuietOne<a> r;
+  QuietTwo(int&<a> v) : r(QuietOne<a>(v)) {} };
+struct Swap<A, B> { mut A first;
+  mut std::unique_ptr<Swap<B, A>> next = std::unique_ptr<Swap<B, A>>();
+  Swap(mut A first) : first(std::move(first)) {} };
+struct Turn<lifetime a, lifetime b> { int&<a> x; int&<b> y;
+  mut std::vector<Turn<b, a>> kids{};
+  Turn(int&<a> x, int&<b> y) : x(x), y(y) {}
+  ~Turn() { int n = this.x; } };
+int two() { mut std::vector<Two<_>> list{}; int x = 1; list.push_back(Two<_>(x));
+  return 0; }
+int three() { mut std::vector<Three<_>> list{}; int x = 1;
+  list.push_back(Three<_>(x)); return 0; }
+int quiet() { mut std::vector<QuietTwo<_>> list{}; int x = 1;
+  list.push_back(QuietTwo<_>(x)); return 0; }
+int swapped() { mut int x = 1; mut Swap<Peek<_>, View<_>> kept{Peek<_>(x)};
+  x = 2; return 0; }
+int swappedBehind() { mut int x = 1;
+  mut Swap<View<_>, Peek<_>> kept{View<_>(x)}; x = 2; return 0; }
+int turned() { int lng = 1; mut std::vector<Turn<_, _>> list{}; int sh = 2;
+  mut Turn<_, _> top{lng, sh}; top.kids.push_back(Turn<_, _>(sh, lng));
+  list.push_back(std::move(top)); return 0; }
+int main() { return two() + three() + quiet() + swapped() + swappedBehind() +
+  turned(); }
+)",
+               {{"two", rejected},
+                {"three", rejected},
+                {"quiet", accepted},
+                {"swapped", rejected, "conflicts with a borrow"},
+                {"swappedBehind", accepted},
+                {"turned", rejected}});
+}
+
 // The same for what a destructor may write, and the limits of both answers.
 GTI_UNIT_TEST(region_check_destruction_of_types) {
   std::string nested = "class Deep0<lifetime a> { public: View<a> item; "
@@ -3540,6 +3635,10 @@ GTI_UNIT_TEST(region_check_override_clauses) {
       return from.intrinsicDeclarations(kind);
     }
 
+    std::vector<const Stmt *> declarations() override {
+      return from.declarations();
+    }
+
     std::map<std::size_t, RegionScheme> changed;
 
   private:
@@ -3722,16 +3821,16 @@ bool yes() { return true; }
 class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
 class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
 class Reads<lifetime a> { public: int&<a> owner; Reads(int&<a> v) : owner(v) {} ~Reads() { int n = this.owner; } };
-std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<a>> list{}; list.push_back(View<a>(x)); return list; }
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<_>> list{}; list.push_back(View<_>(x)); return list; }
 std::vector<View<a>> wrap<lifetime a>(std::vector<View<a>> l) { return l; }
-bool keep<lifetime a>(mut std::vector<View<a>>& into, int&<a> x) { into.push_back(View<a>(x)); return true; }
-std::vector<View<a>> nestedArms<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? (yes() ? list_of(Guard<a>(x).owner) : list_of(y)) : list_of(y); }
-std::vector<View<a>> throughCall<lifetime a>(mut int&<a> x, int&<a> y) { return wrap(yes() ? list_of(Guard<a>(x).owner) : list_of(y)); }
-std::vector<View<a>> readsArms<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? list_of(Reads<a>(y).owner) : wrap(list_of(Reads<a>(y).owner)); }
-std::vector<View<a>> inCondition<lifetime a>(mut int&<a> x, int&<a> y) { return Guard<a>(x).owner == 7 ? list_of(y) : list_of(y); }
-std::vector<View<a>> intoList<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<a>> l = list_of(y); bool b = yes() && keep(l, Guard<a>(x).owner); return l; }
-std::vector<View<a>> switchArms<lifetime a>(mut int&<a> x, int&<a> y) { switch (y) { case 2: return list_of(Guard<a>(x).owner); default: return list_of(y); } return list_of(y); }
-std::vector<View<a>> inLoop<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<a>> l = list_of(y); for (mut int i = 0; i < 2; ++i) { l = i == 0 ? list_of(y) : list_of(Guard<a>(x).owner); } return l; }
+bool keep<lifetime a>(mut std::vector<View<a>>& into, int&<a> x) { into.push_back(View<_>(x)); return true; }
+std::vector<View<a>> nestedArms<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? (yes() ? list_of(Guard<_>(x).owner) : list_of(y)) : list_of(y); }
+std::vector<View<a>> throughCall<lifetime a>(mut int&<a> x, int&<a> y) { return wrap(yes() ? list_of(Guard<_>(x).owner) : list_of(y)); }
+std::vector<View<a>> readsArms<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? list_of(Reads<_>(y).owner) : wrap(list_of(Reads<_>(y).owner)); }
+std::vector<View<a>> inCondition<lifetime a>(mut int&<a> x, int&<a> y) { return Guard<_>(x).owner == 7 ? list_of(y) : list_of(y); }
+std::vector<View<a>> intoList<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<_>> l = list_of(y); bool b = yes() && keep(l, Guard<_>(x).owner); return l; }
+std::vector<View<a>> switchArms<lifetime a>(mut int&<a> x, int&<a> y) { switch (y) { case 2: return list_of(Guard<_>(x).owner); default: return list_of(y); } return list_of(y); }
+std::vector<View<a>> inLoop<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<_>> l = list_of(y); for (mut int i = 0; i < 2; ++i) { l = i == 0 ? list_of(y) : list_of(Guard<_>(x).owner); } return l; }
 int main() { return 0; }
 )",
                {{"nestedArms", rejected},
@@ -3748,17 +3847,17 @@ import std.vector;
 class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
 class Quiet<lifetime a> { public: mut int&<a> owner; Quiet(mut int&<a> v) : owner(v) {} };
 class Empty<lifetime a> { public: mut int&<a> owner; Empty(mut int&<a> v) : owner(v) {} ~Empty() {} };
-class Box<lifetime a> { public: mut Guard<a> g; Box(mut int&<a> v) : g(Guard<a>(v)) {} mut int&<a> take() mut { return this.g.owner; } };
-class In<lifetime a> { public: mut Guard<a> g; In(mut int&<a> v) : g(Guard<a>(v)) {} };
-class Out<lifetime a> { public: mut In<a> i; Out(mut int&<a> v) : i(In<a>(v)) {} };
+class Box<lifetime a> { public: mut Guard<a> g; Box(mut int&<a> v) : g(Guard<_>(v)) {} mut int&<a> take() mut { return this.g.owner; } };
+class In<lifetime a> { public: mut Guard<a> g; In(mut int&<a> v) : g(Guard<_>(v)) {} };
+class Out<lifetime a> { public: mut In<a> i; Out(mut int&<a> v) : i(In<_>(v)) {} };
 class Hold2<lifetime a> { public: mut int&<a> first; mut int&<a> other; Hold2(mut int&<a> v, mut int&<a> w) : first(v), other(w) {} ~Hold2() { this.other = 0; } };
-mut int&<a> quietFromGuard<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<a> v = Guard<a>(s); mut Quiet<a> q = Quiet<a>(v.owner); return q.owner; }
-mut int&<a> loopReturn<lifetime a>(mut int&<a> s, mut int&<a> t) { while (t < 9) { mut Guard<a> v = Guard<a>(s); return v.owner; } return t; }
-mut int&<a> memberOfClass<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Box<a> b = Box<a>(s); return b.take(); }
-mut int&<a> twoLevels<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Out<a> v = Out<a>(s); return v.i.g.owner; }
-mut int&<a> movedGuard<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<a> v = Guard<a>(s); mut Guard<a> w = std::move(v); return w.owner; }
-mut int&<a> ownDestructor<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Hold2<a> v = Hold2<a>(s, t); return v.other; }
-mut int&<a> quiet<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Quiet<a> v = Quiet<a>(s); return v.owner; }
+mut int&<a> quietFromGuard<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<_> v = Guard<_>(s); mut Quiet<_> q = Quiet<_>(v.owner); return q.owner; }
+mut int&<a> loopReturn<lifetime a>(mut int&<a> s, mut int&<a> t) { while (t < 9) { mut Guard<_> v = Guard<_>(s); return v.owner; } return t; }
+mut int&<a> memberOfClass<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Box<_> b = Box<_>(s); return b.take(); }
+mut int&<a> twoLevels<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Out<_> v = Out<_>(s); return v.i.g.owner; }
+mut int&<a> movedGuard<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<_> v = Guard<_>(s); mut Guard<_> w = std::move(v); return w.owner; }
+mut int&<a> ownDestructor<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Hold2<_> v = Hold2<_>(s, t); return v.other; }
+mut int&<a> quiet<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Quiet<_> v = Quiet<_>(s); return v.owner; }
 int main() { return 0; }
 )",
                {{"quietFromGuard", rejected},
@@ -3768,6 +3867,375 @@ int main() { return 0; }
                 {"movedGuard", rejected},
                 {"ownDestructor", rejected},
                 {"quiet", accepted}});
+}
+
+// The same where the lifetime reaches the signature through a type parameter,
+// by each kind of place that can hold it.
+GTI_UNIT_TEST(region_check_signature_type_parameters) {
+  constexpr std::string_view outside = "names a lifetime from outside";
+  return check("signature type parameters", R"(
+import std.functional;
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+struct G<T> {
+  std::function_ptr<T()> make;
+  G(std::function_ptr<T()> make) : make(make) {}
+};
+struct P<T> {
+  std::function_ptr<int(T)> take;
+  P(std::function_ptr<int(T)> take) : take(take) {}
+};
+struct H<T> { G<T> g; int n = 0; H(G<T> g) : g(g) {} };
+struct Both<T> {
+  std::function_ptr<T()> make;
+  T item;
+  Both(std::function_ptr<T()> make, T item) : make(make), item(item) {}
+};
+struct Owns<T> {
+  std::function<T()> make;
+  Owns(std::function<T()> make) : make(std::move(make)) {}
+};
+class K<lifetime a> {
+public:
+  std::function_ptr<V<a>()> make;
+  K(std::function_ptr<V<a>()> make) : make(make) {}
+};
+enum E<T> { none, some(std::function_ptr<T()> f) };
+void result<lifetime a, lifetime b>(mut G<V<a>>& d, G<V<b>> s) {
+  d = std::move(s);
+}
+void parameter<lifetime a, lifetime b>(mut P<V<a>>& d, P<V<b>> s) {
+  d = std::move(s);
+}
+void nested<lifetime a, lifetime b>(mut H<V<a>>& d, H<V<b>> s) {
+  d = std::move(s);
+}
+void both<lifetime a, lifetime b>(mut Both<V<a>>& d, Both<V<b>> s) {
+  d = std::move(s);
+}
+void owning<lifetime a, lifetime b>(mut Owns<V<a>>& d, Owns<V<b>> s) {
+  d = std::move(s);
+}
+void written<lifetime a, lifetime b>(mut K<a>& d, K<b> s) {
+  d = std::move(s);
+}
+void payload<lifetime a, lifetime b>(mut E<V<a>>& d, E<V<b>> s) {
+  d = std::move(s);
+}
+void inVector<lifetime a, lifetime b>(mut std::vector<G<V<a>>>& d,
+                                      std::vector<G<V<b>>> s) {
+  d = std::move(s);
+}
+void takes<lifetime b>(G<V<b>> f, V<b> x) {}
+void passes<lifetime a, lifetime b>(G<V<a>> f, V<b> x) {
+  takes(std::move(f), x);
+}
+void plain<lifetime a>(mut V<a>& d, V<a> s) { d = std::move(s); }
+int main() { return 0; }
+)",
+               {{"result", unsupported, outside},
+                {"parameter", unsupported, outside},
+                {"nested", unsupported, outside},
+                {"both", unsupported, outside},
+                {"owning", unsupported, outside},
+                {"written", unsupported, outside},
+                {"payload", unsupported, outside},
+                {"inVector", unsupported, outside},
+                {"passes", unsupported},
+                {"plain", accepted}});
+}
+
+// LC-3: a lifetime written in a body is the lifetime of that name. MIR does not
+// have it, so a body that writes one is not judged yet.
+GTI_UNIT_TEST(region_check_written_lifetimes) {
+  constexpr std::string_view reason = "written in the body";
+  return check("written lifetimes", R"(
+import std.functional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int count<T>(T& x) { return 1; }
+int local<lifetime a>(V<a> x) { V<a> y = x; return y.n; }
+int shorter<lifetime a, lifetime b>(V<a> x) requires outlives<a, b> {
+  V<b> y = x;
+  return y.n;
+}
+int reference<lifetime a>(int&<a> x) { int&<a> y = x; return y; }
+int always(V<static> x) { V<static> y = x; return 1; }
+int made<lifetime a>(int&<a> x) { return V<a>(x).n; }
+int madeStatic(int&<static> x) { return V<static>(x).n; }
+int madeFresh<lifetime a>(int&<a> x) { return V<_>(x).n; }
+int typeArgument<lifetime a>(V<a> x) {
+  mut std::vector<V<a>> list{};
+  list.push_back(x);
+  return 1;
+}
+int callArgument<lifetime a>(V<a> x) { return count<V<a>>(x); }
+int inClosure<lifetime a>(V<a> x) {
+  auto f = [](V<_> y) -> int { V<a> z = y; return 1; };
+  return 1;
+}
+class Box<lifetime a> {
+public:
+  int&<a> n;
+  Box(int&<a> n) : n(n) { V<a> x{n}; }
+  int read(V<a> y) { V<a> x = y; return x.n; }
+};
+int unwritten<lifetime a>(V<a> x) {
+  int a = 1;
+  V<_> y = x;
+  mut std::vector<V<_>> list{};
+  list.push_back(y);
+  auto z = x;
+  return z.n + a;
+}
+int main() { return 0; }
+)",
+               {{"local", unsupported, reason},
+                {"shorter", unsupported, reason},
+                {"reference", unsupported, reason},
+                {"always", unsupported, reason},
+                {"typeArgument", unsupported, reason},
+                {"callArgument", unsupported, reason},
+                {"made", unsupported, reason},
+                {"madeStatic", unsupported, reason},
+                {"madeFresh", accepted},
+                {"inClosure", unsupported, reason},
+                {"Box::constructor", unsupported, reason},
+                {"Box::read", unsupported, reason},
+                {"unwritten", accepted}}) +
+         // The forms of a lifetime that is wrong for the value. Whatever is
+         // not told apart here would be accepted.
+         check("wrong written lifetimes", R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+using Always = V<static>;
+using Again = Always;
+using Named<lifetime q> = V<q>;
+class Defaulted<T = V<static>> { public: T v; Defaulted(T v) : v(v) {} };
+int count<T>(T x) { return 1; }
+int three = 3;
+class Fields {
+public:
+  mut int k = count<V<static>>(V<_>(three));
+  static int s = count<V<static>>(V<_>(three));
+  Fields() {}
+};
+class Inside<lifetime a> {
+public:
+  using Mine = V<a>;
+  int own(V<_> x) { Mine y = x; return 1; }
+};
+int argumentUnrelated<lifetime a, lifetime b>(V<a> x, V<b> z) {
+  return count<V<b>>(x);
+}
+int argumentShort<lifetime a>(V<a> x) {
+  int k = 1;
+  return count<V<a>>(V<_>(k));
+}
+int argumentStatic<lifetime a>(V<a> x) { return count<V<static>>(x); }
+int elementUnrelated<lifetime a, lifetime b>(V<a> x, V<b> z) {
+  mut auto list = std::vector<V<b>>();
+  list.push_back(x);
+  return 1;
+}
+int elementShort<lifetime a>(V<a> x) {
+  int k = 1;
+  mut auto list = std::vector<V<a>>();
+  list.push_back(V<_>(k));
+  return 1;
+}
+int elementStatic<lifetime a>(V<a> x) {
+  mut auto list = std::vector<V<static>>();
+  list.push_back(x);
+  return 1;
+}
+int containerReference<lifetime a, lifetime b>(mut std::vector<V<a>>& list)
+    requires outlives<a, b> {
+  mut std::vector<V<b>>& shorter = list;
+  return 1;
+}
+int throughAlias<lifetime a>(V<a> x) { Always y = x; return 1; }
+int throughAliases<lifetime a>(V<a> x) { Again y = x; return 1; }
+int genericAlias<lifetime a, lifetime b>(V<a> x, V<b> z) {
+  Named<b> y = x;
+  return 1;
+}
+int throughDefault<lifetime a>(V<a> x) {
+  Defaulted<> y = Defaulted<>(x);
+  return 1;
+}
+int plainAlias<lifetime a>(V<a> x) { Named<_> y = x; return 1; }
+int main() { return Fields().k; }
+)",
+               {{"argumentUnrelated", unsupported, reason},
+                {"argumentShort", unsupported, reason},
+                {"argumentStatic", unsupported, reason},
+                {"elementUnrelated", unsupported, reason},
+                {"elementShort", unsupported, reason},
+                {"elementStatic", unsupported, reason},
+                {"containerReference", unsupported, reason},
+                {"throughAlias", unsupported, "can bring a lifetime: Always"},
+                {"throughAliases", unsupported, "can bring a lifetime: Again"},
+                {"genericAlias", unsupported, reason},
+                {"throughDefault", unsupported,
+                 "can bring a lifetime: Defaulted"},
+                {"Inside::own", unsupported, "can bring a lifetime: Mine"},
+                {"Fields::fields", unsupported, reason},
+                {"module", unsupported, reason},
+                {"plainAlias", accepted}}) +
+         // A name that goes through a class. The parser does not keep the
+         // class's lifetimes there, so none of these is judged.
+         check("members of classes with lifetimes", R"(class V<lifetime a> {
+public:
+  static constexpr int count = 1;
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+  static int read(int&<a> x) { return x; }
+  int through<lifetime b>(int&<b> x) { return read(x); }
+};
+class Outer {
+public:
+  class In<lifetime a> {
+  public:
+    int&<a> n;
+    In(int&<a> n) : n(n) {}
+    static int read(int&<a> x) { return x; }
+  };
+  Outer() {}
+};
+class Derived : public V<static> {
+public:
+  Derived(int&<static> n) : V(n) {}
+};
+class Plain {
+public:
+  static int twice(int x) { return x; }
+  Plain() = default;
+};
+int written<lifetime b>(int&<b> y) { return V<static>::read(y); }
+int inferred<lifetime b>(int&<b> y) { return V<_>::read(y); }
+int nested<lifetime b>(int&<b> y) { return Outer::In<static>::read(y); }
+int derived<lifetime b>(int&<b> y) { return Derived::read(y); }
+int field<lifetime b>(int&<b> y) { return V<static>::count; }
+int plain(int x) { return Plain::twice(x); }
+int main() { return plain(1); }
+)",
+               {{"written", unsupported, "a member of V"},
+                {"inferred", unsupported, "a member of V"},
+                {"nested", unsupported, "a member of In"},
+                {"field", unsupported, "a member of V"},
+                {"derived", unsupported, "a static call"},
+                {"V::through", unsupported, "a static call"},
+                {"plain", accepted}}) +
+         // An associated type, and what the program does not say by name.
+         check("written lifetimes of other declarations", R"(
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+concept observed<T> { typename element; int id(T source); };
+concept counted<T> { typename amount; int id(T source); };
+class H { public: H() {} };
+for concept observed<H> {
+  using element = V<static>;
+  int id(H source) { return 1; }
+};
+for concept counted<H> {
+  using amount = int;
+  int id(H source) { return 1; }
+};
+using Behind = observed<H>::element;
+// Every class names its own iterator. One that writes a lifetime spoils only
+// the name behind a class, and its own class.
+class List<T> {
+public:
+  using iterator = T;
+  List() = default;
+  int own(T x) { iterator y = x; return 1; }
+};
+class Fixed {
+public:
+  using iterator = V<static>;
+  Fixed() {}
+  int own<lifetime b>(V<b> x) { iterator y = x; return 1; }
+};
+class Owner<lifetime a> {
+public:
+  using iterator = V<a>;
+  int&<a> n;
+  Owner(int&<a> n) : n(n) {}
+  int own<lifetime b>(V<b> x) { iterator y = x; return 1; }
+};
+class Choice {
+public:
+#if target.os == "windows"
+  using Chosen = V<static>;
+#else
+  using Chosen = V<static>;
+#endif
+  Choice() {}
+};
+class Generic<T> {
+public:
+  using Held = V<static>;
+  Generic() = default;
+};
+class Around {
+public:
+  class Within {
+  public:
+    using Deep = V<static>;
+    Within() {}
+  };
+  Around() {}
+};
+void ofGeneric<lifetime b>(V<b> y) { Generic<int>::Held z = y; }
+void ofNested<lifetime b>(V<b> y) { Around::Within::Deep z = y; }
+void ofClass<lifetime b>(V<b> y) { Fixed::iterator z = y; }
+void chosen<lifetime b>(V<b> y) { Choice::Chosen z = y; }
+int elsewhere() {
+#if target.os == "none"
+  return count_nothing<V<static>>();
+#else
+  return 1;
+#endif
+}
+int put<T, U = observed<H>::element>(T x, U y) { return 1; }
+int defaulted<lifetime b>(V<b> y) { return put(1, y); }
+void take<T>(T x) {}
+#macro made(V<_> x) { take<V<static>>(x); }
+void argument<lifetime b>(V<b> y) { take<observed<H>::element>(y); }
+void local<lifetime b>(V<b> y) { observed<H>::element z = y; }
+void element<lifetime b>(V<b> y) {
+  mut auto list = std::vector<observed<H>::element>();
+  list.push_back(y);
+}
+void behind<lifetime b>(V<b> y) { Behind z = y; }
+void expanded<lifetime b>(V<b> y) { made!(y); }
+int harmless<T>(T x) requires std::vector_element<T> {
+  counted<H>::amount n = 1;
+  std::pair<T, uint64_t> both{x, 1u64};
+  mut auto other = std::vector<T>();
+  other.push_back(x);
+  return n;
+}
+int main() { mut List<int> l{}; return harmless(1) + l.own(1); }
+)",
+               {{"argument", unsupported, "can bring a lifetime: element"},
+                {"local", unsupported, "can bring a lifetime: element"},
+                {"element", unsupported, "can bring a lifetime: element"},
+                {"behind", unsupported, "can bring a lifetime: Behind"},
+                {"expanded", unsupported, reason},
+                {"defaulted", unsupported, "can bring a lifetime: put"},
+                {"ofClass", unsupported, "can bring a lifetime: iterator"},
+                {"ofGeneric", unsupported, "can bring a lifetime: Held"},
+                {"ofNested", unsupported, "can bring a lifetime: Deep"},
+                {"Fixed::own", unsupported, "can bring a lifetime: iterator"},
+                {"Owner::own", unsupported, "can bring a lifetime: iterator"},
+                {"chosen", unsupported, "can bring a lifetime: Chosen"},
+                {"List::own", accepted},
+                {"elsewhere", accepted},
+                {"harmless", accepted}});
 }
 
 // A callable's slots leave out what its signature names. That is right for a
@@ -3843,6 +4311,21 @@ int quantified(std::function<for<lifetime a> void(V<a>)>& f) { return 1; }
 int several(std::function<V<_>(V<_>, V<_>)>& f) { return 1; }
 int text(std::function<std::string_view()>& f) { return 1; }
 int scalars(std::function<int(int)>& f) { return 1; }
+class Unnamed {
+  std::function_ref<void(V<_>)> f;
+public:
+  int n = 1;
+  Unnamed(std::function_ref<void(V<_>)> f) : f(f) {}
+  int count() { return this.n; }
+};
+class Store<R(A)> {
+public:
+  mut A* kept = nullptr;
+  int n = 0;
+  Store() = default;
+  int count() { return this.n; }
+};
+int stored(Store<void(V<_>)>& s) { return s.count(); }
 int main() {
   return 0;
 }
@@ -3875,7 +4358,12 @@ int main() {
                 {"quantified", accepted},
                 {"several", accepted},
                 {"text", accepted},
-                {"scalars", accepted}});
+                {"scalars", accepted},
+                // What the signature binds is new at each call.
+                {"Unnamed::count", accepted},
+                // The class holds what its pattern takes from a signature.
+                {"Store::count", unsupported, "comes from a callable's"},
+                {"stored", unsupported}});
 }
 
 // A field that keeps an unwritten lifetime takes what `add` gives it, so the

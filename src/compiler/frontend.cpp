@@ -55,6 +55,17 @@
 
 namespace lang {
 namespace {
+// What an analysis found, from its `first` diagnostic on.
+std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
+                                      std::size_t first,
+                                      const FrontendOptions &options) {
+  std::vector<Diagnostic> kept;
+  for (std::size_t index = first; index < found.size(); ++index)
+    if (!options.overlook || !options.overlook(found[index]))
+      kept.push_back(found[index]);
+  return kept;
+}
+
 std::optional<DiagnosticPointerReceipt>
 captureDiagnosticPointers(const SourceGraph &graph, const SemanticModel &model,
                           const HirProgram &hir, const MirProgram &mir,
@@ -3302,7 +3313,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         }
       }
     }
-    append(result.diagnostics, semantic.errors());
+    append(result.diagnostics, notOverlooked(semantic.errors(), 0, options));
+    if (options.overlook && result.sourceValid && result.syntaxValid &&
+        !hasErrorDiagnostics(result.diagnostics))
+      result.semanticValid = true;
     if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
       if (confirmFailedSelectedPackages())
         continue;
@@ -3429,9 +3443,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
-      for (std::size_t index = semanticDiagnosticCount;
-           index < semanticErrors.size(); ++index)
-        result.diagnostics.push_back(semanticErrors[index]);
+      for (Diagnostic &found :
+           notOverlooked(semanticErrors, semanticDiagnosticCount, options))
+        result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
           errorLimitReached(result.diagnostics, options.limits.errorLimit)) {
@@ -3888,7 +3902,7 @@ void Frontend::verifyLowering(
     result.reusedDiagnosticInventory = true;
   }
   result.hir = std::move(hir.program);
-  append(result.diagnostics, hir.diagnostics);
+  append(result.diagnostics, notOverlooked(hir.diagnostics, 0, options));
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
     result.semanticValid = false;
     return;

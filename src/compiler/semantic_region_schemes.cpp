@@ -3853,6 +3853,21 @@ auto SemanticVisitor::Impl::intrinsicDeclarations(IntrinsicKind kind)
   return regionSchemeBuilder().intrinsics(kind);
 }
 
+auto SemanticVisitor::Impl::regionDeclarations() const
+    -> std::vector<const Stmt *> {
+  std::vector<const Stmt *> all = semanticModel.declarations();
+  for (const auto &[syntax, declaration] :
+       requestSession.catalog.callables().bySyntax)
+    all.push_back(syntax);
+  for (const RegisteredConcept &one : concepts)
+    if (one.declaration)
+      all.push_back(one.declaration);
+  for (const RegisteredConformance &one : conformances)
+    if (one.declaration)
+      all.push_back(one.declaration);
+  return all;
+}
+
 auto SemanticVisitor::Impl::regionSchemeOwners(SourceUnitId unit)
     -> std::vector<SchemeOwner> {
   return regionSchemeBuilder().owners(unit);

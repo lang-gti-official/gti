@@ -306,6 +306,7 @@ public:
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
+  std::vector<const Stmt *> regionDeclarations() const;
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
 
   [[nodiscard]] bool rawAuditEnabled() const {

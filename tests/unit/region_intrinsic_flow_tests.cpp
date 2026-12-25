@@ -184,6 +184,7 @@ GTI_UNIT_TEST(region_intrinsic_erased_references) {
 GTI_UNIT_TEST(region_intrinsic_upcasts) {
   const std::string classes = R"(
 import std.memory;
+import std.meta;
 interface Reader<T> { T read(); };
 class Direct<T> : public Reader<T> {
   T item;
@@ -201,6 +202,13 @@ public:
 class Further<T> : public Counting<T> {
 public:
   Further(T item, int& count) : Counting<T>(item, count) {}
+};
+class Computed<F> : public Reader<std::meta::callable_return_type<F>> {
+public:
+  Computed() = default;
+  std::meta::callable_return_type<F> read() override {
+    return std::meta::callable_return_type<F>("");
+  }
 };
 )";
   // An owner of what each parameter refers to. Regions 1 and up are those of
@@ -227,6 +235,10 @@ public:
          cast("Counting", "Reader", "2:5 3:static 5:2") +
          cast("Further", "Reader", "2:5 3:static 5:2") +
          cast("Further", "Counting", "2:5 3:6 5:2 6:3") +
+         // The class has a slot of its own for what its base computes.
+         related(classes + "void sample(Computed<std::string_view()>& object, "
+                           "Reader<std::string_view>& target) {}\n",
+                 IntrinsicKind::UniqueOwnerUpcast, "2:4 4:2", own) +
          // An unrelated class is not a base.
          withFlow(
              classes + "void sample(Direct<std::string_view>& object, "

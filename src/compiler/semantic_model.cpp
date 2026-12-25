@@ -1717,6 +1717,20 @@ SemanticModel::resolveExactClassSpecialization(SemanticType type) const {
   return specialization == 0 ? type : SemanticType::classType(specialization);
 }
 
+std::vector<const Stmt *> SemanticModel::declarations() const {
+  std::vector<const Stmt *> all =
+      base == nullptr ? std::vector<const Stmt *>{} : base->declarations();
+  const auto add = [&](const auto &records) {
+    for (const auto &[declaration, info] : records)
+      all.push_back(declaration);
+  };
+  add(typeAliases);
+  add(classTypes);
+  add(enumTypes);
+  add(functions);
+  return all;
+}
+
 [[nodiscard]] const TypeAliasInfo *
 SemanticModel::findTypeAlias(const TypeAliasDecl &declaration) const {
   const auto found = typeAliases.find(&declaration);

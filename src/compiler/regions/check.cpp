@@ -8,6 +8,7 @@
 
 #include "body.h"
 #include "override.h"
+#include "written.h"
 
 #include "gti/hir.h"
 #include "gti/mir_printer.h"
@@ -48,7 +49,8 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes)
-      : hir(hir), program(program), types(program, schemes) {
+      : hir(hir), program(program), types(program, schemes),
+        writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
@@ -94,13 +96,17 @@ private:
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
+  const WrittenTypes writtenTypes;
+  std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
 
-  // What an unsupported body requires of its callers is not known, so a caller
-  // without errors is not accepted. One with errors stays rejected: a further
-  // requirement only adds errors.
+  // A signature leaves relations between its unwritten lifetimes to its body.
+  // Those of an unsupported body are not known, so a caller without errors is
+  // not accepted. One with errors stays rejected: a further requirement only
+  // adds errors. Callers of a signature that leaves nothing open (`relating`)
+  // keep their verdict.
   void doubtCallers() {
     // A call through a base may run any override of the method.
     std::map<FunctionId, std::vector<Key>> dispatchedFrom;
@@ -586,10 +592,13 @@ private:
                      : report.errors.empty() ? RegionVerdict::Accepted
                                              : RegionVerdict::Rejected;
     // An error in what is left of the body stands. Without one, nothing is
-    // known about the part that is missing.
-    if (incomplete.contains(&body) &&
-        report.verdict != RegionVerdict::Rejected) {
-      ++report.unsupported[std::string(notLoweredCompletely)];
+    // known about the part that is missing. A written lifetime only adds to
+    // what must hold, so the same goes for it.
+    std::optional<std::string> missing = written(key);
+    if (incomplete.contains(&body))
+      missing = notLoweredCompletely;
+    if (missing && report.verdict != RegionVerdict::Rejected) {
+      ++report.unsupported[*missing];
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
@@ -695,6 +704,48 @@ private:
                  : "destroyed-while-borrowed";
     }
     return "conflict";
+  }
+
+  // A lifetime that the body's source writes (LC-3).
+  std::optional<std::string> written(const Key &key) {
+    const auto known = writtenBodies.find(key);
+    if (known != writtenBodies.end())
+      return known->second;
+    const auto owner = [&](std::optional<HirClassInstanceId> id) {
+      const auto found = std::ranges::find_if(
+          hir.classInstances(),
+          [&](const HirClassInstance &one) { return id && one.id == *id; });
+      return found == hir.classInstances().end() ? nullptr : found->source;
+    };
+    std::optional<std::string> result;
+    const auto search = [&](const auto *instance) {
+      if (instance)
+        result = writtenTypes.reason(instance->source, owner(instance->owner),
+                                     instance->body);
+    };
+    const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
+      result = writtenTypes.initializerReason(type, body);
+    };
+    if (key.first == MirBodyKind::Function)
+      search(hir.findFunctionInstance(key.second));
+    if (key.first == MirBodyKind::Constructor)
+      search(hir.findConstructorInstance(key.second));
+    if (key.first == MirBodyKind::Destructor)
+      search(hir.findDestructorInstance(key.second));
+    for (const HirClassInstance &type : hir.classInstances())
+      if (type.id == key.second) {
+        if (key.first == MirBodyKind::FieldInitializers)
+          initializers(type.source, type.fieldInitializers);
+        if (key.first == MirBodyKind::StaticFieldInitializers)
+          initializers(type.source, type.staticFieldInitializers);
+      }
+    if (key.first == MirBodyKind::Module)
+      initializers(nullptr, hir.module());
+    if (key.first == MirBodyKind::ThreadLocalInitializer)
+      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
+        if (storage.symbol == key.second)
+          initializers(nullptr, storage.initializer);
+    return writtenBodies.emplace(key, std::move(result)).first->second;
   }
 
   std::optional<SourceSpan> declarationOf(const Key &key) const {
@@ -912,10 +963,18 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
 
 std::string regionInternalErrors(const RegionCheckReport &report) {
   std::string out;
-  for (const RegionBodyReport &body : report.bodies)
+  const auto add = [&](const RegionBodyReport &body, std::string_view what) {
+    out += "region-check internal error: " + body.name + ": ";
+    out += what;
+    out += '\n';
+  };
+  for (const RegionBodyReport &body : report.bodies) {
     if (body.verification)
-      out += "region-check internal error: " + body.name + ": " +
-             *body.verification + '\n';
+      add(body, *body.verification);
+    for (const auto &[reason, count] : body.unsupported)
+      if (reason.starts_with(internalErrorReason))
+        add(body, std::string_view(reason).substr(internalErrorReason.size()));
+  }
   return out;
 }
 
@@ -927,6 +986,27 @@ std::string checkedMir;
 std::string checkedMirText() {
   const std::lock_guard lock(checkedMirMutex);
   return checkedMir;
+}
+
+namespace {
+std::string marked(std::string text, std::string_view mark) {
+  constexpr std::string_view counted = "region-check ";
+  for (std::size_t at = 0; (at = text.find(counted, at)) != std::string::npos;
+       at += mark.size())
+    text.replace(at, counted.size(), mark);
+  return text;
+}
+} // namespace
+
+std::string formatPastRefusal(const std::vector<Diagnostic> &overlooked,
+                              const std::string &report) {
+  std::ostringstream out;
+  out << "region-check NOT JUDGED: refused today: "
+      << overlooked.front().message << '\n';
+  for (const Diagnostic &error : overlooked)
+    out << "past-refusal overlooked " << error.code << " at line "
+        << error.primary.line << ": " << error.message << '\n';
+  return out.str() + marked(report, "past-refusal ");
 }
 
 std::string formatRegionCheck(const FrontendResult &result,
@@ -958,15 +1038,9 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!report || !result.hirValid)
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
-    std::string beside =
-        formatRegionReport(*report, everyBody, &result.sources);
-    constexpr std::string_view counted = "region-check ";
-    constexpr std::string_view marked = "beside-error ";
-    for (std::size_t at = 0;
-         (at = beside.find(counted, at)) != std::string::npos;
-         at += marked.size())
-      beside.replace(at, counted.size(), marked);
-    return text + beside;
+    return text +
+           marked(formatRegionReport(*report, everyBody, &result.sources),
+                  "beside-error ");
   }
   return formatRegionReport(*report, everyBody, &result.sources);
 }
@@ -1008,16 +1082,35 @@ std::optional<std::set<std::string>> printRegionCheck(
     report = checkRegions(hir, mir, schemes);
     settleRegionBodies(hir, mir, *report);
   };
+  const std::string_view wanted = requested;
+  std::vector<Diagnostic> overlooked;
+  if (wanted.ends_with("past-refusals"))
+    options.overlook = [&](const Diagnostic &error) {
+      static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
+                                                      "GTI-S2127"};
+      if (error.severity != DiagnosticSeverity::Error ||
+          error.phase != DiagnosticPhase::Semantics ||
+          std::ranges::find(replaced, error.code) == std::end(replaced))
+        return false;
+      // One analysis can report an error again.
+      if (std::ranges::none_of(overlooked, [&](const Diagnostic &known) {
+            return known.code == error.code && known.message == error.message &&
+                   known.primary == error.primary;
+          }))
+        overlooked.push_back(error);
+      return true;
+    };
   const FrontendResult result = analyze(options);
   {
     const std::lock_guard lock(checkedMirMutex);
     checkedMir = std::move(text);
   }
   const RegionCheckReport *checked = report ? &*report : nullptr;
-  const std::string_view wanted = requested;
-  const std::string message =
+  std::string message =
       formatRegionCheck(result, checked, wanted.starts_with("all"),
                         wanted.ends_with("beside-errors"));
+  if (!overlooked.empty())
+    message = formatPastRefusal(overlooked, message);
   std::cerr << message;
   return accountedRegionBodies(
       result,

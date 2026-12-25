@@ -226,8 +226,8 @@ std::optional<RegionType> regionTypeOfBase(RegionSchemeProvider &schemes,
   for (const SchemeMember &member : open.members) {
     if (member.kind != SchemeMember::Kind::Base)
       continue;
-    // Only what a signature binds may be new here. A slot of the base that no
-    // lifetime of the object names is not known to be `static`.
+    // Only what a signature binds may be new here. A class has a slot of its
+    // own for whatever its bases leave open, so the object names all of theirs.
     std::vector<SchemeRegion> unnamed;
     const RegionTypes direct =
         schemes.substituteRegionTypes({member.type}, substitution, {}, [&] {
@@ -241,7 +241,8 @@ std::optional<RegionType> regionTypeOfBase(RegionSchemeProvider &schemes,
     for (const SchemeOutlives::Term &term : freeTerms(direct.types.front()))
       if (const auto *region = std::get_if<SchemeRegion>(&term);
           region && std::ranges::find(unnamed, *region) != unnamed.end())
-        return std::nullopt;
+        throw std::out_of_range(std::string(internalErrorReason) +
+                                "a base's slot that its object does not name");
     if (auto found = regionTypeOfBase(schemes, direct.types.front(), base))
       return found;
   }
