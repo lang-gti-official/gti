@@ -329,8 +329,8 @@ public:
   [[nodiscard]] virtual std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) = 0;
 
-  // Every type alias, class, enum and function of the program, in no
-  // particular order.
+  // Every type alias, class, enum, function, concept and conformance of the
+  // program, in no particular order.
   [[nodiscard]] virtual std::vector<const Stmt *> declarations() = 0;
 };
 

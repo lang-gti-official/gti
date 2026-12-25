@@ -39,6 +39,8 @@ struct AstCloneOptions {
   std::function<Token(const Token &)> token;
   // Sees each type that the copy contains, as it is written.
   std::function<void(const TypeRef &)> type;
+  // Copies only the branch of each `#if` that this target compiles.
+  const TargetInfo *target = nullptr;
   // Applied to each copied macro-argument capture after its tokens, for the
   // source facts a capture keeps beside them (origins and start).
   std::function<void(SyntaxCapture &)> capture;

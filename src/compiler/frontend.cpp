@@ -55,13 +55,15 @@
 
 namespace lang {
 namespace {
-// Adds what an analysis found, from its `first` diagnostic on.
-void appendFound(std::vector<Diagnostic> &diagnostics,
-                 const std::vector<Diagnostic> &found, std::size_t first,
-                 const FrontendOptions &options) {
+// What an analysis found, from its `first` diagnostic on.
+std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
+                                      std::size_t first,
+                                      const FrontendOptions &options) {
+  std::vector<Diagnostic> kept;
   for (std::size_t index = first; index < found.size(); ++index)
     if (!options.overlook || !options.overlook(found[index]))
-      diagnostics.push_back(found[index]);
+      kept.push_back(found[index]);
+  return kept;
 }
 
 std::optional<DiagnosticPointerReceipt>
@@ -3311,7 +3313,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         }
       }
     }
-    appendFound(result.diagnostics, semantic.errors(), 0, options);
+    append(result.diagnostics, notOverlooked(semantic.errors(), 0, options));
     if (options.overlook && result.sourceValid && result.syntaxValid &&
         !hasErrorDiagnostics(result.diagnostics))
       result.semanticValid = true;
@@ -3441,8 +3443,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
-      appendFound(result.diagnostics, semanticErrors, semanticDiagnosticCount,
-                  options);
+      for (Diagnostic &found :
+           notOverlooked(semanticErrors, semanticDiagnosticCount, options))
+        result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
           errorLimitReached(result.diagnostics, options.limits.errorLimit)) {
@@ -3899,7 +3902,7 @@ void Frontend::verifyLowering(
     result.reusedDiagnosticInventory = true;
   }
   result.hir = std::move(hir.program);
-  appendFound(result.diagnostics, hir.diagnostics, 0, options);
+  append(result.diagnostics, notOverlooked(hir.diagnostics, 0, options));
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
     result.semanticValid = false;
     return;
