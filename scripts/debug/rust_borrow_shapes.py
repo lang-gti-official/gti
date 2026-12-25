@@ -23,6 +23,7 @@ right.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from itertools import product
 import re
 
 from debug.rust_borrow_model import INT, TEXT, Context, Pair, Route
@@ -5331,6 +5332,122 @@ def task_borrows() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# An object holds a reference and has storage of its own. What a call returns belongs to one of
+# them, and the caller has to know which. The two must not be confused where the stored reference
+# came from another reference or from an element.
+OWN_BESIDE = (
+    "import std.string;\nstruct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint seen(V& v) { return v.value; }\n"
+    "struct Box<lifetime a> { mut V<a> item; Box(V<a> item) : item(item) {} };\nstruct Part { mut int n; Part(int n) : n(n) {} };\n",
+    "#[derive(Clone, Copy)]\nstruct V<'a> { value: &'a i32 }\nfn seen(v: &V) -> i32 { *v.value }\nstruct Holder<'a> { item: V<'a> }\nstruct Part { n: i32 }\n")
+# The declarations with the accessor at `$M` or behind them, the type, an object of `$A`, its own
+# part, its stored reference, and a change of the own part.
+OWNERS_BESIDE = {
+    "number": (("class K<lifetime a> { public: int&<a> item; mut int own = 4; K(int&<a> item) : item(item) {} $M };\n",
+                "struct K<'a> { item: &'a i32, own: i32 }\nimpl<'a> K<'a> { fn new(item: &'a i32) -> Self { K { item, own: 4 } } $M }\n"),
+               "K", ("K<_>($A)", "K::new($A)"), "own", "item", ("k.own = 5;", "k.own = 5;")),
+    "list": (("class K<lifetime a> { public: int&<a> item; mut std::vector<int> own{}; K(int&<a> item) : item(item) { this.own.push_back(4); } $M };\n",
+              "struct K<'a> { item: &'a i32, own: Vec<i32> }\nimpl<'a> K<'a> { fn new(item: &'a i32) -> Self { K { item, own: vec![4] } } $M }\n"),
+             "K", ("K<_>($A)", "K::new($A)"), "own[0u64]", "item", ("k.own.push_back(5);", "k.own.push(5);")),
+    "nested": (("class In<lifetime a> { public: int&<a> item; mut int own = 4; In(int&<a> item) : item(item) {} };\n"
+                "class K<lifetime a> { public: mut In<a> in; K(int&<a> item) : in(In<_>(item)) {} $M };\n",
+                "struct In<'a> { item: &'a i32, own: i32 }\nstruct K<'a> { inner: In<'a> }\n"
+                "impl<'a> K<'a> { fn new(item: &'a i32) -> Self { K { inner: In { item, own: 4 } } } $M }\n"),
+               "K", ("K<_>($A)", "K::new($A)"), "in.own", "in.item", ("k.in.own = 5;", "k.inner.own = 5;")),
+    "base": (("class In<lifetime a> { public: int&<a> item; mut int own = 4; In(int&<a> item) : item(item) {} };\n"
+              "class K<lifetime a> : public In<a> { public: K(int&<a> item) : In<a>(item) {} $M };\n",
+              "struct In<'a> { item: &'a i32, own: i32 }\nstruct K<'a> { inner: In<'a> }\n"
+              "impl<'a> K<'a> { fn new(item: &'a i32) -> Self { K { inner: In { item, own: 4 } } } $M }\n"),
+             "K", ("K<_>($A)", "K::new($A)"), "own", "item", ("k.own = 5;", "k.inner.own = 5;")),
+    "payload": (("class In<lifetime a> { public: int&<a> item; mut int own = 4; In(int&<a> item) : item(item) {} };\n"
+                 "enum class K<lifetime a> { one(In<a> x), two(In<a> x) };\n",
+                 "struct In<'a> { item: &'a i32, own: i32 }\nenum K<'a> { One(In<'a>), Two(In<'a>) }\n"),
+                "K", ("K<_>::one(In<_>($A))", "K::One(In { item: $A, own: 4 })"), "own", "item",
+                ("k = K<_>::two(In<_>(q));", "k = K::Two(In { item: &q, own: 4 });"))}
+# What the call returns, and which lifetime the signature gives it.
+ACCESSES_BESIDE = {"own": ("own", ""), "own_written": ("own", "k"), "own_method": ("own", "method"), "either": ("either", ""),
+                   "either_written": ("either", "k"), "stored": ("stored", ""), "stored_written": ("stored", "a"),
+                   "stored_method": ("stored", "method")}
+# The statements before, the reference, and a change of what it refers to.
+MADE_BESIDE = {
+    "element": (("mut std::vector<int> x{}; x.push_back(1);", "let mut x = vec![1];"), ("x[0u64]", "&x[0]"), ("x.push_back(7);", "x.push(7);")),
+    "local": (("mut int x = 1;", "let mut x = 1;"), ("x", "&x"), ("x = 7;", "x = 7;")),
+    "reference": (("mut int y = 1; int& x = y;", "let mut y = 1; let x = &y;"), ("x", "x"), ("y = 7;", "y = 7;")),
+    "field": (("mut Part x{1};", "let mut x = Part { n: 1 };"), ("x.n", "&x.n"), ("x.n = 7;", "x.n = 7;")),
+    "parameter": (("", ""), ("p", "&*p"), ("p = 7;", "*p = 7;"))}
+KEPT_BESIDE = {
+    "pushed": (("mut std::vector<V<_>> h{};", "let mut h = Vec::new();"), ("h.push_back($);", "h.push($);"), ("seen(h[0u64])", "seen(&h[0])")),
+    "assigned": (("mut V<_> h = V<_>(q);", "let mut h = V { value: &q };"), ("h = $;", "h = $;"), ("seen(h)", "seen(&h)")),
+    "field": (("mut Box<_> h = Box<_>(V<_>(q));", "let mut h = Holder { item: V { value: &q } };"), ("h.item = $;", "h.item = $;"),
+              ("seen(h.item)", "seen(&h.item)"))}
+EVENTS_BESIDE = ("ended", "moved", "changed")
+
+
+def own_beside_reference() -> tuple[Route, ...]:
+    routes = []
+    dimensions = (OWNERS_BESIDE, ACCESSES_BESIDE, MADE_BESIDE, KEPT_BESIDE, EVENTS_BESIDE)
+    first = tuple(next(iter(values)) for values in dimensions)
+    for chosen in product(*dimensions):
+        # All pairs of the choices, and all triples of access, origin and event.
+        if sum(a != b for a, b in zip(chosen, first)) > 2 and (chosen[0], chosen[3]) != (first[0], first[3]):
+            continue
+        owner, access, origin, keeper, event = chosen
+        declares, kind, make, own, stored, change = OWNERS_BESIDE[owner]
+        returns, written = ACCESSES_BESIDE[access]
+        if owner == "payload" and written == "method":
+            continue
+        made, reference, other = MADE_BESIDE[origin]
+        texts = []
+        for at in (0, 1):
+            inner = "" if owner == "payload" or at == 0 or owner not in ("nested", "base") else "inner."
+            parts = [part if at == 0 else inner + part.replace("in.", "").replace("0u64", "0") for part in (own, stored)]
+
+            def value(of: str, part: int) -> str:
+                return f"{of}.{parts[part]}" if at == 0 or part else f"&{of}.{parts[part]}"
+
+            def body(of: str) -> str:
+                a, b = value(of, 0), value(of, 1)
+                if returns == "either":
+                    return (f"if (yes()) {{ return {a}; }} return {b};", f"if yes() {{ return {a}; }} {b}")[at]
+                return (f"return {(a, b)[returns == 'stored']};", (a, b)[returns == "stored"])[at]
+            inside = (body("k"), body("k"))[at]
+            if owner == "payload":
+                inside = (f"switch (k) {{ case K::one(auto& x): {{ {body('x')} }} case K::two(auto& x): {{ {body('x')} }} }}",
+                          f"match k {{ K::One(x) => {{ {body('x')} }} K::Two(x) => {{ {body('x')} }} }}")[at]
+            method, function = "", ""
+            if written == "method":
+                method = (f"int& get() {{ {body('this')} }}", f"fn get(&self) -> &i32 {{ {body('self')} }}")[at]
+            else:
+                function = {"": ("int& get(K& k)", "fn get<'k, 'a>(k: &'k K<'a>) -> &'k i32"),
+                            "k": ("int&<k> get<lifetime k, lifetime a>(K<a>&<k> k)", "fn get<'k, 'a>(k: &'k K<'a>) -> &'k i32"),
+                            "a": ("int&<a> get<lifetime k, lifetime a>(K<a>&<k> k)", "fn get<'k, 'a>(k: &'k K<'a>) -> &'a i32")}[written][at] \
+                    + f" {{ {inside} }}\n"
+            call = "k.get()" if method else ("get(k)", "get(&k)")[at]
+            before, keep, read = (part[at] for part in KEPT_BESIDE[keeper])
+            keep = keep.replace("$", (f"V<_>({call})", f"V {{ value: {call} }}")[at])
+            obj = (f"mut K<_> k = {make[0]};", f"let mut k = {make[1]};")[at].replace("$A", reference[at])
+            opens, closes = ("{ ", " }") if event == "ended" else ("", "")
+            happens = {"ended": "", "moved": ("K<_> moved = std::move(k);", "let moved = k;")[at], "changed": change[at]}[event]
+            use = (f"m = m + {read};", f"m += {read};")[at]
+            sides = {"wrong": f"{opens}{obj} {keep} {happens}{closes} {use}", "right": f"{opens}{obj} {keep} {use} {happens}{closes}"}
+            if written == "a":  # the object may go; only what it refers to counts
+                sides = {"wrong": f"{opens}{obj} {keep}{closes} {other[at]} {use}", "right": f"{opens}{obj} {keep} {happens}{closes} {use}"}
+            start = (f"{made[at]} int q = 1; mut int m = 0; {before}", f"{made[at]} let q = 1; let mut m = 0; {before}")[at]
+            texts.append({side: OWN_BESIDE[at] + declares[at].replace("$M", method) + function
+                          + (f"int run(mut int& p) {{ {start} {text} return m; }}\n", f"fn run(p: &mut i32) -> i32 {{ {start} {text} m }}\n")[at]
+                          for side, text in sides.items()})
+        name = f"{owner}_{access}_{origin}_{keeper}_{event}"
+        for side in ("wrong", "right"):
+            routes.append(declared(f"{name}_{side}", (texts[0][side], texts[1][side]), ("mut int n = 1;", "let mut n = 1;"),
+                                   ("int r = run(n);", "let r = run(&mut n);"), side == "wrong", f"{name}_right", "own_beside"))
+    return tuple(routes)
+
+
+OWN_BESIDE_REFERENCE = Group(
+    "What a call returns from an object that also holds a reference belongs to the object or to what the reference "
+    "refers to. Rust writes the base class as a field.",
+    (Shape("own_beside", own_beside_reference()),))
+
+
 STATEMENT_ENDS = Group(
     "A temporary of Rust ends with its statement too, and a local with its block, on every way out. "
     "Rust has no macro that returns from itself; a labelled block stands for it.",
@@ -5358,7 +5475,8 @@ GROUPS: dict[str, Group] = {
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
     "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
     "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS,
-    "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS}
+    "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS,
+    "own beside reference": OWN_BESIDE_REFERENCE}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

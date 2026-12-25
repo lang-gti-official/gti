@@ -61,14 +61,6 @@
    "programs": [
     "global_store_of_literal_ok"
    ]
-  },
-  {
-   "what": "a consumed object gives out what its `mut` reference refers to",
-   "cause": "the new checker refuses it without a destructor too",
-   "state": "K2b",
-   "programs": [
-    "i1438_no_destructor_ok"
-   ]
   }
  ],
  "groups": [
