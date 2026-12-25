@@ -1434,6 +1434,46 @@
    "name": "i1474_text_object_copied_from_list",
    "got": "reject",
    "report": "#1474: only the false error rejects it"
+  },
+  {
+   "name": "i1304_stored_text_enum_local",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_value_parameter",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_copy_reassigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_parameter_reassigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_local_list_element",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_nested_enum",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_assigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_passed_on",
+   "got": "accept",
+   "report": "#1304"
   }
  ],
  "new": [
