@@ -121,6 +121,8 @@ brk("own class: lifetimes of the outer type are ignored",'  inner.self = nullptr
 brk("own class: an alias read through another instance",'    inner.self = nullptr;\n  } else if','    if (!BROKEN) inner.self = nullptr;\n  } else if')
 brk("own class: also in a static method",'  if (scheme.receiver) {\n    self =','  if (scheme.receiver || (BROKEN && function.ownerClass != 0)) {\n    self =')
 brk("own class: also in parameters",'  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);','  const std::optional<RegionType> brokenSelf = scheme.receiver ? this->scheme({Kind::Class, function.ownerClass}).receiver : std::nullopt;\n  if (BROKEN && brokenSelf) frame.self = &*brokenSelf;\n  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);')
+brk("own class: also in a callable's parameters", '  inner.self = nullptr;\n  std::vector<RegionType> parameters;', '  if (!BROKEN) inner.self = nullptr;\n  std::vector<RegionType> parameters;')
+brk("own class: not in a callable's result", '  inner.self = frame.self;', '  if (!BROKEN) inner.self = frame.self;')
 # --- classes that recur through a callable's parameters
 brk('callback: its parameters use the lifetimes of the class that stores it', '    if (!frame.perCall && part == group->describing) {', '    if ((BROKEN || !frame.perCall) && part == group->describing) {')
 brk('callback: a parameter is read as stored', '  inner.elide = [&] { return bind(""); };\n  inner.perCall = true;', '  inner.elide = [&] { return bind(""); };\n  inner.perCall = !BROKEN;')

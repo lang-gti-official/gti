@@ -756,10 +756,13 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
   }
   inner.elide = [&] { return bind(""); };
   inner.perCall = true;
+  // Each call supplies them, not the object whose method returns the callable.
+  inner.self = nullptr;
   std::vector<RegionType> parameters;
   for (std::size_t index = 0; index + 1 < type.arguments.size(); ++index)
     parameters.push_back(describe(type.arguments[index], inner));
   inner.perCall = frame.perCall;
+  inner.self = frame.self;
 
   std::optional<SchemeRegion> supplied;
   if (!frame.pattern)

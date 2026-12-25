@@ -1742,6 +1742,10 @@ public:
   virtual Pair<Out, Out> both() = 0;
   virtual Out* address() = 0;
   virtual std::function<Out(Out)> maker() = 0;
+  virtual std::function<void(Out&)> sink() = 0;
+  virtual std::function<void(std::function<Out()>)> asked() = 0;
+  virtual std::function<void(std::function<Out(Out)>)> mapped() = 0;
+  virtual std::function<std::function<Out(Out)>(Out)> curried() = 0;
   virtual Same alias() = 0;
   virtual Outside outside() = 0;
   virtual std::optional<Out, _> elided() = 0;
@@ -1771,7 +1775,19 @@ int main() { return 0; }
         "call: () -> std::vector<std::vector<List<'1>>>"},
        {"function Out::both", "call: () -> Pair<Out<'1>, Out<'1>>"},
        {"function Out::address", "call: () -> Out<'1>*"},
-       {"function Out::maker", "call: () -> std::function<Out<'1>(Out<'1>)>"},
+       // A callable's result is this object's as well, its parameters are not.
+       {"function Out::maker",
+        "call: () -> std::function<for<'3> Out<'1>(Out<'3>)>"},
+       {"function Out::sink",
+        "call: () -> std::function<for<'3, '4> void(Out<'4>&<'3>)>"},
+       {"function Out::asked",
+        "call: () -> std::function<void(std::function<Out<'static>()>)>"},
+       {"function Out::mapped",
+        "call: () -> std::function<void(std::function<for<'3> "
+        "Out<'3>(Out<'3>)>)>"},
+       {"function Out::curried",
+        "call: () -> std::function<for<'3> std::function<for<'4> "
+        "Out<'1>(Out<'4>)>(Out<'3>)>"},
        {"function Out::alias", "call: () -> Out<'1>"},
        {"function Out::outside", "call: () -> Out<'1>"},
        {"function Out::elided", "call: () -> std::optional<Out<'this>>"},
