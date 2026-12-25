@@ -1246,7 +1246,8 @@ LIBRARY = Group(
                   ("read(out.value())", "read(out.as_ref().unwrap())"), "optional"),
             owner("optional_emplace", ("mut std::optional<$H(_)> out{};", "let mut out = None;"),
                   ("out.emplace($M($O;_));", "out.insert($M($O;_));"),
-                  ("read(out.value())", "read(out.as_ref().unwrap())"), "optional"),
+                  ("read(out.value())", "read(out.as_ref().unwrap())"), "optional",
+                  holders=("class", "nested", "list")),  # GTI-S2014 refuses to emplace an enum
             made("optional_fallback", ("std::optional<$H(_)> none{};\n  $H(_) out = none.value_or($M($O;_));",
                                        "let none = None;\n  let out = none.unwrap_or($M($O;_));"),
                  ("read(out)", "read(&out)"), "optional", holders=COPYABLE),
