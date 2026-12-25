@@ -22,6 +22,8 @@ namespace lang::regions {
 struct BodyWrites {
   std::unordered_map<const VariableDecl *, RegionType> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
+  // Expressions that write something which nobody can describe.
+  std::unordered_set<const Expr *> unknown;
   // The types and names whose meaning is known, by their place in the source.
   std::unordered_set<const void *> judged;
 };

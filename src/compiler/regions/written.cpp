@@ -599,8 +599,10 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       continue;
     WrittenRegions written =
         schemes.writtenRegions(owner, *value.source, fresh);
-    if (written.incomplete)
+    if (written.incomplete) {
+      found.unknown.insert(value.source);
       continue;
+    }
     if (written.type || !written.arguments.empty() ||
         !written.lifetimes.empty())
       found.expressions.emplace(value.source, std::move(written));

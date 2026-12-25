@@ -3754,6 +3754,8 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
           const std::vector<std::string> &space = impl.currentNamespace;
+          // Whether the type is one before `::`.
+          bool behind = type && !exprAs<Conversion>(&expression);
           if (path != nullptr) {
             const auto isType = [&](const NamePath &name) {
               return impl.resolveTypeAliasPath(name, space) ||
@@ -3777,8 +3779,11 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             } else if (path->segments.size() > 1) {
               const NamePath owner(std::vector<Token>(
                   path->segments.begin(), path->segments.end() - 1));
-              if (impl.resolveTypeAliasPath(owner, space))
+              const auto known = impl.resolveClassPath(owner, space);
+              if (impl.resolveTypeAliasPath(owner, space) ||
+                  (known && !impl.classInfo(*known).bases.empty()))
                 type = TypeRef(owner);
+              behind = true;
             }
           }
           if (type)
@@ -3794,8 +3799,16 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             types.push_back(&*result.type);
           for (const RegionType &argument : result.arguments)
             types.push_back(&argument);
-          if (writesNothing(types, result.lifetimes, issued))
+          if (!writesNothing(types, result.lifetimes, issued))
+            return;
+          result.inherits =
+              behind && result.type &&
+              result.type->erased.kind == SemanticType::Kind::Class &&
+              !impl.classInfo(result.type->erased.classId).bases.empty();
+          if (!result.inherits)
             result = {};
+          result.arguments.clear();
+          result.lifetimes.clear();
         });
   } catch (const Incomplete &incomplete) {
     result = {.incomplete = incomplete.reason};

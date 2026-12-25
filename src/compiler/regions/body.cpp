@@ -419,20 +419,67 @@ private:
     return written->regions;
   }
 
-  void equate(Point at, const std::vector<Region> &made,
-              const std::vector<Region> &written) {
-    for (std::size_t i = 0; i < made.size(); ++i) {
+  // The lifetimes of this body that written ones stand for.
+  std::vector<Region> ownRegions(const std::vector<Region> &written) {
+    std::vector<Region> result;
+    for (const Region region : written) {
       Region own;
-      if (written[i] <= positions.size())
-        own = callerPosition(written[i]);
-      else if (const auto known = openRegions.find(written[i]);
+      if (region <= positions.size())
+        own = callerPosition(region);
+      else if (const auto known = openRegions.find(region);
                known != openRegions.end())
         own = known->second;
       else
-        own = openRegions.emplace(written[i], temporaryRegion()).first->second;
-      flow(at, made[i], own, "a written lifetime");
-      flow(at, own, made[i], "a written lifetime");
+        own = openRegions.emplace(region, temporaryRegion()).first->second;
+      result.push_back(own);
     }
+    return result;
+  }
+
+  void relateBoth(Point at, const std::vector<Region> &made,
+                  const std::vector<Region> &own) {
+    for (std::size_t i = 0; i < made.size(); ++i) {
+      flow(at, made[i], own[i], "a written lifetime");
+      flow(at, own[i], made[i], "a written lifetime");
+    }
+  }
+
+  void equate(Point at, const std::vector<Region> &made,
+              const std::vector<Region> &written) {
+    relateBoth(at, made, ownRegions(written));
+  }
+
+  // Whether a static call that writes nothing gets its lifetimes from no base:
+  // it goes through a class without bases, or its callee is a member of the
+  // class that this body belongs to.
+  bool namesOwner(const MirInstruction &instruction) const {
+    const HirValue *value =
+        source ? source->findValue(instruction.hirValue) : nullptr;
+    const auto *call = value ? exprAs<Call>(value->source) : nullptr;
+    if (!call || writes.unknown.contains(call))
+      return false;
+    if (exprAs<QualifiedName>(call->callee().get()))
+      return true;
+    const auto declaration = [&](HirClassInstanceId owner) -> ClassId {
+      const auto *type = program.findClassInstance(owner);
+      return type ? type->declaration : 0;
+    };
+    ClassId inside = 0;
+    if (address.kind == MirBodyKind::Function) {
+      if (const auto &owner =
+              program.findFunctionInstance(address.owner)->owner)
+        inside = declaration(*owner);
+    } else if (address.kind == MirBodyKind::Constructor) {
+      inside =
+          declaration(program.findConstructorInstance(address.owner)->owner);
+    } else if (address.kind == MirBodyKind::Destructor) {
+      inside =
+          declaration(program.findDestructorInstance(address.owner)->owner);
+    }
+    const auto *callee =
+        program.findFunctionInstance(*instruction.functionTarget);
+    return exprAs<lang::Variable>(call->callee().get()) && inside != 0 &&
+           callee->owner && inside == declaration(*callee->owner);
   }
 
   // What the expression of an instruction writes, and the expression.
@@ -469,8 +516,12 @@ private:
                  const SignatureShape &signature,
                  const std::vector<Region> &fresh, Point at) {
     const auto *written = writtenBy(instruction);
-    if (!written)
+    if (!written) {
+      if (signature.owner && !signature.owner->empty() &&
+          !namesOwner(instruction))
+        unsupported("a static call that does not show its class");
       return;
+    }
     const auto own = [&](const std::vector<Region> &numbers) {
       std::vector<Region> regions;
       for (const Region number : numbers)
@@ -479,13 +530,19 @@ private:
       return regions;
     };
     const WrittenRegions &all = written->second;
-    if (all.type) {
-      const std::optional<Typed> type =
-          types.written(*output.signature, *all.type);
-      if (!type || !signature.owner ||
-          signature.owner->size() != type->regions.size())
+    // A method with a receiver has the lifetimes of the receiver.
+    if (all.type && (signature.owner || !all.inherits)) {
+      std::optional<Typed> type = types.written(*output.signature, *all.type);
+      if (!type || !signature.owner)
         return;
-      equate(at, own(*signature.owner), type->regions);
+      const auto *callee =
+          program.findFunctionInstance(*instruction.functionTarget);
+      type->regions = ownRegions(type->regions);
+      type = asBase(at, *type, program.findClassInstance(*callee->owner)->type,
+                    staticRegion, "a written lifetime");
+      if (!type || signature.owner->size() != type->regions.size())
+        return;
+      relateBoth(at, own(*signature.owner), type->regions);
     }
     std::vector<std::vector<Region>> given(signature.arguments.size());
     std::vector<bool> said(signature.arguments.size());
@@ -543,8 +600,8 @@ private:
       if (binding.variable && writes.locals.contains(binding.variable) &&
           !writtenLocals.contains(binding.id))
         return unsupported("a lifetime written for a local without storage");
-    for (const auto &[expression, unused] : writes.expressions)
-      if (!writtenExpressions.contains(expression) &&
+    for (const auto &[expression, written] : writes.expressions)
+      if (!written.inherits && !writtenExpressions.contains(expression) &&
           !readsConstant(expression))
         return unsupported("a lifetime written where no operation shows it");
   }

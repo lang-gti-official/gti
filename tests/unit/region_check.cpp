@@ -4109,17 +4109,38 @@ int main() {
 // A closure's text is a part of the function around it. A lifetime written in
 // either one leaves both unjudged.
 GTI_UNIT_TEST(region_check_written_in_closures) {
-  return check(
-      "lifetimes written in closures", R"(
+  return check("lifetimes written in closures", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int take<T>(T x) { return 1; }
 int around<lifetime b>(V<b> y) {
   auto f = [](V<_> x) -> int { return take<V<static>>(x); };
   return f(y);
 }
+// What is written about a capture binds the calls of the closure.
+void made<lifetime b>(V<b> y) {
+  auto g = [y]() -> void { [[discard]] take<V<static>>(y); };
+}
+void called<lifetime b>(V<b> y) {
+  auto g = [y]() -> void { [[discard]] take<V<static>>(y); };
+  g();
+}
+void run<F>(F f) { f(); }
+void passed<lifetime b>(V<b> y) {
+  auto g = [y]() -> void { [[discard]] take<V<static>>(y); };
+  run(g);
+}
+// The same for the parameter of a constructor.
+class K { public: int v; K(V<_> y) : v(take<V<static>>(y)) {} };
+int constructed() { int k = 1; K z{V(k)}; return z.v; }
 int main() { return 0; }
 )",
-      {{"around", rejected, "must outlive static"}, {"closure 1", accepted}});
+               {{"around", rejected, "must outlive static"},
+                {"closure 1", accepted},
+                {"made", accepted},
+                {"called", rejected, "must outlive static"},
+                {"passed", rejected, "must outlive static"},
+                {"K::constructor", accepted},
+                {"constructed", rejected, "the end of its storage"}});
 }
 
 // A callee that takes a closure as `F` sees only its captures' slots. What the
@@ -4404,13 +4425,15 @@ int main() { return Fields().k; }
                 {"plainAlias", accepted}}) +
          // A name that goes through a class (gti#1475). `V<static>::read`
          // needs `static`; without a lifetime each call chooses its own.
-         check("members of classes with lifetimes", R"(class V<lifetime a> {
+         check(
+             "members of classes with lifetimes", R"(class V<lifetime a> {
 public:
   static constexpr int count = 1;
   int&<a> n;
   V(int&<a> n) : n(n) {}
   static int read(int&<a> x) { return x; }
   int through<lifetime b>(int&<b> x) { return read(x); }
+  int own() { return this.n; }
 };
 class Outer {
 public:
@@ -4431,6 +4454,22 @@ public:
   static int twice(int x) { return x; }
   Plain() = default;
 };
+using Named = Derived;
+class Again : public Derived {
+public:
+  Again(int&<static> n) : Derived(n) {}
+  int bare<lifetime b>(int&<b> y) { return read(y); }
+  int base() { return Derived::own(); }
+};
+class Middle<lifetime m> : public V<m> {
+public:
+  Middle(int&<m> n) : V(n) {}
+};
+int again<lifetime b>(int&<b> y) { return Again::read(y); }
+int named<lifetime b>(int&<b> y) { return Named::read(y); }
+int derivedOk(int&<static> y) { return Again::read(y) + Named::read(y); }
+int middle<lifetime b, lifetime c>(int&<b> y) { return Middle<c>::read(y); }
+int middleOk<lifetime b>(int&<b> y) { return Middle<b>::read(y) + Middle<_>::read(y); }
 int written<lifetime b>(int&<b> y) { return V<static>::read(y); }
 int inferred<lifetime b>(int&<b> y) { return V<_>::read(y); }
 int nested<lifetime b>(int&<b> y) { return Outer::In<static>::read(y); }
@@ -4439,13 +4478,21 @@ int field<lifetime b>(int&<b> y) { return V<static>::count; }
 int plain(int x) { return Plain::twice(x); }
 int main() { return plain(1); }
 )",
-               {{"written", rejected, "must outlive static"},
-                {"inferred", accepted},
-                {"nested", rejected, "must outlive static"},
-                {"field", accepted},
-                {"derived", accepted},
-                {"V::through", accepted},
-                {"plain", accepted}}) +
+             {{"written", rejected, "must outlive static"},
+              {"inferred", accepted},
+              {"nested", rejected, "must outlive static"},
+              {"field", accepted},
+              // A class sets its base's lifetimes for the members it inherits.
+              {"derived", rejected, "must outlive static"},
+              {"again", rejected, "must outlive static"},
+              {"named", rejected, "must outlive static"},
+              {"derivedOk", accepted},
+              {"middle", rejected, "'b' must outlive 'c'"},
+              {"middleOk", accepted},
+              {"Again::bare", unsupported, "does not show its class"},
+              {"Again::base", accepted},
+              {"V::through", accepted},
+              {"plain", accepted}}) +
          // An associated type, and what the program does not say by name.
          check("written lifetimes of other declarations", R"(
 import std.meta;
