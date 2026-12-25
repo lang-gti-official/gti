@@ -17,6 +17,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -26,6 +27,10 @@
 namespace lang {
 
 enum class IntrinsicKind;
+
+// A reason of the RFC 0021 check to leave a body unsupported that no program
+// should lead to starts with this.
+inline constexpr std::string_view internalErrorReason = "internal error: ";
 
 // Indexes RegionScheme::regions. Region 0 of every scheme is `static`.
 using SchemeRegion = std::uint32_t;

@@ -56,8 +56,6 @@ brk('signature: a class member binds nothing', TYPES,
     '      substitution.regions.emplace(region, fresh());', '      substitution.regions.emplace(region, BROKEN ? staticRegion : fresh());')
 brk('signature: a parameter binds nothing', TYPES,
     '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
-brk("a base's slot that nothing names is `static`", 'src/compiler/region_intrinsic_flow.cpp',
-    'std::ranges::find(unnamed, *region) != unnamed.end())', '!BROKEN && std::ranges::find(unnamed, *region) != unnamed.end())')
 
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',

@@ -2809,8 +2809,8 @@ struct Swap<A, B> { mut A first;
   mut std::unique_ptr<Swap<B, A>> next = std::unique_ptr<Swap<B, A>>();
   Swap(mut A first) : first(std::move(first)) {} };
 struct Turn<lifetime a, lifetime b> { int&<a> x; int&<b> y;
-  std::vector<Turn<b, a>> kids;
-  Turn(int&<a> x, int&<b> y) : x(x), y(y), kids() {}
+  mut std::vector<Turn<b, a>> kids{};
+  Turn(int&<a> x, int&<b> y) : x(x), y(y) {}
   ~Turn() { int n = this.x; } };
 int two() { mut std::vector<Two<_>> list{}; int x = 1; list.push_back(Two<_>(x));
   return 0; }
