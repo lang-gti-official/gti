@@ -8,6 +8,7 @@
 
 #include "body.h"
 #include "override.h"
+#include "suggestion.h"
 #include "written.h"
 
 #include "gti/hir.h"
@@ -49,7 +50,7 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes)
-      : hir(hir), program(program), types(program, schemes),
+      : hir(hir), program(program), schemes(schemes), types(program, schemes),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -77,6 +78,7 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    suggest();
     RegionCheckReport result;
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
@@ -90,6 +92,7 @@ public:
 private:
   const HirProgram &hir;
   const MirProgram &program;
+  RegionSchemeProvider &schemes;
   TypeTable types;
   InferredTable inferred;
   std::map<Key, std::vector<Key>> callers;
@@ -100,6 +103,9 @@ private:
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
+  // The same for a suggestion of what to write. Empty where the relation
+  // cannot be written in the signature.
+  std::map<Key, std::vector<std::optional<SuggestionNeed>>> errorNeeds;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
@@ -626,6 +632,7 @@ private:
       report.errors = std::move(certain);
       about = std::move(certainAbout);
     }
+    needsOf(key, generated, about);
     errorRelations[key] = std::move(about);
     // What stands in for an unsupported part says nothing about callers.
     if (!report.unsupported.empty())
@@ -647,6 +654,90 @@ private:
       ++report.unsupported[*missing];
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
+    }
+  }
+
+  void needsOf(const Key &key, const GeneratedBody &generated,
+               const std::vector<std::optional<Relation>> &about) {
+    auto &needs = errorNeeds[key];
+    needs.clear();
+    // The slots of a type argument have no place in the written signature.
+    if (!generated.signature || generated.signature->names.size() !=
+                                    generated.signature->unwritten.size())
+      return;
+    const auto end = [&](Region region) -> std::optional<SuggestionEnd> {
+      using Kind = SuggestionEnd::Kind;
+      if (region == staticRegion)
+        return SuggestionEnd{Kind::Static};
+      if (const auto slot = generated.resultSlots.find(region);
+          slot != generated.resultSlots.end())
+        return SuggestionEnd{Kind::Result, slot->second};
+      if (const auto position = generated.positionOf.find(region);
+          position != generated.positionOf.end())
+        return SuggestionEnd{Kind::Position, position->second};
+      return std::nullopt;
+    };
+    for (const std::optional<Relation> &relation : about) {
+      needs.emplace_back();
+      if (!relation)
+        continue;
+      const auto longer = end(relation->first);
+      const auto shorter = end(relation->second);
+      if (longer && shorter)
+        needs.back() = {*longer, *shorter};
+    }
+  }
+
+  std::optional<SuggestionBody> suggestionBody(const Key &key) const {
+    using Owner = SchemeOwner::Kind;
+    const auto ownerOf = [&](HirClassInstanceId id) -> ClassId {
+      const auto found =
+          std::ranges::find(hir.classInstances(), id, &HirClassInstance::id);
+      return found == hir.classInstances().end() ? 0 : found->declaration;
+    };
+    if (key.first == MirBodyKind::Function) {
+      const auto *function = hir.findFunctionInstance(key.second);
+      if (function && function->source)
+        return SuggestionBody{
+            .owner = {Owner::Function, function->declaration},
+            .function = function->source,
+            .ownerClass = function->owner ? ownerOf(*function->owner) : 0};
+    }
+    if (key.first == MirBodyKind::Constructor) {
+      const auto *constructor = hir.findConstructorInstance(key.second);
+      if (constructor && constructor->source && constructor->declaration != 0)
+        return SuggestionBody{
+            .owner = {Owner::Constructor, constructor->declaration},
+            .constructor = constructor->source,
+            .ownerClass = ownerOf(constructor->owner)};
+    }
+    return std::nullopt;
+  }
+
+  // Says what to write for the bodies whose signature lacks a relation.
+  void suggest() {
+    std::vector<SuggestionReliance> reliances;
+    for (auto &[key, report] : reports) {
+      if (report.verdict != RegionVerdict::Rejected)
+        continue;
+      std::vector<SuggestionNeed> needs;
+      const auto &found = errorNeeds[key];
+      const auto &about = errorRelations[key];
+      bool complete = true;
+      for (std::size_t i = 0; i < about.size(); ++i)
+        if (about[i] && i < found.size() && found[i])
+          needs.push_back(*found[i]);
+        else
+          complete = complete && !about[i];
+      const auto body = suggestionBody(key);
+      if (needs.empty() || !complete || !body)
+        continue;
+      if (reliances.empty())
+        for (const auto &[other, relations] : inferred)
+          if (const auto member = suggestionBody(other))
+            reliances.push_back({*member, &relations});
+      report.suggestion =
+          suggestLifetimes(hir, schemes, *body, needs, reliances);
     }
   }
 
@@ -943,6 +1034,16 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       for (const std::string &step : error.path)
         out << "    through " << step << '\n';
     }
+    if (body.suggestion && sources && body.verdict == RegionVerdict::Rejected)
+      if (const auto written = writeSuggestion(*body.suggestion, *sources)) {
+        for (const WrittenSuggestion::Head &head : written->heads)
+          out << "  write at " << head.source << ':' << head.line << ": "
+              << head.text << '\n';
+        for (const WrittenSuggestion::Edit &edit : written->edits)
+          out << "region-check edit: start=" << edit.start
+              << " end=" << edit.end << " file=" << edit.source
+              << " text=" << edit.replacement << '\n';
+      }
     if (body.verdict == RegionVerdict::Rejected) {
       // One line for one place: a scope's end is several accesses.
       std::set<std::string> lines;

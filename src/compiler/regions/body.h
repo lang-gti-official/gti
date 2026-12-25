@@ -55,6 +55,8 @@ struct GeneratedBody {
   std::map<Region, std::size_t> positionOf;
   // The result's copies of `static`: what `return` needs is no store.
   std::set<Region> staticResults;
+  // The slot of the result that each of its copies stands for.
+  std::map<Region, std::size_t> resultSlots;
 };
 
 // Where control can go after a block; 0 is nowhere.

@@ -1,0 +1,173 @@
+// The lifetimes that the check of RFC 0021 suggests where a signature lacks a
+// relation: they are written as shown, and the program then passes the check.
+#include "gti/frontend.h"
+#include "gti/region_check.h"
+#include "unit_test.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace lang;
+
+namespace {
+
+struct Checked {
+  std::size_t rejected = 0;
+  std::vector<std::string> heads;
+  // The program with everything written that was suggested.
+  std::string corrected;
+  std::string diagnostics;
+};
+
+Checked check(const std::string &source) {
+  std::optional<RegionCheckReport> report;
+  FrontendOptions options;
+  options.lowerReachableOnly = true;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const FrontendResult result =
+      Frontend(options).analyze(std::filesystem::current_path() / "main.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  Checked checked{.corrected = source};
+  for (const Diagnostic &diagnostic : result.diagnostics)
+    checked.diagnostics += diagnostic.message + '\n';
+  if (!report) {
+    checked.diagnostics += "no program was checked\n";
+    return checked;
+  }
+  std::vector<WrittenSuggestion::Edit> edits;
+  for (const RegionBodyReport &body : report->bodies) {
+    if (body.verdict != RegionVerdict::Rejected)
+      continue;
+    ++checked.rejected;
+    if (!body.suggestion)
+      continue;
+    const auto written = writeSuggestion(*body.suggestion, result.sources);
+    if (!written) {
+      checked.diagnostics += "a suggestion cannot be written\n";
+      continue;
+    }
+    for (const WrittenSuggestion::Head &head : written->heads)
+      checked.heads.push_back(head.text);
+    edits.insert(edits.end(), written->edits.begin(), written->edits.end());
+  }
+  std::ranges::sort(edits, std::ranges::greater{},
+                    &WrittenSuggestion::Edit::start);
+  for (const WrittenSuggestion::Edit &edit : edits)
+    checked.corrected.replace(edit.start, edit.end - edit.start,
+                              edit.replacement);
+  return checked;
+}
+
+struct Case {
+  std::string_view what;
+  std::string source;
+  // Empty where nothing can be suggested.
+  std::vector<std::string> heads;
+};
+
+const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
+                        "};\n";
+const std::string start = "int main() { return 0; }\n";
+
+} // namespace
+
+GTI_UNIT_TEST(region_suggestion_is_right) {
+  const std::vector<Case> cases = {
+      {"a method that promises more than its receiver gives",
+       box +
+           "class Cursor<lifetime o> {\n  mut Box&<o> box;\npublic:\n"
+           "  Cursor(mut Box&<o> b) : box(b) {}\n"
+           "  int&<o> value() { return this.box.value; }\n};\n" +
+           "int use(mut Box& b) { Cursor c{b}; return c.value(); }\n" + start,
+       {"int&<this> value()"}},
+      {"a class that holds a borrow without saying so",
+       "class View {\n  int& value;\npublic:\n"
+       "  View(int& value) : value(value) {}\n};\n"
+       "class Outer {\n  mut View view;\npublic:\n"
+       "  Outer(int& value) : view(View(value)) {}\n"
+       "  mut View& get() mut { return this.view; }\n};\n"
+       "int main() { int x = 1; mut Outer outer{x};\n"
+       "  mut View& view = outer.get(); return 0; }\n",
+       {"mut View<a>&<this> get() mut", "class View<lifetime a>",
+        "int&<a> value", "View(int&<a> value)", "class Outer<lifetime a>",
+        "mut View<a> view", "Outer(int&<a> value)"}},
+      {"an operator that returns its argument",
+       "class Same {\npublic:\n  Same() {}\n"
+       "  std::string_view operator()(std::string_view s) { return s; }\n"
+       "};\nint main() { Same same{}; return int(same(\"a\").size()); }\n",
+       {"std::string_view<a> operator()<lifetime a>(std::string_view<a> s)"}},
+      {"a method on the line of its class",
+       "class Same { public: Same() {} std::string_view pick(std::string_view "
+       "s) { return s; } };\n"
+       "int main() { Same same{}; return int(same.pick(\"a\").size()); }\n",
+       {"std::string_view<a> pick<lifetime a>(std::string_view<a> s)"}},
+      {"a factory whose result holds one argument's borrow in another's",
+       "struct Slot { mut std::string_view label = \"none\"; "
+       "Slot() = default; };\n"
+       "struct Surface { mut Slot* slot = nullptr;\n"
+       "  mut std::string_view label = \"none\"; Surface() = default; };\n"
+       "Surface make(mut Slot& slot, std::string_view text) {\n"
+       "  mut Surface surface{}; surface.slot = &slot; surface.label = text;\n"
+       "  return surface;\n}\n"
+       "int main() { mut Slot slot{};\n"
+       "  return int(make(slot, \"a\").label.size()); }\n",
+       {"Surface<a> make<lifetime a>(mut Slot<a>& slot, std::string_view "
+        "text)",
+        "struct Slot<lifetime a>", "mut std::string_view<a> label",
+        "struct Surface<lifetime a>", "mut Slot<a>* slot"}},
+      {"an override, whose base decides",
+       "class Picker<T> {\npublic:\n  Picker() {}\n"
+       "  virtual T pick(T a) { return a; }\n};\n"
+       "class Literal : public Picker<std::string_view> {\npublic:\n"
+       "  Literal() : Picker<std::string_view>() {}\n"
+       "  std::string_view pick(std::string_view a) override { return \"b\"; "
+       "}\n};\nint main() { Literal literal{};\n"
+       "  Picker<std::string_view>& base = literal;\n"
+       "  return int(base.pick(\"a\").size()); }\n",
+       {}},
+  };
+  int failures = 0;
+  for (const Case &item : cases) {
+    const Checked first = check(item.source);
+    const auto fail = [&](std::string_view why, const std::string &text) {
+      std::cerr << item.what << ": " << why << '\n' << text;
+      ++failures;
+    };
+    if (!first.diagnostics.empty() || first.rejected == 0) {
+      fail("the program should compile and be rejected", first.diagnostics);
+      continue;
+    }
+    auto wanted = item.heads, found = first.heads;
+    std::ranges::sort(wanted);
+    std::ranges::sort(found);
+    if (wanted != found) {
+      std::string text;
+      for (const std::string &head : first.heads)
+        text += "  " + head + '\n';
+      fail("other lifetimes are suggested", text);
+      continue;
+    }
+    if (item.heads.empty())
+      continue;
+    const Checked second = check(first.corrected);
+    if (!second.diagnostics.empty() || second.rejected != 0)
+      fail("the corrected program is still rejected",
+           first.corrected + second.diagnostics);
+  }
+  return failures;
+}
