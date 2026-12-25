@@ -523,6 +523,13 @@ class RunTest(unittest.TestCase):
             comparison.classify_rust(1, dies.format("o") + dies.format("p"), source).blamed,
             ["o", "p"])
 
+    def test_the_function_of_an_error_is_that_of_its_own_place(self) -> None:
+        source = ("struct A;\nimpl A { fn one() {} fn two() { body } }\nfn main() {\n  ends\n}\n")
+        output = ("error[E0597]: `a` does not live long enough\n --> p.rs:2:36\n  |\n"
+                  "note: requirement from here\n --> p.rs:4:3\n")
+        self.assertEqual(comparison.classify_rust(1, output, source).functions, ["two"])
+        self.assertEqual(comparison.classify_rust(1, output.replace("2:36", "2:18"), source).functions, ["one"])
+
     def test_two_faults_on_one_variable(self) -> None:
         """What rustc said of `drop_through_mut.writes/loop/move`, about `o` both times."""
         case = model.parse_key("string/class/push/loop/move/value")

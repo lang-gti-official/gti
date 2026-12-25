@@ -3253,10 +3253,13 @@ NAMED = ("concept observed<T> {\n  typename element;\n  int id(T source);\n};\n"
          "  using Placed = Look<static>;\n#else\n  using Placed = Look<static>;\n#endif\n  Home() {}\n};\n"
          "for concept observed<Home> {\n  using element = Look<static>;\n  int id(Home source) { return 1; }\n};\n"
          "using Near = Look<static>;\nusing Far = observed<Home>::element;\n"
-         "void filled<T, U = Look<static>>(T x, U y) {}\n",
+         "void filled<T, U = Look<static>>(T x, U y) {}\n"
+         "class Usual<T = Look<static>> {\npublic:\n  Usual() {}\n  void add(T x) mut {}\n};\n",
          "trait Observed { type Element; }\nstruct Home;\nimpl Observed for Home { type Element = Look<'static>; }\n"
          "type Near = Look<'static>;\ntype Far = <Home as Observed>::Element;\n"
-         "fn filled<T>(x: T, y: Look<'static>) {}\n")
+         "fn filled<T, U>(x: T, y: U) {}\n"
+         "struct Usual<T = Look<'static>> { held: Vec<T> }\n"
+         "impl<T> Usual<T> { fn new() -> Self { Usual { held: vec![] } } fn add(&mut self, x: T) {} }\n")
 # What a body does with `y`, where `@` is the lifetime it writes, and whether an exact match is needed.
 WRITES = {
     "local": ("Look<@> q = y;", "let q: Look<'@> = y;", False),
@@ -3303,13 +3306,20 @@ def written_in_body() -> tuple[Route, ...]:
             ("class_alias", "int n = same<Home::Kind>(y).n;", "let n = *same::<Near>(y).n;"),
             ("class_alias_in_if", "int n = same<Home::Placed>(y).n;", "let n = *same::<Near>(y).n;"),
             ("alias_called", "int n = Near(y.n).n;", "let n = *(Near { n: y.n }).n;"),
-            ("default_argument", "filled(1, y);", "filled::<i32>(1, y);")):
+            ("class_default", "mut Usual<> q{};\n  q.add(y);", "let mut q: Usual = Usual::new();\n  q.add(y);")):
         for wrong in (False, True):
             source = "b" if wrong else "static"
             routes.append(uncalled(name + ("_not_static" if wrong else ""), T(
                 WRITTEN[0] + NAMED[0] + f"void write<lifetime a, lifetime b>(Look<{source}> y) {{\n  {gti}\n}}",
                 WRITTEN[1] + NAMED[1] + f"fn write<'a, 'b>(y: Look<'{source}>) {{\n  {rust}\n}}"),
                 ("std.utility", "std.vector"), f"written_in_body.{name}" if wrong else "", owners=("int",)))
+    # A default is not used for a type that an argument gives.
+    for name, call in ("default_argument", "filled(1, y);"), ("default_argument_explicit", "filled<int>(1, y);"):
+        for suffix, source in ("", "static"), ("_deduced", "b"):
+            routes.append(uncalled(name + suffix, T(
+                WRITTEN[0] + NAMED[0] + f"void write<lifetime a, lifetime b>(Look<{source}> y) {{\n  {call}\n}}",
+                WRITTEN[1] + NAMED[1] + f"fn write<'a, 'b>(y: Look<'{source}>) {{\n  filled(1, y);\n}}"),
+                ("std.utility", "std.vector"), "", owners=("int",)))
     # Alone in its class, an alias stands for the lifetime of the object.
     for wrong in (False, True):
         source = "b" if wrong else "a"

@@ -326,13 +326,14 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
     start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
     before_main = source.count("\n", 0, start.start() if start else 0)
     blamed, functions = set(), set()
-    starts = [(source.count("\n", 0, found.start(1)) + 1, found[1])
-              for found in re.finditer(r"^ *(?:pub )?(?:async )?fn (\w+)", source, re.M)]
-    for text, line in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):\d+$",
+    starts = [((source.count("\n", 0, found.start()) + 1, found.start() - source.rfind("\n", 0, found.start())),
+               found[1]) for found in re.finditer(r"\bfn (\w+)", source)]
+    # Only the place of the error itself, never that of a note.
+    for text, line, column in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):(\d+)$",
                                  output, re.M):
         name = re.search(r"`\*?(\w+)", text)
         blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
-        functions.update([name for start, name in starts if start <= int(line)][-1:])
+        functions.update([name for start, name in starts if start <= (int(line), int(column))][-1:])
     return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed), functions=sorted(functions),
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 
