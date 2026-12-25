@@ -207,9 +207,11 @@ class Gate:
         reached, gone, setting = 0, [], self.args.default_setting
         with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
             for number, one in enumerate(listed["reasons"]):
-                for nth, key in enumerate(one["pairs"]):
+                texts = [render(known[key]).gti for key in one.get("pairs", [])]
+                texts += [(ROOT / name).read_text(encoding="utf-8") for name in one.get("programs", [])]
+                for nth, text in enumerate(texts):
                     file = Path(folder) / f"unproven-{number}-{nth}.gti"
-                    file.write_text(render(known[key]).gti, encoding="utf-8")
+                    file.write_text(text, encoding="utf-8")
                     found = self.check(file, "all")
                     if found.kind == one["kind"] and (found.kind == NOT_JUDGED or one["reason"] in found.why):
                         reached += 1
@@ -227,6 +229,8 @@ class Gate:
                  if text not in tests and not any(text in reason or reason in text for reason in programs)}
         print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a unit test, "
               f"{len(open_)} with neither")
+        if not source:
+            self.problems.append("unproven: no source of the checker here, so its reasons were not looked at")
         for file, texts in sorted(Counter(open_.values()).items()):
             print(f"    {file}: {texts}: " + "; ".join(text for text, where in open_.items() if where == file))
         if not reached:

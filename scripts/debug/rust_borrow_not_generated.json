@@ -1,7 +1,7 @@
 {
  "about": "What no generated pair contains, so no number of the comparison says anything about it. `refused` has a valid program for each form that GTI refuses if it borrows. A run fails once GTI takes one, or refuses it for another reason: then the form needs pairs.",
  "not_generated": [
-  {"form": "an algorithm or container of the library that calls an operator or a closure of the program, such as `std::sort`", "known": "The right program is unsupported, because closures are not judged yet. By hand: a wrong one is rejected."},
+  {"form": "an algorithm or container of the library that calls an operator or a closure of the program, such as `std::sort`", "known": "By hand on 6c0a1830e, `std::sort` with a closure: the right program is accepted. One that keeps an element in a capture is rejected, but only with errors inside the library."},
   {"form": "formatting and hashing a type of the program"},
   {"form": "a call operator that consumes its object, `operator()() &&`", "known": "By hand on 9e8f1b7c8: the wrong program is rejected and the right one accepted."},
   {"form": "an initializer of a global, `static` or `thread_local` variable that calls a function"},

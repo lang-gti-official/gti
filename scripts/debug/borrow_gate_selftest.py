@@ -196,7 +196,10 @@ class Data(unittest.TestCase):
         for one in listed["reasons"]:
             with self.subTest(reason=one["reason"]):
                 self.assertIn(one["kind"], (UNSUPPORTED, NOT_JUDGED))
-                self.assertTrue(one["pairs"] and set(one["pairs"]) <= known)
+                pairs, files = one.get("pairs", []), one.get("programs", [])
+                self.assertTrue(pairs or files)
+                self.assertLessEqual(set(pairs), known)
+                self.assertTrue(all((gate.ROOT / file).is_file() for file in files))
 
     def test_no_name_of_a_machine(self) -> None:
         for file in [Path(gate.__file__), *gate.DATA.rglob("*")]:
