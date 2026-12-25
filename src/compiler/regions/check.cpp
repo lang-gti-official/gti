@@ -147,8 +147,8 @@ private:
     InferredTable needs = inferred;
     for (const Key &key : seen)
       if (const auto signature = signatures.find(key);
-          signature != signatures.end() && relating.contains(key) &&
-          publishes(key))
+          signature != signatures.end() && signature->second &&
+          relating.contains(key) && publishes(key))
         needs.insert_or_assign(key, signature->second->everyNeed());
     for (const Key &key : seen)
       if (reports.at(key).verdict == RegionVerdict::Rejected)
