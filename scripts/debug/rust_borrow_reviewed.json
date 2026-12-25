@@ -282,5 +282,17 @@
     "outcome": "UNSOUND?",
     "issue": 1515,
     "reason": "A destructor reads the payload of an enum that ended before it. The enum itself has no destructor, so today's checker does not see its end."
+  },
+  {
+    "match": "*/lost_need.*_function_ptr_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1514,
+    "reason": "The function's body needs an argument that is static. The function pointer does not say so."
+  },
+  {
+    "match": "*/lost_need.*_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1519,
+    "reason": "The callable's body needs an argument that lives longer. A std::function_ref or a generic function calls it without that."
   }
 ]

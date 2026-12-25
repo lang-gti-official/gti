@@ -110,6 +110,8 @@ RUST_BORROW = frozenset({
     "E0106", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
     "E0597", "E0621", "E0700", "E0712", "E0713", "E0716"})
 RUST_LIFETIME = "lifetime may not live long enough"
+# A closure or function that needs one lifetime where a trait promises every one.
+RUST_NOT_GENERAL = re.compile(r"implementation of `Fn(Mut|Once)?` is not general enough")
 # A function pointer for one lifetime where one for every lifetime is needed. A wrong type has
 # the same code and first line, but not this note.
 RUST_GENERAL = "one type is more general than the other"
@@ -148,7 +150,7 @@ CRASHED, OVER_LIMIT = "crash", "over limit"
 BROKEN = (ICE, CRASHED, OVER_LIMIT)
 # Shapes whose wrong pairs are about a relation that a signature leaves out. They have right
 # pairs with the same words, so `unrelated`, which takes a route out of the count, is not for them.
-LACKS_RELATION = ("own_storage_given", "callable_owns_list")
+LACKS_RELATION = ("own_storage_given", "callable_owns_list", "lost_need")
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
 # The new checker's reason for a body that lowering did not finish.
@@ -389,6 +391,7 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
             continue
         errors.append((code, text))
         if not (code in RUST_BORROW or not code and RUST_LIFETIME in text
+                or not code and RUST_NOT_GENERAL.fullmatch(text)
                 or text == RUST_OVERRIDE and "lifetime mismatch" in block
                 or text == RUST_SIGNATURE and "the lifetime requirements from the" in block
                 or code == "E0308" and RUST_GENERAL in block):
@@ -404,7 +407,8 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
     # Only the place of the error itself, never that of a note.
     for text, line, column in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):(\d+)$",
                                  output, re.M):
-        name = re.search(r"`\*?(\w+)", text)
+        # This message names a trait, not a variable.
+        name = None if RUST_NOT_GENERAL.fullmatch(text) else re.search(r"`\*?(\w+)", text)
         blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
         functions.update([MAIN.get(name, name) for start, name in starts if start <= (int(line), int(column))][-1:])
     return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed), functions=sorted(functions),

@@ -9,5 +9,6 @@
  {"name": "own_storage_given", "match": "*/own_storage_given.*/once/none/*", "pairs": 96},
  {"name": "own_storage_lent", "match": "*/own_storage_lent.*/once/none/*", "pairs": 148},
  {"name": "place_end", "match": "*/place_end.*/once/none/*", "pairs": 232},
+ {"name": "lost_need", "match": "*/lost_need.*/once/none/*", "pairs": 102},
  {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80}
 ]

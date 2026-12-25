@@ -4835,6 +4835,138 @@ PLACES_AND_ENDS = Group(
     "a tuple and a nested struct. A base class is a field.", (Shape("place_end", place_ends()),))
 
 
+# A conversion that loses a need. The target of a call keeps its argument, so the argument has to
+# live long enough, and the type it is converted to does not say so. By what the argument has to
+# outlive, by the conversion and by what is converted. Rust writes the need that GTI infers.
+NEED_CLASSES = (
+    "import std.functional;\nimport std.string;\n"
+    "class Keep<lifetime a> {\n  mut std::string_view<a> text;\npublic:\n  Keep(std::string_view<a> text) : text(text) {}\n"
+    "  void put(std::string_view<a> next) mut { this.text = next; }\n  std::string_view<a> get() { return this.text; }\n};\n",
+    "struct Keep<'a> { text: &'a str }\nimpl<'a> Keep<'a> {\n  fn new(text: &'a str) -> Self { Keep { text } }\n"
+    "  fn put(&mut self, next: &'a str) { self.text = next; }\n  fn get(&self) -> &'a str { self.text }\n}\n")
+# The callable's type, whether it changes what it captures, the call, and what is read after it.
+NEEDS = {
+    "static": (("std::string_view<static>(std::string_view)", "(&str) -> &'static str"), False,
+               ("kept = call(text.view());", "kept = call(&text);"),
+               ('mut std::string_view<static> kept = "none";', 'let mut kept: &\'static str = "none";'), ("kept", "kept")),
+    "parameter": (("void(mut Keep&, std::string_view)", "(&mut Keep, &str)"), False,
+                  ("call(keep, text.view());", "call(&mut keep, &text);"),
+                  ('mut Keep<_> keep{"none"};', 'let mut keep = Keep::new("none");'), ("keep.get()", "keep.get()")),
+    "capture": (("void(std::string_view) mut", "(&str)"), True, ("call(text.view());", "call(&text);"),
+                ('mut Keep<_> keep{"none"};', 'let mut keep = Keep::new("none");'), ("keep.get()", "keep.get()"))}
+# The parameters and body of a target: one that keeps the argument, one that only reads it.
+NEED_BODIES = {
+    "static": (("(std::string_view x) -> std::string_view<static>", "(x: &'static str) -> &'static str", "(x: &str) -> &'static str"),
+               ('mut Keep<static> own{"none"}; own.put(x); return own.get();', "let mut own: Keep<'static> = Keep::new(\"none\"); own.put(x); own.get()"),
+               ('uint64_t size = x.size(); return "none";', 'let _size = x.len(); "none"')),
+    "parameter": (("(mut Keep& to, std::string_view x) -> void", "<'a>(to: &mut Keep<'a>, x: &'a str)", "(to: &mut Keep, x: &str)"),
+                  ("to.put(x);", "to.put(x)"), ('uint64_t size = x.size(); to.put("none");', 'let _size = x.len(); to.put("none")')),
+    "capture": (("(std::string_view x) -> void", "(x: &str)", "(x: &str)"),
+                ("keep.put(x);", "keep.put(x)"), ('uint64_t size = x.size(); keep.put("none");', 'let _size = x.len(); keep.put("none")'))}
+CONVERSIONS = {
+    "function_ptr": ("std::function_ptr<$t> call{$v};", "let call: fn$t = $v;"),
+    "function_ref": ("$mauto from = $v;\n  $mstd::function_ref<$t> call{from};", "let $mfrom = $v;\n  let $mcall: &$mdyn $f$t = &$mfrom;"),
+    "function": ("std::function<$t> call{$v};", "let call: Box<dyn Fn$t> = Box::new($v);"),
+    "move_only": ("$mstd::move_only_function<$t> call{$v};", "let $mcall: Box<dyn $f$t + '_> = Box::new($v);"),
+    "generic": ("", "")}
+
+
+def lost_needs() -> tuple[Route, ...]:
+    routes = []
+    for need, (kinds, changes, call, begin, end) in NEEDS.items():
+        (header, written, plain), *bodies = NEED_BODIES[need]
+        parameters, result = header.split(" -> ")
+        for source in ("closure", "object") if changes else ("function", "closure", "capturing", "method", "object"):
+            for conversion, texts in CONVERSIONS.items():
+                # GTI-S2018: no owner of a callable keeps a borrow. The LLVM backend can't refer to
+                # a plain function through `std::function_ref` yet (O-LLVM-05).
+                if (source, conversion) == ("function", "function_ref") \
+                        or conversion == "function_ptr" and source in ("capturing", "object") \
+                        or changes and conversion not in ("function_ref", "generic"):
+                    continue
+                for side, body in zip(("wrong", "right"), bodies):
+                    types = written if side == "wrong" else plain
+                    gti, rust = "", ""
+                    # A closure in Rust can't bind a lifetime by name, and this one needs none.
+                    value = (f"[{'mut &keep' if changes else 'k' if source == 'capturing' else ''}]{parameters}"
+                             f"{'' if result == 'void' else f' -> {result}'} {{ {'int own_k = k; ' * (source == 'capturing')}{body[0]} }}",
+                             f"|{(plain if need == 'parameter' else types).split(')')[0][1:]}|"
+                             f"{types.split(')')[-1]} {{ {'let _k = k; ' * (source == 'capturing')}{body[1]} }}")
+                    if source == "function":
+                        gti, rust = f"{result} target{parameters} {{ {body[0]} }}\n", f"fn target{types} {{ {body[1]} }}\n"
+                        value = "target", "target"
+                    elif source == "method":
+                        # A method is no value, so a closure calls it.
+                        gti = f"struct Kit {{ Kit() = default; {result} target{parameters} {{ {body[0]} }} }};\n"
+                        rust = f"struct Kit;\nimpl Kit {{ fn target{types.replace('(', '(&self, ', 1)} {{ {body[1]} }} }}\n"
+                        given = "to, x" if need == "parameter" else "x"
+                        value = (f"[]{parameters}{'' if result == 'void' else f' -> {result}'} "
+                                 f"{{ Kit kit{{}}; {'return ' * (result != 'void')}kit.target({given}); }}",
+                                 f"|{(plain if need == 'parameter' else types).split(')')[0][1:]}|{types.split(')')[-1]} {{ Kit.target({given}) }}")
+                    elif source == "object" and changes:
+                        inside = [text.replace("keep.", "this.keep." if gti_side else "keep.") for gti_side, text in zip((1, 0), body)]
+                        gti = (f"class Kit<lifetime a, lifetime b> {{\n  mut Keep<a>&<b> keep;\npublic:\n  Kit(mut Keep<a>&<b> keep) : keep(keep) {{}}\n"
+                               f"  void operator(){parameters} mut {{ {inside[0]} }}\n}};\n")
+                        value = "Kit<_>(keep)", value[1]
+                    elif source == "object":
+                        gti = f"class Kit {{\npublic:\n  Kit() = default;\n  {result} operator(){parameters} {{ {body[0]} }}\n}};\n"
+                        value = "Kit()", value[1]
+                    marks = [{"$t": kinds[i], "$v": value[i], "$m": "mut " * changes, "$f": "FnMut" if changes else "Fn"} for i in (0, 1)]
+                    made = tuple(re.sub(r"\$[tvmf]", lambda found: mark[found[0]], text) for mark, text in zip(marks, texts))
+                    text = 'std::string text{"abcdefghijklmnopqrstuvwxyz0123456789"};', 'let text = String::from("abcdefghijklmnopqrstuvwxyz0123456789");'
+                    steps = [f"{{\n  {one}\n  {{ {string} {use} }}\n  }}" for one, string, use in zip(made, text, call)]
+                    if conversion == "generic":
+                        keeps = {"static": ("mut std::string_view<static>& kept", "kept: &mut &'static str"),
+                                 "parameter": ("mut Keep& keep", "keep: &mut Keep")}.get(need, ("", ""))
+                        gti += (f"void run<F>({'mut ' * changes}F call{', ' * bool(keeps[0])}{keeps[0]}) {{ {text[0]} {call[0]} }}\n")
+                        rust += (f"fn run<F: {'FnMut' if changes else 'Fn'}{kinds[1]}>({'mut ' * changes}call: F{', ' * bool(keeps[1])}{keeps[1]}) "
+                                 f"{{ {text[1]} {call[1].replace('kept =', '*kept =').replace('&mut keep', 'keep')} }}\n")
+                        given = {"static": (", kept", ", &mut kept"), "parameter": (", keep", ", &mut keep")}.get(need, ("", ""))
+                        steps = [f"run({one}{more});" for one, more in zip(value, given)]
+                    routes.append(declared(
+                        f"{need}_{source}_{conversion}_{side}", (NEED_CLASSES[0] + gti, NEED_CLASSES[1] + rust),
+                        (f"int n = 1;\n  int k = n;\n  {begin[0]}", f"let n = 1;\n  let k = n;\n  {begin[1]}"),
+                        (f"{steps[0]}\n  int m = {end[0]}[0u64] == 'a' ? 1 : 2;", f"{steps[1]}\n  let m = {end[1]}.as_bytes()[0];"),
+                        side == "wrong", f"{need}_{source}_{conversion}_right", "lost_need"))
+    # The type behind an interface: a method that keeps the argument in its object, in another
+    # argument, or where it has to be static.
+    for need, (kinds, _, call, begin, end) in {**NEEDS, "this": NEEDS["capture"]}.items():
+        if need == "capture":
+            continue
+        (header, written, plain), *bodies = NEED_BODIES["capture" if need == "this" else need]
+        parameters, result = header.split(" -> ")
+        own = need == "this"
+        for side, body in zip(("wrong", "right"), bodies):
+            types = written if side == "wrong" else plain
+            receiver, more = ("&mut self, " if own else "&self, "), types.split("(")[0]
+            inside = [text.replace("keep.put", "this.text.put" if i == 0 else "self.text.put") for i, text in enumerate(body)]
+            gti = (f"interface Target {{ {result} target{parameters}{' mut' * own}; }};\n"
+                   + (f"class Kit<lifetime a> : public Target {{\npublic:\n  mut Keep<a> text;\n  Kit(Keep<a> text) : text(text) {{}}\n" if own else
+                      "class Kit : public Target {\npublic:\n  Kit() = default;\n")
+                   + f"  {result} target{parameters}{' mut' * own} override {{ {inside[0]} }}\n}};\n")
+            rust = (f"trait Target {{ fn target({receiver}{plain[1:]}; }}\n"
+                    + ("struct Kit<'a> { text: Keep<'a> }\nimpl<'a> Target for Kit<'a> {" if own else "struct Kit;\nimpl Target for Kit {")
+                    + f" fn target{more}({receiver}{types.split('(', 1)[1]} {{ {inside[1]} }} }}\n")
+            string = 'std::string text{"abcdefghijklmnopqrstuvwxyz0123456789"};', 'let text = String::from("abcdefghijklmnopqrstuvwxyz0123456789");'
+            use = tuple(text.replace("call(", "call.target(") for text in call)
+            start = ('mut Kit<_> kit{Keep<_>("none")};', 'let mut kit = Kit { text: Keep::new("none") };') if own else \
+                (f"{begin[0]}\n  Kit kit{{}};", f"{begin[1]}\n  let kit = Kit;")
+            steps = f"{{ {'mut ' * own}Target& call = kit; {string[0]} {use[0]} }}", \
+                f"{{ let call: &{'mut ' * own}dyn Target = &{'mut ' * own}kit; {string[1]} {use[1]} }}"
+            last = ("kit.text.get()", "kit.text.get()") if own else end
+            routes.append(declared(
+                f"{need}_interface_{side}", (NEED_CLASSES[0] + gti, NEED_CLASSES[1] + rust),
+                (f"int n = 1;\n  {start[0]}", f"let n = 1;\n  {start[1]}"),
+                (f"{steps[0]}\n  int m = {last[0]}[0u64] == 'a' ? 1 : 2;", f"{steps[1]}\n  let m = {last[1]}.as_bytes()[0];"),
+                side == "wrong", f"{need}_interface_right", "lost_need"))
+    return tuple(routes)
+
+
+LOST_NEEDS = Group(
+    "Rust names in the target's type what an argument has to outlive, and a conversion to a type without it is an error. "
+    "GTI infers it from the target's body.", (Shape("lost_need", lost_needs()),))
+
+
 OPERATORS = Group(
     "A declared operator is a method, and its operands are the receiver and the argument. The other "
     "calls that GTI writes without a call are plain calls in Rust.",
@@ -4852,7 +4984,7 @@ GROUPS: dict[str, Group] = {
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
     "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
-    "places and ends": PLACES_AND_ENDS}
+    "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,
