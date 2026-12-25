@@ -173,6 +173,7 @@ brk('a closure must not need `static` of a capture', CHECK, '          (key.firs
 brk("a closure's result borrows from everything it takes", TYPES, '    if (closure && !inputs.contains', '    if (closure && !BROKEN && !inputs.contains')
 brk('a closure is checked after its callers', CHECK, '          if (instruction.lambdaTarget &&\n', '          if (instruction.lambdaTarget && !BROKEN &&\n')
 
+brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      const auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      const auto made')
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
 brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
 brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')

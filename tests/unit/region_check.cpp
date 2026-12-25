@@ -3507,6 +3507,23 @@ int main() {
                 {"localText", rejected}});
 }
 
+// A closure's text is a part of the function around it. A lifetime written in
+// either one leaves both unjudged.
+GTI_UNIT_TEST(region_check_written_in_closures) {
+  constexpr std::string_view reason = "a lifetime written in the body";
+  return check("lifetimes written in closures", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int take<T>(T x) { return 1; }
+int around<lifetime b>(V<b> y) {
+  auto f = [](V<_> x) -> int { return take<V<static>>(x); };
+  return f(y);
+}
+int main() { return 0; }
+)",
+               {{"around", unsupported, reason},
+                {"closure 1", unsupported, reason}});
+}
+
 // A callee that takes a closure as `F` sees only its captures' slots. What the
 // closure stores is a relation between the callee's argument and one of them,
 // and each call inside is judged by itself.

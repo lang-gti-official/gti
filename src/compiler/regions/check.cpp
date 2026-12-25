@@ -93,6 +93,8 @@ private:
   TypeTable types;
   InferredTable inferred;
   std::map<Key, std::vector<Key>> callers;
+  // The bodies that make each closure.
+  std::map<HirLambdaId, std::vector<Key>> makers;
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
@@ -289,6 +291,8 @@ private:
           if (instruction.lambdaTarget &&
               instruction.kind == MirInstructionKind::Call)
             list.emplace_back(MirBodyKind::Lambda, *instruction.lambdaTarget);
+          else if (instruction.lambdaTarget)
+            makers[*instruction.lambdaTarget].push_back(key);
         }
       std::sort(list.begin(), list.end());
       list.erase(std::unique(list.begin(), list.end()), list.end());
@@ -708,6 +712,16 @@ private:
       }
     if (key.first == MirBodyKind::Module)
       initializers(nullptr, hir.module());
+    // Its text is a part of the body around it, whose names it can use.
+    if (key.first == MirBodyKind::Lambda) {
+      const auto made = makers.find(key.second);
+      if (made == makers.end())
+        result = "a closure without the body around it";
+      else
+        for (const Key &maker : made->second)
+          if (!result)
+            result = written(maker);
+    }
     if (key.first == MirBodyKind::ThreadLocalInitializer)
       for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
         if (storage.symbol == key.second)
