@@ -1,0 +1,73 @@
+// A view made through a local whose destructor may write the owner cannot leave
+// in a list: the destructor runs as the function returns. The
+// helpers' signatures are complete; the callers are wrong (rustc: E0515).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Guard() {
+    this.owner.clear();
+    this.owner.shrink_to_fit();
+  }
+};
+
+class Holder<lifetime a> {
+public:
+  mut Guard<a> guard;
+  Holder(mut std::vector<int>&<a> owner) : guard(Guard<a>(owner)) {}
+};
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+
+class Record<lifetime a> {
+public:
+  std::vector<View<a>> items;
+  Record(std::vector<View<a>> items) : items(std::move(items)) {}
+};
+
+int&<a> first<lifetime a, lifetime b>(Guard<a>&<b> g)
+  requires outlives<b, a> { return g.owner[0u64]; }
+View<a> view<lifetime a, lifetime b>(Guard<a>&<b> g)
+  requires outlives<b, a> {
+  return View<a>(g.owner[0u64]);
+}
+
+std::vector<View<a>> fromCall<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  mut std::vector<View<a>> w{};
+  w.push_back(view(v));
+  return w;  //~ ERROR GTI-S2017
+}
+
+std::vector<View<a>> fromLocal<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  mut std::vector<View<a>> w{};
+  int& e = first(v);
+  w.push_back(View<_>(e));
+  return w;  //~ ERROR GTI-S2017
+}
+
+std::vector<View<a>> fromMember<lifetime a>(mut std::vector<int>&<a> s) {
+  Holder<a> v = Holder<a>(s);
+  mut std::vector<View<a>> w{};
+  w.push_back(view(v.guard));
+  return w;  //~ ERROR GTI-S2017
+}
+
+Record<a> inRecord<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  mut std::vector<View<a>> w{};
+  w.push_back(view(v));
+  return Record<a>(std::move(w));  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

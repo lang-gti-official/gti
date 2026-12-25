@@ -1,0 +1,1 @@
+`gti doc` generates a multi-page site with a sidebar, breadcrumbs, a page for every module, namespace, type, function and concept, ranked offline search, highlighted code and linked source pages. HTML `--output` now names a directory. Documentation Markdown supports tables, nested lists and scoped links between declarations, and reports links that do not resolve.

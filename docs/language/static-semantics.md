@@ -1126,14 +1126,17 @@ or fixed-array element reached from it, is only read:
 - it is copied into a value of its own type, or converted between built-in
   types, as a by-value variable, parameter or return;
 - it is a condition, an operand of `!`, `&&` or `||`, or an operand of a
-  built-in operator;
+  built-in operator, as the index of a built-in subscript or the right operand
+  of a built-in compound assignment;
+- it is the subject of a `switch` without a payload pattern, and not a class;
 - it is the receiver of a member or operator whose overloads all have
   read-only receivers, unless one returns an exclusive (non-copyable) borrow
   carrier such as a mutex guard, which may hold mutable capability over the
   receiver's state; or the argument of an operator whose parameters all read
   it.
 
-A use through another accessor pair is that pair's own use, and a range-for
+A use through another accessor pair is that pair's own use, so every pair in
+`nodes[i]->left` selects its read-only form when `left` is only read. A range-for
 loop uses its range as its element binding requests. Every other use selects
 the `mut` form, including assignment, increment, `mut` bindings and arguments,
 mutating members, and uses the compiler does not classify. While a read-only

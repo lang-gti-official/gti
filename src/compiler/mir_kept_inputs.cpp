@@ -852,29 +852,6 @@ bool KeptInputs::evaluate(const Query &query) {
             redirect(*instruction.receiver);
         }
     }
-  // A virtual call keeps what each input holds only where that input leads
-  // (RFC 0003 M6): no input is kept in another's storage.
-  const auto withinInputs = [&](MirInstructionId site) {
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.id != site)
-          continue;
-        const auto *target =
-            instruction.functionTarget
-                ? program.findFunctionInstance(*instruction.functionTarget)
-                : nullptr;
-        if (target && instruction.dispatch == CallDispatch::Virtual)
-          return target->declaredStores.empty();
-        const auto targets =
-            instruction.lambdaTarget
-                ? analysis.lambdaTargets(*instruction.lambdaTarget, true)
-            : target ? analysis.functionTargets(target->id, true)
-                     : std::nullopt;
-        return targets && targets->size() == 1 &&
-               targets->front() == mirInputReach;
-      }
-    return false;
-  };
   // No summary states a store that a lambda is known to make, nor one behind
   // a reference that an input holds. A closure's captures are one input here,
   // but each is storage of its own.
@@ -883,8 +860,7 @@ bool KeptInputs::evaluate(const Query &query) {
       if (held && (query.input == closure || !isInput(root)) &&
           (root == mirCallerReach || (query.kind == MirBodyKind::Lambda &&
                                       mirCallerStorage(body, root))) &&
-          rootLeads(root) && std::any_of(held->begin(), held->end(), isEntry) &&
-          !withinInputs(site))
+          rootLeads(root) && std::any_of(held->begin(), held->end(), isEntry))
         return true;
   // Whether unknown contents of storage that another input supplied may
   // include this input's: only if this body put them there. Nullopt if the

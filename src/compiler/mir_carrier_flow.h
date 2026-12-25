@@ -154,9 +154,6 @@ struct MirCarrierRoot {
 
 // The caller's storage that a body reaches through references its formals hold.
 inline constexpr MirCarrierRoot mirCallerReach{MirPlaceRootKind::This, 1};
-// The same storage, where the body keeps what each input holds only where that
-// input leads.
-inline constexpr MirCarrierRoot mirInputReach{MirPlaceRootKind::This, 3};
 
 // Resolve a formal root against the expanded signature and source bindings.
 // A projected pack root is never silently treated as the whole binding.
@@ -207,12 +204,6 @@ struct MirCarrierFlow {
   // cross-destination lifetime dependencies.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
       storeInputsByTarget;
-  // RFC 0003 M6: virtual calls whose stores were modelled input by input,
-  // each input one of the body's formals or its receiver. Each keeps what it
-  // holds within its own reach, which a caller can map argument by argument.
-  std::vector<MirInstructionId> ownReachSites;
-  // Other calls whose stores are assumed because a virtual call may run.
-  std::vector<MirInstructionId> overrideReachSites;
   // Known inputs stored among unknown contents, which a later read of that
   // storage therefore does not show.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
@@ -286,11 +277,6 @@ struct MirRetainingStoreEffects {
   // an ownerless or escape contract); it is not source storage permission.
   std::map<MirInstructionId, std::vector<MirRetainingStoreEffect>> writeEffects;
   bool complete = false;
-  // The operations of a source body whose own effects are unknown. When
-  // `otherwiseComplete` holds they are the only reason the summary is not
-  // complete: every other store is in `effects`.
-  std::vector<MirInstructionId> unresolved;
-  bool otherwiseComplete = false;
 };
 
 // What a caller needs to know of a callee that a package supplies without its
@@ -453,7 +439,7 @@ public:
   // The formals and receiver that the body may leave a borrow in, and
   // mirCallerReach. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
-  functionTargets(HirFunctionInstanceId function, bool withInputReach = false);
+  functionTargets(HirFunctionInstanceId function);
   // The parameters and caller reach a constructor may leave a borrow in, as
   // functionTargets gives a function's. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
@@ -461,7 +447,7 @@ public:
   // A lambda's targets may name its captures, as symbol roots: storage its
   // closure reaches.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
-  lambdaTargets(HirLambdaId lambda, bool withInputReach = false);
+  lambdaTargets(HirLambdaId lambda);
   // The parameters whose contents a function is known to store nowhere outside
   // itself.
   [[nodiscard]] std::vector<std::size_t>

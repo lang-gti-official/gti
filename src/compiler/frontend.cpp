@@ -28,6 +28,7 @@
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
 #include "verified_macro_unit.h"
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -2978,6 +2979,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
+      (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
            ? result.sourceGraph.sourceOwners()->resolutionIdentity()
@@ -3228,6 +3230,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                             options.mirLoweringJobs);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    semantic.setDeclarationsOnly(options.declarationsOnly);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));
@@ -3752,6 +3755,15 @@ HirLoweringResult Frontend::lowerHir(
                                     return entry && entry->application;
                                   });
                             });
+    // Tests lower the limit to reach it with a small program.
+    if (const char *limit = std::getenv("GTI_DEMAND_ROW_LIMIT")) {
+      const std::string_view text(limit);
+      std::size_t value = 0;
+      const auto parsed =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      if (parsed.ec == std::errc() && parsed.ptr == text.data() + text.size())
+        scope.demandRowLimit = value;
+    }
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
@@ -3868,15 +3880,17 @@ void Frontend::verifyLowering(
       trace && std::string_view(trace) == "1") {
     if (hir.demands)
       std::fprintf(stderr,
-                   "gti hir demands: roots=%zu edges=%zu unresolved=%zu "
-                   "closed=%d complete=%d\n",
+                   "gti hir demands: roots=%zu edges=%zu "
+                   "unresolved=%zu closed=%d complete=%d\n",
                    hir.demands->roots.size(), hir.demands->edges.size(),
                    hir.demands->unresolvedOwners.size(), hir.demands->closed,
                    hir.demands->complete);
     else
-      std::fprintf(stderr, "gti hir demands: unavailable\n");
+      std::fprintf(stderr, "gti hir demands: unavailable%s\n",
+                   hir.demandsTooLarge ? " (too large)" : "");
   }
   result.applicationDemands.reset();
+  result.applicationDemandsTooLarge = hir.demandsTooLarge;
   result.diagnosticInventory.reset();
   result.reusedDiagnosticInventory = false;
   result.diagnosticDemandProofMissing = false;
@@ -3927,7 +3941,12 @@ void Frontend::verifyLowering(
         previous->diagnosticInventoryKnown, previous->diagnosticSuffixPresent,
         previous->edited.size(), hir.reachable.has_value(),
         matchedDiagnosticProof);
+  // Without a diagnostic suffix, one program serves the diagnostic and the
+  // executable check. Keep the executable assumptions for the latter.
+  std::optional<HirProgram::HiddenImplementations> executableHidden;
   if (matchedDiagnosticProof) {
+    if (!hir.reachable)
+      executableHidden = hir.program.hiddenImplementations();
     const auto shapes = applicationClassShapes(model, hir.program);
     const auto assumeDiagnostic = [&](HirProgram &checked) {
       const std::size_t count = checked.classInstances().size();
@@ -4348,6 +4367,17 @@ void Frontend::verifyLowering(
     result.diagnosticPointers = captureDiagnosticPointers(
         result.sourceGraph, model, result.hir, result.mir,
         !partialApplication && result.mir.assumedPointerTargets().empty());
+  if (executableHidden) {
+    // MIR checked every borrow under the diagnostic implementations. The
+    // inventory that proves them comes from that same program, as it does
+    // when a suffix is checked separately. What the driver then compares with
+    // the executable record must assume only executable implementations.
+    result.diagnosticInventory =
+        applicationInventory(model, result.sourceGraph, result.hir, result.mir,
+                             persistentInstanceIdentities(model, result.hir));
+    result.mir.setHiddenImplementations(*executableHidden);
+    result.hir.setHiddenImplementations(*std::move(executableHidden));
+  }
 }
 
 void Frontend::appendParserDiagnostics(
