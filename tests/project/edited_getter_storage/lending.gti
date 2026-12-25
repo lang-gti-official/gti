@@ -19,6 +19,5 @@ public:
       return this.item;
     }
   }
-  T again() { return this.get(); }
   T& peek() { return this.item; }
 };

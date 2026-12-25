@@ -1,6 +1,6 @@
-// The compiler does not look into a library function that returns a T. It relies
-// on `std::clone` copying a class that borrows: a user-written `clone()` that
-// lends its object's own storage does not satisfy `std::member_cloneable`.
+// `std::clone` copies a class that borrows: a user-written `clone()` that lends
+// its object's own storage does not satisfy `std::member_cloneable`. So what a
+// function stores with it is what the object holds.
 //@ run-pass
 import std.utility;
 import std.vector;

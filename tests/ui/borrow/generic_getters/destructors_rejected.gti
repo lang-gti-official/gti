@@ -1,0 +1,125 @@
+// The destructor of a local or a temporary runs without being written. It can
+// make a T from the getter's own storage, so such a getter's result may be a
+// borrow of its object.
+//@ check-fail
+import std.meta;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Kept<T> {
+  mut T item;
+
+public:
+  Kept(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T& peek() { return this.item; }
+};
+
+void fill<T>(T* into, int& number) {
+  if constexpr (std::meta::type_of<T>().is_struct()) {
+    unsafe { *into = T(number); }
+  }
+}
+class Writes<T, lifetime g> {
+  T* into = nullptr;
+  int&<g> number;
+
+public:
+  Writes(T* into, int&<g> number) : into(into), number(number) {}
+  ~Writes() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      unsafe { *this.into = T(this.number); }
+    }
+  }
+};
+class Calls<T, lifetime g> {
+  T* into = nullptr;
+  int&<g> number;
+
+public:
+  Calls(T* into, int&<g> number) : into(into), number(number) {}
+  ~Calls() {
+    fill<T>(this.into, this.number);
+  }
+};
+class Temporary<T, lifetime g> {
+  T* into = nullptr;
+  int&<g> number;
+
+public:
+  Temporary(T* into, int&<g> number) : into(into), number(number) {}
+  ~Temporary() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      unsafe { *this.into = T(this.number); }
+    }
+  }
+  int poke() { return 0; }
+};
+
+class Scoped<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  Scoped(T item) : item(item) {}
+  T get() {
+    mut T made = this.item;
+    { Writes<T, _> guard{&made, this.own}; }
+    return made;
+  }
+};
+void mix_scoped<T>(mut Kept<T>& to, mut Scoped<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class Calling<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  Calling(T item) : item(item) {}
+  T get() {
+    mut T made = this.item;
+    { Calls<T, _> guard{&made, this.own}; }
+    return made;
+  }
+};
+void mix_calling<T>(mut Kept<T>& to, mut Calling<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class Unnamed<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  Unnamed(T item) : item(item) {}
+  T get() {
+    mut T made = this.item;
+    int zero = Temporary<T, _>(&made, this.own).poke();
+    return made;
+  }
+};
+void mix_unnamed<T>(mut Kept<T>& to, mut Unnamed<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  int number = 1;
+  mut Kept<Num<_>> to = Kept<Num<_>>(Num<_>(number));
+  {
+    mut Scoped<Num<_>> from = Scoped<Num<_>>(Num<_>(number));
+    mix_scoped(to, from);
+  }
+  {
+    mut Calling<Num<_>> from = Calling<Num<_>>(Num<_>(number));
+    mix_calling(to, from);
+  }
+  {
+    mut Unnamed<Num<_>> from = Unnamed<Num<_>>(Num<_>(number));
+    mix_unnamed(to, from);
+  }
+  return to.peek().value - 1;
+}

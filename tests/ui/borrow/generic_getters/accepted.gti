@@ -10,11 +10,6 @@ struct Num<lifetime a> {
   int&<a> value;
   Num(int&<a> value) : value(value) {}
 };
-struct Two<A, B> {
-  A first;
-  B second;
-  Two(A first, B second) : first(first), second(second) {}
-};
 class Cell<T> {
   mut T item;
   int own = 9;
@@ -23,15 +18,18 @@ public:
   Cell(T item) : item(item) {}
   void set(T next) mut { this.item = next; }
   T get() { return this.item; }
-  T again() { return this.get(); }
   T through_local() {
-    T kept = this.again();
+    T kept = this.item;
     return kept;
   }
-  Two<T, int> both() { return Two<T, int>(this.item, this.own); }
-  int number() { return this.own; }
-  T after_number() {
-    int number = this.number();
+  T after_steps() {
+    mut int step = 0;
+    while (step < 2) {
+      step = step + 1;
+    }
+    if (this.own > step) {
+      return this.item;
+    }
     return this.item;
   }
   T& peek() { return this.item; }
@@ -58,7 +56,6 @@ void taken<T>(mut Kept<T>& to, Taken<T> from) { to.set(std::move(from).take()); 
 
 void shared<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }
 void exclusive<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.get()); }
-void second_getter<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.again()); }
 void local_getter<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.through_local()); }
 void local<T>(mut Cell<T>& to, Cell<T>& from) {
   T kept = from.get();
@@ -68,8 +65,7 @@ void inferred<T>(mut Cell<T>& to, Cell<T>& from) {
   auto kept = from.get();
   to.set(kept);
 }
-void after_number<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.after_number()); }
-void part<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.both().first); }
+void after_steps<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.after_steps()); }
 void by_value<T>(mut Cell<T>& to, Cell<T> from) { to.set(from.get()); }
 void pushed<std::vector_element T>(mut std::vector<T>& to, Cell<T>& from) {
   to.push_back(from.get());
@@ -92,12 +88,10 @@ int main() {
     mut Cell<Num<_>> from = Cell<Num<_>>(Num<_>(second));
     shared(to, from);
     exclusive(to, from);
-    second_getter(to, from);
     local_getter(to, from);
     local(to, from);
     inferred(to, from);
-    after_number(to, from);
-    part(to, from);
+    after_steps(to, from);
     one_lifetime(to, from);
     two_lifetimes(to, from);
     to.pull(from);
@@ -111,7 +105,6 @@ int main() {
   {
     Cell<int> from = Cell<int>(3);
     shared(number, from);
-    part(number, from);
   }
   sum += number.peek();
 

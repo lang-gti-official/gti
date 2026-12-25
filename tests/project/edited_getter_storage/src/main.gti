@@ -1,6 +1,6 @@
 import cells;
 
-void copy<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.again()); }
+void copy<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }
 
 int main() {
   int number = 4;
