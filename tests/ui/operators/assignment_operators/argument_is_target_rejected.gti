@@ -50,6 +50,12 @@ void alias_reference(mut Item& o) {
   Item& alias = o;
   o = alias;  //~ ERROR GTI-S2017
 }
+void itself_raw(mut Item* o) {
+  unsafe { *o = *o; }  //~ ERROR GTI-S2017
+}
+void itself_raw_field(mut Outer* o) {
+  unsafe { o->held = o->held; }  //~ ERROR GTI-S2017
+}
 void its_list(mut std::vector<Item>& list) { list[0u64] = list; }  //~ ERROR GTI-S2017
 void its_owner(mut std::unique_ptr<Item>& owner) { *owner = owner; }  //~ ERROR GTI-S2017
 int main() {
