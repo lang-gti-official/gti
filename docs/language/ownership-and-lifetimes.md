@@ -611,7 +611,9 @@ public:
 ```
 
 Returning the receiver's text or another parameter's there is rejected
-(GTI-S2045).
+(GTI-S2045). The body may return a call directly, as in
+`return trimmed(text.view());`, but not yet a call whose argument is a local
+`std::string_view` that holds the text.
 
 A carrier result in the class region (`Window<a> again()`) relays the same
 way. The result keeps that region's external owner borrowed, so mutating the

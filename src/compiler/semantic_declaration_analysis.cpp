@@ -6375,9 +6375,8 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                     supplier != base.returnBorrowParameter);
           });
       if ((candidate.returnType.kind == SemanticType::Reference ||
-           (isAsyncTaskType(candidate.returnType) &&
-            (hasExplicitBorrowContract(*candidate.declaration) ||
-             hasExplicitBorrowContract(*base.declaration)))) &&
+           hasExplicitBorrowContract(*candidate.declaration) ||
+           hasExplicitBorrowContract(*base.declaration)) &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
