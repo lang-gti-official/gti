@@ -1,6 +1,6 @@
 // An enum holds what a function returns from an object passed as an interface, directly or in a view. The owner that the object refers to stays borrowed as long as the enum is used, and nothing else does.
 //@ check-pass
-// The backend doesn't support an object with an interface that stores a reference yet (GTI-B0003, #1541).
+// The backend doesn't support an enum that borrows from an object with an interface yet (GTI-B0003, #1541).
 import std.vector;
 
 struct Box {
