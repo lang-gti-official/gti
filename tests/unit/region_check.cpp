@@ -43,9 +43,14 @@ void remove(MirProgram &program, MirInstructionKind kind) {
 // library can contain.
 int check(std::string_view what, const std::string &source,
           const std::vector<Expected> &expected, const Edit &edit = {},
-          const std::string &library = {}) {
+          const std::string &library = {}, bool pastRefusals = false) {
   RegionCheckReport report;
   FrontendOptions options;
+  // The program is one that the compiler refuses today for the same reason.
+  if (pastRefusals)
+    options.overlook = [](const Diagnostic &error) {
+      return error.code == "GTI-S2127";
+    };
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
@@ -4641,6 +4646,9 @@ int linked(int& x, mut int& y) {
 int linkedValue(int& x, mut int& y) {
   auto z = Same<_>(x, y); int& r = z.x; y = 2; return r;
 }
+int linkedLocal(int& x, mut int& y) {
+  Same<_> z = Both<_, _>(x, y); int& r = z.x; y = 2; return r;
+}
 int apart(int& x, mut int& y) {
   Both<_, _> z = Both<_, _>(x, y); int& r = z.x; y = 2; return r;
 }
@@ -4665,7 +4673,95 @@ int main() { int k = 1; V v{k}; return v.me(k) + v.mine(); }
                 {"loopOk", accepted},
                 {"linked", rejected, "conflicts"},
                 {"linkedValue", rejected, "conflicts"},
-                {"apart", accepted}});
+                {"linkedLocal", rejected, "conflicts"},
+                {"apart", accepted}}) +
+         check("a written lifetime argument", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+V<a> pass<T, lifetime a>(V<a> view) { return view; }
+void wrong<lifetime b, lifetime c>(V<b> y, V<c> z) { V<_> x = pass<int, c>(y); }
+void fixed<lifetime b>(V<b> y) { V<_> x = pass<int, static>(y); }
+int main() { return 0; }
+)",
+               {{"wrong", rejected, "'b' must outlive 'c'"},
+                {"fixed", rejected, "must outlive static"}},
+               {}, {}, true);
+}
+
+// What a field's initializer writes is not described, and neither is a lifetime
+// of the function around a closure. These stay without a verdict, like what no
+// operation of the MIR shows.
+GTI_UNIT_TEST(region_check_written_beyond_reach) {
+  return check("written lifetimes beyond reach", R"(
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+  static int read(int&<a> x) { return x; }
+};
+int three = 3;
+int none<T>() { return 1; }
+int take<T>(T x) { return 1; }
+class Own<lifetime a> {
+public:
+  using Same = V<a>;
+  int&<a> n;
+  mut int k = take<Same>(V<_>(three));
+  Own(int&<a> n) : n(n) {}
+};
+class List<T> {
+public:
+  using iterator = T;
+  mut int k = none<iterator>();
+  List() {}
+};
+class Fixed { public: using iterator = V<static>; Fixed() {} };
+class Choice<T> {
+public:
+#if target.os == "windows"
+  using Picked = T;
+#else
+  using Picked = T;
+#endif
+  mut int k = none<Picked>();
+  Choice() {}
+};
+class Through { public: mut int k = V<static>::read(three); Through() {} };
+int inClosure<lifetime a>(V<a> x) {
+  auto f = [](V<_> y) -> int { return take<V<a>>(y); };
+  return 1;
+}
+int dead<lifetime b>(V<b> y) { return 1; [[discard]] take<V<static>>(y); }
+int main() {
+  Own<_> o{three}; List<int> l{}; Choice<int> c{}; Through t{}; Fixed f{};
+  return o.k + l.k + c.k + t.k;
+}
+)",
+               {{"Own::fields", unsupported, "can bring a lifetime: Same"},
+                {"List::fields", accepted},
+                {"Choice::fields", accepted},
+                {"Through::fields", unsupported, "a member of V"},
+                {"inClosure", unsupported, "written in the body"},
+                {"closure 1", unsupported, "written in the body"},
+                {"dead", unsupported, "no operation shows it"}});
+}
+
+// Each captured variable is a part of the closure with its own lifetimes.
+GTI_UNIT_TEST(region_check_second_capture) {
+  return check("the second capture", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int first(mut int& a, int& b) {
+  V<_> x{a}; V<_> y{b}; mut V<_> z{b};
+  mut auto f = [x, y, mut &z]() -> void { z = y; };
+  f(); a = 5; return z.n;
+}
+int second(int& a, mut int& b) {
+  V<_> x{a}; V<_> y{b}; mut V<_> z{a};
+  mut auto f = [x, y, mut &z]() -> void { z = y; };
+  f(); b = 5; return z.n;
+}
+int main() { return 0; }
+)",
+               {{"first", accepted}, {"second", rejected, "an assignment"}});
 }
 
 // The analysis for the check evaluates constants as the ordinary one does. One
@@ -4692,12 +4788,17 @@ int zero<U = V<static>>() { return 1; }
 void given<lifetime b>(V<b> y) { filled(1, y); }
 void wrong<lifetime b>(V<b> y) { filled<int, V<static>>(1, y); }
 int relies<lifetime b>(V<b> y) { return only(1); }
+int inClosure(int x) {
+  auto f = [](int y) -> int { return only(y); };
+  return f(x);
+}
 int reliesAll<lifetime b>(V<b> y) { return zero(); }
 int allWritten<lifetime b>(V<b> y) { return only<int, V<b>>(1); }
 int main() { return 0; }
 )",
                {{"given", accepted},
                 {"wrong", rejected, "must outlive static"},
+                {"inClosure", unsupported, reason},
                 {"relies", unsupported, reason},
                 {"reliesAll", unsupported, reason},
                 {"allWritten", accepted}});

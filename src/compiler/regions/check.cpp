@@ -605,12 +605,8 @@ private:
         report.unsupported.size() == 1 &&
         report.unsupported.contains(std::string(missingCalleeBody));
     std::set<Relation> provable;
-    if (lacksCallee && !solution.missing.empty()) {
-      InferredTable needs = inferred;
-      for (const auto &[callee, relations] : generated.missingNeeds)
-        needs.insert_or_assign(callee, relations);
-      provable = mostProvable(key, needs);
-    }
+    if (lacksCallee && !solution.missing.empty())
+      provable = mostProvable(key, inferred);
     for (const MissingRelation &missing : solution.missing)
       if (!proven.contains({missing.longer, missing.shorter})) {
         // A virtual method has no callers to ask. What its type arguments
@@ -689,6 +685,7 @@ private:
   // The relations a body can count on if the functions it calls need `needs`,
   // and its own callers provide what that asks of them. A callee without its
   // body that `needs` does not list could need everything.
+  // Callees without a body need all they could.
   std::set<Relation> mostProvable(const Key &key, const InferredTable &needs) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     GeneratedBody generated = generateBody(hir, program, types, address, needs,
