@@ -5096,11 +5096,18 @@ RECEIVERS_BY_BRANCH = {
     "question_argument_destructor": ("Loud(?check(4)).view(?check(1))", "Loud::new(check(4)?).view(check(1)?)")}
 
 
+# `await` is a branch too: a task can end there. Its function can't return an `expected` by `?`.
+AWAITS = {"await": ("await one()", "one().await"), "await_in_arm": ("(c ? await one() : 2)", "(if c { one().await } else { 2 })"),
+          "await_in_and": ("num(c && await one() > 0)", "num(c && one().await > 0)")}
+AWAITING = ("import std.async;\nasync int one() { return 1; }\n",
+            "async fn one() -> i32 { 1 }\nfn run_task<F: std::future::Future<Output = i32>>(_f: F) -> i32 { 1 }\n")
+
+
 def statement_ends() -> tuple[Route, ...]:
     routes, main = [], ("int n = 1;\n  int k = n;", "let n = 1;\n  let k = n;")
 
     def add(name: str, view: tuple[str, str], keeper: str, is_text: bool, used: tuple[str, str] = ("", "")) -> None:
-        kind = "W" if is_text else "V"
+        kind, waits = "W" if is_text else "V", "_await" in name
         near = ('W<_>("abc")', 'W { text: "abc" }') if is_text else ("V<_>(k)", "V { value: k }")
         view = tuple(part.replace("$N", other) for part, other in zip(view, near))
         for side in ("wrong", "right"):
@@ -5118,8 +5125,12 @@ def statement_ends() -> tuple[Route, ...]:
                     body = f"{before} {inside} {step.replace('$V', '#').replace('$N', '%').replace('$', value).replace('#', '$V')}"
                     give = (f"expected<int, int> run(int& k, bool c) {{ {body} return {read}; }}\n",
                             f"fn run(k: &i32, c: bool) -> Result<i32, i32> {{ {body} Ok({read}) }}\n")[at]
+                    if waits:
+                        give = AWAITING[at] + (f"async int run(int& k, bool c) {{ {body} return {read}; }}\n",
+                                               f"async fn run(k: &i32, c: bool) -> i32 {{ {body} {read} }}\n")[at]
                 texts.append((STATEMENT[at] + give).replace("$V", kind).replace("$N", near[at]))
             routes.append(declared(f"{name}_{side}", tuple(texts), main,
+                                   ("int m = std::async::run(run(k, true));", "let m = run_task(run(&k, true));") if waits else
                                    ("int m = run(k, true).value();", "let m = run(&k, true).unwrap();"),
                                    side == "wrong", f"{name}_right", "statement_end"))
 
@@ -5127,6 +5138,9 @@ def statement_ends() -> tuple[Route, ...]:
         return tuple(part.replace("@", inner) for part, inner in zip(view, BRANCHES[branch]))
 
     for made, view in TEMPORARY.items():
+        for branch, form in AWAITS.items():
+            for keeper in KEEPERS if made in ("plain", "destructor") else ("kept",):
+                add(f"{made}_{branch}_{keeper}", tuple(part.replace("@", one) for part, one in zip(view, form)), keeper, made == "text")
         for branch in BRANCHES:
             for keeper in (*KEEPERS, "returned"):
                 # Every pair of the three, not every combination.
@@ -5212,10 +5226,107 @@ def block_ends() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# A task borrows the closure that it runs. The closure is stored with or without its type; what
+# happens between the call and `await` decides. A stored closure of Rust is a boxed object whose
+# call lends itself to the future.
+TASKS = (
+    "import std.async;\nimport std.functional;\nimport std.string;\n"
+    "int size(std::string& t) { return int(t.size()); }\n",
+    "use std::{future::Future, pin::Pin};\ntype Task<'a> = Pin<Box<dyn Future<Output = i32> + 'a>>;\n"
+    "trait Reads { fn go<'a>(&'a self) -> Task<'a>; }\nimpl<F: AsyncFn() -> i32> Reads for F { fn go<'a>(&'a self) -> Task<'a> { Box::pin(self()) } }\n"
+    "trait Changes { fn go<'a>(&'a mut self) -> Task<'a>; }\n"
+    "impl<F: AsyncFnMut() -> i32> Changes for F { fn go<'a>(&'a mut self) -> Task<'a> { Box::pin(self()) } }\n"
+    "struct Stored<'b>(Box<dyn Reads + 'b>);\nimpl<'b> Stored<'b> { fn call<'a>(&'a self) -> Task<'a> { self.0.go() } }\n"
+    "struct StoredMut<'b>(Box<dyn Changes + 'b>);\nimpl<'b> StoredMut<'b> { fn call<'a>(&'a mut self) -> Task<'a> { self.0.go() } }\n"
+    "async fn yield_now() {}\nfn size(t: &String) -> i32 { t.len() as i32 }\n"
+    "fn run_task<F: Future<Output = i32>>(_f: F) -> i32 { 3 }\n")
+# The closure's own text, a number that it changes, or a text outside that it reads.
+TASK_CLOSURES = {
+    "owns": ('async [t = std::string("abc")]() -> int { await std::async::yield_now(); return size(t); }',
+             '{ let t = String::from("abc"); async move || { yield_now().await; size(&t) } }'),
+    "changes": ("async [mut c = 2]() -> int { await std::async::yield_now(); c = c + 1; return c; }",
+                "{ let mut c = 2; async move || { yield_now().await; c += 1; c } }"),
+    "reads_outside": ("async [&s]() -> int { await std::async::yield_now(); return size(s); }",
+                      "async || { yield_now().await; size(&s) }")}
+# The declaration of the variable `$V` with the closure `$C`, and a call of it.
+TASK_STORAGE = {
+    "typed": ("auto $V = $C;", "$V()", "let $V = $C;", "$V()"),
+    "erased": ("std::move_only_function<std::task<int>()> $V{$C};", "$V()", "let $V = Stored(Box::new($C));", "$V.call()")}
+TASK_STORAGE_MUT = {
+    "typed": ("mut auto $V = $C;", "$V()", "let mut $V = $C;", "$V()"),
+    "erased": ("mut std::move_only_function<std::task<int>() mut> $V{$C};", "$V()",
+               "let mut $V = StoredMut(Box::new($C));", "$V.call()")}
+# `$D` declares `f`, `$F` calls it. What stands at `!` happens while the task lives in the wrong
+# program, and after it in the right one.
+TASK_EVENTS = {
+    "moved": ("auto g = std::move(f);", "let _g = f;"),
+    "called_again": ("n = n + await $F;", "n += $F.await;"),
+    "outside_changed": ('s = std::string("x");', 's = String::from("x");'),
+    "outside_moved": ("std::string u = std::move(s); n = n + size(u);", "let u = s; n += size(&u);")}
+TASK_IN_PLACE = (
+    ("$D auto task = $F; ! return n + await std::move(task);", "$D let task = $F; ! n + task.await"),
+    ("$D auto task = $F; n = n + await std::move(task); ! return n;", "$D let task = $F; n += task.await; ! n"))
+
+
+def task_borrows() -> tuple[Route, ...]:
+    routes, main = [], ("int n = 1;", "let n = 1;")
+
+    def add(name: str, wrong: tuple[str, str], right: tuple[str, str], fine: bool = False) -> None:
+        for side, texts in (("together" if fine else "wrong", wrong), ("right", right)):
+            routes.append(declared(f"{name}_{side}", tuple(a + b for a, b in zip(TASKS, texts)), main,
+                                   ("int m = std::async::run(go()) > 0 ? 1 : 0;", "let m = if run_task(go()) > 0 { 1 } else { 0 };"),
+                                   side == "wrong", f"{name}_right", "task_borrow"))
+
+    # A task can't be assigned or put into a list, so only a function's result outlives the closure.
+    for captured, closure in TASK_CLOSURES.items():
+        for stored, form in (TASK_STORAGE_MUT if captured == "changes" else TASK_STORAGE).items():
+            if stored == "erased" and captured == "reads_outside":
+                continue  # GTI-S2018: a stored closure can't hold a reference
+            declares, call = ((form[at].replace("$V", "f").replace("$C", closure[at // 2]) for at in (0, 2)),
+                              (form[1].replace("$V", "f"), form[3].replace("$V", "f")))
+            declares = tuple(declares)
+
+            def body(text: tuple[str, str], event: tuple[str, str] = ("", "")) -> tuple[str, str]:
+                inner = tuple(t.replace("!", e).replace("$D", d).replace("$F", c)
+                              for t, e, d, c in zip(text, event, declares, call))
+                return (f'async int go() {{ mut std::string s = std::string("abc"); mut int n = size(s); {inner[0]} }}\n',
+                        f'async fn go() -> i32 {{ let mut s = String::from("abc"); let mut n = size(&s); {inner[1]} }}\n')
+            for event, text in TASK_EVENTS.items():
+                if event.startswith("outside") and captured != "reads_outside":
+                    continue
+                if event == "moved" and captured == "reads_outside":
+                    continue  # Rust copies the reference into the future; GTI's task borrows the closure
+                add(f"{stored}_{captured}_{event}", body(TASK_IN_PLACE[0], text), body(TASK_IN_PLACE[1], text),
+                    # Two calls may live together if neither changes the closure.
+                    fine=event == "called_again" and captured != "changes")
+            if captured == "reads_outside":
+                continue
+            give = (f"std::task<int> give() {{ {declares[0]} return {call[0]}; }}\nasync int go() {{ return await give(); }}\n",
+                    f"fn give() -> impl Future<Output = i32> {{ {declares[1]} {call[1]} }}\nasync fn go() -> i32 {{ give().await }}\n")
+            owns = (f"async int give() {{ {declares[0]} return await {call[0]}; }}\nasync int go() {{ return await give(); }}\n",
+                    f"async fn give() -> i32 {{ {declares[1]} {call[1]}.await }}\nasync fn go() -> i32 {{ give().await }}\n")
+            add(f"{stored}_{captured}_returned", give, owns)
+            # The same for a closure that the function got by value.
+            much, late, early = ("Mut", " mut", "mut ") if captured == "changes" else ("", "", "")
+            takes = ((f"<F>({early}F f)", f"<F: AsyncFn{much}() -> i32>({early}f: F)") if stored == "typed" else
+                     (f"({early}std::move_only_function<std::task<int>(){late}> f)", f"({early}f: Stored{much}<'static>)"))
+            go = (f"async int go() {{ {declares[0]} return await give(std::move(f)); }}\n",
+                  f"async fn go() -> i32 {{ {declares[1]} give(f).await }}\n")
+            add(f"{stored}_{captured}_argument",
+                (f"std::task<int> give{takes[0]} {{ return {call[0]}; }}\n{go[0]}",
+                 f"fn give{takes[1]} -> impl Future<Output = i32> {{ {call[1]} }}\n{go[1]}"),
+                (f"async int give{takes[0]} {{ return await {call[0]}; }}\n{go[0]}",
+                 f"async fn give{takes[1]} -> i32 {{ {call[1]}.await }}\n{go[1]}"))
+    return tuple(routes)
+
+
 STATEMENT_ENDS = Group(
     "A temporary of Rust ends with its statement too, and a local with its block, on every way out. "
     "Rust has no macro that returns from itself; a labelled block stands for it.",
     (Shape("statement_end", statement_ends()), Shape("block_end", block_ends())))
+TASK_BORROWS = Group(
+    "A task borrows the closure that it runs, as the future of an `AsyncFn` does. Rust boxes a stored one.",
+    (Shape("task_borrow", task_borrows()),))
 
 
 OPERATORS = Group(
@@ -5236,7 +5347,7 @@ GROUPS: dict[str, Group] = {
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
     "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
     "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS,
-    "statement ends": STATEMENT_ENDS}
+    "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

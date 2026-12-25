@@ -70,6 +70,15 @@
    "program": "import std.memory;\nstruct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };\nint main() {\n  int n = 1;\n  std::shared_ptr<View<_>> p = std::make_shared<View<_>>(n);\n  return p->value - 1;\n}\n"},
   {"form": "a tuple",
    "codes": ["GTI-I0012"],
-   "program": "import std.tuple;\nint main() { return 0; }\n"}
+   "program": "import std.tuple;\nint main() { return 0; }\n"},
+  {"form": "a stored closure of `std::move_only_function` that holds a reference",
+   "codes": ["GTI-S2018"],
+   "program": "import std.async;\nimport std.functional;\nimport std.vector;\nasync int one() { return 1; }\nint main() {\n  int n = 1;\n  std::move_only_function<int()> f{[&n]() -> int { return n; }};\n  return f() - 1;\n}\n"},
+  {"form": "a list of tasks",
+   "codes": ["GTI-S2029"],
+   "program": "import std.async;\nimport std.functional;\nimport std.vector;\nasync int one() { return 1; }\nint main() {\n  mut std::vector<std::task<int>> kept{};\n  return 0;\n}\n"},
+  {"form": "an assignment to a task",
+   "codes": ["GTI-S2003", "GTI-S2136"],
+   "program": "import std.async;\nimport std.functional;\nimport std.vector;\nasync int one() { return 1; }\nasync int go() {\n  mut std::task<int> kept = one();\n  int n = await std::move(kept);\n  kept = one();\n  return n;\n}\nint main() { return std::async::run(go()) - 1; }\n"}
  ]
 }
