@@ -8790,6 +8790,13 @@ auto SemanticVisitor::Impl::resolveRequirements(
                "GTI-S2049");
       continue;
     }
+    if (const Token *lifetime =
+            restated ? nullptr
+                     : surplusConceptLifetime(application, conceptInfo)) {
+      report(*lifetime, surplusConceptLifetimeMessage(*lifetime, conceptInfo),
+             "GTI-S2049");
+      continue;
+    }
 
     AppliedConceptRequirement requirement{.conceptId = *resolved,
                                           .syntax = &application,

@@ -1,6 +1,8 @@
 // `_` says nothing about a lifetime. It stays allowed where a name is not:
-// before `::` of a definition, on a specialization and in a concept test.
+// before `::` of a definition, on a specialization, on a macro and on a
+// concept. A concept takes a name for each lifetime that it declares.
 //@ run-pass
+#macro T doubled<T>(T value) { return value + value; }
 class View<lifetime a> {
 public:
   int&<a> value;
@@ -25,13 +27,31 @@ public:
 };
 concept Counted<T> { int count(T source); };
 class Bag { public: Bag() {} };
-for concept Counted<Bag> { int count(Bag source) { return 1; } };
+for concept Counted<Bag, _> { int count(Bag source) { return 1; } };
+int counted_of<T>(T value) requires Counted<T, _> { return 1; }
+concept Within<T, lifetime a> { int use(int&<a> value); };
+for<lifetime a> concept Within<Bag, a> {
+  int use(int&<a> value) { return value; }
+};
+int within<T, lifetime a>(T value, int&<a> other) requires Within<T, a> {
+  return other;
+}
+int tested<lifetime a>(int&<a> value) {
+  bool named = Within<Bag, a>;
+  return named ? value : 0;
+}
 int main() {
   int one = 1;
   if (View(one).first() != 1 || View(one).second() != 1)
     return 1;
   if (boxes::Box<int>(2).own != 2)
     return 2;
+  if (doubled<int, _>!(one) != 2)
+    return 4;
+  if (counted_of(Bag()) != 1 || within(Bag(), one) != 1)
+    return 5;
+  if (tested(one) != 1 || !Within<Bag, static> || !Within<Bag, _>)
+    return 6;
   bool counted = Counted<Bag, _>;
   return counted ? 0 : 3;
 }

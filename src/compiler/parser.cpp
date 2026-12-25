@@ -1265,7 +1265,9 @@ private:
     }
     if (match({TokenKind::LEFT_PAREN})) {
       auto callee = std::make_unique<QualifiedName>(leaf.name);
-      leaf.predicate = finishCall(std::move(callee), leaf.arguments);
+      auto call = finishCall(std::move(callee), leaf.arguments);
+      call->setLifetimeArguments(leaf.lifetimeArguments);
+      leaf.predicate = std::move(call);
     }
     expression.applications.emplace_back(std::move(leaf));
     expression.nodes.push_back({.kind = ConstraintExpressionKind::Application,
@@ -4742,11 +4744,17 @@ private:
                                               : std::nullopt;
         consume(TokenKind::LEFT_PAREN,
                 "Expect '(' after explicit generic arguments.");
+        if (bang)
+          for (const TypeRef &lifetime : lifetimeArguments)
+            if (lifetime.name.last().lexeme != "_")
+              throw error(lifetime.name.last(),
+                          "A macro takes no lifetime; write '_' or leave it "
+                          "out.");
         expr = bang ? finishMacroCall(std::move(expr), std::move(typeArguments),
                                       *bang)
                     : finishCall(std::move(expr), std::move(typeArguments));
-        if (auto *call = exprAs<Call>(expr.get()))
-          call->setLifetimeArguments(std::move(lifetimeArguments));
+        exprAs<Call>(expr.get())
+            ->setLifetimeArguments(std::move(lifetimeArguments));
       } else if (isConceptTestStart() && (exprAs<Variable>(expr.get()) ||
                                           exprAs<QualifiedName>(expr.get()))) {
         NamePath name = exprAs<Variable>(expr.get())
@@ -4754,11 +4762,6 @@ private:
                             : exprAs<QualifiedName>(expr.get())->takeName();
         ConceptApplication application{.name = std::move(name)};
         application.arguments = typeArgumentList(application.lifetimeArguments);
-        for (const TypeRef &lifetime : application.lifetimeArguments)
-          if (lifetime.name.last().lexeme != "_")
-            throw error(lifetime.name.last(),
-                        "A lifetime cannot change whether a type satisfies a "
-                        "concept; write '_' or leave it out.");
         expr =
             std::make_unique<ConceptTest>(std::move(application), previous());
       } else if (match({TokenKind::BANG})) {
@@ -4939,7 +4942,8 @@ private:
     return arguments;
   }
 
-  ExprPtr finishCall(ExprPtr callee, std::vector<TypeRef> typeArguments) {
+  std::unique_ptr<Call> finishCall(ExprPtr callee,
+                                   std::vector<TypeRef> typeArguments) {
     Token leftParen = previous();
     std::vector<Token> argumentCommas;
     ExprList arguments = callArgumentList(&argumentCommas);
