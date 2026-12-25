@@ -5657,7 +5657,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         // earlier entry valid. Compile the native inputs and link them again.
         const auto &native = request.nativeInputs();
         const bool relinks =
-            object && !library && !request.compilation().program().testSuite &&
+            !regionCheckRequested() && object && !library &&
+            !request.compilation().program().testSuite &&
             !request.compilation().optimizationOutputs().requested() &&
             (!native.cSources.empty() || !native.cppSources.empty() ||
              !native.libraryFiles.empty() || !native.libraries.empty() ||

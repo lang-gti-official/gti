@@ -1,0 +1,3 @@
+// The script's own program, apart from the application's.
+int prepare(int value) { return value; }
+int main() { return prepare(0); }

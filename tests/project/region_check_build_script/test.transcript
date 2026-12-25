@@ -1,0 +1,9 @@
+// The RFC 0021 check judges a package's build script in every build, although
+// its program from the build before still runs. The script calls `prepare`.
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body prepare
+stderr: region-check body main
+$ gti build
+stderr: region-check body prepare
+stderr: region-check body main
