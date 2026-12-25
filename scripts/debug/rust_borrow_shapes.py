@@ -4178,6 +4178,7 @@ ALONE = {"dereference": ("int operator*() { return this.n; }", False, "int m = *
          "increment": ("void operator++() mut { this.n = 1; }", True, "++$;"),
          "decrement": ("void operator--() mut { this.n = 1; }", True, "--$;"),
          "complement": ("int operator~() { return this.n; }", False, "int m = ~$;"),
+         "plus": ("int operator+() { return this.n; }", False, "int m = +$;"),
          "negate": ("int operator-() { return this.n; }", False, "int m = -$;"),
          "truth": ("operator bool() { return this.n == 1; }", False, "mut int m = 1;\n  if ($) { m = 2; }"),
          "convert": ("operator int64_t() { return 1; }", False, "int64_t m = int64_t($);")}
@@ -4200,10 +4201,10 @@ def operator_use(sign: str, receiver: str, argument: str) -> str:
 
 
 def declared(name: str, functions: tuple[str, str], made: tuple[str, str], steps: tuple[str, str], never: bool,
-             twin: str = "") -> Route:
+             twin: str = "", shape: str = "declared_operator") -> Route:
     return variant(name, T(*functions), NONE, T(*("\n  ".join(pair) for pair in zip(made, steps))), Pair("n", "n"), None,
                    repeatable=False, inner=True, never=never, owners=("int",), holders=ONE,
-                   imports=("std.utility", "std.vector"), twin=f"declared_operator.{twin}" if never else "")
+                   imports=("std.utility", "std.vector"), twin=f"{shape}.{twin}" if never else "")
 
 
 def number(gti: str, rust: str) -> tuple[str, str]:
@@ -4340,9 +4341,127 @@ def declared_operators() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# Calls that a program writes without a call. Each entry has what the class declares, what stands
+# beside it, and the use in GTI. Rust writes the plain call that it means.
+READS = {  # while a `mut` reference into `x` lives, and after it
+    "constructor_of_declaration": ("", "struct Took { int m; implicit Took(Num& o) : m(o.n) {} };", "Took t = x;"),
+    "conversion_of_declaration": ("implicit operator int64_t() { return 1; }", "", "int64_t t = x;"),
+    "conversion_of_result": ("implicit operator int64_t() { return 1; }",
+                             "int64_t given(Num& o) { return o; }", "int64_t t = given(x);"),
+    "truth_not": ("operator bool() { return true; }", "", "bool t = !x;"),
+    "truth_and": ("operator bool() { return true; }", "", "bool t = x && true;"),
+    "truth_ternary": ("operator bool() { return true; }", "", "int t = x ? 1 : 2;"),
+    "truth_while": ("operator bool() { return this.n == 5; }", "", "while (x) { break; }"),
+    "truth_do": ("operator bool() { return this.n == 5; }", "", "do { } while (x);"),
+    "truth_for": ("operator bool() { return this.n == 5; }", "", "for (mut int i = 0; x; ++i) { break; }"),
+    "generic_add": ("int operator+(Num& o) { return o.n; }",
+                    "int sum<T>(T& a, T& b) requires requires(T& u, T& v) { { u + v } -> int; } { return a + b; }",
+                    "int t = sum(x, x);"),
+    "generic_less": ("bool operator<(Num& o) { return this.n < o.n; }",
+                     "bool less<T>(T& a, T& b) requires requires(T& u, T& v) { { u < v } -> bool; } { return a < b; }",
+                     "bool t = less(x, x);"),
+    "macro_of_field": ("", "#macro int same(int v) { return v; }", "int t = same!(x.n);"),
+    "macro_of_field_twice": ("", "#macro int twice(int v) { return v + v; }", "int t = twice!(x.n);"),
+    "macro_of_object": ("", "#macro int same(Num v) { Num s = v; return s.n; }", "int t = same!(x);"),
+    "structured_binding": ("", "", "auto [t] = x;"),
+    "enum_equal": ("bool operator==(Num& o) { return this.n == o.n; }", "enum Item { none, some(Num x) };",
+                   "bool t = Item::some(x) == Item::some(x);")}
+VIEWED = {  # `v` borrows from `x`, which changes before or after `v` is read
+    "index": ("int& operator[](int i) { return this.n; }", "", "int& v = x[0];"),
+    "call": ("int& operator()() { return this.n; }", "", "int& v = x();"),
+    "dereference": ("int& operator*() { return this.n; }", "", "int& v = *x;"),
+    "arrow": ("Num& operator->() { return this; }", "", "int& v = x->n;"),
+    "default_argument": ("", "int&<a> part<lifetime a>(Num&<a> o, int k = 1) { return o.n; }", "int& v = part(x);"),
+    "unsafe_function": ("", "unsafe int&<a> part<lifetime a>(Num&<a> o) { return o.n; }",
+                        "int& v = got(x);", "int&<a> got<lifetime a>(Num&<a> o) { unsafe { return part(o); } }"),
+    "function_value": ("", "int&<a> part<lifetime a>(Num&<a> o) { return o.n; }", "auto part_of = part;\n  int& v = part_of(x);"),
+    "virtual_index": ("virtual int& operator[](int i) { return this.n; }",
+                      "class Sub : public Num {\npublic:\n  Sub() : Num(1) {}\n  int& operator[](int i) override { return this.n; }\n};\n"
+                      "int&<a> part<lifetime a>(Num&<a> o) { return o[0]; }", "int& v = part(x);")}
+OWN = {  # the receiver, or what the call changes, is an operand too
+    "default_argument": ("void put(Num& o, int k = 1) mut { this.n = o.n; }", "", "x.put($);"),
+    "function_value": ("", "void both(mut Num& a, Num& b) { a.n = b.n; }", "auto go = both;\n  go(x, $);"),
+    "arrow": ("void put(Num& o) mut { this.n = o.n; }\n  mut Num& operator->() mut { return this; }", "", "x->put($);"),
+    "generic_compound": ("void operator+=(Num& o) mut { this.n = o.n; }",
+                         "void grow<T>(mut T& a, T& b) requires requires(mut T& u, T& v) { { u += v }; } { a += b; }",
+                         "grow(x, $);")}
+
+# A function `run` with two steps, whose other order is wrong: `$1` and `$2`.
+WITH_FUNCTION = (
+    ("question_own", "class Num {\npublic:\n  mut int n;\n  Num(int n) : n(n) {}\n  mut int& slot() mut { return this.n; }\n};\n"
+     "struct Bad { int n; Bad(int n) : n(n) {} };\nstruct Out { int n; Out(int n) : n(n) {} implicit Out(Bad b) : n(b.n) {} };\n"
+     "for concept std::tryable<Num> {\n  using value_type = int;\n  using residual_type = Bad;\n"
+     "  bool has_value(Num& o) { return true; }\n  int take_value(Num o) { return o.n; }\n"
+     "  Bad take_residual(Num o) { return Bad(1); }\n};\n"
+     "Out tried() {\n  mut Num x{1};\n  mut int& hold = x.slot();\n  $1\n  $2\n  return Out(1);\n}\nint run() { return tried().n; }",
+     "struct Num { n: i32 }\nimpl Num { fn slot(&mut self) -> &mut i32 { &mut self.n } fn act(&self) -> i32 { self.n } }\n"
+     "fn run() -> i32 {\n  let mut x = Num { n: 1 };\n  let hold = x.slot();\n  $1\n  $2\n  1\n}",
+     (("hold = 1;", "*hold = 1;"), ("int m = ?x;", "let m = x.act();"))),
+    ("question_expected", "expected<int, int> tried() {\n  mut expected<int, int> x = 1;\n  mut int& hold = x.value();\n"
+     "  $1\n  $2\n  return 1;\n}\nint run() { return tried().value(); }",
+     "fn tried() -> Result<i32, i32> {\n  let mut x: Result<i32, i32> = Ok(1);\n  let hold = x.as_mut().unwrap();\n"
+     "  $1\n  $2\n  Ok(1)\n}\nfn run() -> i32 { tried().unwrap() }",
+     (("hold = 1;", "*hold = 1;"), ("int m = ?x;", "let m = x?;"))),
+    ("range_own", "class Cursor<lifetime a> {\npublic:\n  int&<a> at;\n  mut int i = 0;\n  Cursor(int&<a> at) : at(at) {}\n"
+     "  int&<a> operator*() { return this.at; }\n  void operator++() mut { this.i = this.i + 1; }\n"
+     "  bool operator!=(Cursor<a>& o) { return this.i != 1; }\n};\nclass Bag {\npublic:\n  mut int n = 1;\n  Bag() = default;\n"
+     "  Cursor<this> begin() { return Cursor<_>(this.n); }\n  Cursor<this> end() { return Cursor<_>(this.n); }\n};\n"
+     "int run() {\n  mut Bag bag{};\n  mut int sum = 0;\n  for (int& v : bag) {\n    $1\n    $2\n    break;\n  }\n  return sum;\n}",
+     "struct Cursor<'a> { at: &'a i32, i: i32 }\nimpl<'a> Iterator for Cursor<'a> {\n  type Item = &'a i32;\n"
+     "  fn next(&mut self) -> Option<&'a i32> { if self.i == 1 { return None; } self.i += 1; Some(self.at) }\n}\n"
+     "struct Bag { n: i32 }\nimpl Bag { fn begin(&self) -> Cursor<'_> { Cursor { at: &self.n, i: 0 } } }\n"
+     "fn run() -> i32 {\n  let mut bag = Bag { n: 1 };\n  let mut sum = 0;\n  let mut it = bag.begin();\n"
+     "  while let Some(v) = it.next() {\n    $1\n    $2\n    break;\n  }\n  sum\n}",
+     (("sum = v;", "sum = *v;"), ("bag.n = 1;", "bag.n = 1;"))))
+
+
+def call_forms() -> tuple[Route, ...]:
+    routes = []
+
+    def add(name: str, functions: tuple[str, str], other: bool, wrong: tuple, right: tuple) -> None:
+        made = "mut Num x{1};", "let mut x = Num::new(1);"
+        if other:
+            made = f"{made[0]}\n  mut Num y{{1}};", f"{made[1]}\n  let mut y = Num::new(1);"
+        for suffix, steps, never in (("right", right, False), ("wrong", wrong, True)):
+            routes.append(declared(f"{name}_{suffix}", functions, made, tuple("\n  ".join(side) for side in zip(*steps)),
+                                   never, f"{name}_right", "call_form"))
+
+    def texts(member: str, beside: tuple[str, ...], rust: str) -> tuple[str, str]:
+        gti, rust = number(member, rust)
+        return "\n".join((gti, *filter(None, beside))), rust
+    hold, end, after = ("mut int& hold = x.slot();", "let hold = x.slot();"), ("hold = 1;", "*hold = 1;"), ("int n = x.n;", "let n = x.n;")
+    for name, (member, beside, use) in READS.items():
+        act = use, "x.act();"
+        add(f"reads_{name}", texts(member, (beside,), "fn act(&self) -> i32 { self.n }"), False,
+            (hold, act, end, after), (hold, end, act, after))
+    view, change, read = "let v = x.act();", ("x.n = 1;", "x.n = 1;"), ("int n = v;", "let n = *v;")
+    for name, (member, beside, use, *more) in VIEWED.items():
+        add(f"viewed_{name}", texts(member, (beside, *more), "fn act(&self) -> &i32 { &self.n }"), False,
+            ((use, view), change, read), ((use, view), read, change))
+    for name, (member, beside, use) in OWN.items():
+        functions = texts(member, (beside,), "fn act(&mut self, o: &Num) { self.n = o.n; }")
+        wrong, right = (((use.replace("$", which), f"x.act(&{which});"), after) for which in ("x", "y"))
+        add(f"own_{name}", functions, True, wrong, right)
+    # A method that calls another one without `this.`
+    for name, member, rust in (
+            ("wrong", "void both() mut { put(this.n); }", "fn both(&mut self) { self.put(&self.n); }"),
+            ("right", "void both() mut { int k = this.n; put(k); }", "fn both(&mut self) { let k = self.n; self.put(&k); }")):
+        routes.append(declared(f"own_unwritten_receiver_{name}", number(
+            f"void put(int& o) mut {{ this.n = o; }}\n  {member}", f"fn put(&mut self, o: &i32) {{ self.n = *o; }}\n  {rust}"),
+            ("mut Num x{1};\n  x.both();", "let mut x = Num::new(1);\n  x.both();"), after, name == "wrong",
+            "own_unwritten_receiver_right", "call_form"))
+    for name, gti, rust, texts_of in WITH_FUNCTION:
+        for suffix, (first, second) in (("right", texts_of), ("wrong", texts_of[::-1])):
+            functions = tuple(text.replace("$1", a).replace("$2", b) for text, a, b in zip((gti, rust), first, second))
+            routes.append(declared(f"{name}_{suffix}", functions,
+                                   ("", ""), ("int n = run();", "let n = run();"), suffix == "wrong", f"{name}_right", "call_form"))
+    return tuple(routes)
+
+
 OPERATORS = Group(
-    "A declared operator is a method, and its operands are the receiver and the argument.",
-    (Shape("declared_operator", declared_operators()),))
+    "A declared operator is a method, and its operands are the receiver and the argument. The other "
+    "calls that GTI writes without a call are plain calls in Rust.",
+    (Shape("declared_operator", declared_operators()), Shape("call_form", call_forms())))
 
 
 GROUPS: dict[str, Group] = {
