@@ -17,7 +17,9 @@ that `gti` runs the check once in a new process for each break that the program 
 that a break costs little more than the check itself.
 
 A break is caught only by a wrong verdict: a program accepted that must be rejected, or the
-reverse, where the whole checker does not make the same mistake. A body reported as
+reverse, where the whole checker does not make the same mistake. The function that is wrong
+counts too: a rule about the callers of a body that is not judged can change only their
+verdict, since the program as a whole stays unsupported. A body reported as
 unsupported, a refusal of the verifier, a crash or a rejection at another place is no wrong
 verdict. Those are listed apart. A break that nothing catches is a shape that is missing, or
 a rule that makes no difference.
@@ -44,7 +46,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports, region_check
 from debug import rust_borrow_model as model
-from debug.rust_borrow_comparison import (ACCEPT, REJECT, RELATION, STRICT, TAKEN_BACK, UNSOUND, Tools,
+from debug.rust_borrow_comparison import (ACCEPT, FUNCTION as RUST_FUNCTION, REJECT, RELATION, STRICT, TAKEN_BACK, UNSOUND, Tools,
                                           Verdict, invoke, judge_new, judge_rust, load_rust, outcome)
 
 BODY, CHECK = "src/compiler/regions/body.cpp", "src/compiler/regions/check.cpp"
@@ -68,6 +70,17 @@ OWN = [
          "  Typed evaluateFor(const MirOperand &operand, Point at,"),
         (BODY, "    if (strengthens(from.type, to.type))", "    if (BROKEN) {\n    } else\n    if (strengthens(from.type, to.type))"),
         (BODY, "    if (waiting)\n", "    if (BROKEN) {\n    } else\n    if (waiting)\n")]),
+    # Two rules see this, and each one hides that the other is missing.
+    ("the lifetimes of a class that a static method is called through are lost", [
+        ("src/compiler/regions/written.cpp", "        for (std::size_t i = 0; i + 1 < path.size(); ++i)\n",
+         "        for (std::size_t i = 0; i + 1 < path.size() && !BROKEN; ++i)\n"),
+        ("src/compiler/regions/written.cpp", "        note(this->names.harm(name->name(), scope,\n",
+         "        if (!BROKEN) note(this->names.harm(name->name(), scope,\n"),
+        (BODY, "      unsupported(\"a static call through a class with lifetimes\");",
+         "      if (!BROKEN) unsupported(\"a static call through a class with lifetimes\");")]),
+    ("what is destroyed below many levels is taken for nothing", [
+        ("src/compiler/regions/types.cpp", "    if (into.tooDeep || into.depth >= depthLimit) {\n",
+         "    if (into.tooDeep || into.depth >= depthLimit) {\n      if (BROKEN) return;\n")]),
 ]
 
 PRELUDE = """#ifndef GTI_REGION_BREAK_SELECTED
@@ -230,6 +243,8 @@ class Program:
     # What the program must get, once it is known.
     expect: str = ""
     case: model.Case | None = None
+    # The function that breaks the rule, if the program is wrong and that is known.
+    function: str = ""
 
 
 @dataclass
@@ -244,7 +259,8 @@ class Outcome:
 
 def programs(only: list[str] | None, quick: bool) -> list[Program]:
     """Past reports, then for each route a program of each event, then all others."""
-    found = [Program(f"report/{entry.name}", entry.program.read_text(encoding="utf-8"), entry.expect)
+    found = [Program(f"report/{entry.name}", entry.program.read_text(encoding="utf-8"), entry.expect,
+                     function=(entry.place or {}).get("in", ""))
              for entry in borrow_reports.load()]
     seen, first, second, rest = Counter(), [], [], []
     for case in model.cases():
@@ -295,6 +311,19 @@ class Harness:
                           model.render(program.case).rust, self.tools)
         return outcome(Verdict(kind), rust) in (UNSOUND, STRICT, RELATION)
 
+    def accepts_wrong(self, program: Program, before: region_check.Report, now: region_check.Report) -> str:
+        """The wrong function that only the broken checker accepts, or ""."""
+        name = program.function or (program.case and "main") or ""
+        # These reports list only what is not accepted.
+        def left(report: region_check.Report) -> bool:
+            return any(body == name and verdict != "accepted" for body, verdict in report.bodies.values())
+        if not name or not left(before) or left(now):
+            return ""
+        if program.function:
+            return name
+        rust = judge_rust(re.sub(r"\W", "-", program.name), model.render(program.case).rust, self.tools)
+        return name if rust.kind == REJECT and rust.blamed and RUST_FUNCTION not in rust.blamed else ""
+
     def ask(self, order: int, program: Program) -> None:
         name = re.sub(r"\W", "-", program.name)
         file, mir = self.work / f"{name}.gti", self.work / f"{name}.mir"
@@ -330,15 +359,18 @@ class Harness:
             now, broken_report = (DEAD, None) if number in dead else judged(sections[number])
             if now in (ACCEPT, REJECT) and now != kind and now not in faults:
                 faults[now] = self.wrong(program, now)
+            function = "" if now == ACCEPT or not (report and broken_report) else \
+                self.accepts_wrong(program, report, broken_report)
             with self.lock:
                 result = self.results[number]
                 result.reached += 1
-                if faults.get(now) and now != kind:
+                if faults.get(now) and now != kind or function:
+                    said = f"{program.name} " + (f"accepted in {function}" if function else f"{now}ed")
                     if not result.caught:  # it must not wait for the end of a long run
-                        print(f"caught: {number}\t{self.breaks[number - 1].name}\t{program.name} {now}ed",
+                        print(f"caught: {number}\t{self.breaks[number - 1].name}\t{said}",
                               file=sys.stderr, flush=True)
                     if not result.caught or order < result.order:
-                        result.caught, result.order = f"{program.name} {now}ed", order
+                        result.caught, result.order = said, order
                     continue
                 changed = f"{now} after {kind}" if now != kind and kind == UNSUPPORTED else \
                     now if now != kind else ELSEWHERE if (
@@ -361,6 +393,39 @@ NOT_YET = "nothing yet"
 # Breaks that can only leave a right program unjudged. No program can get a wrong verdict.
 COVERAGE_ONLY = {
     "an alias in an `#if` is overlooked": "it is still known by itself, and then counts as harmful",
+}
+# Breaks that no program can turn into a wrong verdict, and why. A program that does it anyway
+# still counts, and then the reason is wrong. The unit case is the test of these.
+FORGED = "only a compiler that lowers a program wrongly reaches it; the body is then unsupported"
+NO_PAIR = {
+    "no flow: a join": "only the optimizer gives a block parameters, after the check and for scalars",
+    "replacing destroys nothing": "lowering destroys the old value with an instruction of its own, which the check reads as well",
+    "a holder passed by value is not borrowed": "only the standard library may name these operations; what its callers may do is in the "
+                                                "signatures",
+    "a value nothing makes is not noticed": "it is a value from a call of a closure, and that call is unsupported itself, or "
+                                           "a wrong lowering",
+    "a read-only reference becomes a `mut` one": FORGED,
+    "a slot without a relation is not noticed": FORGED,
+    "an operand that is not followed is not noticed": FORGED,
+    "a place is used after its end": FORGED,
+    "a constructor without instructions is empty": "a base or a field that a borrow enters leaves at least the instructions that read it",
+    "callers through a base are not in doubt": "an override that needs more than its base says is rejected itself (LC-9), so a caller "
+                                               "that keeps to the base is right",
+    "override: what it takes for granted is not asked": "a polymorphic method cannot have a `requires` clause (GTI-S2049)",
+    "the class behind an owner is known when it writes": "`->` borrows the owner as a whole, so whatever comes from the object already "
+                                                         "conflicts with the end of the owner",
+    "a type that nests too deeply observes nothing": "the body is unsupported anyway; the break that also hides that is caught",
+    "lifetimes written before a `::` are not missed": "the rule for static calls sees them too; the break of both is caught",
+    "a temporary ends nowhere": "it moves an error to another line of the same statement",
+    "verifier: what is needed": "it repeats the solver, so a wrong verdict needs a fault in both",
+    "verifier: a caller's lifetime is always needed": "it can only refuse a right solution",
+    "verifier: a value is lost by a move only": "it repeats the solver, so a wrong verdict needs a fault in both",
+}
+# Breaks that need a call through a callable, which is unsupported. The pairs are there.
+LATER = {
+    "signature: a parameter binds nothing": "calls through a callable are not judged yet; pairs: callable_variance",
+    "variance: the outer type does not count": "a callable's signature that names an outer lifetime is not judged yet; pairs: "
+                                               "callable_variance",
 }
 
 
@@ -395,21 +460,26 @@ def run(args: argparse.Namespace) -> int:
                           file=sys.stderr, flush=True)
     print(f"{len(chosen)} programs; the whole checker: "
           + ", ".join(f"{kind} {count}" for kind, count in harness.base.most_common()))
-    uncaught = waiting = coverage = 0
+    uncaught = waiting = coverage = impossible = 0
     for number in numbers:
         result = harness.results[number]
         unit = units.get(breaks[number - 1].name, "")
         harmless = COVERAGE_ONLY.get(breaks[number - 1].name, "") if not result.caught else ""
-        later = not result.caught and not harmless and unit.startswith(NOT_YET)
+        name = breaks[number - 1].name
+        never = "" if result.caught or harmless else NO_PAIR.get(name, "")
+        soon = "" if result.caught or harmless else LATER.get(name, "")
+        later = not result.caught and not harmless and (unit.startswith(NOT_YET) or bool(soon))
+        impossible += bool(never)
         coverage += bool(harmless)
         waiting += later
-        uncaught += not (result.caught or harmless or later)
+        uncaught += not (result.caught or harmless or later or never)
         print(f"{number}\t{breaks[number - 1].name}\t"
-              + (f"coverage only: {harmless}" if harmless else verdict_of(result, unit)))
+              + (f"coverage only: {harmless}" if harmless else verdict_of(result, unit)
+                 + (f"; no program can: {never}" if never else f"; later: {soon}" if soon else "")))
     for number in sorted(missing):
         print(f"{number}\t{breaks[number - 1].name}\tdoes not apply to this version")
-    print(f"{len(numbers)} breaks: {len(numbers) - uncaught - waiting - coverage} caught by a program, {waiting} cannot be "
-          f"caught yet, {coverage} coverage only, {uncaught} not caught; {len(missing)} more do not apply")
+    print(f"{len(numbers)} breaks: {len(numbers) - uncaught - waiting - coverage - impossible} caught by a program, {waiting} cannot be "
+          f"caught yet, {impossible} that no program can catch, {coverage} coverage only, {uncaught} not caught; {len(missing)} more do not apply")
     if args.json:
         args.json.write_text(json.dumps(
             {number: {"name": breaks[number - 1].name, **vars(result)}

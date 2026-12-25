@@ -305,6 +305,18 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(kind(report() + "t.gti:1:1: error[GTI-B0001]: x\n", 65), "ice")
         self.assertEqual(kind(report((("helper", "accepted"), ("main", "rejected")))), "reject")
 
+    def test_a_wrong_main_that_is_accepted_beside_an_unsupported_body_is_found(self) -> None:
+        def result(blamed: list[str], *bodies: tuple[str, str]) -> comparison.Result:
+            new = comparison.judge_new(0, report(bodies), "", None)[0]
+            return comparison.Result("k", "", new, comparison.Verdict("reject", blamed=blamed), new=new)
+        half = ("put", "unsupported"), ("main", "accepted")
+        self.assertTrue(result(["x"], *half).accepts_wrong_main)
+        self.assertIn("accepts `main`", comparison.found_now(result(["x"], *half)))
+        # The error is in the other function, or in both, and then nothing says which is meant.
+        self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepts_wrong_main)
+        self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepts_wrong_main)
+        self.assertFalse(result(["x"], *half, ("main_task", "unsupported")).accepts_wrong_main)
+
 
 class MemoryCheckTest(unittest.TestCase):
     """What the check writes into a program. Whether it then sees a fault is measured by
@@ -664,6 +676,19 @@ class Breaks(unittest.TestCase):
             1: "report/x accepted", 2: "nothing (unsupported in 1)",
             3: "nothing (rejected at another place in 1)", 4: "nothing", 5: "nothing (crash in 1)",
             6: "nothing (no program reaches it)"})
+
+    def test_an_accepted_wrong_function_catches_a_break(self) -> None:
+        def text(main: str) -> str:
+            return report((("put", "unsupported"), ("main", main)))
+        output = "".join(f"region-break begin {n}\n{text(main)}region-break end\n"
+                         for n, main in enumerate(("unsupported", "accepted", "unsupported")))
+        for function, caught in (("main", "report/x accepted in main"), ("put", ""), ("", "")):
+            harness = breaks.Harness(Path("gti"), [breaks.Break(str(n), []) for n in (1, 2)], [1, 2], "rustc",
+                                     Path(self.enterContext(tempfile.TemporaryDirectory())))
+            with mock.patch.object(breaks, "invoke", return_value=(0, output)), \
+                    mock.patch.object(breaks, "judge_new", return_value=(Verdict(breaks.UNSUPPORTED), None)):
+                harness.ask(0, breaks.Program("report/x", "", REJECT, function=function))
+            self.assertEqual([r.caught for r in harness.results.values()], [caught, ""])
 
 
 

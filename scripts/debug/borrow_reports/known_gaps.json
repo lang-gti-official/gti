@@ -1544,6 +1544,36 @@
    "name": "i1481_h62_concept_second",
    "got": "accept",
    "report": "#1481"
+  },
+  {
+   "name": "rule_override_promises_static",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_override_returns_own_part",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_method_of_derived_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_method_of_named_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_in_field_initializer",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_destroyed_inside_same_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
   }
  ],
  "new": [
@@ -2803,11 +2833,6 @@
    "report": "refused before the checker (GTI-S2017)"
   },
   {
-   "name": "reviewer/lc6_method_text_from_param_written_ok",
-   "got": "not reached",
-   "report": "#1372, today's false error stops it before the checker"
-  },
-  {
    "name": "reviewer/lc6_unrelated_return",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2127)"
@@ -2991,6 +3016,66 @@
    "name": "i1481_h07_honest_closure_ok",
    "got": "unsupported",
    "report": "RFC 0021: closures are not covered yet"
+  },
+  {
+   "name": "rule_static_method_of_derived_class",
+   "got": "unsupported",
+   "report": "not judged yet: a static call through a class with lifetimes"
+  },
+  {
+   "name": "rule_static_method_of_derived_class_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a static call through a class with lifetimes"
+  },
+  {
+   "name": "rule_static_method_of_named_class",
+   "got": "unsupported",
+   "report": "not judged yet: a static call through a class with lifetimes"
+  },
+  {
+   "name": "rule_static_method_of_named_class_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a static call through a class with lifetimes"
+  },
+  {
+   "name": "rule_static_in_field_initializer",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "rule_static_in_field_initializer_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "rule_computed_type_names_lifetime",
+   "got": "unsupported",
+   "report": "not judged yet: a computed type's input names a lifetime"
+  },
+  {
+   "name": "rule_computed_type_names_lifetime_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a computed type's input names a lifetime"
+  },
+  {
+   "name": "rule_caller_of_unjudged_function",
+   "got": "unsupported",
+   "report": "not judged yet: closures are not covered yet"
+  },
+  {
+   "name": "rule_caller_of_unjudged_function_ok",
+   "got": "unsupported",
+   "report": "not judged yet: closures are not covered yet"
+  },
+  {
+   "name": "rule_destroyed_below_many_levels",
+   "got": "unsupported",
+   "report": "not judged yet: a type whose parts nest too deeply"
+  },
+  {
+   "name": "rule_destroyed_below_many_levels_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a type whose parts nest too deeply"
   }
  ]
 }

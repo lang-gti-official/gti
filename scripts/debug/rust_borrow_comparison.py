@@ -162,6 +162,8 @@ class Verdict:
     # What the new checker says of the MIR that an internal error of today's compiler left
     # behind. It is no verdict on the program, so nothing here counts it as one.
     beside_error: str = ""
+    # The new checker cannot judge the whole program, and it accepts `main`.
+    accepts_main: bool = False
 
 
 @dataclass
@@ -188,6 +190,12 @@ class Result:
     new_beside: Verdict | None = None
     # Why the Rust program seems to have more than one fault.
     second_fault: str = ""
+
+    @property
+    def accepts_wrong_main(self) -> bool:
+        """The new checker accepts `main`, where rustc finds the error, beside an unsupported body."""
+        return bool(self.new and self.new.accepts_main and self.rust.kind == REJECT
+                    and self.rust.blamed and FUNCTION not in self.rust.blamed)
 
     @property
     def misbehaves(self) -> bool:
@@ -262,7 +270,14 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     # needs no more, because the caller looks at its place or at rustc's verdict.
     if mir is None:
         kind = UNCONFIRMED_ACCEPT if kind == ACCEPT else f"{kind}, {UNCONFIRMED}"
-    return Verdict(kind, message=message), report
+    return Verdict(kind, message=message, accepts_main=bool(
+        report.counts["unsupported"]) and accepts_main(report)), report
+
+
+def accepts_main(report: region_check.Report) -> bool:
+    """Whether the body that holds the program's own statements is accepted: that of the task, if there is one."""
+    names = {name for name, _ in report.bodies.values()}
+    return region_check.accepts(report, "main_task" if "main_task" in names else "main")
 
 
 def classify_rust(status: int, output: str, source: str = "") -> Verdict:
@@ -760,6 +775,8 @@ def found_now(result: Result) -> str:
     """What must not wait for the end of a long run, or ""."""
     found = [f"{checker} accepts it and rustc does not" for checker, kind in
              ((CURRENT, result.outcome), (NEW, result.new_outcome)) if kind in (UNSOUND, RELATION)]
+    if result.accepts_wrong_main:
+        found.append(f"{NEW} accepts `main` beside an unsupported body, and rustc's error is there")
     if result.new_outcome == UNCHECKED:
         found.append(UNCHECKED)
     if result.new_outcome == TAKEN_BACK and result.rust.kind == REJECT:
@@ -1024,6 +1041,9 @@ def run(args: argparse.Namespace) -> int:
     # The reviewed list is about today's checker. The new one may accept none of these.
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
               if r.new_outcome in (UNSOUND, RELATION)]
+    # The program is not accepted only because another body is not judged yet.
+    kinds += [f"{NEW} accepts the wrong `main` beside an unsupported body: {r.key}"
+              for r in results if r.accepts_wrong_main]
     kinds += [f"{NEW} accepts it but for today's error, and rustc does not: {r.key}"
               for r in results if r.new_outcome == TAKEN_BACK and r.rust.kind == REJECT]
     kinds += [f"required: {NEW} says {r.new.kind} and rustc {r.rust.kind}: {r.key}"

@@ -65,6 +65,12 @@ class Report:
                     and all(reason.startswith(TAKEN_BACK) for reason in self.reasons))
 
 
+def accepts(report: Report, function: str) -> bool:
+    """Whether every checked body of this name is accepted, whatever the rest of the program gets."""
+    verdicts = {verdict for name, verdict in report.bodies.values() if name == function}
+    return verdicts == {"accepted"}
+
+
 def refusal(output: str) -> str:
     """Why the checker says itself that it did not judge the program, or ""."""
     found = re.search(r"^region-check NOT JUDGED:? *(.*)$", output, re.M)

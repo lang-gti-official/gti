@@ -271,12 +271,27 @@ class NewCheckerTest(unittest.TestCase):
                          "accepted, bodies not confirmed")
         self.assertEqual(self.got(self.rejected() + today, status=1, mir=None), "reject")
         self.assertEqual(self.got(self.rejected()), "reject")
-        self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted")))),
+        self.assertEqual(self.got(report((("helper", "accepted"), ("main", "unsupported")))),
                          UNSUPPORTED)
-        self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted"))),
+        self.assertEqual(self.got(report((("helper", "accepted"), ("main", "unsupported"))),
                                   mir=None), "unsupported, bodies not confirmed")
         self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
                          NOT_REACHED)
+
+    def test_the_wrong_function_is_never_accepted_beside_an_unsupported_one(self):
+        half = report((("helper", "unsupported"), ("main", "accepted")))
+        for mir in (MIR, None):
+            self.assertEqual(self.got(half, mir=mir), tool.WRONG_FUNCTION)
+        # It fails even if it is listed, and it counts as accepted.
+        known = {"a": {"got": tool.WRONG_FUNCTION, "report": "#1"}}
+        self.assertEqual(len(tool.judge([self.ENTRY], {"a": tool.WRONG_FUNCTION}, known)), 1)
+        self.assertTrue(tool.WRONG_FUNCTION.startswith(tool.ACCEPT))
+        # One instance of a generic function that is not judged may be the wrong one.
+        two = report((("helper", "accepted"), ("main", "unsupported"), ("main", "accepted")))
+        self.assertEqual(self.got(two), UNSUPPORTED)
+        # In a right program every function may be accepted.
+        right = tool.Entry("a", "accept", "why", Path("a.gti"))
+        self.assertEqual(self.got(half, entry=right), UNSUPPORTED)
 
     def test_an_acceptance_that_todays_error_takes_back_is_a_class_of_its_own(self):
         bodies = (("helper", "accepted"), ("main", "unsupported"))

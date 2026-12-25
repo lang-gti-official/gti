@@ -37,6 +37,8 @@ listed.
 `bodies not confirmed` means that there is no MIR to compare the report with, because
 today's checker refused the program: a method, constructor, lambda or generic instance
 may be missing from the report. It is not right for any program either.
+`accepted function that is wrong` is a program that is not judged as a whole although the
+function of its `place` is accepted. It counts as accepted and cannot be listed.
 An internal error of the compiler wins over any report. `crash` is a compiler killed by a
 signal; it always fails and cannot be listed. `over limit` passed the limit of time or memory.
 
@@ -85,6 +87,9 @@ WRONG_RESULT = "wrong result"
 WRONG_PLACE = "wrong place"
 NO_PLACE = "rejected without a place"
 WITH_PAIR = "rejected with its pair"
+# Another body is unsupported, so the program is not accepted, but the function that breaks the
+# rule is. It would be the verdict of the program as soon as the other body is judged.
+WRONG_FUNCTION = "accepted function that is wrong"
 
 
 # Where an expected place came from. `source`: written from the program before anything a
@@ -276,8 +281,9 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict])
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
-        if got in (NOT_JUDGED, UNCHECKED, CRASHED):
-            findings.append(Finding(entry, got, "the new checker did not judge it"))
+        if got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
+            findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"
+                                    if got == WRONG_FUNCTION else "the new checker did not judge it"))
         elif got == TAKEN_BACK and entry.expect == ACCEPT:
             continue  # the new checker is right, and it cannot say so yet
         elif got == entry.expect:
@@ -308,7 +314,16 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
     It never depends on what today's checker says.
     """
     verdict, report = judge_new(status, output, source, mir)
-    return placed(entry, report.rejections) if verdict.kind == REJECT else verdict
+    if verdict.kind == REJECT:
+        return placed(entry, report.rejections)
+    if report and accepts_wrong_function(entry, verdict.kind, report):
+        return Verdict(WRONG_FUNCTION, message=f"{entry.place['in']} is accepted; {verdict.message}")
+    return verdict
+
+
+def accepts_wrong_function(entry: Entry, kind: str, report: region_check.Report) -> bool:
+    return bool(entry.place and not kind.startswith(ACCEPT) and kind != TAKEN_BACK
+                and region_check.accepts(report, entry.place["in"]))
 
 
 def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
@@ -451,7 +466,7 @@ def run(args: argparse.Namespace) -> int:
                   f"({where}) {' '.join(verdict.codes)}")
     for finding in findings:
         why = (measured[finding.entry.name].verdict.message
-               if finding.got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_PLACE) else finding.entry.why)
+               if finding.got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_PLACE, WRONG_FUNCTION) else finding.entry.why)
         print(f"FAIL {finding.entry.name} ({finding.entry.report}): {finding.problem}\n"
               f"     {why}\n     {finding.entry.program}")
     print(f"{len(wrong)} known gaps, {len(findings)} failures" if not findings
