@@ -56,7 +56,6 @@ stdlib/std/detail/unordered_map_iterators.gti	156	mut unordered_map_entry_projec
 stdlib/std/span.gti	447	constexpr mutable_span<T, _> subspan(size_t offset, size_t count) mut	reborrow
 stdlib/std/span.gti	451	constexpr mutable_span<T, _> first(size_t count) mut	reborrow
 stdlib/std/span.gti	455	constexpr mutable_span<T, _> last(size_t count) mut	reborrow
-tests/ui/borrow/borrowing_lists/viewers.gti	24	Viewer<a, r> view<lifetime a, lifetime r>(std::vector<Reading<a>>&<r> kept)	stored
 tests/ui/borrow/carrier_receivers/local_holder_views.gti	24	class Outer<lifetime a>	stored
 tests/ui/borrow/carrier_receivers/local_holder_views.gti	26	mut Grip<a> grip;	stored
 tests/ui/borrow/carrier_receivers/local_holder_views.gti	27	Outer(mut Box&<a> box)	stored
