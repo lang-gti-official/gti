@@ -3693,6 +3693,63 @@ def two_steps() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+GETTER = (
+    "struct Num<lifetime a> {\n  int&<a> value;\n  Num(int&<a> value) : value(value) {}\n};\n"
+    "concept made<T> { T make(int& from); };\n"
+    "for <lifetime a> concept made<Num<a>> {\n  Num make(int& from) { return Num(from); }\n};\n"
+    "struct Two<A> {\n  A first;\n  int second;\n  Two(A first, int second) : first(first), second(second) {}\n};\n"
+    "class Cell<T> {\n  mut T item;\npublic:\n  Cell(T item) : item(item) {}\n"
+    "  void set(T next) mut { this.item = next; }\n  T& peek() { return this.item; }\n};\n"
+    "class Source<T> {\n  mut int own = 7;\n  T held;\npublic:\n  Source(T held) : held(held) {}\n"
+    "  void add() mut { this.own = 8; }\n$METHODS};\n"
+    "void mix<T>(mut Cell<T>& to, Source<T>& from)$NEEDS { to.set(from.get()); }",
+    "#[derive(Clone, Copy)]\nstruct Num<'a> { value: &'a i32 }\n"
+    "trait Made<'s> { fn make(from: &'s i32) -> Self; }\n"
+    "impl<'a> Made<'a> for Num<'a> { fn make(from: &'a i32) -> Self { Num { value: from } } }\n"
+    "struct Two<A> { first: A, second: i32 }\nstruct Cell<T> { item: T }\n"
+    "impl<T> Cell<T> {\n  fn set(&mut self, next: T) { self.item = next; }\n  fn peek(&self) -> &T { &self.item }\n}\n"
+    "struct Source<T> { own: i32, held: T }\nimpl<T: Copy> Source<T> {\n  fn add(&mut self) { self.own = 8; }\n$METHODS}\n"
+    "fn mix<'s, T: Copy$NEEDS>(to: &mut Cell<T>, from: &'s Source<T>) { to.set(from.get()); }")
+BRANCH = "    if constexpr (std::meta::type_of<T>().is_struct()) { return $; } else { return %; }\n"
+# The name, what `get` and its helper do, whether a concept is required, and the same in Rust.
+GETTERS = (
+    ("branch", "  T get() {\n" + BRANCH.replace("$", "T(this.own)").replace("%", "this.held") + "  }\n", False,
+     "  fn get<'s>(&'s self) -> T where T: Made<'s> { T::make(&self.own) }\n"),
+    ("branch_in_local", "  T get() {\n    T kept = this.raw();\n    return kept;\n  }\n  T raw() {\n"
+     + BRANCH.replace("$", "T(this.own)").replace("%", "this.held") + "  }\n", False,
+     "  fn get<'s>(&'s self) -> T where T: Made<'s> { let kept = self.raw(); kept }\n"
+     "  fn raw<'s>(&'s self) -> T where T: Made<'s> { T::make(&self.own) }\n"),
+    ("branch_in_pair", "  T get() { return this.raw().first; }\n  Two<T> raw() {\n"
+     + BRANCH.replace("$", "Two<T>(T(this.own), 1)").replace("%", "Two<T>(this.held, 1)") + "  }\n", False,
+     "  fn get<'s>(&'s self) -> T where T: Made<'s> { self.raw().first }\n"
+     "  fn raw<'s>(&'s self) -> Two<T> where T: Made<'s> { Two { first: T::make(&self.own), second: 1 } }\n"),
+    ("concept", "  T get() requires made<T> { return made<T>::make(this.own); }\n", True,
+     "  fn get<'s>(&'s self) -> T where T: Made<'s> { T::make(&self.own) }\n"),
+    ("concept_in_getter", "  T get() requires made<T> { return this.raw(); }\n"
+     "  T raw() requires made<T> { return made<T>::make(this.own); }\n", True,
+     "  fn get<'s>(&'s self) -> T where T: Made<'s> { self.raw() }\n"
+     "  fn raw<'s>(&'s self) -> T where T: Made<'s> { T::make(&self.own) }\n"),
+    ("stored", "  T get() { return this.held; }\n", False, "  fn get(&self) -> T { self.held }\n"))
+
+
+def generic_getter() -> tuple[Route, ...]:
+    """A getter whose result is `T` makes one from its own object, and the result is kept elsewhere (#1481)."""
+    routes = []
+    for name, methods, needs, rust_methods in GETTERS:
+        functions = (GETTER[0].replace("$METHODS", methods).replace("$NEEDS", " requires made<T>" if needs else ""),
+                     GETTER[1].replace("$METHODS", rust_methods).replace("$NEEDS", "" if name == "stored" else " + Made<'s>"))
+        made = ("int number = 4;\n  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));\n"
+                "  mut Source<Num<_>> from = Source<Num<_>>(Num<_>(number));\n  mix(to, from);",
+                "let number = 4;\n  let mut to = Cell { item: Num { value: &number } };\n"
+                "  let mut from = Source { own: 7, held: Num { value: &number } };\n  mix(&mut to, &from);")
+        pair = scene("generic_getter", name, functions, made, ("int n = to.peek().value;", "let n = *to.peek().value;"),
+                     ("from.add();", "from.add();"), ("std.meta",))
+        if name == "stored":  # the result borrows `number`, so the change is right too
+            pair = pair[0], replace(pair[1], never=False, twin="")
+        routes += pair
+    return tuple(routes)
+
+
 VARIANCE = Group(
     "What a container holds may get a shorter lifetime as in Rust: by value, behind a read-only "
     "reference and in a class, never behind a `mut` reference, in `std::ref_cell` or in "
@@ -3706,6 +3763,8 @@ VARIANCE = Group(
         Shape("written_in_body", written_in_body()),
         Shape("results_only", results_only()),
         Shape("from_receiver", from_receiver()), Shape("two_steps", two_steps()),
+        Shape("generic_getter", generic_getter(),
+              approximate="a branch on the kind of a type is a trait in Rust"),
         Shape("global_alias", global_alias(), approximate="a GTI global is a local in Rust"),
         Shape("from_temporary", tuple(route for name, (gti, rust) in FROM_TEMPORARY.items() for route in scene(
             "from_temporary", name, LOOKS, (

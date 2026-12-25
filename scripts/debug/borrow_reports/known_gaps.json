@@ -1484,6 +1484,66 @@
    "name": "static_field_from_written",
    "got": "accept",
    "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
+  },
+  {
+   "name": "i1481_getter_branch",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_getter_concept",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h10_constexpr",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h11_second_getter",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h12_third_getter",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h13_recursive",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h14_through_local",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h34_set_ties",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h40_boxed_result",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h41_boxed_local",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h60_concept",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h62_concept_second",
+   "got": "accept",
+   "report": "#1481"
   }
  ],
  "new": [
@@ -2956,6 +3016,11 @@
    "name": "i1473_wrapper_method_ok",
    "got": "unsupported",
    "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1481_h07_honest_closure_ok",
+   "got": "unsupported",
+   "report": "RFC 0021: closures are not covered yet"
   }
  ]
 }
