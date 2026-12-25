@@ -2209,15 +2209,7 @@ private:
         !shape.canInfer())
       return;
     unsupported(std::string(missingCalleeBody));
-    InferredRelations needs;
-    for (std::size_t longer = 0; longer < shape.unwritten.size(); ++longer) {
-      if (shape.inferableStatic(longer))
-        needs.emplace_back(longer, staticSlotPosition);
-      for (std::size_t shorter = 0; shorter < shape.unwritten.size(); ++shorter)
-        if (longer != shorter && shape.inferableOutlives(shorter))
-          needs.emplace_back(longer, shorter);
-    }
-    output.missingNeeds.insert_or_assign({kind, callee.id}, std::move(needs));
+    output.missingNeeds.insert_or_assign({kind, callee.id}, shape.everyNeed());
   }
 
   // Fresh lifetimes for one call, with what the callee requires of them.

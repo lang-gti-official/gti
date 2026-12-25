@@ -18,8 +18,6 @@
 
 namespace lang::regions {
 
-using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
-
 // Inferred relations per declaration instance, by body address.
 using InferredTable =
     std::map<std::pair<MirBodyKind, std::size_t>, InferredRelations>;

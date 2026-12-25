@@ -809,6 +809,56 @@ int main() {
                 {"Two::perhaps", unsupported}});
 }
 
+// A callee whose own body is not judged leaves its needs open, like one without
+// a body. An error of the caller stands if no need could make it right.
+GTI_UNIT_TEST(region_check_unjudged_callees) {
+  return check("unjudged callees", classes + R"(
+int look(View<_> value) {
+  std::string_view<static> text = "text";
+  return value.get();
+}
+int fixed<lifetime a>(View<a> value) {
+  std::string_view<static> text = "text";
+  return value.get();
+}
+int conflict() {
+  mut int x = 1; View<_> seen{x};
+  int first = look(seen);
+  x = 2;
+  return first + seen.get();
+}
+int fine() { int x = 1; return look(View<_>(x)); }
+class Two<lifetime a, lifetime b> {
+  mut View<a> one;
+  View<b> two;
+public:
+  Two(View<a> one, View<b> two) : one(one), two(two) {}
+  void crossed() mut { [[discard]] look(this.two); this.one = this.two; }
+  void perhaps(View<_> next) mut { [[discard]] look(next); this.one = next; }
+  void both(View<_> next) mut {
+    [[discard]] look(next); this.one = next; this.one = this.two;
+  }
+  void judged(View<_> next) mut { [[discard]] fixed(next); this.one = next; }
+};
+int main() {
+  int n = 1; mut Two two{View<_>(n), View<_>(n)};
+  two.crossed(); two.perhaps(View<_>(n)); two.both(View<_>(n));
+  two.judged(View<_>(n));
+  return conflict() + fine();
+}
+)",
+               {{"look", unsupported},
+                {"fixed", unsupported},
+                {"conflict", rejected, "conflicts"},
+                {"fine", unsupported},
+                {"Two::crossed", rejected, "'b' must outlive 'a'"},
+                // If `look` keeps `next` in a global, `next` is `static`.
+                {"Two::perhaps", unsupported},
+                {"Two::both", rejected, "'b' must outlive 'a'"},
+                // `fixed` writes all that it could need.
+                {"Two::judged", rejected, "must outlive 'a'"}});
+}
+
 // LC-7: a global keeps only what is `static`. Where the lifetime of an input
 // is not written, its callers have to provide that.
 GTI_UNIT_TEST(region_check_stores_in_globals) {

@@ -57,6 +57,10 @@ struct TypeLayout {
   std::vector<std::size_t> offsets;
 };
 
+// Relations that a body needs of its callers: the longer and the shorter
+// lifetime, by position in its signature.
+using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
+
 // A declaration's signature with a number for each lifetime, for one instance.
 // Number 0 is `static`; number n is position n - 1.
 struct SignatureShape {
@@ -107,6 +111,18 @@ struct SignatureShape {
   }
   [[nodiscard]] bool inferableOutlives(std::size_t shorter) const {
     return unwritten[shorter];
+  }
+  // All that a body with this signature could ask of its callers.
+  [[nodiscard]] InferredRelations everyNeed() const {
+    InferredRelations needs;
+    for (std::size_t longer = 0; longer < unwritten.size(); ++longer) {
+      if (inferableStatic(longer))
+        needs.emplace_back(longer, staticSlotPosition);
+      for (std::size_t shorter = 0; shorter < unwritten.size(); ++shorter)
+        if (longer != shorter && inferableOutlives(shorter))
+          needs.emplace_back(longer, shorter);
+    }
+    return needs;
   }
 };
 

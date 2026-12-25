@@ -96,6 +96,10 @@ private:
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
+  std::map<Key, const SignatureShape *> signatures;
+  // For each error of a body, the missing relation it is about, if any.
+  using Relation = std::pair<Region, Region>;
+  std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
@@ -104,9 +108,9 @@ private:
 
   // A signature leaves relations between its unwritten lifetimes to its body.
   // Those of an unsupported body are not known, so a caller without errors is
-  // not accepted. One with errors stays rejected: a further requirement only
-  // adds errors. Callers of a signature that leaves nothing open (`relating`)
-  // keep their verdict.
+  // not accepted. One with errors stays rejected if one of them stands whatever
+  // the callee needs. Callers of a signature that leaves nothing open
+  // (`relating`) keep their verdict.
   void doubtCallers() {
     // A call through a base may run any override of the method.
     std::map<FunctionId, std::vector<Key>> dispatchedFrom;
@@ -140,6 +144,35 @@ private:
             doubted.push_back(caller);
         }
     }
+    InferredTable needs = inferred;
+    for (const Key &key : seen)
+      if (const auto signature = signatures.find(key);
+          signature != signatures.end() && relating.contains(key) &&
+          publishes(key))
+        needs.insert_or_assign(key, signature->second->everyNeed());
+    for (const Key &key : seen)
+      if (reports.at(key).verdict == RegionVerdict::Rejected)
+        keepCertainErrors(key, needs);
+  }
+
+  void keepCertainErrors(const Key &key, const InferredTable &needs) {
+    RegionBodyReport &report = reports.at(key);
+    const auto known = errorRelations.find(key);
+    if (known == errorRelations.end() ||
+        std::ranges::none_of(
+            known->second, [](const auto &about) { return about.has_value(); }))
+      return;
+    const std::set<Relation> provable = mostProvable(key, needs);
+    std::vector<RegionCheckError> certain;
+    for (std::size_t i = 0; i < report.errors.size(); ++i)
+      if (i >= known->second.size() || !known->second[i] ||
+          !provable.contains(*known->second[i]))
+        certain.push_back(std::move(report.errors[i]));
+    report.errors = std::move(certain);
+    if (!report.errors.empty())
+      return;
+    report.verdict = RegionVerdict::Unsupported;
+    ++report.unsupported["a call of a body that is not covered"];
   }
 
   // An override's signature is judged whatever its body does.
@@ -172,6 +205,7 @@ private:
         report.verdict = RegionVerdict::Unsupported;
         // Those of the body can come from what stands in for a part of it.
         report.errors.clear();
+        errorRelations.erase(key);
       }
       for (const OverrideResult::Missing &missing : found.missing) {
         report.verdict = RegionVerdict::Rejected;
@@ -502,6 +536,7 @@ private:
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor) {
       const SignatureShape *signature = generated.signature;
+      signatures[key] = signature;
       // A pointer in the result can hide what a body does with it, too.
       if (!signature || signature->mayRelate() ||
           (signature->result && !signature->result->regions.empty()))
@@ -544,6 +579,8 @@ private:
     }
     // Conflicts stand whatever a callee without its body needs.
     std::vector<RegionCheckError> certain = report.errors;
+    std::vector<std::optional<Relation>> about(report.errors.size());
+    std::vector<std::optional<Relation>> certainAbout = about;
     for (const MissingRelation &missing : solution.missing)
       infer(key, generated, missing, report);
     // What the callers provide can also prove what only `return` needs, such
@@ -555,10 +592,13 @@ private:
     const bool lacksCallee =
         report.unsupported.size() == 1 &&
         report.unsupported.contains(std::string(missingCalleeBody));
-    const std::set<std::pair<Region, Region>> provable =
-        lacksCallee && !solution.missing.empty()
-            ? mostProvable(key, address, generated)
-            : proven;
+    std::set<Relation> provable;
+    if (lacksCallee && !solution.missing.empty()) {
+      InferredTable needs = inferred;
+      for (const auto &[callee, relations] : generated.missingNeeds)
+        needs.insert_or_assign(callee, relations);
+      provable = mostProvable(key, needs);
+    }
     for (const MissingRelation &missing : solution.missing)
       if (!proven.contains({missing.longer, missing.shorter})) {
         // A virtual method has no callers to ask. What its type arguments
@@ -570,9 +610,13 @@ private:
           ++report.unsupported["a virtual method that relates the lifetimes of "
                                "its type arguments"];
         else {
+          const Relation relation{missing.longer, missing.shorter};
           relationError(key, body, generated, missing, report);
-          if (!provable.contains({missing.longer, missing.shorter}))
+          about.emplace_back(relation);
+          if (!provable.contains(relation)) {
             certain.push_back(report.errors.back());
+            certainAbout.emplace_back(relation);
+          }
         }
       }
     if (lacksCallee && report.unsupported.size() == 1 && !certain.empty() &&
@@ -580,7 +624,9 @@ private:
       report.unsupported.clear();
       report.inferred.clear();
       report.errors = std::move(certain);
+      about = std::move(certainAbout);
     }
+    errorRelations[key] = std::move(about);
     // What stands in for an unsupported part says nothing about callers.
     if (!report.unsupported.empty())
       report.inferred.clear();
@@ -628,16 +674,19 @@ private:
       report.inferred.push_back(relation);
   }
 
-  // The relations a body can count on if the functions it calls without their
-  // bodies need all they could, and its callers provide it.
-  std::set<std::pair<Region, Region>>
-  mostProvable(const Key &key, const MirBodyAddress &address,
-               const GeneratedBody &known) {
-    InferredTable needs = inferred;
-    for (const auto &[callee, relations] : known.missingNeeds)
-      needs.insert_or_assign(callee, relations);
-    const GeneratedBody generated =
-        generateBody(hir, program, types, address, needs);
+  // The relations a body can count on if the functions it calls need `needs`,
+  // and its own callers provide what that asks of them. A callee without its
+  // body that `needs` does not list could need everything.
+  std::set<Relation> mostProvable(const Key &key, const InferredTable &needs) {
+    const MirBodyAddress address{.kind = key.first, .owner = key.second};
+    GeneratedBody generated = generateBody(hir, program, types, address, needs);
+    if (std::ranges::any_of(generated.missingNeeds, [&](const auto &callee) {
+          return !needs.contains(callee.first);
+        })) {
+      InferredTable all = needs;
+      all.insert(generated.missingNeeds.begin(), generated.missingNeeds.end());
+      generated = generateBody(hir, program, types, address, all);
+    }
     RegionBodyReport report;
     for (const MissingRelation &missing : solve(generated.problem).missing)
       infer(key, generated, missing, report);
