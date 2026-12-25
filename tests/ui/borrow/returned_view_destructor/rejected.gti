@@ -1,0 +1,81 @@
+// A destructor that runs as the function returns can write through a 'mut'
+// reference its object holds, so a view made through that reference may not be
+// returned.
+//@ check-fail
+//@ diagnostic-note: 'growing' is destroyed when the function returns. Its destructor can write through the 'mut' reference it holds.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+
+class Items<lifetime a> {
+public:
+  std::vector<int>&<a> values;
+  Items(std::vector<int>&<a> values) : values(values) {}
+};
+
+// The nested object's destructor runs too.
+struct Outer<lifetime a> {
+  Growing<a> inner;
+  Outer(Growing<a> inner) : inner(std::move(inner)) {}
+};
+
+View<a> parameter<lifetime a>(Growing<a> growing, int&<a> other) {
+  return View<_>(growing.values[0u64]);  //~ ERROR GTI-S2017
+}
+
+View<a> through_local<lifetime a>(Growing<a> growing, int&<a> other) {
+  View<_> view = View<_>(growing.values[0u64]);
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> one_path<lifetime a>(Growing<a> growing, int&<a> other, bool k) {
+  if (k) {
+    return View<_>(growing.values[0u64]);  //~ ERROR GTI-S2017
+  }
+  return View<_>(other);
+}
+
+Items<a> whole_owner<lifetime a>(Growing<a> growing,
+                                 std::vector<int>&<a> other) {
+  return Items<_>(growing.values);  //~ ERROR GTI-S2017
+}
+
+View<a> nested<lifetime a>(Outer<a> growing, int&<a> other) {
+  return View<_>(growing.inner.values[0u64]);  //~ ERROR GTI-S2017
+}
+
+View<a> local_object<lifetime a>(mut std::vector<int>&<a> data,
+                                 int&<a> other) {
+  Growing<_> growing{data};
+  return View<_>(growing.values[0u64]);  //~ ERROR GTI-S2017
+}
+
+View<a> first_of<lifetime a>(std::vector<int>&<a> values) {
+  return View<_>(values[0u64]);
+}
+
+View<a> relayed<lifetime a>(Growing<a> growing, int&<a> other) {
+  return first_of(growing.values);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(5);
+  int other = 5;
+  View<_> view = parameter(Growing<_>(values), other);
+  return view.get() == 5 ? 0 : 1;
+}

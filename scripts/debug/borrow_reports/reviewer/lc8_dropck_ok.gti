@@ -1,0 +1,11 @@
+// RULE: LC-8
+// EXPECT: accept
+// WHY: x is declared first, so it is destroyed after v and its elements
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> r;
+public:
+  Peek(int&<a> x) : r(x) {}
+  ~Peek() { int n = this.r; }
+};
+int main() { int x = 1; mut std::vector<Peek<_>> v{}; v.push_back(Peek<_>(x)); return 0; }

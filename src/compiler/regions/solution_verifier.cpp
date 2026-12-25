@@ -129,7 +129,9 @@ private:
   void checkNeed(const std::vector<PointRange> &live,
                  const std::vector<Point> &needs,
                  const std::vector<Point> &kills,
-                 const std::vector<Point> *moreKills) {
+                 const std::vector<Point> *moreKills,
+                 const std::vector<PointRange> *present) {
+    const auto gone = [&](Point p) { return present && !within(*present, p); };
     const auto killed = [&](Point p) {
       return std::find(kills.begin(), kills.end(), p) != kills.end() ||
              (moreKills && std::find(moreKills->begin(), moreKills->end(), p) !=
@@ -143,24 +145,53 @@ private:
         if (next[p].size() != 1 || next[p].front() != p + 1)
           return fail("a need range crosses a block");
       for (const Point p : before[live[i].first])
-        if (!within(live, p) && !killed(p))
+        if (!within(live, p) && !killed(p) && !gone(p))
           return fail("a need does not reach back to its value");
     }
     for (const Point p : needs)
-      if (!within(live, p))
+      if (!within(live, p) && !gone(p))
         return fail("a use is not a need");
+  }
+
+  // A value is there from where it is made until a move takes it.
+  void checkPresent(const std::vector<PointRange> &present,
+                    const Variable &variable) {
+    const auto has = [](const std::vector<Point> &points, Point point) {
+      return std::find(points.begin(), points.end(), point) != points.end();
+    };
+    const auto reaches = [&](Point from) {
+      for (const Point after : next[from])
+        if (!within(present, after))
+          fail("a value is lost without a move");
+    };
+    if (!within(present, problem.blocks[problem.entry].first))
+      fail("a value is lost at the start");
+    for (const Point made : variable.definitions)
+      reaches(made);
+    for (const PointRange &range : present)
+      for (Point p = range.first; p <= range.last && !error; ++p)
+        if (p >= problem.pointCount)
+          fail("a present range is malformed");
+        else if (!has(variable.moves, p))
+          reaches(p);
   }
 
   void checkNeeds() {
     if (solution.used.size() != problem.variables.size() ||
-        solution.dropped.size() != problem.variables.size())
+        solution.dropped.size() != problem.variables.size() ||
+        solution.present.size() != problem.variables.size())
       return fail("needs are missing for a variable");
     for (std::size_t v = 0; v < problem.variables.size() && !error; ++v) {
       const Variable &variable = problem.variables[v];
-      checkNeed(solution.used[v], variable.uses, variable.definitions, nullptr);
-      if (!variable.observed.empty())
-        checkNeed(solution.dropped[v], variable.drops, variable.definitions,
-                  &variable.moves);
+      checkNeed(solution.used[v], variable.uses, variable.definitions, nullptr,
+                nullptr);
+      if (variable.observed.empty() || variable.drops.empty())
+        continue;
+      const bool moved = !variable.moves.empty();
+      if (moved)
+        checkPresent(solution.present[v], variable);
+      checkNeed(solution.dropped[v], variable.drops, variable.definitions,
+                &variable.moves, moved ? &solution.present[v] : nullptr);
     }
   }
 

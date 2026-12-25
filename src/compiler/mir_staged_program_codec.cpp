@@ -1,4 +1,7 @@
 #include "mir_staged_program_codec.h"
+#include "gti/compiled_template_body.h"
+#include "gti/macro_inputs.h"
+#include "gti/source_graph.h"
 #include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
 #include "staged_closure_journal.h"
@@ -6,9 +9,12 @@
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/Support/SHA256.h>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace lang::mir_detail {
 namespace {
@@ -16,7 +22,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-5\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-7\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -43,6 +49,7 @@ CONTAINER(std::unique_ptr, Unique)
 CONTAINER(std::shared_ptr, Shared)
 CONTAINER(std::variant, Variant)
 CONTAINER(std::unordered_set, Set)
+CONTAINER(std::set, Set)
 #undef CONTAINER
 template <class T, std::size_t N> struct ArchiveType<std::array<T, N>> {
   static constexpr auto kind = Shape::Array;
@@ -438,12 +445,31 @@ public:
   template <class V>
     requires std::same_as<std::remove_cv_t<V>, MirFunctionInstance>
   void record(V &v) {
+    // A structured binding cannot name a base and a member together. The
+    // base has its own; a second member would accept a third initializer.
+    static_assert(
+        !requires {
+          std::remove_cv_t<V>{MirFunctionContract{}, MirBody{}, {}};
+        }, "a new MirFunctionInstance field must be archived");
     using Base =
         std::conditional_t<std::is_const_v<V>, const MirFunctionContract,
                            MirFunctionContract>;
     record(static_cast<Base &>(v));
     fields(v.body);
   }
+  MIR_RECEIPT_FIELDS(ObjectLayout, size, alignment, valid)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Layout, type, object, native)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Dependency, id, path, package,
+                     relativePath, compilerTrusted, imports)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Origin, value, token)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::StatementOrigin, kind, owner, statement,
+                     condition, value)
+  MIR_RECEIPT_FIELDS(RelatedDiagnostic, span, message)
+  MIR_RECEIPT_FIELDS(FixIt, span, replacement, message, preferred,
+                     applicability, repairId)
+  MIR_RECEIPT_FIELDS(Diagnostic, code, phase, severity, group, primary, message,
+                     related, fixes, hints, tags, missing, enumerator,
+                     constructor, local, omitted)
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
   MIR_RECEIPT_FIELDS(MacroObservation, package, path, kind, digest,
@@ -470,8 +496,8 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   // table. Every remaining interpreter or verification input is in the wire
   // schema; adding a MIR field breaks this structured binding.
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-         sourceDebugProfile, target, executionProfile, programKind,
-         failureMetadata, embeddingPlan, programInitialization,
+         incompleteBodies, sourceDebugProfile, target, executionProfile,
+         programKind, failureMetadata, embeddingPlan, programInitialization,
          textStaticSymbols, pendingImmutableData, hostedStartupPlan,
          hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
          integralEnums, classes, classesByType, noAmbientStorageImports,
@@ -481,8 +507,9 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
       program;
   static_cast<void>(classesByType);
-  // Provisional HIR facts are never part of a staged program.
-  if (!pendingImmutableData.empty())
+  // Neither provisional HIR facts nor a body that lacks a part of its source
+  // is part of a staged program.
+  if (!pendingImmutableData.empty() || !incompleteBodies.empty())
     throw BadArchive{};
   // A staged payload must never confer checked package provenance or
   // stand for a partial application.
@@ -503,9 +530,8 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
 namespace {
 template <class A>
 void invocationFields(A &archive, MacroInvocation &invocation) {
-  archive.fields(invocation.key, invocation.locals.symbols,
-                 invocation.placeSnapshot, invocation.root, invocation.steps,
-                 invocation.nativeLayout);
+  auto &[key, root] = invocation;
+  archive.fields(key, root);
 }
 } // namespace
 
@@ -558,6 +584,409 @@ StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
     if (decodedBytes)
       *decodedBytes = sizeof(MirProgram) + initialBudget - archive.budget;
     return program;
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
+namespace {
+// Write or read every fact a build publishes from a proof.
+template <class Effects, class A> void publications(Effects &effects, A &a) {
+  auto &[program, programs, residents, complete] = effects;
+  // Only complete effects are saved.
+  static_cast<void>(complete);
+  auto rows = programs.size(), kept = residents.size();
+  a.fields(program, rows, kept);
+  const auto facts = [&](auto &row) {
+    auto &[key, bytes, prepared, macro, verified, receipts, boundaries,
+           checks] = row;
+    // The rows below keep the order of the checks.
+    static_cast<void>(boundaries);
+    static_cast<void>(checks);
+    a.fields(key, bytes, prepared, macro, verified);
+    return receipts.size();
+  };
+  if constexpr (std::is_const_v<Effects>) {
+    for (const auto &row : programs) {
+      auto count = facts(row);
+      a.fields(count);
+      for (const auto &[receipt, finished] : row.receipts)
+        a.fields(receipt, finished);
+      const auto checks = row.ordered();
+      count = checks.size();
+      a.fields(count);
+      for (const auto &[boundary, finished] : checks)
+        a.fields(boundary.first, boundary.second, finished);
+    }
+    for (const auto &[query, resident] : residents)
+      a.fields(query, resident.depth, resident.pendingCallees, resident.native);
+  } else {
+    while (rows--) {
+      auto &row = programs.emplace_back();
+      auto count = facts(row);
+      std::string name;
+      bool finished = false;
+      for (a.fields(count); count; --count) {
+        a.fields(name, finished);
+        row.receipts.emplace(name, finished);
+      }
+      std::vector<std::size_t> boundary;
+      for (a.fields(count); count; --count) {
+        a.fields(name, boundary, finished);
+        row.check(name, boundary, finished);
+      }
+    }
+    while (kept--) {
+      std::string query;
+      StagedEffects::Resident resident;
+      a.fields(query, resident.depth, resident.pendingCallees, resident.native);
+      residents.emplace(std::move(query), std::move(resident));
+    }
+  }
+}
+} // namespace
+
+template <class Unit, class Proof, class A>
+void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
+  // The complete verified graph, including dormant helpers and failure maps.
+  // Symbol numbers are private to this graph. No restored symbol is exported
+  // to the caller or resolved against a different session's local variables.
+  // This one function writes and reads the record. Adding a field to the unit
+  // or the proof breaks these structured bindings: archive it below, or say
+  // here why it is not saved.
+  auto &[mir, root, types, input, host, layouts, origins, statements, names,
+         services, restrictions, identity, sources] = unit;
+  auto &[proved, steps, native, warnings, pendingCallees, effects, consulted] =
+      proof;
+  // Every unit takes the running compiler's host when it is constructed.
+  static_cast<void>(host);
+  // The unit itself: seal() passes it here and load() attaches it.
+  static_cast<void>(proved);
+  contents(mir, a);
+  auto &[failureIdentity, serialization, failureSources, sites, failureOrigins,
+         callers, outcomes] = mir.failureMetadata_;
+  a.fields(failureIdentity, serialization, failureSources, sites,
+           failureOrigins, callers, outcomes, root, types, input, layouts,
+           origins);
+  // The statements locate a stop at a block terminator. No program is known to
+  // show their loss: they only add the location of empty jump blocks, and no
+  // step budget tried stops there. procedural_proof checks the archive itself.
+  a.fields(statements, names, services, restrictions, identity, sources, steps,
+           native, warnings, pendingCallees, consulted);
+  publications(effects, a);
+}
+
+namespace {
+// Private imports also matter: a helper can see declarations the root
+// cannot. Keep module implementations and their interfaces together.
+std::unordered_set<SourceUnitId> producerClosure(const SourceGraph &graph,
+                                                 SourceUnitId definition) {
+  std::unordered_multimap<SourceUnitId, SourceUnitId> dependencies;
+  for (const auto &edge : graph.dependencyEdges())
+    dependencies.emplace(edge.source, edge.target);
+  for (const auto &pair : graph.moduleImplementations()) {
+    dependencies.emplace(pair.interfaceUnit, pair.implementationUnit);
+    dependencies.emplace(pair.implementationUnit, pair.interfaceUnit);
+  }
+  std::unordered_set<SourceUnitId> keep;
+  std::vector<SourceUnitId> pending{definition};
+  for (const auto &unit : graph.sourceUnits())
+    if (unit.prelude)
+      pending.push_back(unit.id);
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (!keep.insert(id).second)
+      continue;
+    const auto [first, last] = dependencies.equal_range(id);
+    for (auto it = first; it != last; ++it)
+      pending.push_back(it->second);
+  }
+  return keep;
+}
+
+// Return separately framed source slices. A body edit may change its length,
+// but may never move text across a declaration boundary without a key change.
+std::vector<std::string_view> callerSlices(const SourceUnit &unit,
+                                           std::string_view source,
+                                           const Program &program) {
+  const auto &decls = program.declarations();
+  if (unit.declarationStart > decls.size() ||
+      unit.declarationCount > decls.size() - unit.declarationStart)
+    return {};
+  std::vector<std::string_view> slices;
+  size_t start = 0;
+  for (size_t i = 0; i < unit.declarationCount; ++i) {
+    const auto *fn =
+        stmtAs<FunctionDecl>(decls[unit.declarationStart + i].get());
+    if (!fn || !fn->body() || !fn->body()->extent() || fn->isConstexpr() ||
+        fn->isMacro() || fn->definitionOwner() || fn->operatorName() ||
+        !fn->sourceGenericParameters().empty() ||
+        fn->returnType().name.last().kind == TokenKind::AUTO)
+      continue;
+    const auto &body = *fn->body()->extent();
+    if (body.source != unit.path.string() || body.start < start ||
+        body.end > source.size() || body.start >= body.end ||
+        source[body.start] != '{' || source[body.end - 1] != '}')
+      return {};
+    slices.push_back(source.substr(start, body.start + 1 - start));
+    start = body.end - 1;
+  }
+  if (!slices.empty())
+    slices.push_back(source.substr(start));
+  return slices;
+}
+} // namespace
+
+// Use the complete ordered source and availability environment. This is
+// deliberately stronger than a list of selected callees: a newly visible
+// overload or a previously unsuccessful lookup can change a generic body.
+std::string StagedProgramCodec::producerInputs(
+    const SourceGraph &graph, const SourceManager &sources,
+    const TargetInfo &target, const SyntaxCapture *capture,
+    SourceUnitId definition, const VerifiedMacroUnit::SyntaxTypes &types,
+    std::vector<FunctionId> pending, size_t depth, const Program *program) {
+  try {
+    Archive<false> a;
+    const auto &layout = target.dataLayout;
+    std::ranges::sort(pending);
+    a.fields(target.os, target.vendor, target.arch, target.executionProfile,
+             target.runtimeCapabilities, target.build, layout.supported(),
+             layout.endianness(), layout.pointerWidthBits(), types, pending,
+             depth, graph.entryUnit(), graph.preludeRoots());
+    for (size_t i = 0; i < targetScalarKindCount; ++i)
+      a.fields(layout.scalarLayout(static_cast<TargetScalarKind>(i)));
+    const auto hash = [&](std::string_view bytes) {
+      a.fields(llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size())));
+    };
+    const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
+    a.fields(std::string(validation ? validation : ""),
+             graph.compilationOrder());
+    const auto keep = producerClosure(graph, definition);
+    struct CallerPrefix {
+      std::size_t bytes;
+      int lines;
+    };
+    std::unordered_map<SourceUnitId, CallerPrefix> prefixes;
+    a.fields(graph.sourceUnits().size());
+    for (const auto &u : graph.sourceUnits()) {
+      const auto path = u.path.string();
+      const auto *source = sources.find(path);
+      if (!source || !u.sourceDigest || !u.syntaxDigest)
+        return {};
+      // Retain package and recorded-body facts that affect semantic body
+      // analysis.
+      a.fields(u.id, u.moduleId, path, graph.isCompilerTrusted(u.id),
+               u.packageIdentity, u.packageRelativePath, u.role, u.entry,
+               u.prelude, u.standardLibraryName, u.compiledScalarInterface,
+               u.verifiedPackageBodies, u.recordedBodies, u.declarationStart,
+               u.declarationCount);
+      const CompiledDeclarationFacts &facts = u.compiledDeclarations;
+      a.fields(facts.noAmbientStorage, facts.relationPositions.size());
+      for (const auto &[at, positions] : facts.relationPositions)
+        a.fields(at, positions);
+      a.fields(u.embeddedFiles.size());
+      for (const auto &file : u.embeddedFiles) {
+        if (!file.bytes)
+          return {};
+        a.fields(file.keyword, file.storageOffset, file.spelling);
+        hash(*file.bytes);
+      }
+      a.fields(bool(u.checkedFunctions), bool(u.checkedTypes));
+      if (u.checkedFunctions) {
+        a.fields(u.checkedFunctions->size());
+        for (const auto &[at, fn] : *u.checkedFunctions)
+          a.fields(at, fn.requiresCThreadRuntime, fn.borrowContract,
+                   fn.nativeEntry, fn.accessesStorage);
+      }
+      if (u.checkedTypes) {
+        a.fields(u.checkedTypes->classes.size());
+        for (const auto &[at, traits] : u.checkedTypes->classes)
+          a.fields(at, traits);
+      }
+      // An ordinary runtime body in a downstream application module cannot
+      // supply code to this producer. Keep all declarations and every
+      // compile-time body, including negative lookup candidates. The caller
+      // and its expansion are still checked against the actual syntax.
+      std::vector<std::string_view> slices;
+      if (program && graph.findUnit(definition) && !keep.contains(u.id) &&
+          !graph.sameModule(definition, u.id) &&
+          u.role == SourceUnitRole::Application && !u.compiledTemplate &&
+          u.configurationTokens.empty() && u.inactiveSpans.empty() &&
+          u.hashDirectiveFree && !u.stagedMacroSourceKey.empty())
+        slices = callerSlices(u, *source, *program);
+      a.fields(slices.size());
+      if (!slices.empty()) {
+        // Leading lexer whitespace in a downstream caller cannot affect
+        // the producer. Keep comments and all text between declarations.
+        auto &first = slices.front();
+        const auto bytes = first.find_first_not_of(" \t\r\n");
+        if (bytes == std::string_view::npos)
+          return {};
+        if (bytes) {
+          const auto lines = std::ranges::count(first.substr(0, bytes), '\n');
+          if (lines > std::numeric_limits<int>::max())
+            return {};
+          prefixes.emplace(u.id, CallerPrefix{bytes, static_cast<int>(lines)});
+          first.remove_prefix(bytes);
+        }
+        for (auto slice : slices)
+          hash(slice);
+        continue;
+      }
+      // Only omit a parser-delimited argument in a distinct, unconfigured
+      // entry module. Its spelling cannot declare an overload. Keep the
+      // entire caller in the proof whenever provenance is ambiguous.
+      const bool omit =
+          capture && !u.compiledTemplate && u.configurationTokens.empty() &&
+          !capture->tokens.empty() && u.id == graph.entryUnit() &&
+          !graph.sameModule(u.id, definition) &&
+          !graph.isVisible(definition, u.id) && u.inactiveSpans.empty() &&
+          u.hashDirectiveFree &&
+          capture->tokens.front().source.text() == path &&
+          !capture->tokens.front().generated &&
+          !capture->tokens.front().expansion &&
+          capture->start <= source->size() && !capture->text.empty() &&
+          std::string_view(*source).substr(
+              capture->start, capture->text.size()) == capture->text;
+      a.fields(omit);
+      if (omit) {
+        hash(std::string_view(*source).substr(0, capture->start));
+        hash(std::string_view(*source).substr(capture->start +
+                                              capture->text.size()));
+      } else {
+        a.fields(bool(u.compiledTemplate));
+        if (u.compiledTemplate) {
+          hash(*source);
+          hash(encodeTemplateModule(*u.compiledTemplate));
+        } else {
+          if (u.stagedMacroSourceKey.empty())
+            return {};
+          a.fields(u.stagedMacroSourceKey);
+        }
+      }
+    }
+    a.fields(graph.dependencyEdges().size());
+    for (const auto &edge : graph.dependencyEdges()) {
+      a.fields(edge.source, edge.target, edge.kind);
+      // Use the same origin for import positions as for the caller text.
+      // Only the proof key changes. Diagnostics use the live graph's spans.
+      const auto prefix = prefixes.find(edge.source);
+      if (edge.directive && prefix != prefixes.end()) {
+        const auto [bytes, lines] = prefix->second;
+        auto relative = edge.directive;
+        if (relative->start < bytes || relative->end < relative->start ||
+            relative->line <= lines)
+          return {};
+        relative->start -= bytes;
+        relative->end -= bytes;
+        relative->line -= lines;
+        a.field(relative);
+      } else {
+        a.field(edge.directive);
+      }
+      a.fields(edge.includeSpelling, edge.includeOccurrence);
+    }
+    a.fields(graph.imports().size());
+    for (const auto &imp : graph.imports())
+      a.fields(imp.requester, imp.target, imp.spelling, imp.reexport,
+               imp.resolution);
+    // A prior macro may have supplied a constant used by this producer.
+    // Never include observations of the invocation about to execute.
+    if (auto *snapshot = graph.macroInputs()) {
+      for (const auto &input : snapshot->hostInputs())
+        a.fields(input.root.string(), input.path, input.kind, input.digest);
+    }
+    return std::move(a.output);
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
+namespace {
+// What a build may publish from a proof, tied to the program it was verified
+// with. The receipts name bodies by the HIR that a restored proof does not
+// have, so the program enters as the contents of each decoded body.
+// Empty when a record could not have come from the verifier.
+std::string publicationBinding(const MirProgram &program,
+                               const StagedEffects &effects,
+                               const std::vector<FunctionId> &consulted) {
+  Archive<false> a;
+  for (const auto &function : program.functionInstances())
+    a.fields(functionBodyBindingKey(function.body, program));
+  for (const auto &row : effects.programs) {
+    if (row.key.empty() != row.bytes.empty())
+      return {};
+    for (const auto &[receipt, finished] : row.receipts)
+      if (receipt.size() != functionReceiptBytes ||
+          (receipt.front() != structureReceiptTag &&
+           receipt.front() != loanReceiptTag))
+        return {};
+  }
+  a.fields(consulted);
+  publications(effects, a);
+  const auto digest = llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+      reinterpret_cast<const std::uint8_t *>(a.output.data()),
+      a.output.size()));
+  return {reinterpret_cast<const char *>(digest.data()), digest.size()};
+}
+} // namespace
+
+std::string StagedProgramCodec::seal(const MacroProof &proof) {
+  try {
+    Archive<false> a;
+    a.snapshot = proof.unit->mir.semanticSnapshot();
+    a.placeSnapshot = proof.unit->mir.module().placeDomain.snapshot;
+    producer(*proof.unit, proof, a);
+    const auto binding =
+        publicationBinding(proof.unit->mir, proof.effects, proof.consulted);
+    if (binding.empty())
+      return {};
+    a.field(binding);
+    return std::move(a.output);
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
+std::optional<MacroProof>
+StagedProgramCodec::load(std::string_view key, std::string_view instance,
+                         const SemanticModel &model, FunctionId root,
+                         const VerifiedMacroUnit::SyntaxTypes &types) {
+  const auto *host = macroProofAccess();
+  if (!host || key.empty())
+    return {};
+  auto bytes = host->read(key, instance);
+  if (bytes.empty() || bytes.size() > limit)
+    return {};
+  try {
+    Archive<true> a;
+    a.model = &model;
+    a.snapshot = model.analysisSeal().programSnapshot;
+    a.placeSnapshot = a.snapshot;
+    a.input = bytes;
+    auto unit = std::unique_ptr<VerifiedMacroUnit>(
+        new VerifiedMacroUnit(MirProgram{}, 1, types));
+    MacroProof proof;
+    producer(*unit, proof, a);
+    std::string binding;
+    a.field(binding);
+    unit->mir.target_ = model.analysisSeal().target;
+    unit->mir.semanticSnapshot_ = a.snapshot;
+    auto *entry = unit->mir.findFunctionInstance(unit->root);
+    if (!a.input.empty() || unit->root != 1 || !entry ||
+        !entry->proceduralFunction ||
+        unit->names.size() != unit->mir.functionInstances().size() ||
+        entry->declaration != root || unit->types != types ||
+        unit->identity.size() != 64 ||
+        !verifyFailureMetadata(unit->mir.failureMetadata_).valid() ||
+        binding.empty() ||
+        binding !=
+            publicationBinding(unit->mir, proof.effects, proof.consulted))
+      return {};
+    proof.unit = std::move(unit);
+    return proof;
   } catch (const BadArchive &) {
     return {};
   }

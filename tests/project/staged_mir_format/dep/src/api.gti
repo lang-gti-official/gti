@@ -1,0 +1,35 @@
+export module framework;
+import std.memory;
+export namespace ui {
+    export class Cell {
+    public:
+        mut int v = 1;
+        constexpr Cell() {}
+        // Mutable and consuming receivers, staged with the callers' code.
+        constexpr mut int& operator[](int i) mut { return this.v; }
+        constexpr void operator+=(int k) mut { this.v = this.v + k; }
+        constexpr int operator()(int k) && { return this.v * k; }
+    };
+    export class Box {
+    public:
+        mut Cell d{};
+        constexpr Box() {}
+        constexpr int poke() mut {
+            this.d[1] = 4;
+            this.d += 1;
+            return this.d.v;
+        }
+    };
+    consteval int run(int n) {
+        mut Cell c{};
+        c[1] = n;
+        c += 2;
+        mut Box b{};
+        int p = b.poke();
+        mut std::unique_ptr<Cell> o = std::make_unique<Cell>();
+        (*o)[1] = 3;
+        *o += p;
+        return std::move(c)(10) + o->v;
+    }
+    int initial() { return run(1); }
+}

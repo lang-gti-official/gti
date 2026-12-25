@@ -1,0 +1,15 @@
+// #927: The owner is unchanged while the object is used.
+//@ check-pass
+import std.vector;
+class Point { public: int y; Point(int y) : y(y) {} };
+class Holder { public: Point& p; Holder(Point& p) : p(p) {} };
+Point& get(Holder& s) { return s.p; }
+void put(mut Holder& h, Holder src) { h = Holder(get(src)); }
+int main() {
+  mut std::vector<Point> owners{};
+  owners.push_back(Point(0));
+  Point other{1};
+  mut Holder v{other};
+  put(v, Holder(owners[0u64]));
+  return v.p.y;
+}

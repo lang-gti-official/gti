@@ -11,14 +11,19 @@
 
 #include "gti/mir.h"
 #include "gti/region_check.h"
+#include "gti/region_intrinsic_flow.h"
 #include "problem.h"
 
+#include <algorithm>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lang::regions {
@@ -69,6 +74,49 @@ struct SignatureShape {
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
+
+  // LC-7: the lifetimes that an input lets a body store under. One that every
+  // input may shorten is no place to store anything.
+  std::vector<bool> stored;
+
+  // Whether a body could relate an unwritten lifetime at all. A checked body
+  // shows whether it does.
+  [[nodiscard]] bool mayRelate() const {
+    return unwritten.size() > names.size() ||
+           (unwritten.size() > 1 &&
+            std::find(unwritten.begin(), unwritten.end(), true) !=
+                unwritten.end());
+  }
+
+  // LC-7: whether a body could need a relation that this does not write. The
+  // shorter side is an unwritten lifetime that something can be stored under,
+  // or it is `static` for a slot of a type argument.
+  [[nodiscard]] bool canInfer() const {
+    if (unwritten.size() > names.size())
+      return true;
+    for (std::size_t i = 0; unwritten.size() > 1 && i < stored.size(); ++i)
+      if (stored[i] && unwritten[i])
+        return true;
+    return false;
+  }
+};
+
+// What one compiler operation does with the borrows of its inputs, for one set
+// of concrete types (LC-3). Number n is the n-th slot of the parameters, in
+// order, and then of the result; 0 is `static`.
+struct IntrinsicShape {
+  std::vector<Typed> parameters;
+  Typed result;
+  // Of the declaration, where the operation has one that says something.
+  std::optional<SignatureShape> signature;
+  std::vector<std::pair<Region, Region>> relations;
+  // The object made from the inputs that follow the first `firstArgument`.
+  std::optional<Typed> construction;
+  std::size_t firstArgument = 0;
+  // Slots of the result that come from an untyped address.
+  std::vector<Region> unverified;
+  // Why its borrows cannot be described. It may still take and give none.
+  std::optional<std::string> incomplete;
 };
 
 class TypeTable {
@@ -87,6 +135,37 @@ public:
     return layout(type).count;
   }
 
+  // The slots leave out what a callable's signature names. That loses nothing
+  // where the signature binds it, as if nothing were written: such a lifetime
+  // is new at each call. A caller's or class's own lifetime, a `static` one or
+  // a written relation would be lost without a word, so it is reported
+  // (LC-10). `fresh` are the lifetimes that an enclosing signature binds.
+  void checkSignatures(const RegionType &type,
+                       const std::unordered_set<Region> &fresh = {});
+
+  // LC-4: what a value of one type requires when it enters a place of a type
+  // with the same slots. False when they differ.
+  template <class Relate>
+  [[nodiscard]] bool flows(const Typed &from, const Typed &to,
+                           const Relate &relate) {
+    const TypeLayout &outer = layout(to.type);
+    if (from.regions.size() != to.regions.size() ||
+        outer.count != to.regions.size())
+      return false;
+    for (std::size_t i = 0; i < to.regions.size(); ++i) {
+      const RegionVariance variance = outer.variance[i];
+      if (variance != RegionVariance::Contravariant)
+        relate(from.regions[i], to.regions[i]);
+      if (variance != RegionVariance::Covariant)
+        relate(to.regions[i], from.regions[i]);
+    }
+    return true;
+  }
+
+  // What a class's own clauses say about the slots of an object.
+  [[nodiscard]] std::vector<std::pair<Region, Region>>
+  bounds(const Typed &object);
+
   // The signature of one instance; null when it cannot be described.
   [[nodiscard]] const SignatureShape *
   signature(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
@@ -94,6 +173,10 @@ public:
             const std::vector<SemanticType> &typeArguments,
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
+
+  [[nodiscard]] const IntrinsicShape &
+  intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
+            const SemanticType &result);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
@@ -146,7 +229,35 @@ private:
   // Why a cached signature or member list is not supported.
   std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
       signatureFailures;
+  // By the parameters' types, then the result's, as one pack.
+  std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;
+  ByType<std::set<std::string>> layoutFailures;
+  ByType<std::set<std::string>> observationFailures;
+  ByType<std::set<std::string>> writerFailures;
+
+  // The table's answer for a type, made once. What could not be told about
+  // the type is reported to every body that asks.
+  template <class Value, class Make>
+  const Value &remember(ByType<Value> &known,
+                        ByType<std::set<std::string>> &failures,
+                        const SemanticType &type, const Make &make) {
+    if (!known.contains(type)) {
+      std::set<std::string> reasons;
+      const Report outer = std::exchange(report, [&](std::string reason) {
+        reasons.insert(std::move(reason));
+      });
+      Value made = make();
+      report = outer;
+      known.try_emplace(type, std::move(made));
+      if (!reasons.empty())
+        failures.emplace(type, std::move(reasons));
+    }
+    if (const auto found = failures.find(type); found != failures.end())
+      for (const std::string &reason : found->second)
+        fail(reason);
+    return known.at(type);
+  }
 
   void fail(std::string reason) {
     if (report)
@@ -161,12 +272,31 @@ private:
                 const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
                 const SemanticType *result);
+  [[nodiscard]] IntrinsicShape
+  makeIntrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
+                const SemanticType &result);
+  [[nodiscard]] std::optional<SignatureShape>
+  declarationShape(const RegionScheme &declared, const IntrinsicUse &use);
   // The regions of `type` in slot order.
   void flatten(const RegionType &type, std::vector<Region> &regions) const;
-  [[nodiscard]] std::optional<Typed> concrete(const RegionType &type,
-                                              const SemanticType &actual);
-  void observe(const Typed &value, const std::function<void(Region)> &mark,
-               std::vector<std::size_t> &path);
+  [[nodiscard]] std::optional<Typed>
+  concrete(const RegionType &type, const SemanticType &actual,
+           const std::unordered_set<Region> &fresh);
+  // Marks what destroying one value observes. A type can own another value of
+  // itself; what that one observes is in the marks already if it was met with
+  // the same lifetimes, so the marks end as the least set that covers all.
+  struct Observation {
+    std::function<void(Region)> mark;
+    std::vector<std::tuple<SemanticType, std::vector<Region>, bool>> met;
+    std::size_t depth = 0;
+    bool tooDeep = false;
+  };
+  [[nodiscard]] bool open(const SemanticType &type) const;
+  // Whether the object is of exactly its type is unknown behind an owner.
+  void observe(const Typed &value, bool exact, Observation &into);
+  // Whether destroying the value runs a destructor of the program's.
+  bool runsDestructor(const Typed &value, std::vector<SemanticType> &met,
+                      std::size_t depth);
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);

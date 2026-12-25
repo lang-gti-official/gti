@@ -1,0 +1,14 @@
+// #1344: The same in one statement.
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Pair<lifetime a> { View<a> view; Pair(int&<a> value) : view(View<a>(value)) {} };
+void store<lifetime a>(mut View<a>& out, Pair<a>& pair) {
+  out = View<_>(pair.view.value);
+}
+int main() {
+  int x = 0;
+  int y = 1;
+  Pair<_> pair{x};
+  mut View<_> out{y};
+  store(out, pair);
+  return out.value;
+}

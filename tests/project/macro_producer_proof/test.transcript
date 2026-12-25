@@ -1,0 +1,2 @@
+// Fresh processes rebind a verified producer before staging and authenticate its library independently.
+$ python3 check.py "$GTI"

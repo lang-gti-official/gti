@@ -1,0 +1,18 @@
+// RULE: LC-8
+// EXPECT: reject
+// PAIR: lc8_dropck_heap_ok
+// WHY: v is destroyed after x, and each element's destructor reads x's heap storage
+import std.vector;
+class Peek<lifetime a> {
+  std::vector<int>&<a> r;
+public:
+  Peek(std::vector<int>&<a> x) : r(x) {}
+  ~Peek() { int n = this.r[0u64]; }
+};
+int main() {
+  mut std::vector<Peek<_>> v{};
+  mut std::vector<int> x{};
+  x.push_back(5);
+  v.push_back(Peek<_>(x));
+  return 0;
+}

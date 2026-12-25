@@ -1,0 +1,2 @@
+import "library.gti";
+int main() { return m_middle_last!({42}); }

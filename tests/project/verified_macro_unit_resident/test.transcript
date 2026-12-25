@@ -1,0 +1,4 @@
+// verified_macro_unit with resident libraries on (the aot default): the same checks,
+// each stated for resident reuse.
+env GTI_TEST_RESIDENT=on
+$ python3 worker.py "$GTI"

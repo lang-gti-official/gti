@@ -1,0 +1,16 @@
+// #906: A span of an inner list is read after that list is gone.
+//@ check-fail
+import std.span;
+import std.vector;
+void keep(mut std::vector<std::span<int>>& list, std::vector<int>& values) {
+  list.push_back(values.as_span());  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::vector<std::span<int>> list{};
+  {
+    mut std::vector<int> values{};
+    values.push_back(0);
+    keep(list, values);
+  }
+  return list[0u64][0u64];
+}

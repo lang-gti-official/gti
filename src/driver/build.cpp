@@ -1,4 +1,5 @@
 #include "gti/driver/build.h"
+#include "../compiler/verified_macro_unit.h"
 #include "application_records.h"
 #include "checked_library.h"
 #include "gti/build_inputs.h"
@@ -10,6 +11,7 @@
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
 #include "gti/build_identity_config.h"
+#include "gti/driver/project_records.h"
 #include "gti/frontend_cache.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
@@ -2007,6 +2009,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
                    request.compilation().rawPointerAuditLibraryFindings()));
   identity.add("compile-limits",
                compileLimitsIdentity(request.compilation().compileLimits()));
+  identity.add("macro-engine", proceduralEngine());
   for (const std::string &group :
        request.compilation().warnings().disabledGroups()) {
     identity.add("warning.disabled-group", group);
@@ -2669,6 +2672,8 @@ bool publishTextAtomically(const std::filesystem::path &destination,
   if (!writeBinaryFile(staged, contents, errorMessage)) {
     return false;
   }
+  // First, because another thread can read it as soon as it is published.
+  ProjectRecords::wrote(contents);
   const ArtifactPublishResult published = publishArtifact(staged, destination);
   if (!published.succeeded()) {
     errorMessage = "cannot publish '" + destination.string() +
@@ -2864,6 +2869,8 @@ std::optional<std::vector<std::string>> readCompilationObjects(
     return std::nullopt;
   std::string detail;
   auto record = readTextFile(path, detail);
+  if (record)
+    ProjectRecords::read(*record);
   constexpr std::size_t digestLength = 64;
   const auto headerSize = key.size() + digestLength;
   if (record && record->size() > headerSize && record->starts_with(key)) {
@@ -3019,7 +3026,10 @@ public:
         continue;
       std::string error;
       auto bytes = readTextFile(slot->path, error, maximumBytes);
-      if (bytes && *stamp == id + digestText(*bytes))
+      if (!bytes || bytes->empty())
+        continue;
+      ProjectRecords::read(*bytes);
+      if (*stamp == id + digestText(*bytes))
         return bytes;
     }
     return {};
@@ -4936,6 +4946,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           : nullptr;
   std::optional<std::string> nativeIdentity;
   std::future<std::optional<std::string>> cacheBypass;
+  if (request.cache())
+    ProjectRecords::open(request.cache()->root);
   if (request.cache() && !compiledLibrary && !request.buildReport())
     cacheBypass = std::async(std::launch::async, [&] {
       auto bypass = nativeCacheBypassDetail(request, linkIdentityPlan);
@@ -5211,7 +5223,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       const auto text = std::filesystem::exists(file, missing)
                             ? readTextFile(file, ignored)
                             : std::nullopt;
-      const auto recorded = text ? parseMacroHostInputs(*text) : std::nullopt;
+      const bool found = text && !text->empty();
+      if (found)
+        ProjectRecords::read(*text);
+      const auto recorded = found ? parseMacroHostInputs(*text) : std::nullopt;
       const BuildInputs::Unnoted unnoted;
       for (const auto &input :
            recorded.value_or(std::vector<MacroHostInput>{})) {
@@ -6428,11 +6443,14 @@ LocalPackageProof findLocalCompiledPackage(std::string_view digest) {
     return {};
   const auto receipts = packageReceipts(*stamp);
   for (std::size_t at = 0; at < receipts.size(); at += key.size())
-    if (receipts.compare(at, key.size(), key) == 0)
+    if (receipts.compare(at, key.size(), key) == 0) {
+      ProjectRecords::read(digest);
       return std::make_shared<CompiledPackageProof>(digest);
+    }
   return {};
 }
 LocalPackageProof recordLocalCompiledPackage(std::string_view digest) {
+  ProjectRecords::wrote(digest);
   const auto key = digestText("gti.local-package.1:" + std::string(digest));
   if (const auto stamp = packageStamp(key)) {
     const auto known = packageReceipts(*stamp);

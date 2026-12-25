@@ -13,6 +13,9 @@ namespace lang {
 class MirBodyAnalysisManager;
 
 void rebuildMirReachability(MirBody &body);
+// Whether control can get to `target` when a branch on a literal takes only
+// its own side. Reachability above keeps both sides.
+[[nodiscard]] bool mirBlockIsExecutable(const MirBody &body, MirBlockId target);
 [[nodiscard]] bool rebuildMirValueUses(MirBody &body);
 // The use index rebuildMirValueUses stores, built without changing `body`:
 // `uses[v - 1]` lists the uses of value `v`. False when a use names no value.

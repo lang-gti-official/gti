@@ -1,0 +1,27 @@
+// #1309: The constructor stores the caller's value instead.
+class Reading<lifetime a> {
+  int&<a> value;
+public:
+  Reading(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Entry<lifetime a> {
+public:
+  mut Reading<a> reading;
+  mut int number;
+  Entry(Reading<a> reading, int number) : reading(reading), number(number) {}
+};
+struct SelfReference {
+  SelfReference<lifetime a>(mut Entry<a>& entry, int&<a> x) { entry.reading = Reading<_>(x); }
+};
+Entry<a> make<lifetime a>(int&<a> x) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 2);
+  SelfReference reference{entry, x};
+  return entry;
+}
+int main() {
+  int a = 0;
+  mut auto entry = make(a);
+  entry.number = 50;
+  return entry.reading.get();
+}

@@ -842,6 +842,9 @@ public:
         } else if (output.returnType.kind == SemanticType::Void) {
           terminate({.kind = MirTerminatorKind::Return});
         } else {
+          // The front end proved that no path gets here.
+          if (!bodylessDefinition())
+            provenDeadEnd = current;
           terminate({.kind = MirTerminatorKind::Unreachable});
         }
       }
@@ -1156,6 +1159,7 @@ public:
     keepScoped(ends.thenEntry);
     keepScoped(ends.elseEntry);
     keepScoped(ends.switchArmEntry);
+    keepScoped(ends.afterFirstOperand);
     std::erase_if(ends.regionExit,
                   [&](const auto &entry) { return !scoped(entry.first); });
     ends.rooted = rootedGroups;
@@ -1163,6 +1167,8 @@ public:
   }
 
   [[nodiscard]] bool isValid() const { return valid; }
+  // Whether some of the source is missing from the lowered body.
+  [[nodiscard]] bool isIncomplete() const { return unlowered; }
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
@@ -4235,6 +4241,10 @@ private:
     rebuildMirReachability(output);
     valid = rebuildMirValueUses(output) && valid;
     valid = validateSourceProvenance() && valid;
+    // What follows judges the finished body; everything before it built it.
+    unlowered =
+        unlowered || !valid ||
+        (provenDeadEnd != 0 && mirBlockIsExecutable(output, provenDeadEnd));
     finishSourceDebug();
     // A seed body (no retaining snapshot yet) only supplies storage-transfer
     // shapes to the rebuild; it is never executable and its verdict is never
@@ -5110,6 +5120,29 @@ private:
                              place->foreignStorage;
                     }))
       instruction.unsafeOperation = UnsafeOperationKind::ForeignStorage;
+    // A read of a raw place executes its checked source access even when the
+    // value it loads is only a grouping of that access, as in `((*p))`.
+    if (instruction.kind == MirInstructionKind::Load &&
+        instruction.unsafeOperation == UnsafeOperationKind::None &&
+        instruction.operands.size() == 1 &&
+        instruction.operands.front().kind != MirOperandKind::Address &&
+        instruction.operands.front().place != 0 &&
+        rawPlace(instruction.operands.front().place)) {
+      const auto *source = output.findPlace(instruction.operands.front().place);
+      const auto raw = std::find_if(
+          source->projections.begin(), source->projections.end(),
+          [](const MirPlaceProjection &projection) {
+            return projection.kind == MirProjectionKind::RawDereference ||
+                   projection.kind == MirProjectionKind::RawIndex;
+          });
+      if (raw != source->projections.end())
+        instruction.unsafeOperation =
+            raw->kind == MirProjectionKind::RawIndex
+                ? UnsafeOperationKind::RawIndex
+            : std::next(raw) == source->projections.end()
+                ? UnsafeOperationKind::RawDereference
+                : UnsafeOperationKind::RawMember;
+    }
     // An outer field selection has no new unsafe syntax of its own, but a
     // store through its raw prefix still executes that checked source access.
     // Preserve its operation marker alongside the raw-memory effect rather
@@ -16035,6 +16068,8 @@ private:
           callTransferredLoanEndpoints.erase(transferred);
           continue;
         }
+        if (retiredInOperand(loan))
+          continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
                "derived loan endpoint refers to inactive loan " +
@@ -16067,6 +16102,51 @@ private:
     }
   }
 
+  // Ends the loans whose last use the first operand of a logical or conditional
+  // value held. A loan something still depends on keeps its later endpoint, and
+  // a join ends the loan on the paths that skip this operand.
+  void endFirstOperandLoans(HirValueId value) {
+    const auto found = derivedLoanEnds.afterFirstOperand.find(value);
+    if (found == derivedLoanEnds.afterFirstOperand.end() || terminated())
+      return;
+    std::vector<MirLoanId> ending;
+    for (const MirLoanId loan : found->second)
+      if (loanIsActive(scopes, loan))
+        ending.push_back(loan);
+    const auto dependsOn = [&](MirLoanId dependent, MirLoanId loan) {
+      const MirLoan &record = output.loans[dependent - 1];
+      return record.parent == loan || record.storedDependency == loan ||
+             std::any_of(record.additionalDependencies.begin(),
+                         record.additionalDependencies.end(),
+                         [&](const auto &dependency) {
+                           return dependency.parent == loan;
+                         });
+    };
+    for (bool changed = true; changed;) {
+      changed =
+          std::erase_if(ending, [&](MirLoanId loan) {
+            return std::any_of(
+                scopes.begin(), scopes.end(), [&](const Scope &scope) {
+                  return std::any_of(scope.loans.begin(), scope.loans.end(),
+                                     [&](MirLoanId live) {
+                                       return live != loan &&
+                                              dependsOn(live, loan) &&
+                                              !containsLoan(ending, live);
+                                     });
+                });
+          }) != 0;
+    }
+    for (const MirLoanId loan : ending)
+      callTransferredLoanEndpoints.insert_or_assign(
+          loan, derivedLoanEnds.retiredInOperand.at(loan));
+    endSemanticLoansIfActive(ending, 0);
+  }
+
+  // An earlier endpoint in this loan's last statement may have retired it.
+  [[nodiscard]] bool retiredInOperand(MirLoanId loan) const {
+    return derivedLoanEnds.retiredInOperand.contains(loan);
+  }
+
   void normalizeSemanticLoanState(const std::vector<MirLoanId> &loans,
                                   HirStatementId statement,
                                   std::vector<Scope> &scopeState,
@@ -16084,6 +16164,8 @@ private:
         const auto transferred = callTransferredLoanEndpoints.find(loan);
         if (transferred != callTransferredLoanEndpoints.end() &&
             transferred->second == statement)
+          continue;
+        if (retiredInOperand(loan))
           continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
@@ -16361,6 +16443,7 @@ private:
     const MirOperand left = conditionOperand(value.operands[0]);
     retireCompletedScalarOperandLoans(beforeLeft, beforeLeftDrops,
                                       value.operands[0], left);
+    endFirstOperandLoans(value.id);
     const std::vector<TemporaryDrop> leftTemporaryDrops = temporaryDrops;
     const MirPlaceId temporary = logicalTemporary(value);
     const MirDropObligationId resultObligation =
@@ -16473,6 +16556,7 @@ private:
     const MirOperand condition = conditionOperand(value.operands[0]);
     retireCompletedScalarOperandLoans(beforeCondition, beforeConditionDrops,
                                       value.operands[0], condition);
+    endFirstOperandLoans(value.id);
     const MirBlockId thenBlock = appendBlock();
     const MirBlockId elseBlock = appendBlock();
     const MirBlockId mergeBlock = appendBlock();
@@ -17393,6 +17477,8 @@ private:
     }
     markReached(id);
     emitValueImpl(id, discardResult);
+    if (!terminated() && !emittedValues.contains(id))
+      unlowered = true;
     finishTerminalFullExpression(id);
   }
 
@@ -21987,6 +22073,8 @@ private:
         emitRegionReturn(*statement);
       else
         lowerReturn(*statement);
+      if (!terminated())
+        unlowered = true;
       return;
     case HirStatementKind::Empty:
       return;
@@ -25006,6 +25094,10 @@ private:
   std::unordered_map<MirLoanId, HirStatementId>
       enclosingTransferredLoanEndpoints;
   std::unordered_set<HirValueId> emittedValues;
+  // Some of the source is missing from the output.
+  bool unlowered = false;
+  // Where a body with a result ends without a return.
+  MirBlockId provenDeadEnd = 0;
   // Substituted program constants whose evaluation lowering has not entered
   // on a live path yet (see retainReachedProgramConstants).
   std::unordered_set<HirValueId> unreachedProgramConstants;
@@ -25112,8 +25204,10 @@ MirBody MirLowerer::lowerBody(
     lowerer = std::move(unshared.first);
     result = std::move(unshared.second);
   }
-  if (inputs)
+  if (inputs) {
     inputs->owned = std::move(lowerer->ownedContents);
+    inputs->incomplete = lowerer->isIncomplete();
+  }
   if (lowerer->joinedExits()) {
     ++cleanupSharingStatistics_.exitSharingBodies;
   }

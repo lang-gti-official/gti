@@ -1,0 +1,22 @@
+// #910: The stored borrow is of the caller's value, with the list's lifetime.
+import std.vector;
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+class Target<lifetime x> {
+public:
+  mut std::vector<View<x>>& list;
+  Target(mut std::vector<View<x>>& list) : list(list) {}
+};
+void fill<lifetime a>(mut std::vector<View<a>>& items, int&<a> owner) {
+  mut Target<_> target{items};
+  target.list.push_back(View<_>(owner));
+}
+int main() {
+  int owner = 0;
+  mut std::vector<View<_>> items{};
+  fill(items, owner);
+  return items[0u64].value;
+}

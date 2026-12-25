@@ -1942,19 +1942,19 @@ public:
   }
 
   /// Matches the whole subject (C++ regex_match).
-  match_results match(std::string_view subject) {
+  match_results<a> match<lifetime a>(std::string_view<a> subject) {
     return match_results(subject, detail::rx_find(this.data.program, subject, std::size_t(0), true),
                          this.data.names.clone());
   }
   /// Finds the leftmost match in the subject (C++ regex_search).
-  match_results search(std::string_view subject) {
+  match_results<a> search<lifetime a>(std::string_view<a> subject) {
     return match_results(subject, detail::rx_find(this.data.program, subject, std::size_t(0), false),
                          this.data.names.clone());
   }
   /// Finds the leftmost match starting at or after byte offset `from`.
   /// `^`, `$` and `\b` still see the text before `from`, as with C++
   /// match_prev_avail.
-  match_results search(std::string_view subject, std::size_t from) {
+  match_results<a> search<lifetime a>(std::string_view<a> subject, std::size_t from) {
     return match_results(subject, detail::rx_find(this.data.program, subject, from, false),
                          this.data.names.clone());
   }

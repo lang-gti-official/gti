@@ -1,0 +1,20 @@
+// A mut reference payload uses the mut of the binding it takes.
+//@ check-pass
+enum Slot { none, one(mut int& value), two(mut int& left, int& right) };
+enum Generic<T> { none, held(mut T& value) };
+struct Point {
+  mut int x = 1;
+  Point() = default;
+};
+int main() {
+  mut int whole = 1;
+  mut int left = 2;
+  int right = 3;
+  mut int generic = 4;
+  mut Point point{};
+  Slot first = Slot::one(whole);
+  Slot second = Slot::two(left, right);
+  Slot third = Slot::one(point.x);
+  Generic<int> last = Generic<int>::held(generic);
+  return 0;
+}

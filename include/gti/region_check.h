@@ -30,7 +30,8 @@ struct RegionCheckError {
   // Where the error shows: the conflicting use, or the borrow when a scope
   // ends without source of its own, or the declaration.
   std::optional<SourceSpan> source;
-  // Where the borrow was made, for a conflict.
+  // Where the borrow was made. For a missing relation, where it comes in, or
+  // the method that is overridden.
   std::optional<SourceSpan> borrow;
   // The steps that carry the borrow to where it is needed.
   std::vector<std::string> path;
@@ -88,6 +89,11 @@ struct RegionCheckReport {
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes);
 
+// One line for each body whose solution the verifier refuses: a mistake in the
+// check itself, never in the program. Empty when there is none. A report ends
+// with them, and tools treat such a line as a failure.
+[[nodiscard]] std::string regionInternalErrors(const RegionCheckReport &report);
+
 // One line that shows the check ran, whatever it found. Tools read it, so its
 // fields keep their names and order.
 [[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
@@ -96,12 +102,15 @@ struct RegionCheckReport {
 //
 //   region-check total: program=N bodies=N accepted=N rejected=N ...
 //       skipped-empty=N skipped-startup=N skipped-omitted=N unaccounted=N
+//       incomplete=N
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
 //
 // each on one line. `unaccounted` is 0 unless a body was neither judged nor
-// skipped for a named reason. A line or column that is not known is 0. KIND is
-// moved-while-borrowed, destroyed-while-borrowed, written-while-borrowed,
+// skipped for a named reason. `incomplete` counts the unsupported bodies that
+// lowering stopped in, most of them after an error of today's checker. A line
+// or column that is not known is 0. KIND is moved-while-borrowed,
+// destroyed-while-borrowed, written-while-borrowed,
 // borrowed-while-mutably-borrowed, mutably-borrowed-while-borrowed,
 // lifetime-too-short, not-static or relation-missing.
 [[nodiscard]] std::string
@@ -110,16 +119,15 @@ formatRegionReport(const RegionCheckReport &report, bool everyBody,
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the
-// check, and after an internal error its verdicts say nothing.
+// check, and after an internal error its verdicts count for nothing. The reason
+// starts with "refused today: " or "internal error: " when an error is the
+// reason. `besideErrors` adds what the check says about the MIR that an
+// internal error left, each line starting with "beside-error" in place of
+// "region-check", or "beside-error NO MIR".
 [[nodiscard]] std::string formatRegionCheck(const FrontendResult &result,
                                             const RegionCheckReport *report,
-                                            bool everyBody);
-
-// Today's checker can leave the MIR of a body it refuses incomplete. An
-// accepted verdict then says nothing: it becomes unsupported. A rejected one
-// stays. A body whose place in the source is not known counts as refused.
-void discountRefusedBodies(const FrontendResult &result,
-                           RegionCheckReport &report);
+                                            bool everyBody,
+                                            bool besideErrors = false);
 
 // Fills in the bodies without a verdict: `settled` and `unjudged`.
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
@@ -153,11 +161,17 @@ void printUnreachedTarget(std::string_view target);
 
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the
-// report to standard error. `all` lists accepted bodies too. Nothing is shared
-// with the caller's analysis, so its result cannot change. Returns the bodies
-// it accounts for. Without the variable this does nothing.
+// report to standard error. `all` lists accepted bodies too; `beside-errors`
+// and `all,beside-errors` also show what formatRegionCheck adds for them.
+// Nothing is shared with the caller's analysis, so its result cannot change.
+// Returns the bodies it accounts for. Without the variable this does nothing.
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+
+// The text of the last program `printRegionCheck` checked, printed by
+// `MirPrinter` without the check. `--emit-mir` writes it when today's checker
+// rejects the program. Empty without the variable, and without MIR.
+[[nodiscard]] std::string checkedMirText();
 
 } // namespace lang

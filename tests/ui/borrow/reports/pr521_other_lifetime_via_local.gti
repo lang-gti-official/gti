@@ -1,0 +1,19 @@
+// PR #521: A parameter of another lifetime is bound to a local and returned.
+//@ check-fail
+import std.vector;
+class View<lifetime a> {
+  std::vector<int>&<a> table;
+public:
+  View(std::vector<int>&<a> table) : table(table) {}
+  int&<a> either<lifetime b>(int&<a> keep, int&<b> fallback) {
+    if (this.table.size() > 0u64) { return this.table[0u64]; }
+    int& result = fallback;
+    return result;  //~ ERROR GTI-S2017
+  }
+};
+int main() {
+  std::vector<int> table{};
+  int keep = 1;
+  int fallback = 0;
+  return View<_>(table).either(keep, fallback);  //~ ERROR GTI-S2081
+}

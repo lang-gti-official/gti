@@ -361,12 +361,16 @@ MirLowerer::lowerVerified(const HirProgram &source,
   MirCarrierAnalysis analysis(result.program);
   const MirCarrierAnalysisScope scope(analysis);
   const auto effects = deriveMirDefinedFailureEffects(result.program);
+  if (verification)
+    verification->finishedProgram(true);
   const auto proof =
       retention == ProofRetention::Discard
           ? mir_detail::verifyMirProgramWithVerifiedBodies(
                 result.program, nullptr, verification)
           : verifyMirProgram(result.program, requiredMirVerificationComponents,
                              verification);
+  if (verification)
+    verification->finishedProgram(false);
   for (const auto &error : proof.errors)
     result.errors.push_back({.body = {error.bodyKind, error.owner},
                              .block = error.block,
@@ -1075,6 +1079,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
       if (!stable && recursive)
         continue;
       valid = valid && stable;
+      for (std::size_t i = 0; i < group.size(); ++i)
+        if (next[i].inputs.incomplete)
+          result.program.incompleteBodies_.push_back(group[i]);
       for (auto &slot : next) {
         valid = valid && slot.valid;
         for (auto &error : slot.errors)
@@ -1083,6 +1090,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
       return;
     }
     valid = false;
+    result.program.incompleteBodies_.insert(
+        result.program.incompleteBodies_.end(), group.begin(), group.end());
     result.errors.push_back(
         {.body = group.front(),
          .message = "recursive MIR lowering did not converge"});
@@ -1145,6 +1154,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
       retainingAnalysis, valid, result.errors, 0, false, nullptr, nullptr,
       nullptr, nullptr, &source.programInitializationPlan(),
       &result.program.programInitialization);
+  if (roots.incomplete)
+    result.program.incompleteBodies_.push_back({.kind = MirBodyKind::Module});
   result.program.pendingImmutableData_.clear();
 
   for (std::size_t i = 0; i < source.threadLocalStorage().size(); ++i) {
@@ -1155,6 +1166,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
                   MirBodyKind::ThreadLocalInitializer, storage.type, {},
                   definedFailureEffects, retainingProgram, retainingAnalysis,
                   valid, result.errors, storage.symbol);
+    if (roots.incomplete)
+      result.program.incompleteBodies_.push_back(
+          {.kind = MirBodyKind::ThreadLocalInitializer,
+           .owner = storage.symbol});
   }
   valid = lowerHostedStartup(source, failureMetadata, result.program) && valid;
   result.program.threadTasks.reserve(source.threadTaskAdapters().size());

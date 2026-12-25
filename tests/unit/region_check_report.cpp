@@ -46,6 +46,18 @@ GTI_UNIT_TEST(region_check_not_judged) {
   error.phase = DiagnosticPhase::Backend;
   result.diagnostics.push_back(error);
   expect(&report, false, "an internal error after the check");
+  const auto beside = [&](const RegionCheckReport *checked,
+                          std::string_view wanted, std::string_view what) {
+    const std::string text = formatRegionCheck(result, checked, false, true);
+    if (!text.contains("NOT JUDGED: internal error: ") ||
+        !text.contains(wanted) || text.contains("region-check total") ||
+        text.contains("region-check summary")) {
+      std::cerr << what << ": " << text;
+      ++failures;
+    }
+  };
+  beside(&report, "beside-error total: ", "a report beside an internal error");
+  beside(nullptr, "beside-error NO MIR", "an internal error before the check");
   return failures;
 }
 
@@ -158,7 +170,6 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
   FrontendResult result = Frontend(options).analyze("main.gti", source);
   std::map<std::string, std::vector<RegionVerdict>> found;
   if (report) {
-    discountRefusedBodies(result, *report);
     for (const RegionBodyReport &body : report->bodies)
       found[body.name].push_back(body.verdict);
   }
@@ -206,9 +217,9 @@ GTI_UNIT_TEST(region_check_specialized_constructors) {
   return failures;
 }
 
-// Today's checker can stop the lowering of a body that it refuses, so that an
-// accepted verdict on it says nothing. A rejection and other bodies' verdicts
-// stay.
+// Today's checker refuses `put` after its MIR is complete, so this check judges
+// it: the relation that it needs is published, and the callers meet it or not.
+// It stops the lowering of `lost`, whose statement is then missing.
 GTI_UNIT_TEST(region_check_refused_bodies) {
   const std::string source =
       "class Reading<lifetime a> { int&<a> value; public:\n"
@@ -222,19 +233,28 @@ GTI_UNIT_TEST(region_check_refused_bodies) {
       "}\n"
       "int twice() { mut int x = 1; mut int& a = x; mut int& b = x; a = 2; b = "
       "3; return a; }\n"
+      "class Own { public: int& other; mut int number = 1;\n"
+      "  Own(int& other) : other(other) {}\n"
+      "  mut int& lost() mut { mut Own own{this.other};\n"
+      "    mut int& first = own.number; mut int& second = first;\n"
+      "    return second; } };\n"
+      "int asks(mut Own& own) { own.lost() = 2; return 1; }\n"
       "int size() { int one = 1; return one; }\n"
       "int main() { int x = 1; mut Kept<_> kept{Reading<_>(x)}; put(kept, x); "
-      "return kept.get() + size() + twice(); }\n";
+      "return kept.get() + size() + twice(); "
+      "}\n";
   FrontendResult result;
   auto found = verdictsOf(source, &result);
   int failures = 0;
   if (std::ranges::count(result.diagnostics, DiagnosticSeverity::Error,
-                         &Diagnostic::severity) != 2) {
-    std::cerr << "the program does not have its two errors\n";
+                         &Diagnostic::severity) != 3) {
+    std::cerr << "the program does not have its three errors\n";
     ++failures;
   }
   for (const auto &[name, verdict] :
-       {std::pair("put", RegionVerdict::Unsupported),
+       {std::pair("put", RegionVerdict::Accepted),
+        std::pair("Own::lost", RegionVerdict::Unsupported),
+        std::pair("asks", RegionVerdict::Unsupported),
         std::pair("size", RegionVerdict::Accepted),
         std::pair("twice", RegionVerdict::Rejected),
         std::pair("main", RegionVerdict::Accepted)})

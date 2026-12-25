@@ -1,0 +1,20 @@
+// PR #513: The same with a reference stored in a base class.
+//@ check-fail
+struct Box { int value; Box(int value) : value(value) {} };
+class Base<lifetime r> {
+public:
+  Box&<r> stored;
+  Base(Box&<r> stored) : stored(stored) {}
+};
+class Derived<lifetime a, lifetime b> : public Base<b> {
+  Box&<a> own;
+public:
+  Derived(Box&<a> own, Box&<b> other) : Base<b>(other), own(own) {}
+  int&<a> get() && { return this.stored.value; }  //~ ERROR GTI-S2127
+};
+int main() {
+  Box x{1};
+  Box y{0};
+  int& r = Derived<_, _>(x, y).get();
+  return r;
+}

@@ -697,8 +697,7 @@ bool Memory::handles(IntrinsicKind intrinsic) {
 
 void Memory::transfer(llvm::Value *destination, llvm::Value *source,
                       const SemanticType &type) {
-  if (mirTypeRelocationKind(session.program().mir(), type) !=
-      RelocationKind::Bitwise) {
+  if (mirTypeRelocationKind(session.mir(), type) != RelocationKind::Bitwise) {
     if (!relocateObject)
       throw std::logic_error(
           "LLVM structural relocation lost its typed transfer");
@@ -825,8 +824,17 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
   }
   case IntrinsicKind::ObjectSize:
   case IntrinsicKind::ObjectAlignment: {
-    if (!mir_detail::objectLayoutQuery(session.program().mir(), instruction))
+    if (!mir_detail::objectLayoutQuery(session.mir(), instruction))
       throw std::logic_error("LLVM object query lost its sealed type");
+    if (auto *plan = session.procedural()) {
+      // The application target owns layout facts, even though code is
+      // emitted for the compiler host.
+      const auto layout = plan->layout(*instruction.objectLayoutType).object;
+      return {true,
+              ir.getInt64(instruction.intrinsic == IntrinsicKind::ObjectSize
+                              ? layout.size
+                              : layout.alignment)};
+    }
     const auto layout = session.layouts().get(*instruction.objectLayoutType);
     return {true, ir.getInt64(instruction.intrinsic == IntrinsicKind::ObjectSize
                                   ? layout.size
@@ -837,9 +845,10 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
     relocate(instruction, inputs);
     return {true};
   case IntrinsicKind::ConstantEvaluation:
-    // Native code is never constant evaluation; the evaluator-only branch
-    // folds away.
-    return {true, ir.getFalse()};
+    // The execution profile, independent of code representation, selects
+    // the compile-time or application branch.
+    return {true, ir.getInt1(session.procedural() &&
+                             session.procedural()->isMacro())};
   case IntrinsicKind::ConstantAllocate:
   case IntrinsicKind::ConstantDestroyChars:
   case IntrinsicKind::ConstantConstructText:

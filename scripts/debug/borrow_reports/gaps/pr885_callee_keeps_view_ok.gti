@@ -1,0 +1,15 @@
+// PR #885: The owner outlives the list.
+import std.utility;
+import std.vector;
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+};
+void put(mut std::vector<View>& kept, int& x) { kept.push_back(View(x)); }
+int main() {
+  int owner = 0;
+  mut std::vector<View> list{};
+  put(list, owner);
+  return list[0u64].value;
+}

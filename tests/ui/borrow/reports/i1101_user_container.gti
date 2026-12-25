@@ -1,0 +1,22 @@
+// #1101: A user-written generic container pushes into a list.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+enum class Pay { none, text(std::string_view value) };
+bool good(Pay& pay) { switch (pay) { case Pay::text(auto& value): return value == "text"; default: return false; } }
+class Bag<std::vector_element T> {
+  mut std::vector<T> list{};
+public:
+  Bag() = default;
+  void add(T value) mut { this.list.push_back(std::move(value)); }
+  T& at(uint64_t i) { return this.list[i]; }
+};
+int main() {
+  mut Bag<Pay> items{};
+  {
+    std::string owner{"text"};
+    items.add(Pay::text(owner.view()));
+  }
+  return good(items.at(0u64)) ? 0 : 1;  //~ ERROR GTI-S2017
+}

@@ -323,6 +323,8 @@ def build(directory, jobs, scratch):
     for path, text in broken_sources().items():
         copy = scratch / Path(path).name
         copy.write_text(text)
+        if copy.suffix == ".h":
+            continue
         compiled = [shlex.split(line) for line in commands if line.endswith(f" -c {ROOT / path}")]
         if len(compiled) != 1:
             sys.exit(f"error: the build tree compiles {path} {len(compiled)} times")

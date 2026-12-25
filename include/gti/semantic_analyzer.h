@@ -13,6 +13,7 @@ namespace lang {
 
 class InstanceAnalysisCache;
 class MirVerificationCache;
+class VerifiedMacroUnit;
 class SemanticPreamble;
 class SourceManager;
 class SemanticInstanceProvider;
@@ -132,6 +133,9 @@ public:
   void setLambdaSchemeRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
+  using MacroUnitObserver =
+      std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
+  void setMacroUnitObserver(MacroUnitObserver observer);
   void
   setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache,
                                  unsigned bodyJobs = 1);

@@ -1,0 +1,12 @@
+// RULE: LC-9
+// EXPECT: accept
+// WHY: the interface's unwritten result borrows the receiver, and the override returns its own field
+interface Source { int& pick(int& hint); };
+class Fixed : public Source {
+  int n;
+public:
+  Fixed(int n) : n(n) {}
+  int& pick(int& hint) override { return this.n; }
+};
+int&<s> ask<lifetime s>(Source&<s> src, int& hint) { return src.pick(hint); }
+int main() { Fixed f{3}; mut int out = 0; { int h = 9; int& r = ask(f, h); out = r; } int& r2 = ask(f, out); return r2 - 3; }

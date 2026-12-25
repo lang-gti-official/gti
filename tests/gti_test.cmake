@@ -202,6 +202,11 @@ target_link_libraries(gti_unit_tests PRIVATE
 set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/runtime_embedding_tests.cpp"
   PROPERTIES COMPILE_OPTIONS "-UNDEBUG")
+# This case runs the analyzer's own retry loops, whose header needs the
+# generated diagnostic registry.
+set_source_files_properties(
+  "${PROJECT_SOURCE_DIR}/tests/unit/procedural_omitted_refusal.cpp"
+  PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_BINARY_DIR}/generated")
 add_test(NAME gti_unit_tests COMMAND gti_unit_tests)
 # The instrumented library job needs a larger aggregate limit. Individual
 # case limits still cover a stuck or excessively slow test.

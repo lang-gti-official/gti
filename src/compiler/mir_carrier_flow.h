@@ -248,7 +248,7 @@ struct MirRetainingStoreEffects {
 // the receiver; others are one more than a parameter's index. Empty if the
 // effects are complete and there are none. Nullopt if an input has no index.
 [[nodiscard]] std::optional<std::string>
-packageRetention(const MirFunctionInstance &function,
+packageRetention(const MirProgram &program, const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects);
 
 struct MirConservativeRetention {

@@ -123,7 +123,23 @@ struct Reference {
     need.assign(p.regions.size(), std::vector<bool>(p.pointCount, false));
     for (const Variable &v : p.variables) {
       const auto used = live(v.uses, v.definitions, {});
-      const auto dropped = live(v.drops, v.definitions, v.moves);
+      auto dropped = live(v.drops, v.definitions, v.moves);
+      // After a move there is no value to destroy.
+      std::vector<bool> present(p.pointCount, false);
+      present[p.blocks[p.entry].first] = true;
+      const std::set<Point> made(v.definitions.begin(), v.definitions.end());
+      const std::set<Point> moved(v.moves.begin(), v.moves.end());
+      for (bool grew = true; grew;) {
+        grew = false;
+        for (Point q = 0; q < p.pointCount; ++q)
+          if (made.contains(q) || (present[q] && !moved.contains(q)))
+            for (const Point r : next[q])
+              if (!present[r])
+                present[r] = grew = true;
+      }
+      for (Point q = 0; q < p.pointCount; ++q)
+        if (!v.moves.empty() && !present[q])
+          dropped[q] = false;
       for (const Region r : v.regions)
         need[r] = used;
       for (const Region r : v.observed)
@@ -411,6 +427,27 @@ GTI_UNIT_TEST(region_solver_rules) {
     expect("observed by the destructor", b.conflicts(), 1);
     b.problem.variables.back().moves = {1};
     expect("moved out before", b.conflicts(), 0);
+    // The drop finds nothing; the move itself is a use where a body has one.
+    b.problem.variables.back().moves = {3};
+    expect("moved out after", b.conflicts(), 0);
+    b.problem.variables.back().uses = {3};
+    expect("used by the later move", b.conflicts(), 1);
+  }
+  {
+    // Moved on one path only: a write there is allowed, one after the paths
+    // meet is not.
+    Builder b({1, 3, 1, 3}, {{0, 1}, {0, 2}, {1, 3}, {2, 3}});
+    const Region v = b.variable({}, {0});
+    b.borrow(v, 0, 1);
+    b.problem.variables.back().drops = {7};
+    b.problem.variables.back().observed = {v};
+    b.problem.variables.back().moves = {1};
+    b.access(3, 1);
+    expect("where it was moved", b.conflicts(), 0);
+    b.access(4, 1);
+    expect("where it was not", b.conflicts(), 1);
+    b.access(5, 1);
+    expect("where the paths meet", b.conflicts(), 2);
   }
   {
     // A borrow through a reference stops mattering when it is replaced.
@@ -422,6 +459,57 @@ GTI_UNIT_TEST(region_solver_rules) {
     b.problem.retired.emplace_back(loan, 1);
     expect("retired", b.conflicts(), 0);
   }
+  return failures;
+}
+
+// A loan that moves one variable further in each pass round a loop, so the
+// answer needs as many passes as there are variables.
+GTI_UNIT_TEST(region_solver_needs_several_passes) {
+  // 0 | 1: use a; 2: a = b; 3: b = c; 4: write x; 5: c = &x | 6
+  Builder b({1, 5, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  const Region x = b.variable({1}, {0, 2}, false);
+  const Region y = b.variable({2}, {0, 3}, false);
+  const Region z = b.variable({3}, {0, 5}, false);
+  b.flow(2, y, x);
+  b.flow(3, z, y);
+  b.borrow(z, 5, 1);
+  b.access(1, 1);
+  expect("three passes", b.conflicts(), 1);
+  b.problem.accesses.clear();
+  b.access(4, 1);
+  // At the write only the loans of earlier passes are held.
+  expect("held by the variable it reached", b.conflicts(), 1);
+  b.problem.accesses.clear();
+  b.access(6, 1);
+  expect("nothing needs it after the loop", b.conflicts(), 0);
+  return failures;
+}
+
+// first -> link -> last, where `link` ends before anything is stored through
+// `last`. The store still reaches `first`, and no other body's variable.
+GTI_UNIT_TEST(region_solver_ended_link) {
+  Builder b({8}, {});
+  const Region first = b.variable({7}, {0}, true);
+  const Region link = b.variable({2}, {1}, true);
+  const Region last = b.variable({4}, {2}, true);
+  const auto same = [&](Point at, Region one, Region other) {
+    b.flow(at, one, other);
+    b.flow(at, other, one);
+  };
+  same(1, first, link);
+  same(2, link, last);
+  b.borrow(last, 4, 1);
+  b.access(6, 1);
+  expect("through an ended link", b.conflicts(), 1);
+  // The same between caller lifetimes, with the link in the middle.
+  const Region in = b.caller();
+  const Region out = b.caller();
+  b.flow(4, in, last);
+  b.flow(7, first, out);
+  expect("a relation through an ended link", b.missing(), 1);
+  b.problem.flows.erase(b.problem.flows.begin() + 2,
+                        b.problem.flows.begin() + 4);
+  expect("not without the link", b.conflicts(), 0);
   return failures;
 }
 
@@ -499,6 +587,176 @@ GTI_UNIT_TEST(region_solver_random) {
   return interesting < 100;
 }
 
+// The numbers of blocks, flows, loans and accesses are not part of the
+// question.
+GTI_UNIT_TEST(region_solver_order) {
+  std::mt19937 random(11);
+  unsigned interesting = 0;
+  for (unsigned round = 0; round < 5000; ++round) {
+    const Problem problem = randomProblem(random);
+    const auto shuffled = [&](std::size_t count) {
+      std::vector<std::uint32_t> order(count);
+      for (std::uint32_t i = 0; i < count; ++i)
+        order[i] = i;
+      std::shuffle(order.begin(), order.end(), random);
+      return order;
+    };
+    Problem other = problem;
+    std::vector<std::uint32_t> newBlock(problem.blocks.size());
+    std::vector<Point> moved(problem.pointCount);
+    other.blocks.clear();
+    Point next = 0;
+    for (const std::uint32_t old : shuffled(problem.blocks.size())) {
+      const Block &block = problem.blocks[old];
+      newBlock[old] = static_cast<std::uint32_t>(other.blocks.size());
+      other.blocks.push_back(
+          {next, next + block.last - block.first, block.successors});
+      for (Point p = block.first; p <= block.last; ++p)
+        moved[p] = next++;
+    }
+    for (Block &block : other.blocks)
+      for (std::uint32_t &after : block.successors)
+        after = newBlock[after];
+    other.entry = newBlock[problem.entry];
+    const auto move = [&](std::vector<Point> &points) {
+      for (Point &p : points)
+        p = moved[p];
+    };
+    for (Variable &variable : other.variables) {
+      move(variable.uses);
+      move(variable.drops);
+      move(variable.definitions);
+      move(variable.moves);
+    }
+    other.flows.clear();
+    for (const std::uint32_t i : shuffled(problem.flows.size())) {
+      other.flows.push_back(problem.flows[i]);
+      other.flows.back().at = moved[other.flows.back().at];
+    }
+    const std::vector<std::uint32_t> loans = shuffled(problem.loans.size());
+    std::vector<LoanIndex> newLoan(loans.size());
+    other.loans.clear();
+    for (const std::uint32_t i : loans) {
+      newLoan[i] = static_cast<LoanIndex>(other.loans.size());
+      other.loans.push_back(problem.loans[i]);
+      other.loans.back().issued = moved[other.loans.back().issued];
+    }
+    const std::vector<std::uint32_t> accesses =
+        shuffled(problem.accesses.size());
+    other.accesses.clear();
+    for (const std::uint32_t i : accesses) {
+      other.accesses.push_back(problem.accesses[i]);
+      Access &access = other.accesses.back();
+      access.at = moved[access.at];
+      if (access.through)
+        access.through = newLoan[*access.through];
+    }
+    for (auto &[loan, point] : other.retired) {
+      loan = newLoan[loan];
+      point = moved[point];
+    }
+    const Solution one = solve(problem);
+    const Solution two = solve(other);
+    std::set<std::pair<LoanIndex, std::uint32_t>> first, second;
+    for (const Conflict &conflict : one.conflicts)
+      first.insert({conflict.loan, conflict.access});
+    for (const Conflict &conflict : two.conflicts)
+      second.insert({loans[conflict.loan], accesses[conflict.access]});
+    std::set<std::pair<Region, Region>> asked, askedAgain;
+    for (const MissingRelation &relation : one.missing)
+      asked.insert({relation.longer, relation.shorter});
+    for (const MissingRelation &relation : two.missing)
+      askedAgain.insert({relation.longer, relation.shorter});
+    if (first != second || asked != askedAgain || verifySolution(other, two)) {
+      std::cerr << "round " << round << ": the order changed the answer\n";
+      return 1;
+    }
+    interesting += !first.empty();
+  }
+  return interesting < 500;
+}
+
+// One named case for each kind of damage. The body is
+//   0: a = &x; 1: b = a; 2: write x; 3: use b, return it; 4
+// with a caller lifetime `r` that receives `b`.
+struct Damage {
+  Problem problem;
+  Region a, b, r;
+  Solution solution;
+  Damage() {
+    Builder body({5}, {});
+    r = body.caller();
+    a = body.variable({1}, {0});
+    b = body.variable({3}, {1});
+    body.borrow(a, 0, 1);
+    body.flow(1, a, b);
+    body.flow(3, b, r);
+    body.access(2, 1);
+    body.access(4, 1);
+    problem = std::move(body.problem);
+    solution = solve(problem);
+    expect("the write and the later one", conflictCount(solution), 2);
+    expect("undamaged", verifySolution(problem, solution).has_value(), false);
+  }
+  static int conflictCount(const Solution &solution) {
+    return static_cast<int>(solution.conflicts.size());
+  }
+  // The damaged answer has lost an error, and the verifier says so.
+  void rejected(const char *what, const Solution &damaged) {
+    expect(what, verifySolution(problem, damaged).has_value(), true);
+  }
+};
+
+GTI_UNIT_TEST(region_verifier_loan_removed) {
+  Damage body;
+  for (const Region region : {body.a, body.b, body.r}) {
+    Solution damaged = body.solution;
+    for (Batch &batch : damaged.batches)
+      std::erase_if(batch.holdings, [&](const Holding &holding) {
+        return holding.region == region;
+      });
+    damaged.conflicts.clear();
+    body.rejected("a region without its loan", damaged);
+  }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_verifier_constraint_dropped) {
+  Damage body;
+  for (std::size_t i = 0; i < body.problem.flows.size(); ++i) {
+    Problem less = body.problem;
+    less.flows.erase(less.flows.begin() + static_cast<std::ptrdiff_t>(i));
+    const Solution damaged = solve(less);
+    expect("it hides an error", Damage::conflictCount(damaged) < 2, true);
+    body.rejected("a flow the solver did not see", damaged);
+  }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_verifier_need_shortened) {
+  Damage body;
+  Problem less = body.problem;
+  // `b` is needed until 3; the solver is told 1.
+  less.variables[1].uses = {1};
+  less.flows.pop_back();
+  body.rejected("a need that ends early", solve(less));
+  Solution damaged = body.solution;
+  for (PointRange &range : damaged.used[1])
+    range.last = range.first;
+  body.rejected("a need cut short", damaged);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_verifier_caller_not_needed) {
+  Damage body;
+  Problem less = body.problem;
+  less.regions[body.r].universal = false;
+  const Solution damaged = solve(less);
+  expect("it hides an error", Damage::conflictCount(damaged), 1);
+  body.rejected("a caller lifetime that was let go", damaged);
+  return failures;
+}
+
 // The verifier must notice damage that could hide an error.
 GTI_UNIT_TEST(region_verifier_rejects_damage) {
   std::mt19937 random(7);
@@ -560,6 +818,26 @@ GTI_UNIT_TEST(region_verifier_rejects_damage) {
       if (!verifySolution(problem, damaged))
         return 1;
     }
+    // Forgetting that a value may still be there.
+    for (std::size_t v = 0; v < solution.present.size(); ++v)
+      if (!solution.present[v].empty()) {
+        Solution damaged = solution;
+        damaged.present[v].erase(damaged.present[v].begin());
+        if (!verifySolution(problem, damaged)) {
+          std::cerr << "a forgotten value was accepted\n";
+          return 1;
+        }
+        // One that ends early, where only the step to the next point shows it.
+        damaged = solution;
+        if (PointRange &range = damaged.present[v].back();
+            range.first < range.last) {
+          --range.last;
+          if (!verifySolution(problem, damaged)) {
+            std::cerr << "a value that ended early was accepted\n";
+            return 1;
+          }
+        }
+      }
     // Forgetting a need.
     for (std::size_t v = 0; v < solution.used.size(); ++v)
       if (!solution.used[v].empty()) {

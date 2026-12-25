@@ -1,0 +1,4 @@
+// Text selected from a payload enum or an optional, and any part of a constant, run in native macro code as in the interpreter.
+// procedural_value_carriers has the whole table.
+slow
+$ python3 run.py "$GTI" --sweep 30 --only enum_value.text_static

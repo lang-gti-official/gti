@@ -122,7 +122,8 @@ struct Variable {
   std::vector<Region> observed;
   std::vector<Point> uses;
   // Points that overwrite the whole variable, and points that move it out.
-  // Neither value reaches a later destructor.
+  // Neither value reaches a later destructor, and after a move there is none
+  // to wait for until the variable is overwritten.
   std::vector<Point> definitions;
   std::vector<Point> moves;
   std::vector<Point> drops;
@@ -211,6 +212,9 @@ struct Solution {
   // which a destructor is pending. Sorted, disjoint, never crossing a block.
   std::vector<std::vector<PointRange>> used;
   std::vector<std::vector<PointRange>> dropped;
+  // Points on entry to which it may still have its value, for a variable
+  // that is moved and has a destructor to wait for.
+  std::vector<std::vector<PointRange>> present;
   std::vector<Batch> batches;
   std::vector<std::vector<PointRange>> scopes;
   std::vector<Dismissal> dismissals;

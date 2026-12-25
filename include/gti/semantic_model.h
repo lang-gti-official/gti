@@ -2946,6 +2946,9 @@ public:
 
   [[nodiscard]] const BindingInfo *
   findBinding(const VariableDecl &declaration) const;
+  // The declaration of a variable, constant or field. Searches every binding:
+  // for diagnostics only.
+  [[nodiscard]] const VariableDecl *variableDeclaration(SymbolId id) const;
 
   [[nodiscard]] std::optional<ProgramInitializationStep>
   findConstantProgramStorage(SymbolId symbol) const;

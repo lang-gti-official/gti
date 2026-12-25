@@ -1,0 +1,13 @@
+// #587: A temporary supplies a reference of lifetime b where a is promised.
+//@ check-fail
+class Two<lifetime o> {
+  int&<o> x;
+  int&<o> y;
+public:
+  Two(int&<o> x, int&<o> y) : x(x), y(y) {}
+  int&<o> pick(bool first) && { if (first) { return this.x; } return this.y; }
+};
+int&<a> launder<lifetime a, lifetime b>(int&<a> keep, int&<b> other) {
+  return Two(keep, other).pick(false);  //~ ERROR GTI-S2127
+}
+int main() { int b = 9; int c = 0; int& r = launder(b, c); return r; }
