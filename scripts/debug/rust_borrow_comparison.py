@@ -162,7 +162,7 @@ class Verdict:
     # What the new checker says of the MIR that an internal error of today's compiler left
     # behind. It is no verdict on the program, so nothing here counts it as one.
     beside_error: str = ""
-    # The functions that rustc's errors are in. Older records do not have them.
+    # The functions with the errors of rustc or the new checker. Older records do not have them.
     functions: list[str] = field(default_factory=list)
     # What the new checker accepts in a program that it cannot judge as a whole.
     accepted: list[str] = field(default_factory=list)
@@ -204,6 +204,12 @@ class Result:
         blamed = self.rust.functions or (["main", "main_task"] if self.rust.blamed
                                          and FUNCTION not in self.rust.blamed else [])
         return sorted(set(blamed) & set(self.new.accepted))
+
+    @property
+    def rejected_elsewhere(self) -> bool:
+        """Both reject it, in different functions, so the new checker may have found something else."""
+        return bool(self.new and self.new.kind == self.rust.kind == REJECT and self.new.functions
+                    and self.rust.functions and not set(self.new.functions) & set(self.rust.functions))
 
     @property
     def misbehaves(self) -> bool:
@@ -266,7 +272,8 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     if not report.reached:
         return Verdict(NOT_REACHED), report
     if report.counts["rejected"]:
-        return Verdict(REJECT, sorted({r.kind for r in report.rejections})), report
+        return Verdict(REJECT, sorted({r.kind for r in report.rejections}), functions=sorted(
+            {name.rsplit("::", 1)[-1] for name, verdict in report.bodies.values() if verdict == "rejected"})), report
     if report.taken_back:
         return Verdict(TAKEN_BACK, message=report.reasons[0]), report
     kind, message = ACCEPT, ""
@@ -1049,6 +1056,10 @@ def run(args: argparse.Namespace) -> int:
     if args.json:
         Path(args.json).write_text(
             json.dumps([asdict(r) for r in results], indent=1) + "\n", encoding="utf-8")
+    if elsewhere := [r for r in results if r.rejected_elsewhere]:
+        print(f"\n{len(elsewhere)} wrong pairs that {NEW} rejects in another function than rustc, which proves nothing:")
+        for r in elsewhere:
+            print(f"  {r.key}: {', '.join(r.new.functions)}, not {', '.join(r.rust.functions)}")
     print(f"\n{len(differences)} differences, {len(unexplained)} unexplained")
     complete = args.only == ["*"]
     # A selection of cases may lack a kind that the shape has, and so may a sample of the

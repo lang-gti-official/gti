@@ -320,6 +320,10 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(result(other, *half, functions=("put",)).accepted_wrong)
         self.assertFalse(result(other, ("A::put", "accepted"), ("B::put", "unsupported"),
                                 functions=("put",)).accepted_wrong)
+        blamed_caller = result(other, ("A::put", "accepted"), ("main", "rejected"), functions=("put",))
+        self.assertTrue(blamed_caller.rejected_elsewhere)
+        self.assertFalse(result(other, ("A::put", "rejected"), ("main", "rejected"),
+                                functions=("put",)).rejected_elsewhere)
         # A record that does not name the other function says nothing about `main`.
         self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepted_wrong)
         self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepted_wrong)
