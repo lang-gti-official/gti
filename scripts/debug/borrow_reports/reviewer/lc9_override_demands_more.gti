@@ -1,0 +1,16 @@
+// RULE: LC-9
+// EXPECT: reject
+// PAIR: lc9_override_keeps_ok
+// WHY: the override writes a relation that the interface's method does not have; its body is right by its own signature, but callers through the interface do not provide it
+import std.vector;
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+interface Sink { void put(int& x) mut; int first(); };
+class Keeper<lifetime a> : public Sink {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+void send(mut Sink& s, int& x) { s.put(x); }
+int main() { mut Keeper<_> k{}; { int n = 4; send(k, n); } return k.first() - 4; }

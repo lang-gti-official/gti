@@ -1,0 +1,20 @@
+// RULE: LC-4
+// EXPECT: accept
+// WHY: a long view may be used where a short one is enough
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+int both<lifetime a>(View<a> x, View<a> y) { return x.get() + y.get(); }
+int main() { int o = 0; View<_> lo = View<_>(o); { int i = 0; View<_> sh = View<_>(i); if (both(lo, sh) != 0) { return 1; } } return lo.get(); }

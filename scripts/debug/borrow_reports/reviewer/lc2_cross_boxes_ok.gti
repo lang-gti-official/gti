@@ -1,0 +1,20 @@
+// RULE: LC-2
+// EXPECT: accept
+// WHY: both boxes have the same T
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void mix<lifetime a>(mut Box<View<a>>& dst, mut Box<View<a>>& src) { dst.set(src.get()); }
+int main() { int x = 3; int y = 4; mut Box<View<_>> p = Box<View<_>>(View<_>(x)); mut Box<View<_>> q = Box<View<_>>(View<_>(y)); mix(p, q); return p.get().get() - 4; }

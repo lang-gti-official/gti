@@ -1,0 +1,12 @@
+// A class's lifetime on a text result means the receiver lends it, so the body
+// cannot return a parameter's text under it.
+import std.string;
+class Kept<lifetime a> {
+  std::string_view<a> text;
+public:
+  Kept(std::string_view<a> text) : text(text) {}
+  std::string_view<a> given(std::string_view<a> other) {
+    return other;  //~ ERROR GTI-S2045
+  }
+};
+int main() { return 0; }

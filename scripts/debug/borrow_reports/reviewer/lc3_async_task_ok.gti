@@ -1,0 +1,15 @@
+// RULE: LC-3/LC-5
+// EXPECT: accept
+// WHY: the owner changes after the task has finished
+import std.async;
+import std.string;
+import std.vector;
+async uint64_t tick() { return 1u64; }
+async uint64_t measure<lifetime a>(std::string_view<a> text) { uint64_t one = await tick(); return text.size() + one - 1u64; }
+async int main() {
+  mut std::string owner{"text"};
+  auto task = measure(owner.view());
+  uint64_t n = await task;
+  owner = std::string("a new text that needs another buffer");
+  return n == 4u64 ? 0 : 1;
+}

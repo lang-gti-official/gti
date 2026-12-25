@@ -316,7 +316,7 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .compiledDeclarations = unit.compiledDeclarations,
          .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(
@@ -1770,6 +1770,20 @@ SemanticModel::resolveExactClassSpecialization(SemanticType type) const {
   };
   const ClassId specialization = find(find, this);
   return specialization == 0 ? type : SemanticType::classType(specialization);
+}
+
+std::vector<const Stmt *> SemanticModel::declarations() const {
+  std::vector<const Stmt *> all =
+      base == nullptr ? std::vector<const Stmt *>{} : base->declarations();
+  const auto add = [&](const auto &records) {
+    for (const auto &[declaration, info] : records)
+      all.push_back(declaration);
+  };
+  add(typeAliases);
+  add(classTypes);
+  add(enumTypes);
+  add(functions);
+  return all;
 }
 
 [[nodiscard]] const TypeAliasInfo *

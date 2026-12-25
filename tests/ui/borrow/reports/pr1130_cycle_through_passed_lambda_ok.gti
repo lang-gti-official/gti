@@ -1,0 +1,29 @@
+// PR #1130: The owner outlives the object.
+//@ check-pass
+import std.string;
+struct Holder {
+  mut std::string_view value;
+  Holder(std::string_view v) : value(v) {}
+  void put(std::string_view input) mut { this.value = input; }
+};
+int invoke<F>(F fn, mut Holder& holder) { return fn(holder); }
+void g(mut Holder& holder, std::string_view value, int depth) {
+  if (depth == 0) {
+    holder.put(value);
+    return;
+  }
+  f(holder, value, depth);
+}
+void f(mut Holder& holder, std::string_view value, int depth) {
+  auto l = [value, depth](mut Holder& h) -> int {
+    g(h, value, depth - 1);
+    return 0;
+  };
+  [[discard]] invoke(l, holder);
+}
+int main() {
+  std::string owner{"text"};
+  mut Holder holder{"none"};
+  f(holder, owner.view(), 1);
+  return holder.value == "text" ? 0 : 1;
+}

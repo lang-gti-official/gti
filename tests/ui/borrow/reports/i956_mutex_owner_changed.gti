@@ -1,0 +1,17 @@
+// #956: The owner of the text in the mutex changes before the lock.
+//@ execution-profile: concurrent
+//@ check-fail
+import std.mutex;
+import std.string;
+import std.utility;
+import std.vector;
+using Names = std::vector<std::string_view>;
+int main() {
+  mut std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  std::mutex<Names> m{std::move(names)};
+  owner = std::string("a new text");  //~ ERROR GTI-S2017
+  mut auto guard = m.lock();
+  return guard.get()[0u64] == "text" ? 0 : 1;
+}

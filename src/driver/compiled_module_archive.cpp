@@ -223,6 +223,11 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, retention);
   }
   field(bytes, "");
+  for (const auto &[symbol, relations] : archive.relations) {
+    field(bytes, symbol);
+    field(bytes, encodeRegionRelations(relations));
+  }
+  field(bytes, "");
   for (const auto &[function, effects] : archive.storage) {
     field(bytes, function);
     for (const auto &[root, write] : effects) {
@@ -292,7 +297,10 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool retentions = bytes.starts_with(packageMagic);
+  const bool current = bytes.starts_with(packageMagic);
+  const bool retentions = current ||
+                          bytes.starts_with(namedStoresPackageMagic) ||
+                          bytes.starts_with(retentionPackageMagic);
   const bool effects = retentions || bytes.starts_with(effectPackageMagic);
   const bool records = effects || bytes.starts_with(entryPackageMagic);
   const bool indexed = records || bytes.starts_with(indexedPackageMagic);
@@ -412,6 +420,18 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
           !result.retentions.emplace(std::move(name), std::move(retention))
                .second)
         throw std::invalid_argument("invalid checked package retention");
+    }
+  }
+  if (current) {
+    for (;;) {
+      std::string name(takeField(bytes, 128));
+      if (name.empty())
+        break;
+      auto row = decodeRegionRelations(takeField(bytes, 64U * 1024U));
+      if (result.nativeClosure.empty() ||
+          result.relations.size() >= packageSymbolLimit ||
+          !result.relations.emplace(std::move(name), std::move(row)).second)
+        throw std::invalid_argument("invalid checked package relations");
     }
   }
   if (effects) {
@@ -589,10 +609,15 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   for (const auto &[name, retention] : result.retentions)
     if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked package retention");
-  // An older archive does not say what its functions keep.
-  if (!retentions) {
+  for (const auto &[name, row] : result.relations)
+    if (!result.symbols.contains(name))
+      throw std::invalid_argument("unbound checked package relations");
+  // An older archive does not say what its functions keep, whether they name
+  // every store, or what they require of their callers.
+  if (!current) {
     result.nativeClosure.clear();
     result.storage.clear();
+    result.retentions.clear();
   }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");

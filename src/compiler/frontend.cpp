@@ -56,6 +56,17 @@
 
 namespace lang {
 namespace {
+// What an analysis found, from its `first` diagnostic on.
+std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
+                                      std::size_t first,
+                                      const FrontendOptions &options) {
+  std::vector<Diagnostic> kept;
+  for (std::size_t index = first; index < found.size(); ++index)
+    if (!options.overlook || !options.overlook(found[index]))
+      kept.push_back(found[index]);
+  return kept;
+}
+
 std::optional<DiagnosticPointerReceipt>
 captureDiagnosticPointers(const SourceGraph &graph, const SemanticModel &model,
                           const HirProgram &hir, const MirProgram &mir,
@@ -2269,6 +2280,7 @@ struct SemanticPreambleBuild::State {
   SourceDebugProfile sourceDebugProfile = SourceDebugProfile::None;
   CompileLimits limits;
   bool reuseConstantEvaluations = true;
+  bool recordsLambdaSchemes = false;
   bool deferConstexprBodies = true;
   std::shared_ptr<SemanticPreambleCache> cache;
   // A deferred build first looks for a preamble another build stored since
@@ -2309,6 +2321,7 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
                             TrustedBodyAnalysis::Complete,
                             state->sourceDebugProfile, state->limits);
     builder.setConstantEvaluationReuse(state->reuseConstantEvaluations);
+    builder.setLambdaSchemeRecording(state->recordsLambdaSchemes);
     builder.setConstexprBodyDeferral(state->deferConstexprBodies);
     builder.setCancellation(cancellation);
     auto preamble = builder.buildPreamble(std::move(prefix));
@@ -2935,6 +2948,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nlimits:" + compileLimitsIdentity(options.limits) +
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
+      (options.inspectSemantics || options.inspectMir ? "\nlambda-schemes"
+                                                      : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
@@ -2969,8 +2984,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   for (const auto &unit : result.sourceGraph.sourceUnits())
     if (unit.compiledScalarInterface) {
       frontendCacheContext += "\ncompiled-scalar:" + std::to_string(unit.id);
-      for (const auto offset : unit.noAmbientStorageDeclarations)
+      for (const auto offset : unit.compiledDeclarations.noAmbientStorage)
         frontendCacheContext += ":" + std::to_string(offset);
+      for (const auto &[offset, positions] :
+           unit.compiledDeclarations.relationPositions)
+        frontendCacheContext += ":" + std::to_string(offset) + "=" + positions;
     }
   const std::size_t preSemanticDiagnostics = result.diagnostics.size();
   // Trusted prefix preamble: the leading compiler-trusted units of the
@@ -3051,6 +3069,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .limits = options.limits,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
+                    .recordsLambdaSchemes =
+                        options.inspectSemantics || options.inspectMir,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3183,8 +3203,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
+    semantic.setLambdaSchemeRecording(options.inspectSemantics ||
+                                      options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
+    semantic.setConstantProgramObserver(options.onConstantProgram);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);
@@ -3339,7 +3362,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         }
       }
     }
-    append(result.diagnostics, semantic.errors());
+    append(result.diagnostics, notOverlooked(semantic.errors(), 0, options));
+    if (options.overlook && result.sourceValid && result.syntaxValid &&
+        !hasErrorDiagnostics(result.diagnostics))
+      result.semanticValid = true;
     if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
       if (confirmFailedSelectedPackages())
         continue;
@@ -3406,6 +3432,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         options.stopAfter == FrontendPhase::Semantics) {
       result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       semantic.setApplicationBodies(nullptr);
+      if (options.inspectSemantics && result.sourceValid &&
+          result.semanticValid)
+        options.inspectSemantics(semantic, result);
       result.semantics = semantic.takeModel();
       applyAuditPolicy();
       if (options.retainBodyQueryContext && result.stoppedAtPrimaryCheck &&
@@ -3463,9 +3492,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
-      for (std::size_t index = semanticDiagnosticCount;
-           index < semanticErrors.size(); ++index)
-        result.diagnostics.push_back(semanticErrors[index]);
+      for (Diagnostic &found :
+           notOverlooked(semanticErrors, semanticDiagnosticCount, options))
+        result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
           errorLimitReached(result.diagnostics, options.limits.errorLimit)) {
@@ -3522,8 +3551,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         primaryDiagnostics = result.diagnostics;
       const bool cleanSemantics = result.diagnostics.empty();
       std::unordered_set<const FunctionDecl *> candidates;
-      verifyLowering(entryPath, result, hir, semantic.model(), reuse,
-                     candidates);
+      verifyLowering(entryPath, result, hir, semantic, reuse, candidates);
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
@@ -3595,6 +3623,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             options.cancellation->load(std::memory_order_relaxed)))
         application->publish();
       semantic.setApplicationBodies(nullptr);
+      if (options.inspectSemantics && result.sourceValid &&
+          result.semanticValid)
+        options.inspectSemantics(semantic, result);
       result.semantics = semantic.takeModel();
       if (reuse && result.canGenerateCode() && !result.cancelled &&
           !result.hadSuppressedDiagnostics && result.diagnostics.empty() &&
@@ -3698,10 +3729,12 @@ HirLoweringResult Frontend::lowerHir(
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly && bindPackages)
+        !options.lowerEntryUnitOnly && bindPackages && !options.inspectMir)
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
+    // The RFC 0021 check judges constructors that nothing calls (gti#1187).
+    scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||
@@ -3830,8 +3863,9 @@ HirLoweringResult Frontend::lowerHir(
 
 void Frontend::verifyLowering(
     const std::filesystem::path &entryPath, FrontendResult &result,
-    HirLoweringResult &hir, const SemanticModel &model, LoweringReuse *reuse,
+    HirLoweringResult &hir, SemanticVisitor &semantics, LoweringReuse *reuse,
     std::unordered_set<const FunctionDecl *> &retrySources) const {
+  const SemanticModel &model = semantics.model();
   result.hirValid = hir.valid();
   if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
       trace && std::string_view(trace) == "1") {
@@ -3933,7 +3967,7 @@ void Frontend::verifyLowering(
     result.reusedDiagnosticInventory = true;
   }
   result.hir = std::move(hir.program);
-  append(result.diagnostics, hir.diagnostics);
+  append(result.diagnostics, notOverlooked(hir.diagnostics, 0, options));
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
     result.semanticValid = false;
     return;
@@ -4105,6 +4139,7 @@ void Frontend::verifyLowering(
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
+  bool inspected = false;
   if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -4119,6 +4154,10 @@ void Frontend::verifyLowering(
                                              completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
+      if (options.inspectMir) {
+        options.inspectMir(semantics, checked, complete.program);
+        inspected = true;
+      }
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))
@@ -4227,6 +4266,8 @@ void Frontend::verifyLowering(
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();
+  if (options.inspectMir && !inspected)
+    options.inspectMir(semantics, result.hir, mir.program);
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :
          mirRawAuditDiagnostics(mir.program, result.hir, entryPath.string()))

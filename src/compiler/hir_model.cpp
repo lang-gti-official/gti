@@ -678,8 +678,10 @@ verifyHirSourceDebug(const SemanticModel &semantics,
           instance.classValues = owner->valueArguments;
         }
     }
+    // A body that another object defines has its signature only.
     check(function.body, SourceDebugBodyKind::Function, function.source,
-          function.source && function.source->body(), &instance);
+          !function.bodyOmitted && function.source && function.source->body(),
+          &instance);
   }
   for (const auto &constructor : program.constructorInstances()) {
     InitializerRoots roots;
@@ -709,8 +711,8 @@ verifyHirSourceDebug(const SemanticModel &semantics,
     }
     check(constructor.body, SourceDebugBodyKind::Constructor,
           constructor.source,
-          !constructor.generatedDefault && constructor.source &&
-              constructor.source->body(),
+          !constructor.bodyOmitted && !constructor.generatedDefault &&
+              constructor.source && constructor.source->body(),
           &instance);
   }
   for (const auto &destructor : program.destructorInstances()) {
@@ -729,7 +731,9 @@ verifyHirSourceDebug(const SemanticModel &semantics,
       }
     }
     check(destructor.body, SourceDebugBodyKind::Destructor, destructor.source,
-          destructor.source && destructor.source->body(), &instance);
+          !destructor.bodyOmitted && destructor.source &&
+              destructor.source->body(),
+          &instance);
   }
   for (const auto &lambda : program.lambdaInstances()) {
     checkInitializers(lambda.body, {});

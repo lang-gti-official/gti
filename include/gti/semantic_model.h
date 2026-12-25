@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compiled_interface_names.h"
 #include "gti/concurrency.h"
 #include "gti/optional_payload.h"
 #include "gti/process_memory_runtime.h"
@@ -1190,6 +1191,11 @@ struct LambdaInfo {
   // provided. Its owner has no name the compiler can track, so a call's
   // result may be used locally but never returned or stored (L-OWN-02).
   bool capturedTextResult = false;
+  // For the call record of a lambda that only an instance checks, which has no
+  // declaration or captures: how each capture is taken, and whether the written
+  // form names a lifetime.
+  std::vector<LambdaCaptureMode> captureModes;
+  bool writesLifetimes = false;
 };
 
 // Project the checked instance type. Only the invocation capability comes
@@ -2389,7 +2395,7 @@ struct SemanticSourceUnitSeal {
   bool prelude = false;
   bool compiledScalarInterface = false;
   // Sorted function-name byte offsets in the admitted, generated facade.
-  std::vector<std::size_t> noAmbientStorageDeclarations;
+  CompiledDeclarationFacts compiledDeclarations;
 
   std::string moduleName;
   friend bool operator==(const SemanticSourceUnitSeal &,
@@ -3184,6 +3190,9 @@ public:
   // their primary identity until instance substitution makes them exact.
   [[nodiscard]] SemanticType
   resolveExactClassSpecialization(SemanticType type) const;
+
+  // Every type alias, class, enum and function, in no particular order.
+  [[nodiscard]] std::vector<const Stmt *> declarations() const;
 
   [[nodiscard]] const TypeAliasInfo *
   findTypeAlias(const TypeAliasDecl &declaration) const;

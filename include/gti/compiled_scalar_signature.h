@@ -27,6 +27,10 @@ struct CompiledScalarSignature {
   // Verified across the concrete call graph. Explicit argument loans still
   // apply.
   bool noAmbientStorage = false;
+  // `RegionRelations::positions` of a function that the RFC 0021 check accepted
+  // and that requires nothing of its callers beyond its signature. Empty if
+  // the producer could not tell. One that requires more is not exported.
+  std::string relationPositions = {};
   friend bool operator==(const CompiledScalarSignature &,
                          const CompiledScalarSignature &) = default;
 };

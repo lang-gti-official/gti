@@ -1,0 +1,5 @@
+import std.string;
+import words;
+void dead() { std::string s{"a string on the heap that is long enough"}; words::store(s.view()); }
+void fine() { words::store("lit"); }
+int main() { fine(); dead(); return 0; }

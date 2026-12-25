@@ -1,0 +1,7 @@
+export module middle;
+import std.string;
+import std.vector;
+import store;
+export namespace middle {
+  void relay(mut std::vector<std::string_view>& list, std::string_view text) { store::put(list, text); }
+}

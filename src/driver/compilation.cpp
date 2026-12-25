@@ -21,12 +21,14 @@
 #include "gti/mir_backend.h"
 #include "gti/mir_printer.h"
 #include "gti/native_header.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
 #include "verified_units.h"
 
 #include <algorithm>
 #include <exception>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -134,6 +136,12 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
+  const auto judged =
+      printRegionCheck(options, [&](const FrontendOptions &checked) {
+        return Frontend(checked).analyzeLoaded(
+            request.entry(), inputs.sourceGraph, inputs.sources,
+            inputs.diagnostics, inputs.sourceValid);
+      });
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -210,6 +218,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     if (!clean() || result.cancelled)
       queries.sourceOutline.clear();
   }
+  if (judged && artifact && result.canGenerateCode())
+    std::cerr << formatLinkedBodies(result, *judged);
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
   return finish(std::move(result));

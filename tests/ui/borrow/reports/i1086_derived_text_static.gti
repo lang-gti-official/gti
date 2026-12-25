@@ -1,0 +1,24 @@
+// #1086: The global receives static text of the same class.
+//@ check-pass
+import std.string;
+class Shape {
+public:
+  Shape() = default;
+};
+class Named : public Shape {
+  mut std::string_view text = "";
+public:
+  Named(std::string_view text) { this.text = text; }
+  std::string_view label() { return this.text; }
+};
+mut std::string_view saved = "";
+void remember(Named& shape) { saved = shape.label().empty() ? "" : "text"; }
+void build() {
+  std::string owner{"text"};
+  Named named{owner.view()};
+  remember(named);
+}
+int main() {
+  build();
+  return saved == "text" ? 0 : 1;
+}

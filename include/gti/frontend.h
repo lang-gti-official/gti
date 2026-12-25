@@ -34,6 +34,7 @@
 
 namespace lang {
 
+class RegionSchemeProvider;
 class SemanticVisitor;
 class VerifiedMacroUnit;
 
@@ -88,6 +89,28 @@ struct FrontendOptions {
   // the result cannot be cached, checked or used to generate code.
   bool declarationsOnly = false;
   FrontendPhase stopAfter = FrontendPhase::Mir;
+  // Developer inspection of a program that passed analysis, before its
+  // semantic state is released. No build, check or editor request sets it.
+  // Analysis keeps what lifetime schemes need from checked generic lambdas
+  // only when it is set.
+  std::function<void(SemanticVisitor &, const FrontendResult &)>
+      inspectSemantics;
+  // The same for MIR, with the program's lifetime schemes still available. It
+  // sees MIR that the borrow checker rejected too. A body that a package or an
+  // earlier build defines is lowered from source as well: the RFC 0021 check
+  // does not apply the relations that their records can hold yet.
+  std::function<void(RegionSchemeProvider &, const HirProgram &,
+                     const MirProgram &)>
+      inspectMir;
+  // For the same inspection: each program that a constant is evaluated from.
+  // `entry` stands for an expression of its own and is not in the source.
+  std::function<void(const HirProgram &, const FunctionDecl *entry)>
+      onConstantProgram;
+  // For the same inspection only: an error for which this is true does not end
+  // the analysis and is not in its result, which therefore says nothing about
+  // the program. The errors that the RFC 0021 check replaces hide what it says
+  // about the same program.
+  std::function<bool(const Diagnostic &)> overlook;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;
@@ -442,7 +465,7 @@ private:
            LoweringReuse *reuse) const;
   void
   verifyLowering(const std::filesystem::path &entryPath, FrontendResult &result,
-                 HirLoweringResult &hir, const SemanticModel &model,
+                 HirLoweringResult &hir, SemanticVisitor &semantics,
                  LoweringReuse *reuse,
                  std::unordered_set<const FunctionDecl *> &retrySources) const;
 

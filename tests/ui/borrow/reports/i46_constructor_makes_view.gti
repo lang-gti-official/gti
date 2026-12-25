@@ -1,0 +1,15 @@
+// #46: The constructor makes the view itself, and the owner then changes.
+//@ check-fail
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string& owner) : name(owner.view()) {}  //~ ERROR GTI-S2017
+  uint64_t size() { return this.name.size(); }
+};
+int main() {
+  mut std::string text{"abc"};
+  Named named{text};
+  text.clear();
+  return named.size() == 3u64 ? 0 : 1;
+}

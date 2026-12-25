@@ -1,0 +1,226 @@
+#pragma once
+
+// The RFC 0021 borrow check. It runs beside today's checker only when a
+// developer asks for it, and never changes what the compiler accepts.
+
+#include "gti/diagnostic.h"
+#include "gti/frontend.h"
+#include "gti/mir.h"
+#include "gti/region_scheme.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace lang {
+
+enum class RegionVerdict : std::uint8_t { Accepted, Rejected, Unsupported };
+
+struct RegionCheckError {
+  // A stable name for tools; see formatRegionReport.
+  std::string_view kind;
+  std::string message;
+  MirInstructionId instruction = 0;
+  // Where the error shows: the conflicting use, or the borrow when a scope
+  // ends without source of its own, or the declaration.
+  std::optional<SourceSpan> source;
+  // Where the borrow was made. For a missing relation, where it comes in, or
+  // the method that is overridden.
+  std::optional<SourceSpan> borrow;
+  // The steps that carry the borrow to where it is needed.
+  std::vector<std::string> path;
+};
+
+inline constexpr std::size_t staticSlotPosition =
+    std::numeric_limits<std::size_t>::max();
+
+struct RegionBodyReport {
+  MirBodyAddress address;
+  std::string name;
+  RegionVerdict verdict = RegionVerdict::Accepted;
+  std::vector<RegionCheckError> errors;
+  // Why the body could not be checked, with how often.
+  std::map<std::string, std::size_t> unsupported;
+  // Set when the independent verifier refuses the solver's answer.
+  std::optional<std::string> verification;
+  // Relations callers must satisfy (LC-7), between positions in the
+  // signature's list of slots.
+  // The second is `staticSlotPosition` when a type argument must be static.
+  std::vector<std::pair<std::size_t, std::size_t>> inferred;
+
+  std::size_t instructions = 0;
+  std::size_t points = 0;
+  std::size_t regions = 0;
+  std::size_t flows = 0;
+  std::size_t loans = 0;
+  std::size_t accesses = 0;
+  std::uint64_t nodeVisits = 0;
+  // How often the fixed point over recursive functions checked the body.
+  std::size_t rounds = 0;
+  double generateMicroseconds = 0;
+  double solveMicroseconds = 0;
+  double verifyMicroseconds = 0;
+};
+
+struct RegionCheckReport {
+  std::vector<RegionBodyReport> bodies;
+  // Bodies that need no verdict, because they have no code.
+  std::vector<MirBodyAddress> settled;
+  // All others that are not in `bodies`.
+  std::vector<MirBodyAddress> unjudged;
+  // The bodies the program has, counted from its tables and not by the check:
+  // every one is in `bodies` or in `skipped`, which says why it was not
+  // judged. A declaration without code here is no body.
+  std::size_t programBodies = 0;
+  std::map<std::string, std::size_t> skipped;
+  // The bodies that run only while a constant is evaluated, a macro among
+  // them. The program does not have them, so they are not judged.
+  std::vector<std::string> constantOnly;
+  // False when the program was rejected before it had MIR.
+  bool hasMir = false;
+  // All of the check, its shared tables included.
+  double microseconds = 0;
+};
+
+// Collects the written bodies that constants are evaluated from, to name those
+// that the program itself does not have.
+class ConstantBodies {
+public:
+  void note(const HirProgram &constant, const FunctionDecl *entry);
+  [[nodiscard]] std::vector<std::string> notIn(const HirProgram &program) const;
+
+private:
+  struct Row {
+    MirBodyKind kind;
+    const void *source;
+    std::vector<SemanticType> types;
+    std::vector<CompileTimeValue> values;
+    std::string name;
+
+    [[nodiscard]] bool sameBody(const Row &other) const;
+  };
+  static std::vector<Row> rows(const HirProgram &program);
+  std::vector<Row> noted;
+};
+
+[[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
+                                             const MirProgram &mir,
+                                             RegionSchemeProvider &schemes);
+
+// One line for each body whose solution the verifier refuses: a mistake in the
+// check itself, never in the program. Empty when there is none. A report ends
+// with them, and tools treat such a line as a failure.
+[[nodiscard]] std::string regionInternalErrors(const RegionCheckReport &report);
+
+// One line that shows the check ran, whatever it found. Tools read it, so its
+// fields keep their names and order.
+[[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
+
+// The summary, then what was found. More kinds of line are read by tools:
+//
+//   region-check total: program=N bodies=N accepted=N rejected=N ...
+//       skipped-empty=N skipped-startup=N skipped-omitted=N unaccounted=N
+//       incomplete=N
+//   region-check reject: kind=KIND function=NAME line=N column=N
+//       borrow-line=N borrow-column=N file=PATH
+//   region-check constant only: bodies=N
+//   region-check constant only: NAME xN
+//
+// each on one line, the last two only if there are such bodies. `unaccounted`
+// is 0 unless a body was neither judged nor skipped for a named reason.
+// `incomplete` counts the unsupported bodies that lowering stopped in, most of
+// them after an error of today's checker. A line or column that is not known is
+// 0. KIND is moved-while-borrowed, destroyed-while-borrowed,
+// written-while-borrowed, borrowed-while-mutably-borrowed,
+// mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
+// relation-missing.
+[[nodiscard]] std::string
+formatRegionReport(const RegionCheckReport &report, bool everyBody,
+                   const SourceManager *sources = nullptr);
+
+// The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
+// in place of all of it: without `report` the analysis never reached the
+// check, and after an internal error its verdicts count for nothing. The reason
+// starts with "refused today: " or "internal error: " when an error is the
+// reason. `besideErrors` adds what the check says about the MIR that an
+// internal error left, each line starting with "beside-error" in place of
+// "region-check", or "beside-error NO MIR".
+[[nodiscard]] std::string formatRegionCheck(const FrontendResult &result,
+                                            const RegionCheckReport *report,
+                                            bool everyBody,
+                                            bool besideErrors = false);
+
+// The report of an analysis that overlooked errors, one of `overlooked` for
+// each. It is not a verdict on the program: the first line is a NOT JUDGED
+// line, and every other starts with "past-refusal" in place of "region-check".
+[[nodiscard]] std::string
+formatPastRefusal(const std::vector<Diagnostic> &overlooked,
+                  const std::string &report);
+
+// Fills in the bodies without a verdict: `settled` and `unjudged`.
+void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        RegionCheckReport &report);
+
+// The bodies of one analysed program that `report` accounts for, named so that
+// another analysis of the same sources finds them again: judged, or without
+// code. Empty when the program was not judged.
+[[nodiscard]] std::set<std::string>
+accountedRegionBodies(const FrontendResult &result,
+                      const RegionCheckReport *report);
+
+// Compares them with the program that code generation gets, and prints
+//
+//   region-check linked: bodies=N by-declaration=N unaccounted=N
+//
+// with a line "region-check NOT JUDGED: NAME" for each unaccounted body.
+// `by-declaration` counts written bodies without a name of their own, as two
+// closures in one macro. They are accounted for when the check judged all that
+// share the declaration and there are no more of them here.
+[[nodiscard]] std::string
+formatLinkedBodies(const FrontendResult &built,
+                   const std::set<std::string> &accounted);
+
+// Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
+// An empty value, `0` and `off` mean no check and remove the variable, so that
+// from then on it is set exactly when the check is on, here and in the
+// processes this one starts. Returns what is wrong with any other value that
+// `printRegionCheck` doesn't know.
+[[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
+
+// Whether GTI_REGION_CHECK is set. A build then analyses every target: the
+// cache does not say whether this check judged what it holds.
+[[nodiscard]] bool regionCheckRequested();
+
+// With the variable set, says that a build stopped before this target.
+void printUnreachedTarget(std::string_view target);
+
+// With the variable set, says that this command does not compile a package's
+// build script. `gti build` judges the script's program.
+void printUncompiledBuildScript(const std::filesystem::path &script);
+
+// For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
+// `analyze` once more with its own options, checks that program and prints the
+// report to standard error. `all` lists accepted bodies too; `beside-errors`
+// and `all,beside-errors` also show what formatRegionCheck adds for them.
+// `past-refusals` and `all,past-refusals` overlook the lifetime errors that
+// this check replaces, GTI-S2017, GTI-S2045 and GTI-S2127, and print what
+// formatPastRefusal says when there was one.
+// Nothing is shared with the caller's analysis, so its result cannot change.
+// Returns the bodies it accounts for. Without the variable this does nothing.
+std::optional<std::set<std::string>> printRegionCheck(
+    FrontendOptions options,
+    const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+
+// The text of the last program `printRegionCheck` checked, printed by
+// `MirPrinter` without the check. `--emit-mir` writes it when today's checker
+// rejects the program. Empty without the variable, and without MIR.
+[[nodiscard]] std::string checkedMirText();
+
+} // namespace lang
