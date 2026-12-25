@@ -2995,7 +2995,9 @@ public:
   shareMacroExpansion(const Call &call) const;
   // Everything that this snapshot made and that a source pointer can name. HIR
   // keeps it after the snapshot is gone. Nothing notices a member that owns
-  // made syntax and is missing here, except a crash in a generic instance.
+  // made syntax and is missing here, except a crash: in a generic instance or
+  // a constructor's initializer list. scripts/debug/made_syntax_sweep.py looks
+  // for one.
   [[nodiscard]] std::vector<std::shared_ptr<const void>> madeSyntax() const;
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *

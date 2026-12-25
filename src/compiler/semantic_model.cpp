@@ -1365,7 +1365,11 @@ std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
     add(made.expression);
   for (const auto &[syntax, made] : lambdas)
     add(made.specialization);
+  for (const auto &[id, made] : lambdaTypeDiscoveries)
+    add(made.specialization);
   for (const auto &[syntax, made] : implicitFieldInitializers)
+    add(made);
+  for (const auto &[field, made] : frozenBaseAnchors)
     add(made);
   for (const auto &made : designatedConstructors)
     add(made);
