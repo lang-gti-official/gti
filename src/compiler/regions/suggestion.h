@@ -30,6 +30,9 @@ struct SuggestionEnd {
 struct SuggestionNeed {
   SuggestionEnd longer;
   SuggestionEnd shorter;
+
+  friend bool operator==(const SuggestionNeed &,
+                         const SuggestionNeed &) = default;
 };
 
 // A body with a signature that belongs to a class or to nothing.

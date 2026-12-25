@@ -24,6 +24,8 @@ struct Checked {
   std::string corrected;
   std::string diagnostics;
   std::string none;
+  // The function that the caller's error comes from.
+  std::string callee;
 };
 
 Checked check(const std::string &source) {
@@ -57,6 +59,8 @@ Checked check(const std::string &source) {
     ++checked.rejected;
     if (!body.suggestion)
       continue;
+    if (!body.suggestion->callee.empty())
+      checked.callee = body.suggestion->callee;
     if (!body.suggestion->none.empty()) {
       checked.none = body.suggestion->none;
       continue;
@@ -84,6 +88,7 @@ struct Case {
   std::vector<std::string> heads;
   // Why nothing can be suggested.
   std::string none = {};
+  std::string callee = {};
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -170,6 +175,69 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
            start,
        {},
        "the method consumes the object that its result borrows"},
+      {"a caller of a method whose result is a literal",
+       "class Fixed {\npublic:\n  Fixed() {}\n"
+       "  std::string_view name() { return \"fixed\"; }\n};\n"
+       "int main() { std::string_view name = Fixed().name();\n"
+       "  return int(name.size()); }\n",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
+      {"a caller that keeps what an ended object held",
+       "class Label {\n  std::string_view text;\npublic:\n"
+       "  Label(std::string_view text) : text(text) {}\n"
+       "  std::string_view read() { return this.text; }\n};\n"
+       "int main() { std::string_view kept = Label(\"a\").read();\n"
+       "  return int(kept.size()); }\n",
+       {"std::string_view<a> read()", "class Label<lifetime a>",
+        "std::string_view<a> text", "Label(std::string_view<a> text)"},
+       {},
+       "Label::read"},
+      {"a struct without a constructor, made from one of two arguments",
+       "class Text {\n  mut int size = 1;\npublic:\n  Text() {}\n"
+       "  std::string_view<this> view() { return \"a\"; }\n"
+       "  void clear() mut { this.size = 0; }\n};\n"
+       "struct Frame { int size; int& count; };\n"
+       "Frame get(std::string_view name, int& x) {\n"
+       "  Frame frame{.size = int(name.size()), .count = x};\n"
+       "  return frame;\n}\n"
+       "int main() { mut Text text{}; int x = 1;\n"
+       "  Frame frame = get(text.view(), x); text.clear();\n"
+       "  return frame.count - 1; }\n",
+       {"Frame<a> get<lifetime a>(std::string_view name, int&<a> x)",
+        "struct Frame<lifetime a>", "int&<a> count"},
+       {},
+       "get"},
+      {"a caller of a method that stores the result of another",
+       "mut std::string_view kept = \"\";\n"
+       "void keep(std::string_view text) { kept = text; }\n"
+       "class Fixed {\npublic:\n  Fixed() {}\n"
+       "  std::string_view name() { return \"fixed\"; }\n"
+       "  void pass() { keep(this.name()); }\n};\n"
+       "int main() { Fixed().pass(); return 0; }\n",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
+      {"a caller of a method whose result is in an enum",
+       "enum Word { text(std::string_view value), none };\n"
+       "class Line {\n  Word word;\npublic:\n"
+       "  Line(std::string_view text) : word(Word::text(text)) {}\n"
+       "  Word copy() { return this.word; }\n};\n"
+       "int main() { Word word = Line(\"a\").copy();\n"
+       "  switch (word) { case Word::text(v): return int(v.size());\n"
+       "  case Word::none: return 0; } }\n",
+       {},
+       "an alias, a macro or a type's form hides where they belong",
+       "Line::copy"},
+      {"a caller through two methods, of which the first is right",
+       "class Fixed {\npublic:\n  Fixed() {}\n"
+       "  Fixed& self() { return this; }\n"
+       "  std::string_view name() { return \"fixed\"; }\n};\n"
+       "int main() { std::string_view name = Fixed().self().name();\n"
+       "  return int(name.size()); }\n",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
   };
   int failures = 0;
   for (const Case &item : cases) {
@@ -194,6 +262,8 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
     }
     if (first.none != item.none)
       fail("another reason is given", first.none + '\n');
+    if (first.callee != item.callee)
+      fail("another function is named", first.callee + '\n');
     if (item.heads.empty())
       continue;
     const Checked second = check(first.corrected);

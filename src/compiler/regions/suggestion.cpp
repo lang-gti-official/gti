@@ -494,6 +494,10 @@ private:
 
   // A body that relies on its callers for a lifetime that now has a name.
   void follow(const SuggestionReliance &reliance) {
+    // A struct without a constructor of its own has nothing to write there.
+    if (reliance.body.constructor &&
+        reliance.body.constructor->name().generated)
+      return;
     const RegionScheme scheme = schemes.regionScheme(reliance.body.owner);
     if (scheme.incomplete)
       return;

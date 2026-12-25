@@ -68,6 +68,9 @@ struct LifetimeSuggestion {
   };
   // The one with the error first.
   std::vector<Declaration> declarations;
+  // Set where the error is in a caller: the function whose result is not
+  // written as its body makes it.
+  std::string callee;
   // Set instead: why nothing is suggested.
   std::string none;
 };

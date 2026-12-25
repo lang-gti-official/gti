@@ -24,9 +24,9 @@ import time
 import region_scheme_breaks as shared
 
 ROOT = shared.ROOT
-BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN = (
+BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
     f"src/compiler/regions/{name}.cpp"
-    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written"))
+    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written", "suggestion"))
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked'}
@@ -193,6 +193,13 @@ brk('a place in another block is not looked for', CHECK, 'return sourceBeside(bo
 brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
 
 
+# --- the signature of a function that a caller's error comes from
+brk('suggestion: where a result comes from is not asked', CHECK, '    resultsOf(key, body,', '    if (!BROKEN) resultsOf(key, body,')
+brk('suggestion: a result that keeps its promise counts as wrong', CHECK, '            ends.contains({End::Position, promised->second}))', '            (!BROKEN && ends.contains({End::Position, promised->second})))')
+brk('suggestion: a written promise is changed', CHECK, '        writesLifetimes(body->function->returnType()) ||', '        (!BROKEN && writesLifetimes(body->function->returnType())) ||')
+brk('suggestion: a result that the callee stores is not followed', CHECK, 'other != throughResults.end() && callee != key)', 'other != throughResults.end() && callee != key && !BROKEN)')
+brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '        reliance.body.constructor->name().generated)', '        reliance.body.constructor->name().generated && !BROKEN)')
+
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
 
 
@@ -245,7 +252,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place|suggestion)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
