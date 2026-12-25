@@ -66,8 +66,9 @@ public:
       queued.erase(key);
       RegionBodyReport &report = reports[key];
       const std::size_t before = report.inferred.size();
+      const bool lent = lending.contains(key);
       check(key, report);
-      if (report.inferred.size() == before)
+      if (report.inferred.size() == before && lent == lending.contains(key))
         continue;
       inferred[key] = report.inferred;
       for (const Key &caller : callers[key])
@@ -93,6 +94,10 @@ private:
   RegionSchemeProvider &schemes;
   TypeTable types;
   InferredTable inferred;
+  // The methods whose bodies lend what their object refers to. One that did
+  // not once stays out, so that bodies which call each other settle.
+  std::set<Key> lending;
+  std::set<Key> keeping;
   std::map<Key, std::vector<Key>> callers;
   // The bodies that make each closure.
   std::map<HirLambdaId, std::vector<Key>> makers;
@@ -534,8 +539,9 @@ private:
     report.errors.clear();
 
     auto start = Clock::now();
-    const GeneratedBody generated = generateBody(
-        hir, program, types, address, inferred, sourceBody(key), writesOf(key));
+    const GeneratedBody generated =
+        generateBody(hir, program, types, address, inferred, lending,
+                     sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
     const Problem &problem = generated.problem;
     report.points = problem.pointCount;
@@ -656,6 +662,12 @@ private:
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
+    if (!generated.lends || report.verdict != RegionVerdict::Accepted)
+      keeping.insert(key);
+    if (keeping.contains(key))
+      lending.erase(key);
+    else
+      lending.insert(key);
   }
 
   // LC-7: records a relation the callers must provide, if the signature
@@ -688,14 +700,15 @@ private:
   // Callees without a body need all they could.
   std::set<Relation> mostProvable(const Key &key, const InferredTable &needs) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
-    GeneratedBody generated = generateBody(hir, program, types, address, needs,
-                                           sourceBody(key), writesOf(key));
+    GeneratedBody generated =
+        generateBody(hir, program, types, address, needs, lending,
+                     sourceBody(key), writesOf(key));
     if (std::ranges::any_of(generated.missingNeeds, [&](const auto &callee) {
           return !needs.contains(callee.first);
         })) {
       InferredTable all = needs;
       all.insert(generated.missingNeeds.begin(), generated.missingNeeds.end());
-      generated = generateBody(hir, program, types, address, all,
+      generated = generateBody(hir, program, types, address, all, lending,
                                sourceBody(key), writesOf(key));
     }
     RegionBodyReport report;

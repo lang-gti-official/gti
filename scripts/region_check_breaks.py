@@ -44,7 +44,7 @@ FLOW = '    output.problem.flows.push_back({at, longer, shorter});\n'
 for flow in ('a store', 'an argument', 'the result of a call', 'a return', 'a field initializer', 'a base',
              'a payload', 'an element', 'a conversion', 'a construction', 'an operation',
              'a relation the callee declares', 'a store in the callee', 'a parameter', 'a borrow through it',
-             'a borrow', 'a read', 'a move', 'an address', 'a value'):
+             'a borrow', 'a read', 'a move', 'an address', 'a value', 'an element of a loop'):
     brk(f'no flow: {flow}', BODY, FLOW, f'    if (BROKEN && what == "{flow}")\n      return;\n{FLOW}')
 brk('no flow: a join', BODY, FLOW, f'    if (BROKEN && what == "a join")\n      return;\n{FLOW}')
 
@@ -221,6 +221,28 @@ brk('the text of the checked program is always kept', CHECK, '    if (keepsText)
 brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (overlook && overlook(diagnostic))\n        continue;\n      failed |=', '      if (overlook && overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
 
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
+
+
+# --- LC-5: overwritten references, and the elements of range loops
+brk('a borrow outlives the reference it goes through', BODY, '    retireLoans();\n    output.lends', '    if (!BROKEN)\n      retireLoans();\n    output.lends')
+brk('overwriting a variable ends the borrows of itself', BODY,
+    '            return step.kind == Projection::Kind::MutableReference;\n          }))\n        continue;',
+    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;',
+    'overwriting a variable always conflicts with a borrow of the variable itself')
+brk('overwriting any variable ends a borrow', BODY,
+    '        for (const Point at : output.problem.variables[variable].definitions)\n          output.problem.retired.emplace_back(loan, at);',
+    '        for (const Variable &other : output.problem.variables)\n          for (const Point at : other.definitions)\n            if (BROKEN || &other == &output.problem.variables[variable])\n              output.problem.retired.emplace_back(loan, at);')
+brk('an element borrows the cursor in every loop', BODY,
+    '            loopElements.insert(instruction.id);', '            if (!BROKEN)\n              loopElements.insert(instruction.id);')
+brk('an element borrows the range outside loops too', BODY,
+    '    if (!loopElements.contains(instruction.id) ||', '    if ((!BROKEN && !loopElements.contains(instruction.id)) ||')
+brk('a cursor without the attribute lends the range', BODY,
+    '      if (!range.disjointElements ||\n', '      if ((!range.disjointElements && !BROKEN) ||\n')
+brk('a cursor lends its own parts for longer', BODY, '!lending.contains(callee) ||', '(!lending.contains(callee) && !BROKEN) ||')
+brk('a cursor that keeps an address lends the range', BODY, '    if (!keepsMutable(cursor))', '    if (!keepsMutable(cursor) && !BROKEN)')
+brk('steps over an array borrow the same element', BODY, '    if (loaned && !walked) {', '    if (loaned && (!walked || BROKEN)) {')
+brk('any `mut` borrow through a reference is a step', BODY,
+    'walkedArrays.contains(storage.id);', '(BROKEN || walkedArrays.contains(storage.id));')
 
 
 def broken_sources():

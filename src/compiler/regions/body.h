@@ -28,6 +28,9 @@ using InferredTable =
 inline constexpr std::string_view missingCalleeBody =
     "a call of a function without a body here";
 
+// A function, constructor or closure by the number of its instance.
+using CalleeKey = std::pair<MirBodyKind, std::size_t>;
+
 struct FlowOrigin {
   MirInstructionId instruction = 0;
   std::string_view what;
@@ -56,6 +59,9 @@ struct GeneratedBody {
   std::map<Region, std::size_t> positionOf;
   // The result's copies of `static`: what `return` needs is no store.
   std::set<Region> staticResults;
+  // LC-5: whether the `mut` reference that this method returns is made from
+  // what its object refers to, and never from the object itself.
+  bool lends = false;
 };
 
 // Where control can go after a block; 0 is nowhere.
@@ -65,6 +71,7 @@ successors(const MirTerminator &terminator);
 [[nodiscard]] GeneratedBody
 generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
              MirBodyAddress address, const InferredTable &inferred,
-             const HirBody *source, const BodyWrites &writes);
+             const std::set<CalleeKey> &lending, const HirBody *source,
+             const BodyWrites &writes);
 
 } // namespace lang::regions

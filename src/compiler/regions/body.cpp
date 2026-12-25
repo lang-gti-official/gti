@@ -49,10 +49,10 @@ class Generator {
 public:
   Generator(const HirProgram &hir, const MirProgram &program, TypeTable &types,
             MirBodyAddress address, const MirBody &body,
-            const InferredTable &inferred, const HirBody *source,
-            const BodyWrites &writes)
+            const InferredTable &inferred, const std::set<CalleeKey> &lending,
+            const HirBody *source, const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
-        inferred(inferred), source(source), writes(writes) {
+        inferred(inferred), lending(lending), source(source), writes(writes) {
     types.setReport([this](std::string reason) { unsupported(reason); });
     output.problem.regions.push_back({.universal = true});
   }
@@ -164,6 +164,7 @@ private:
   MirBodyAddress address;
   const MirBody &body;
   const InferredTable &inferred;
+  const std::set<CalleeKey> &lending;
   // What the source has in this body, and the lifetimes it writes there.
   const HirBody *source;
   const BodyWrites &writes;
@@ -1361,6 +1362,7 @@ private:
     // What was borrowed through a reference stays borrowed for as long as
     // the new one is needed, up to the first read-only reference.
     bool loaned = true;
+    const Storage &storage = storages[place.storage];
     std::size_t next = place.references.size();
     for (std::size_t i = place.place.projections.size(); i-- > 0;) {
       const Projection::Kind kind = place.place.projections[i].kind;
@@ -1371,6 +1373,9 @@ private:
       }
       const bool shared = kind == Projection::Kind::SharedReference;
       if (next != 0 && place.references[next - 1].first == i) {
+        if (i == 0 && storage.root == Root::This &&
+            next != place.references.size())
+          throughObject.insert(output.problem.flows.size());
         flow(at, place.references[--next].second, own, "a borrow through it");
         if (shared) {
           loaned = false;
@@ -1381,7 +1386,6 @@ private:
         break;
       }
     }
-    const Storage &storage = storages[place.storage];
     if (storage.root == Root::Symbol) {
       const MirPlace *mutablePlace = nullptr;
       for (const MirPlace &other : body.places)
@@ -1392,12 +1396,58 @@ private:
         unsupported("a borrow of a mutable global");
       return result;
     }
-    if (loaned) {
+    // Each step of a loop over an array lends another element, for as long as
+    // the array is borrowed.
+    const bool walked =
+        exclusive && !reserve && next != place.references.size() &&
+        storage.root == Root::Binding && walkedArrays.contains(storage.id);
+    if (loaned && !walked) {
       const LoanIndex loan = addLoan(at, place, own, exclusive && !reserve);
       if (reserve)
         *reserve = Reservation{place, loan, own};
     }
     return result;
+  }
+
+  // The flows that tie a borrow to the receiver's own reference although it
+  // goes through a `mut` reference that the object keeps.
+  std::unordered_set<std::size_t> throughObject;
+
+  // Whether the reference that a method returns is made from what its object
+  // refers to, and never from the object itself.
+  [[nodiscard]] bool lends() const {
+    const SignatureShape *shape = output.signature;
+    if (!shape || !shape->receiver || !hasResult ||
+        shape->receiver->type.kind != Kind::Reference ||
+        declaredResult.type.kind != Kind::Reference ||
+        declaredResult.type.referenceAccess != AccessMode::Mutable ||
+        shape->receiver->regions.front() == staticRegion)
+      return false;
+    std::unordered_map<Region, std::vector<Region>> sources;
+    std::vector<Region> pending;
+    for (std::size_t i = 0; i < output.problem.flows.size(); ++i) {
+      const Flow &made = output.problem.flows[i];
+      if (output.flows[i].what == "a return" &&
+          made.shorter == declaredResult.regions.front())
+        pending.push_back(made.longer);
+      if (!throughObject.contains(i))
+        sources[made.shorter].push_back(made.longer);
+    }
+    if (pending.empty())
+      return false;
+    std::unordered_set<Region> seen(pending.begin(), pending.end());
+    while (!pending.empty()) {
+      const Region next = pending.back();
+      pending.pop_back();
+      if (const auto position = output.positionOf.find(next);
+          position != output.positionOf.end() &&
+          position->second + 1 == shape->receiver->regions.front())
+        return false;
+      for (const Region source : sources[next])
+        if (seen.insert(source).second)
+          pending.push_back(source);
+    }
+    return true;
   }
 
   std::unordered_set<LoanIndex> activated;
@@ -1805,6 +1855,24 @@ private:
     assign(at, target.typed, std::move(value), what);
   }
 
+  // A loan made through a reference names what the variable referred to then.
+  // Once the variable is overwritten as a whole, the same place is another
+  // object. Whoever still uses the loan also holds the lifetime of the old
+  // reference, which protects the old object.
+  void retireLoans() {
+    for (LoanIndex loan = 0; loan < output.problem.loans.size(); ++loan) {
+      const Place &place = output.problem.loans[loan].place;
+      if (std::ranges::none_of(place.projections, [](const Projection &step) {
+            return step.kind == Projection::Kind::MutableReference;
+          }))
+        continue;
+      if (const auto &variable = storages[place.root].variable;
+          variable != noVariable)
+        for (const Point at : output.problem.variables[variable].definitions)
+          output.problem.retired.emplace_back(loan, at);
+    }
+  }
+
   // The accesses and needs of destroying what `place` holds (LC-8).
   void destroyPart(const Resolved &place, Point at) {
     if (place.place.projections.empty()) {
@@ -1920,6 +1988,7 @@ private:
     }
     findDormantLoans();
     findRangeReads();
+    findLoopElements();
     if (!body.sourceDebug.tables) {
       if (bindingTypes.empty())
         return;
@@ -2016,6 +2085,84 @@ private:
           reads = input->id;
       rangeReads.emplace(reads, begin->second->id);
     }
+  }
+
+  // LC-5: the calls of `*` that range loops make for the elements of an
+  // `[[unsafe_disjoint]]` cursor. No other call can name a loop's cursor.
+  std::unordered_set<MirInstructionId> loopElements;
+  // The references through which loops walk fixed arrays.
+  std::unordered_set<HirBindingId> walkedArrays;
+  void findLoopElements() {
+    for (const MirRangeIteration &range : body.rangeIterations) {
+      if (range.disjointElements &&
+          range.strategy == RangeIterationStrategy::FixedArray)
+        if (const MirPlace *carrier = body.findPlace(range.rangeCarrier);
+            carrier && carrier->root == MirPlaceRootKind::Binding &&
+            carrier->projections.empty())
+          walkedArrays.insert(carrier->binding);
+      if (!range.disjointElements ||
+          range.strategy != RangeIterationStrategy::Structural)
+        continue;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions) {
+          if (instruction.tombstone || !instruction.receiver ||
+              !instruction.functionTarget ||
+              instruction.kind != MirInstructionKind::Call)
+            continue;
+          const MirFunctionInstance *callee =
+              program.findFunctionInstance(*instruction.functionTarget);
+          const MirOperand *receiver = &*instruction.receiver;
+          if (receiver->kind == MirOperandKind::Value) {
+            const MirInstruction *input = definitionOf(receiver->value);
+            if (!input || input->kind != MirInstructionKind::CallInput ||
+                input->operands.size() != 1)
+              continue;
+            receiver = &input->operands.front();
+          }
+          if (callee && callee->declaration == range.dereferenceFunction &&
+              receiver->kind != MirOperandKind::Value &&
+              receiver->place == range.iterator)
+            loopElements.insert(instruction.id);
+        }
+    }
+  }
+
+  // Whether an object keeps a `mut` reference, itself or in a part of it.
+  bool keepsMutable(const Typed &object, std::size_t depth = 0) {
+    if (object.regions.empty() || depth == 16)
+      return false;
+    if (object.type.kind == Kind::Reference)
+      return object.type.referenceAccess == AccessMode::Mutable;
+    if (object.type.kind != Kind::Class)
+      return false;
+    return std::ranges::any_of(types.members(object), [&](const auto &member) {
+      return keepsMutable(member.second, depth + 1);
+    });
+  }
+
+  // LC-5: what a range loop's element borrows instead of the cursor: all that
+  // the cursor holds the range for.
+  std::optional<Region> elementOf(const MirInstruction &instruction,
+                                  std::pair<MirBodyKind, std::size_t> callee,
+                                  const SignatureShape &signature,
+                                  const Typed &result, const Typed &receiver,
+                                  Point at) {
+    if (!loopElements.contains(instruction.id) || !lending.contains(callee) ||
+        !signature.receiver || result.type.kind != Kind::Reference ||
+        signature.receiver->type.kind != Kind::Reference ||
+        signature.result->regions.front() !=
+            signature.receiver->regions.front() ||
+        std::count(signature.result->regions.begin(),
+                   signature.result->regions.end(),
+                   signature.result->regions.front()) != 1)
+      return std::nullopt;
+    const Typed cursor = types.referent(receiver);
+    if (!keepsMutable(cursor))
+      return std::nullopt;
+    const Region element = temporaryRegion();
+    for (const Region held : cursor.regions)
+      flow(at, held, element, "an element of a loop");
+    return element;
   }
 
   // The debug tables end a scope's variables together, before its drops run.
@@ -2396,6 +2543,8 @@ private:
       checkInitializers();
     checkRegained();
     checkEnded();
+    retireLoans();
+    output.lends = lends();
     // Until it is activated, a reserved borrow counts as a read-only one.
     const auto waits = [&](const Reservation &reserved, std::uint32_t holder) {
       const VariableIndex variable = storages[holder].variable;
@@ -2609,7 +2758,12 @@ private:
         unsupported("a call whose result its scheme does not describe");
       return false;
     }
-    const Typed result = renamed(*signature.result, positions);
+    Typed result = renamed(*signature.result, positions);
+    if (instruction.receiver && signature.receiver)
+      if (const auto element =
+              elementOf(instruction, callee, signature, result,
+                        renamed(*signature.receiver, positions), at))
+        result.regions.front() = *element;
     std::unordered_set<Region> shown;
     if (signature.receiver)
       for (const Region region : signature.receiver->regions)
@@ -3579,16 +3733,17 @@ std::vector<MirBlockId> successors(const MirTerminator &terminator) {
 
 GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
                            TypeTable &types, MirBodyAddress address,
-                           const InferredTable &inferred, const HirBody *source,
-                           const BodyWrites &writes) {
+                           const InferredTable &inferred,
+                           const std::set<CalleeKey> &lending,
+                           const HirBody *source, const BodyWrites &writes) {
   const MirBody *body = findMirBody(program, address);
   if (!body) {
     GeneratedBody missing;
     ++missing.unsupported["a body that does not exist"];
     return missing;
   }
-  return Generator(hir, program, types, address, *body, inferred, source,
-                   writes)
+  return Generator(hir, program, types, address, *body, inferred, lending,
+                   source, writes)
       .run();
 }
 

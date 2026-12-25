@@ -5284,3 +5284,340 @@ int main() { return 0; }
                 {"given", rejected, "must outlive static"},
                 {"moved", rejected, "must outlive static"}});
 }
+
+// A step of a loop makes its variables anew, and the same place is another
+// object then: a borrow made through the old reference is not one of what the
+// new reference names (gti#1337). GTI cannot assign an object that keeps a
+// `mut` reference, so only a loop overwrites one. The comments give rustc
+// 1.99's verdict on a translation.
+GTI_UNIT_TEST(region_check_overwritten_reference) {
+  return check("borrows through a reference that is overwritten", R"(
+import std.memory;
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+struct Pool<lifetime o> {
+  mut Box* boxes = nullptr;
+  mut Box&<o> owner;
+  Pool(mut Box&<o> owner) : owner(owner) { this.boxes = &this.owner; }
+};
+struct Found<lifetime o> {
+  mut Box&<o> box;
+  mut int tag = 0;
+  Found(mut Box&<o> box) : box(box) {}
+};
+Found<o> found<lifetime o>(Pool<o>& pool) { unsafe { return Found<o>(*pool.boxes); } }
+int loop() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    one.box.add(); keep(kept, one.box.number);
+  }
+  return kept.number;
+}
+int sameStep() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    keep(kept, one.box.number); one.box.add();
+  }
+  return kept.number;
+}
+int oldOwner() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    keep(kept, one.box.number);
+  }
+  a.add();
+  return kept.number;
+}
+int another() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  mut Found stays = found(pool);
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    one.box.add(); keep(kept, stays.box.number); stays.box.add();
+  }
+  return kept.number;
+}
+int copied() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    mut Box& copy = one.box;
+    keep(kept, copy.number); one.box.add();
+  }
+  return kept.number;
+}
+int variable() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    keep(kept, one.tag);
+  }
+  return kept.number;
+}
+int pointer() {
+  mut Box a{}; mut Box b{}; mut Box* p = &a;
+  unsafe { int& k = p->number; p = &b; p->add(); return k; }
+}
+int owner() {
+  mut std::unique_ptr<Box> p = std::make_unique<Box>();
+  int& k = p->number;
+  p = std::make_unique<Box>();
+  return k;
+}
+int main() { return 0; }
+)",
+               {{"loop", accepted},                       // accepts
+                {"sameStep", rejected, "conflicts"},      // rejects
+                {"oldOwner", rejected, "conflicts"},      // rejects
+                {"another", rejected, "conflicts"},       // rejects
+                {"copied", rejected, "conflicts"},        // rejects
+                {"variable", rejected, "the end of its"}, // rejects
+                {"pointer", accepted},                    // accepts
+                {"owner", rejected, "the end of its value"}},
+               {}, {}, true); // rejects
+}
+
+// LC-5: an element of a mutable `for` loop borrows what an
+// `[[unsafe_disjoint]]` cursor holds, unless the cursor lends a part of itself.
+// tests/unit/region_loop_elements.cpp has the plain cases.
+GTI_UNIT_TEST(region_check_loop_element_sources) {
+  return check("what an element of a range loop borrows", R"(
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class End { public: End() {} };
+class Pair {
+public:
+  mut Box first; mut Box second;
+  Pair() : first(Box()), second(Box()) {}
+  // Lends its own part and what it refers to, on two paths.
+  Mixed<_> mixed() mut { return Mixed<_>(this); }
+};
+[[unsafe_disjoint]] class Mixed<lifetime a> {
+  mut Pair&<a> pair; mut Box own; mut int position = 0;
+public:
+  Mixed(mut Pair&<a> pair) : pair(pair), own(Box()) {}
+  mut Box& operator*() mut {
+    if (this.position == 0) { return this.pair.first; }
+    return this.own;
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class MixedRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  MixedRange(mut Pair&<a> pair) : pair(pair) {}
+  Mixed<_> begin_mut() mut { return Mixed<_>(this.pair); }
+  End end() { return End(); }
+};
+mut Box& second_of(mut Pair& pair) { return pair.second; }
+[[unsafe_disjoint]] class Relay<lifetime a, lifetime b> {
+  mut Pair&<a> left; mut Pair&<b> right; mut int position = 0;
+public:
+  Relay(mut Pair&<a> left, mut Pair&<b> right) : left(left), right(right) {}
+  mut Box& operator*() mut {
+    if (this.position == 0) { return second_of(this.left); }
+    return second_of(this.right);
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class Two<lifetime a, lifetime b> {
+  mut Pair&<a> left; mut Pair&<b> right;
+public:
+  Two(mut Pair&<a> left, mut Pair&<b> right) : left(left), right(right) {}
+  Relay<_, _> begin_mut() mut { return Relay<_, _>(this.left, this.right); }
+  End end() { return End(); }
+};
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+// It holds the range only by address.
+[[unsafe_disjoint]] class Address {
+  mut Box* at = nullptr; mut int position = 0;
+public:
+  Address(mut Box& first) { this.at = &first; }
+  mut Box& operator*() mut { unsafe { return *this.at; } }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 1; }
+};
+class AddressRange {
+  mut Box box;
+public:
+  AddressRange() : box(Box()) {}
+  Address begin_mut() mut { return Address(this.box); }
+  End end() { return End(); }
+};
+// It has not the attribute.
+class Plain<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Plain(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class PlainRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  PlainRange(mut Pair&<a> pair) : pair(pair) {}
+  Plain<_> begin_mut() mut { return Plain<_>(this.pair); }
+  End end() { return End(); }
+};
+int onlyAnAddress() {
+  mut AddressRange range{}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int withoutTheAttribute() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero};
+  mut PlainRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int partOfTheCursor() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero};
+  mut MixedRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int throughACall() {
+  mut Pair left{}; mut Pair right{}; int zero = 0; mut Kept kept{zero};
+  mut Two range{left, right};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int changesTheFirst() {
+  mut Pair left{}; mut Pair right{}; int zero = 0; mut Kept kept{zero};
+  mut Two range{left, right};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  left.first.add();
+  return kept.number;
+}
+int changesTheSecond() {
+  mut Pair left{}; mut Pair right{}; int zero = 0; mut Kept kept{zero};
+  mut Two range{left, right};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  right.first.add();
+  return kept.number;
+}
+int byHandInALoop() {
+  mut Pair left{}; mut Pair right{}; mut Pair other{};
+  mut Two range{left, right}; mut Two hand{left, right};
+  mut int sum = 0;
+  for (mut Box& box : range) { box.add(); }
+  for (mut int i = 0; i < 2; i++) {
+    mut auto step = hand.begin_mut();
+    mut Box& one = *step;
+    mut Box& two = *step;
+    two.add(); one.add();
+    sum += one.number;
+  }
+  return sum;
+}
+int main() { return 0; }
+)",
+               {{"partOfTheCursor", rejected, "conflicts"},
+                {"onlyAnAddress", rejected, "conflicts"},
+                {"withoutTheAttribute", rejected, "conflicts"},
+                {"throughACall", accepted},
+                {"changesTheFirst", rejected, "conflicts"},
+                {"changesTheSecond", rejected, "conflicts"},
+                {"byHandInALoop", rejected, "conflicts"}},
+               {}, {}, true);
+}
+
+// The compiler walks a fixed array itself, and each step has another element.
+// rustc 1.99 gives the same verdicts for `for box in boxes.iter_mut()`.
+GTI_UNIT_TEST(region_check_array_loop_elements) {
+  return check("elements of an array in a range loop", R"(
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+int kept() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int sameStep() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); box.add(); }
+  return kept.number;
+}
+int afterTheLoop() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); }
+  boxes[0].add();
+  return kept.number;
+}
+int throughTheArray() {
+  mut Box boxes[2] = {Box(), Box()};
+  mut int sum = 0;
+  for (mut Box& box : boxes) { boxes[0].add(); sum += box.number; }
+  return sum;
+}
+int pastTheArray() {
+  int zero = 0; mut Kept kept{zero};
+  { mut Box boxes[2] = {Box(), Box()}; for (mut Box& box : boxes) { keep(kept, box.number); } }
+  return kept.number;
+}
+int twoLoops() {
+  mut Box boxes[2] = {Box(), Box()};
+  for (mut Box& outer : boxes) { for (mut Box& inner : boxes) { inner.add(); } outer.add(); }
+  return 0;
+}
+int main() { return 0; }
+)",
+               {{"kept", accepted},
+                {"sameStep", rejected, "conflicts"},
+                {"afterTheLoop", rejected, "conflicts"},
+                {"throughTheArray", rejected, "conflicts"},
+                {"pastTheArray", rejected, "the end of its"},
+                {"twoLoops", rejected, "conflicts"}},
+               {}, {}, true);
+}
+
+// A constructor can choose what its one reference refers to among several
+// parameters. Bodies are lowered for the check whether or not a construction
+// reaches them, with the suppliers that a construction would name.
+GTI_UNIT_TEST(region_check_constructor_with_two_suppliers) {
+  return check("one stored reference from two parameters", R"(
+int&<s> choose<lifetime s>(int&<s> left, int&<s> right, bool first) {
+  if (first) { return left; }
+  return right;
+}
+struct Called<lifetime d> {
+  int&<d> value;
+  Called(int&<d> l, int&<d> r, bool f) : value(choose(l, r, f)) {}
+};
+struct Uncalled<lifetime d> {
+  int&<d> value;
+  Uncalled(int&<d> i) : value(i) {}
+  Uncalled(int&<d> l, int&<d> r, bool f) : value(choose(l, r, f)) {}
+};
+int right() {
+  int a = 1; int b = 2;
+  Called one{a, b, true}; Uncalled other{b};
+  return one.value + other.value;
+}
+int main() { return 0; }
+)",
+               {{"right", accepted}});
+}
