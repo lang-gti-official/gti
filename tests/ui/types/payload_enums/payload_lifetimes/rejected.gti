@@ -1,0 +1,71 @@
+// An alternative's payload lives as long as the written enum says: an owner's own storage is not what the owner borrows.
+import std.vector;
+import std.utility;
+
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  mut std::vector<int> numbers{};
+  Own(int&<a> link) : link(link), count(link) { this.numbers.push_back(link); }
+};
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+enum class Both<lifetime a, lifetime b> { none, some(int&<a> first, int&<b> second) };
+enum class Outer<lifetime a> { none, some(Slot<a> inner) };
+enum class Option<T> { none, some(T value) };
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+
+Slot<a> own_field<lifetime a>(Own<a>& own) { return Slot<_>::some(own.count); }  //~ ERROR GTI-S2127
+Slot<a> own_element<lifetime a>(Own<a>& own) { return Slot<_>::some(own.numbers[0u64]); }  //~ ERROR GTI-S2127
+Slot<a> named_borrow<lifetime a, lifetime b>(Own<a>&<b> own) { return Slot<_>::some(own.count); }  //~ ERROR GTI-S2127
+Slot<a> written<lifetime a>(Own<a>& own) { return Slot<a>::some(own.count); }  //~ ERROR GTI-S2127
+Both<a, a> second_payload<lifetime a>(Own<a>& own) { return Both<_, _>::some(own.link, own.count); }  //~ ERROR GTI-S2127
+Both<a, b> swapped<lifetime a, lifetime b>(int&<a> left, int&<b> right) { return Both<_, _>::some(right, left); }  //~ ERROR GTI-S2127
+
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+Slot<a> through_call<lifetime a>(Own<a>& own) { return of(own.count); }  //~ ERROR GTI-S2127
+
+Slot<a> local<lifetime a>(Own<a>& own) {
+  auto result = Slot<_>::some(own.count);  //~ ERROR GTI-S2127
+  return result;
+}
+
+Outer<a> nested<lifetime a>(Own<a>& own) { return Outer<_>::some(Slot<_>::some(own.count)); }  //~ ERROR GTI-S2127
+Option<Slot<a>> generic_enum<lifetime a>(Own<a>& own) { return Option<Slot<_>>::some(Slot<_>::some(own.count)); }  //~ ERROR GTI-S2127
+std::pair<View<a>, int> paired<lifetime a>(Own<a>& own) { return std::make_pair(View<_>(own.count), 1); }  //~ ERROR GTI-S2127
+
+using Renamed<lifetime a> = Slot<a>;
+Renamed<a> renamed<lifetime a>(Own<a>& own) { return Slot<_>::some(own.count); }  //~ ERROR GTI-S2127
+
+void pushed<lifetime a>(mut std::vector<Slot<a>>& out, Own<a>& own) {
+  out.push_back(Slot<_>::some(own.count));  //~ ERROR GTI-S2127
+}
+
+void pushed_swapped<lifetime a, lifetime b>(mut std::vector<Both<a, b>>& out, int&<a> left, int&<b> right) {
+  out.push_back(Both<_, _>::some(right, left));  //~ ERROR GTI-S2127
+}
+
+// A borrowing object with its two lifetimes swapped (#1303).
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+enum class Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> pair_of<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Pair<a, b>(x, y); }
+Choice<a, b> swapped_pair<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Choice<a, b>::some(pair_of(y, x));  //~ ERROR GTI-S2127
+}
+Choice<a, b> swapped_named<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  auto pair = pair_of(y, x);  //~ ERROR GTI-S2127
+  return Choice<a, b>::some(std::move(pair));
+}
+
+class Kit {
+public:
+  Kit() = default;
+  Slot<a> make<lifetime a>(Own<a>& own) { return Slot<_>::some(own.numbers[0u64]); }  //~ ERROR GTI-S2127
+};
+
+int main() { return 0; }
