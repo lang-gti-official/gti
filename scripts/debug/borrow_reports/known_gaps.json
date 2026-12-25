@@ -1124,6 +1124,86 @@
    "name": "i1409_result_of_lambda_given_guard",
    "got": "accept",
    "report": "#1409"
+  },
+  {
+   "name": "pr1202_object_through_guard_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_through_guard_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_reference_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_object_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_list_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_payload_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_reference_through_guard_changed",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_object_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_through_guard_changed_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_changed_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_payload_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_guard_returned_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_object_with_guard_returned_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_of_guards_returned",
+   "got": "accept",
+   "report": "#1202"
   }
  ],
  "new": [
