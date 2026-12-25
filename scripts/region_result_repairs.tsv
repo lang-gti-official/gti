@@ -1,5 +1,8 @@
 # Methods whose unwritten result returns a parameter's borrow. The new borrow check
 # of RFC 0021 rejects them; the change that switches to it repairs them like this.
+# `reborrow`: the result borrows from `mut` this and not for the object's own
+# lifetime. `iterator`: lines of one repair, which returns another class held in
+# a field and so names the lifetime both share.
 # file	line	repaired signature	kind
 stdlib/std/regex.gti	1945	match_results<text> match<lifetime text>(std::string_view<text> subject)	class
 stdlib/std/regex.gti	1950	match_results<text> search<lifetime text>(std::string_view<text> subject)	class
@@ -29,3 +32,22 @@ tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_1.gt
 tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_2.gti	12	std::string_view<t> pick<lifetime t>(std::string_view<t> a) override	override
 tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_3.gti	12	std::string_view<t> pick<lifetime t>(std::string_view<t> a) override	override
 tests/ui/async/borrow/wrapper_temporary_escapes.gti	22	std::task<int32_t, a> one<lifetime a>(Name&<a> name)	task
+stdlib/std/detail/map_iterators.gti	114	class map_entry_projection<K, V, lifetime owner>	iterator
+stdlib/std/detail/map_iterators.gti	115	mut vector<unique_ptr<map_node<K, V>>>&<owner> nodes;	iterator
+stdlib/std/detail/map_iterators.gti	120	map_entry_projection(mut vector<unique_ptr<map_node<K, V>>>&<owner> source, size_t index, size_t root)	iterator
+stdlib/std/detail/map_iterators.gti	206	class map_mut_iterator<K, V, lifetime owner, uint64_t Reverse = 0>	iterator
+stdlib/std/detail/map_iterators.gti	207	mut map_entry_projection<K, V, owner> projection;	iterator
+stdlib/std/detail/map_iterators.gti	209	map_mut_iterator(mut vector<unique_ptr<map_node<K, V>>>&<owner> source, size_t index, size_t root)	iterator
+stdlib/std/detail/map_iterators.gti	212	mut map_entry_projection<K, V, owner>&<this> operator*() mut	iterator
+stdlib/std/detail/map_iterators.gti	217	mut map_entry_projection<K, V, owner>&<this> operator->() mut { return *this; }	iterator
+stdlib/std/detail/unordered_map_iterators.gti	115	class unordered_map_entry_projection<K, V, lifetime owner>	iterator
+stdlib/std/detail/unordered_map_iterators.gti	116	mut unordered_map_nodes<K, V>&<owner> nodes;	iterator
+stdlib/std/detail/unordered_map_iterators.gti	119	unordered_map_entry_projection(mut unordered_map_nodes<K, V>&<owner> nodes,	iterator
+stdlib/std/detail/unordered_map_iterators.gti	144	class unordered_map_mut_iterator<K, V, lifetime owner>	iterator
+stdlib/std/detail/unordered_map_iterators.gti	145	mut unordered_map_entry_projection<K, V, owner> projection;	iterator
+stdlib/std/detail/unordered_map_iterators.gti	147	unordered_map_mut_iterator(mut unordered_map_nodes<K, V>&<owner> nodes,	iterator
+stdlib/std/detail/unordered_map_iterators.gti	151	mut unordered_map_entry_projection<K, V, owner>&<this> operator*() mut	iterator
+stdlib/std/detail/unordered_map_iterators.gti	156	mut unordered_map_entry_projection<K, V, owner>&<this> operator->() mut { return *this; }	iterator
+stdlib/std/span.gti	447	constexpr mutable_span<T, _> subspan(size_t offset, size_t count) mut	reborrow
+stdlib/std/span.gti	451	constexpr mutable_span<T, _> first(size_t count) mut	reborrow
+stdlib/std/span.gti	455	constexpr mutable_span<T, _> last(size_t count) mut	reborrow
