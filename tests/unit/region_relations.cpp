@@ -86,7 +86,8 @@ FrontendResult analyze(const std::filesystem::path &root,
                        std::shared_ptr<const CheckedPackageEntries> entries,
                        Inspect inspect = {},
                        const std::string &text = application,
-                       bool inspectionOnly = true) {
+                       bool inspectionOnly = true,
+                       SourceDebugProfile debug = SourceDebugProfile::None) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
   auto graph = loader.load(root / "main.gti", text, {},
@@ -102,6 +103,7 @@ FrontendResult analyze(const std::filesystem::path &root,
                                std::move(entries));
   FrontendOptions options;
   options.lowerReachableOnly = true;
+  options.sourceDebugProfile = debug;
   options.inspectMir = std::move(inspect);
   options.inspectionOnly = inspectionOnly;
   return Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
@@ -427,7 +429,8 @@ int main() {
 GTI_UNIT_TEST(region_relations_source_facts) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
-  const FrontendResult result = analyze(root, producer.entries);
+  const FrontendResult result = analyze(root, producer.entries, {}, application,
+                                        true, SourceDebugProfile::LexicalV1);
   int failures = 0;
   const auto expect = [&](bool value, std::string_view what) {
     if (!value) {
