@@ -161,7 +161,7 @@ class VerdictTest(unittest.TestCase):
              "  unsupported: 1 that rustc rejects, 1 that it accepts"])
         self.assertEqual(comparison.rejections_by_rule([
             result("kept", "accept", "reject"), result("late_receiver.local", "accept", "reject")],
-            comparison.NEW), "1; and 1 by the rule `"
+            comparison.NEW), "1; and 1 against GTI's own rule `"
             + model.find_route("late_receiver.local").difference + "`")
 
     def test_outcomes(self) -> None:
@@ -773,6 +773,11 @@ class RunTest(unittest.TestCase):
         self.assertEqual(len(comparison.check_judged(run + [strict], recorded)), 1)
         listed = {**recorded, "too_strict": [{"match": "*/disjoint_cursor.*", "reason": "why"}]}
         self.assertEqual(comparison.check_judged(run + [strict], listed), [])
+        # A decided difference that accepts a program excuses no rejection of it.
+        late = result("reject", "accept", "int/class/late_reader.local/once/none/value", new_outcome="too strict")
+        self.assertEqual(len(comparison.check_judged(run + [late], recorded)), 1)
+        behind = comparison.replace(result("unsupported", "accept", late.key), new=comparison.Verdict("unsupported", beside_error="reject"))
+        self.assertEqual(len(comparison.not_counted([behind])), 1)
         self.assertEqual(len(comparison.check_judged(run, listed)), 1)
 
     def test_a_program_that_is_not_valid_gti_is_named(self) -> None:

@@ -103,7 +103,9 @@
  "too_strict": [
   {"match": "*/library_view.paired_span_element/*", "reason": "The library has to change. `operator*` of the iterator returns a reference to its element without writing the element's lifetime, so by LC-6 the element borrows from the iterator, here a temporary."},
   {"match": "*/call_form.lends_reference_question_right/*", "reason": "`expected` of a reference stores it without its lifetime. The library for the switch keeps the lifetime, and with it the new checker accepts the pair."},
-  {"match": "*/task_borrow.erased_*", "reason": "A stored closure gives a task that borrows from it, and the library's function object can't say so yet. Part D of the library repairs it."}
+  {"match": "*/task_borrow.erased_*", "reason": "A stored closure gives a task that borrows from it, and the library's function object can't say so yet. Part D of the library repairs it."},
+  {"match": "*/late_reader.*", "reason": "By LC-5 a call borrows a plain receiver after its arguments, so GTI accepts these pairs. The new checker still borrows it before them. The repair is planned."},
+  {"match": "*/late_receiver.*", "reason": "By LC-5 a call borrows a plain receiver after its arguments, so GTI accepts these pairs. The new checker still borrows it before them. The repair is planned."}
  ],
  "accepted_behind": [
   {"match": "*/constructor_lifetime.*_named_own_*_wrong/*", "reason": "#1187: a constructor of a class with a named lifetime stores a parameter that has a lifetime of its own. The need goes into the contract, and callers are judged with it. Rust rejects the constructor."}

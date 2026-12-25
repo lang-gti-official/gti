@@ -385,7 +385,7 @@
    "first": [
     "false rejection"
    ],
-   "note": "planned: the `mut` receiver counts as borrowed before an argument that uses it"
+   "note": "planned: the checker borrows the receiver before an argument that uses it. By LC-5 the borrow starts after the arguments, so these pairs are right"
   }
  ]
 }

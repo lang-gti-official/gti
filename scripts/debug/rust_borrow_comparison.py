@@ -741,7 +741,7 @@ def check_judged(results: list[Result], recorded: dict) -> list[str]:
             if now[at] < row[at]:
                 failures.append(f"fewer {what} pairs of {shape}: {now[at]} of {now[at + 1]}, "
                                 f"and on {recorded['commit']} {row[at]} of {row[at + 1]}")
-    rejected = [r.key for r in results if r.new_outcome == STRICT and not find_route(parse_key(r.key).route).difference]
+    rejected = [r.key for r in results if r.new_outcome == STRICT]
     listed = recorded["too_strict"]
     if any(not entry["reason"] for entry in listed):
         raise ValueError("a listed wrong rejection needs a reason")
@@ -763,8 +763,7 @@ def not_counted(results: list[Result]) -> list[str]:
     for listed, rust, new, what in (("accepted_behind", REJECT, ACCEPT, "accepts the MIR of a wrong program"),
                                     ("rejected_behind", ACCEPT, REJECT, "rejects the MIR of a right program")):
         with_new = [r for r in results if r.new and r.rust.kind == rust]
-        hidden = [r.key for r in with_new if new in (r.new.beside_error, r.new.behind_refusal)
-                  and not find_route(parse_key(r.key).route).difference]
+        hidden = [r.key for r in with_new if new in (r.new.beside_error, r.new.behind_refusal)]
         found += [f"{NEW} {what} that today's compiler stops: {key}" for key in hidden
                   if not any(fnmatchcase(key, one["match"]) for one in recorded[listed])]
         found += [f"stale entry in {listed} of {JUDGED.name}: {one['match']}" for one in recorded[listed]
@@ -958,7 +957,9 @@ def unjudged(results: list[Result]) -> list[str]:
 
 
 def rejections_by_rule(results: list[Result], checker: str) -> str:
-    """How many programs that rustc accepts are rejected, apart from decided differences."""
+    """How many programs that rustc accepts are rejected, and how many of them a decided rule of GTI accepts.
+
+    No rule asks for any of these rejections. All of them are wrong."""
     named: Counter[str] = Counter()
     others = 0
     for result in results:
@@ -968,7 +969,7 @@ def rejections_by_rule(results: list[Result], checker: str) -> str:
                 named[route.difference] += 1
             else:
                 others += 1
-    return "; ".join([str(others), *(f"and {count} by the rule `{name}`"
+    return "; ".join([str(others), *(f"and {count} against GTI's own rule `{name}`"
                                      for name, count in sorted(named.items()))])
 
 
