@@ -315,20 +315,69 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("accepts `main`", comparison.found_now(result(["x"], *half)))
         # The function that rustc blames counts, not only `main`.
         other = [comparison.FUNCTION]
-        self.assertEqual(result(other, ("A::put", "accepted"), ("main", "unsupported"),
-                                functions=("put",)).accepted_wrong, ["put"])
-        self.assertFalse(result(other, *half, functions=("put",)).accepted_wrong)
-        self.assertEqual(result(other, ("A::constructor", "accepted"), ("main", "unsupported"),
-                                functions=("new",)).accepted_wrong, ["new"])
-        self.assertFalse(result(other, ("A::put", "accepted"), ("B::put", "unsupported"),
-                                functions=("put",)).accepted_wrong)
-        blamed_caller = result(other, ("A::put", "accepted"), ("main", "rejected"), functions=("put",))
+        def said(rust: str, *bodies: tuple[str, str]) -> str:
+            found = result(other, *bodies, functions=(rust,))
+            return next(how for how in (comparison.ACCEPTED, comparison.AMBIGUOUS, comparison.NO_BODY, comparison.UNJUDGED)
+                        if found.blamed_as(how) == [rust])
+        main = ("main", "unsupported")
+        self.assertEqual(said("A::put", ("A::put", "accepted"), main), "accepted")
+        self.assertEqual(said("put", ("put", "unsupported"), ("main", "accepted")), "unjudged")
+        # Two classes with one method name: the class decides, and without it the answer is open.
+        two = ("A::put", "accepted"), ("B::put", "unsupported"), main
+        self.assertEqual(said("A::put", *two), "accepted")
+        self.assertEqual(said("B::put", *two), "unjudged")
+        self.assertEqual(said("put", *two), "ambiguous")
+        self.assertEqual(said("C::put", *two), "ambiguous")
+        self.assertEqual(said("C::put", ("B::put", "unsupported"), main), "unjudged")
+        self.assertEqual(said("gone", *two), "without a body")
+        # Two constructors, two destructors, and two instances of one function.
+        made = ("A::constructor", "accepted"), ("B::constructor", "unsupported"), ("B::destructor", "accepted"), main
+        self.assertEqual(said("A::new", *made), "accepted")
+        self.assertEqual(said("B::new", *made), "unjudged")
+        self.assertEqual(said("B::drop", *made), "accepted")
+        self.assertEqual(said("put", ("put", "unsupported"), ("put", "accepted"), main), "accepted")
+        self.assertIn("another class", comparison.found_now(result(other, *two, functions=("put",))))
+        blamed_caller = result(other, ("A::put", "accepted"), ("main", "rejected"), functions=("A::put",))
         self.assertTrue(blamed_caller.rejected_elsewhere)
-        self.assertFalse(result(other, ("A::put", "rejected"), ("main", "rejected"),
-                                functions=("put",)).rejected_elsewhere)
+        self.assertFalse(blamed_caller.accepted_wrong)
+        for rust, elsewhere in (("A::put", False), ("put", False), ("B::put", True)):
+            self.assertEqual(result(other, ("A::put", "rejected"), ("main", "rejected"),
+                                    functions=(rust,)).rejected_elsewhere, elsewhere)
         # A record that does not name the other function says nothing about `main`.
         self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepted_wrong)
         self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepted_wrong)
+
+    def test_an_accepted_function_beside_an_internal_error_is_found(self) -> None:
+        text = report((("put", "accepted"), ("main", "unsupported"))).replace("region-check ", "beside-error ")
+        self.assertEqual(comparison.judge_beside_error(text), ("unsupported", ["put"], ["main"]))
+        self.assertEqual(comparison.judge_beside_error("beside-error NO MIR"), ("no MIR", [], []))
+        new = Verdict(comparison.ICE, beside_error="unsupported", accepted=["put"], unjudged=["main"])
+        self.assertEqual(comparison.Result("k", "", new, Verdict(REJECT, functions=["put"]), new=new).accepted_wrong, ["put"])
+
+    def test_a_compiler_that_is_killed_fails_the_run(self) -> None:
+        def crashes(today: str, new: str) -> int:
+            return len(comparison.crashes(comparison.Result("k", today, Verdict(""), Verdict(REJECT), new=Verdict(""),
+                                                            new_outcome=new)))
+        self.assertEqual(crashes(comparison.CRASHED, comparison.AGREE), 1)
+        self.assertEqual(crashes(comparison.AGREE, comparison.CRASHED), 1)
+        self.assertEqual(crashes(comparison.CRASHED, comparison.CRASHED), 2)
+        self.assertEqual(crashes(comparison.AGREE, comparison.CRASH), 1)
+        # The reviewed list has the internal errors of today's compiler, which both have.
+        self.assertEqual(crashes(comparison.CRASH, comparison.CRASH), 0)
+        self.assertEqual(crashes(comparison.OVER_LIMIT, comparison.OVER_LIMIT), 0)
+
+    def test_a_rejection_at_another_place_proves_nothing_for_its_shape(self) -> None:
+        def pair(rust: str, new: str, *functions: str) -> comparison.Result:
+            return comparison.Result("int/class/push/once/none/value", "", Verdict(rust), Verdict(rust, functions=["f"]),
+                                     new=Verdict(new, functions=list(functions)))
+        shape = comparison.shape_of(model.parse_key("int/class/push/once/none/value"))
+        for results, wrong, right in (([pair(REJECT, REJECT, "f")], False, False), ([pair(REJECT, REJECT, "g")], True, False),
+                                      ([pair(REJECT, "unsupported")], True, False), ([pair("accept", "accept")], False, False),
+                                      ([pair("accept", REJECT)], False, True)):
+            found = comparison.unproven(results)
+            self.assertEqual((shape in found[REJECT], shape in found["accept"]), (wrong, right))
+        self.assertTrue(any(shape in line for line in comparison.check_proof([pair(REJECT, REJECT, "g")])))
+        self.assertTrue(any("stale" in line for line in comparison.check_proof([])))
 
 
 class MemoryCheckTest(unittest.TestCase):
@@ -528,9 +577,19 @@ class RunTest(unittest.TestCase):
         source = ("struct A;\nimpl A { fn one() {} fn two() { body } }\nfn main() {\n  ends\n}\n")
         output = ("error[E0597]: `a` does not live long enough\n --> p.rs:2:36\n  |\n"
                   "note: requirement from here\n --> p.rs:4:3\n")
-        self.assertEqual(comparison.classify_rust(1, output, source).functions, ["two"])
-        self.assertEqual(comparison.classify_rust(1, output, source.replace("two", "main_task")).functions, ["main"])
-        self.assertEqual(comparison.classify_rust(1, output.replace("2:36", "2:18"), source).functions, ["one"])
+        self.assertEqual(comparison.classify_rust(1, output, source).functions, ["A::two"])
+        self.assertEqual(comparison.classify_rust(1, output, "struct A;\nasync fn main_task() {      { body } }\n").functions, ["main"])
+        self.assertEqual(comparison.classify_rust(1, output.replace("2:36", "2:18"), source).functions, ["A::one"])
+
+    def test_a_function_has_the_name_of_its_class(self) -> None:
+        source = ("impl<'a> std::ops::AddAssign<H<'a>> for Bag<'a> { fn add_assign(&mut self) { if x {} } }\n"
+                  "impl<'a, T: Fn(&'a i32) -> i32> Keep<'a, T> {\n  fn new() -> impl Fn() { || {} }\n}\n"
+                  "impl<T> Drop for m::Hold<T> where T: Copy { fn drop(&mut self) {} }\n"
+                  "impl<F> Call for F where F: for<'x> Fn(&'x i32) { fn call(&self) {} }\n"
+                  "impl Show for &'_ mut Part { fn show() {} }\n"
+                  "trait Look<'a>: Sized { fn look(&self) -> i32 { 1 } fn other(); }\nfn free() {}\n")
+        self.assertEqual([name for _, name in comparison.rust_functions(source)], [
+            "Bag::add_assign", "Keep::new", "Hold::drop", "F::call", "Part::show", "Look::look", "Look::other", "free"])
 
     def test_two_faults_on_one_variable(self) -> None:
         """What rustc said of `drop_through_mut.writes/loop/move`, about `o` both times."""

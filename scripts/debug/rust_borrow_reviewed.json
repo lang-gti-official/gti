@@ -118,7 +118,7 @@
   {
     "match": "*/own_name.other_class/*",
     "outcome": "UNSOUND?",
-    "reason": "Today's checker sees that the result refers to text that outlives the receiver. By the signature, the result borrows the receiver, as in Rust."
+    "reason": "Today's checker sees that the result refers to text that outlives the receiver. By the signature, the result borrows the receiver, as in Rust. The owner really does outlive the read, so accepting these programs is safe."
   },
   {
     "match": "*/own_name.parameter/*",
@@ -228,7 +228,7 @@
   {
     "match": "*/quiet_member.direct_*_writes/*",
     "outcome": "UNSOUND?",
-    "reason": "The destructor writes through a member whose class has no destructor. Today's checker asks for a destructor in the member's class; LC-8 counts the one of the local. The write ends before the result is read, and a borrow of an element is refused today too, so no program is known that goes wrong."
+    "reason": "The destructor writes through a member whose class has no destructor. Today's checker asks for a destructor in the member's class; LC-8 counts the one of the local. The write ends before the result is read. The author of these pairs looked for a program that goes wrong: with an element of a vector or text, a unique_ptr, an optional or an object that owns one behind the member, today's checker refuses the result, and a payload that the destructor replaces ends in an internal error."
   },
   {
     "match": "*/results_only.*/*",

@@ -30,7 +30,10 @@ one of its programs fails the run too.
 
 `--new gti` names a build with RFC 0021's checker. Its verdicts come from its own report
 and stand beside today's; neither replaces the other. A run fails if the new checker
-accepts a program that Rust rejects or that misbehaves. Only programs that today's checker
+accepts a program that Rust rejects or that misbehaves, if either compiler crashes, or if a
+function with rustc's error is accepted in a program that cannot be judged as a whole.
+`rust_borrow_without_proof.json` lists the shapes of which the new checker judges no wrong or
+no right program yet, and a full run compares it. Only programs that today's checker
 accepts can be built, so only those are run.
 
 A program GTI accepts and Rust rejects is also run at -O0 and -O3. A result other
@@ -91,6 +94,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
 ONE_SIDED = Path(__file__).resolve().parent / "rust_borrow_one_sided.json"
 UNDETECTED = Path(__file__).resolve().parent / "rust_borrow_undetected.json"
+WITHOUT_PROOF = Path(__file__).resolve().parent / "rust_borrow_without_proof.json"
 
 # Codes GTI uses for a borrow that is unsound or that it cannot prove.
 GTI_BORROW = frozenset({"GTI-S2017", "GTI-S2045", "GTI-S2081", "GTI-S2085", "GTI-S2127"})
@@ -164,10 +168,13 @@ class Verdict:
     # What the new checker says of the MIR that an internal error of today's compiler left
     # behind. It is no verdict on the program, so nothing here counts it as one.
     beside_error: str = ""
-    # The functions with the errors of rustc or the new checker. Older records do not have them.
+    # The functions with the errors of rustc or the new checker, as `Class::name` or `name`.
+    # Older records do not have them, or without the class.
     functions: list[str] = field(default_factory=list)
-    # What the new checker accepts in a program that it cannot judge as a whole.
+    # In a program that the new checker cannot judge as a whole, or whose MIR an internal error
+    # left behind: the functions with an accepted body, and those with another verdict.
     accepted: list[str] = field(default_factory=list)
+    unjudged: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -195,22 +202,26 @@ class Result:
     # Why the Rust program seems to have more than one fault.
     second_fault: str = ""
 
-    @property
-    def accepted_wrong(self) -> list[str]:
-        """The functions with rustc's errors that the new checker accepts beside an unsupported body.
+    def blamed_as(self, how: str) -> list[str]:
+        """The functions with rustc's errors that `blame` finds to be `how` in a program that is not judged.
 
         A caller can be to blame in GTI where rustc blames the callee, so each needs a look.
         """
-        if not self.new or self.rust.kind != REJECT:
+        if not self.new or self.rust.kind != REJECT or not (self.new.accepted or self.new.unjudged):
             return []
         blamed = self.rust.functions or (["main"] if self.rust.blamed and FUNCTION not in self.rust.blamed else [])
-        return sorted(set(blamed) & set(self.new.accepted))
+        return sorted({name for name in blamed if blame(name, self.new) == how})
+
+    @property
+    def accepted_wrong(self) -> list[str]:
+        return self.blamed_as(ACCEPTED)
 
     @property
     def rejected_elsewhere(self) -> bool:
         """Both reject it, in different functions, so the new checker may have found something else."""
         return bool(self.new and self.new.kind == self.rust.kind == REJECT and self.new.functions
-                    and self.rust.functions and not set(self.new.functions) & set(self.rust.functions))
+                    and self.rust.functions and not any(same_function(ours, theirs) for ours in self.new.functions
+                                                        for theirs in self.rust.functions))
 
     @property
     def misbehaves(self) -> bool:
@@ -218,6 +229,29 @@ class Result:
 
     def judged(self, checker: str) -> tuple[Verdict, str]:
         return (self.gti, self.outcome) if checker == CURRENT else (self.new, self.new_outcome)
+
+
+ACCEPTED, AMBIGUOUS, NO_BODY, UNJUDGED = "accepted", "ambiguous", "without a body", "unjudged"
+
+
+def blame(name: str, new: Verdict) -> str:
+    """What the new checker says of the function `name` that rustc blames. One accepted body is enough.
+
+    A name that only other classes have is `ambiguous` if one of them is accepted.
+    """
+    if name in new.accepted:
+        return ACCEPTED
+    if name in new.unjudged:
+        return UNJUDGED
+    last = name.rsplit("::", 1)[-1]
+    if last in {other.rsplit("::", 1)[-1] for other in new.accepted}:
+        return AMBIGUOUS
+    return UNJUDGED if last in {other.rsplit("::", 1)[-1] for other in new.unjudged} else NO_BODY
+
+
+def same_function(one: str, other: str) -> bool:
+    """Whether both names can be one function. Older records leave out the class."""
+    return one == other or ("::" in one) != ("::" in other) and one.rsplit("::", 1)[-1] == other.rsplit("::", 1)[-1]
 
 
 def wrong(finding: Finding | None) -> bool:
@@ -286,22 +320,41 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     # needs no more, because the caller looks at its place or at rustc's verdict.
     if mir is None:
         kind = UNCONFIRMED_ACCEPT if kind == ACCEPT else f"{kind}, {UNCONFIRMED}"
-    return Verdict(kind, message=message, accepted=accepted_functions(report)
-                   if report.counts["unsupported"] else []), report
+    accepted, unjudged = functions_by_verdict(report) if report.counts["unsupported"] else ([], [])
+    return Verdict(kind, message=message, accepted=accepted, unjudged=unjudged), report
+
+
+# How the methods are called that Rust's traits have instead of GTI's own forms.
+RUST_NAMES = {"constructor": "new", "destructor": "drop"}
 
 
 def rust_name(body: str) -> str:
-    """What the Rust programs call the function of a body, without its class."""
-    name = body.rsplit("::", 1)[-1]
-    return {"constructor": "new", "destructor": "drop"}.get(name, name)
+    """What the Rust programs call the function of a body, with its class."""
+    *classes, name = body.split("::")
+    return "::".join([*classes[-1:], RUST_NAMES.get(name, name)])
 
 
-def accepted_functions(report: region_check.Report) -> list[str]:
-    """The names, without their class, of which every body is accepted."""
-    verdicts: dict[str, set[str]] = {}
-    for name, verdict in report.bodies.values():
-        verdicts.setdefault(rust_name(name), set()).add(verdict)
-    return sorted(name for name, found in verdicts.items() if found == {"accepted"})
+def functions_by_verdict(report: region_check.Report) -> tuple[list[str], list[str]]:
+    """The functions with an accepted body, and those with a body that is not. One can be both."""
+    found = {(rust_name(name), verdict == "accepted") for name, verdict in report.bodies.values()}
+    return tuple(sorted(name for name, accepted in found if accepted == wanted) for wanted in (True, False))
+
+
+def rust_functions(source: str) -> list[tuple[int, str]]:
+    """Where each function starts, and its name with the class or trait that it is in."""
+    found, blocks = [], []  # the class of every open brace, or "" for another one
+    for token in re.finditer(r"^\s*(?:unsafe )?impl\b([^{;]*)\{|\btrait (\w+)[^{;]*\{|\bfn (\w+)|[{}]", source, re.M):
+        if token[0] == "}":
+            blocks[-1:] = []
+        elif token[3]:
+            owner = next((name for name in reversed(blocks) if name), "")
+            found.append((token.start(), f"{owner}::{token[3]}" if owner else token[3]))
+        else:
+            # `impl<'a> Trait<X> for path::Type<'a>` is about `Type`.
+            head = re.sub(r"^\s*<(?:[^<>]|<[^<>]*>)*>", "", (token[1] or "").replace("->", "  "))
+            named = re.match(r"[&'\w\s]*?\b(?:\w+::)*(\w+)\s*(?:<|$|where\b)", re.split(r"\bfor\b(?!\s*<)", head)[-1].strip())
+            blocks.append(token[2] or (named[1] if named else ""))
+    return found
 
 
 def classify_rust(status: int, output: str, source: str = "") -> Verdict:
@@ -328,8 +381,8 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
     start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
     before_main = source.count("\n", 0, start.start() if start else 0)
     blamed, functions = set(), set()
-    starts = [((source.count("\n", 0, found.start()) + 1, found.start() - source.rfind("\n", 0, found.start())),
-               found[1]) for found in re.finditer(r"\bfn (\w+)", source)]
+    starts = [((source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at)), name)
+              for at, name in rust_functions(source)]
     # Only the place of the error itself, never that of a note.
     for text, line, column in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):(\d+)$",
                                  output, re.M):
@@ -340,23 +393,28 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 
 
-def judge_beside_error(output: str) -> str:
-    """The new checker on MIR that an internal error left behind, or "" without one."""
+def judge_beside_error(output: str) -> tuple[str, list[str], list[str]]:
+    """The new checker on MIR that an internal error left behind, or "" without one.
+
+    The lists are those of `functions_by_verdict`.
+    """
     marked = [line.removeprefix("beside-error ") for line in output.splitlines()
               if line.startswith("beside-error ")]
     if not marked:
-        return ""
+        return "", [], []
     if marked == ["NO MIR"]:
-        return "no MIR"
+        return "no MIR", [], []
     try:
         report = region_check.read("\n".join(f"region-check {line}" for line in marked))
     except region_check.NotJudged:
-        return NOT_JUDGED
+        return NOT_JUDGED, [], []
     if not report.reached:
-        return NOT_REACHED
+        return NOT_REACHED, [], []
     if report.counts["rejected"]:
-        return REJECT
-    return UNSUPPORTED if report.counts["unsupported"] else ACCEPT
+        return REJECT, [], []
+    if report.counts["unsupported"]:
+        return UNSUPPORTED, *functions_by_verdict(report)
+    return ACCEPT, [], []
 
 
 def outcome(gti: Verdict, rust: Verdict) -> str:
@@ -507,7 +565,9 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
                              tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
     new, _ = judge_new(status, output, source,
                        mir.read_text(encoding="utf-8") if mir.exists() else None)
-    new.beside_error = judge_beside_error(output)
+    new.beside_error, accepted, unjudged = judge_beside_error(output)
+    if new.beside_error:
+        new.accepted, new.unjudged = accepted, unjudged
     mir.unlink(missing_ok=True)
     return gti, new
 
@@ -804,8 +864,12 @@ def found_now(result: Result) -> str:
     found = [f"{checker} accepts it and rustc does not" for checker, kind in
              ((CURRENT, result.outcome), (NEW, result.new_outcome)) if kind in (UNSOUND, RELATION)]
     if result.accepted_wrong:
-        found.append(f"{NEW} accepts `{'`, `'.join(result.accepted_wrong)}` beside an unsupported body, "
+        found.append(f"{NEW} accepts `{'`, `'.join(result.accepted_wrong)}` in a program that it does not judge, "
                      "and rustc's error is there")
+    if ambiguous := result.blamed_as(AMBIGUOUS):
+        found.append(f"rustc's error is in `{'`, `'.join(ambiguous)}`, and {NEW} accepts a function of that name "
+                     "in another class")
+    found += crashes(result)
     if result.new_outcome == UNCHECKED:
         found.append(UNCHECKED)
     if result.new_outcome == TAKEN_BACK and result.rust.kind == REJECT:
@@ -816,6 +880,44 @@ def found_now(result: Result) -> str:
     if result.second_fault:
         found.append(f"two faults: {result.second_fault}")
     return "; ".join(found)
+
+
+def crashes(result: Result) -> list[str]:
+    """What fails every run: a killed compiler, and an internal error that only the new checker causes."""
+    return [f"crash of {checker} ({result.judged(checker)[0].message})" for checker in
+            ((CURRENT, NEW) if result.new else (CURRENT,)) if result.judged(checker)[1] == CRASHED] + (
+        [f"an internal error only with {NEW}: {result.new.message[:110]}"]
+        if result.new_outcome == CRASH and result.outcome != CRASH else [])
+
+
+def unproven(results: list[Result]) -> dict[str, set[str]]:
+    """The shapes with programs of a kind, of which the new checker judges none as rustc does.
+
+    A rejection in another function than rustc's shows nothing about the fault.
+    """
+    present: dict[str, set[str]] = {REJECT: set(), ACCEPT: set()}
+    proven: dict[str, set[str]] = {REJECT: set(), ACCEPT: set()}
+    for result in results:
+        if result.new and result.rust.kind in present:
+            shape = shape_of(parse_key(result.key))
+            present[result.rust.kind].add(shape)
+            if result.new.kind == result.rust.kind and not result.rejected_elsewhere:
+                proven[result.rust.kind].add(shape)
+    return {kind: present[kind] - proven[kind] for kind in present}
+
+
+def check_proof(results: list[Result]) -> list[str]:
+    """Failures of the rule that a shape without proof is listed with what has to come first."""
+    listed = json.loads(WITHOUT_PROOF.read_text(encoding="utf-8"))
+    failures = []
+    for kind, name, what in ((REJECT, "no_wrong_pair_rejected", "rejects no wrong pair at the place of its fault"),
+                             (ACCEPT, "no_right_pair_accepted", "accepts no right pair")):
+        if any(not entry["first"] for entry in listed[name]):
+            raise ValueError("a shape without proof needs what has to come first")
+        known, now = {entry["shape"] for entry in listed[name]}, unproven(results)[kind]
+        failures += [f"without proof: {NEW} {what}: {shape}" for shape in sorted(now - known)]
+        failures += [f"stale entry without proof: {name}: {shape}" for shape in sorted(known - now)]
+    return failures
 
 
 class Progress:
@@ -1059,6 +1161,16 @@ def run(args: argparse.Namespace) -> int:
     if args.json:
         Path(args.json).write_text(
             json.dumps([asdict(r) for r in results], indent=1) + "\n", encoding="utf-8")
+    for how, meaning in ((AMBIGUOUS, f"{NEW} accepts a function of that name in another class"),
+                         (NO_BODY, "no function of the GTI program has that name, so nothing compares it")):
+        if unknown := [r for r in results if r.blamed_as(how)]:
+            print(f"\n{len(unknown)} wrong pairs whose blamed function is {how}: {meaning}")
+            for r in unknown:
+                print(f"  {r.key}: {', '.join(r.blamed_as(how))}")
+    for checker in checkers:
+        if slow := [r.key for r in results if r.judged(checker)[1] == OVER_LIMIT]:
+            print(f"\n{len(slow)} programs over the limit of time or memory with {checker}:")
+            print("\n".join(f"  {key}" for key in slow))
     if elsewhere := [r for r in results if r.rejected_elsewhere]:
         print(f"\n{len(elsewhere)} wrong pairs that {NEW} rejects in another function than rustc, which proves nothing:")
         for r in elsewhere:
@@ -1075,8 +1187,13 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
               if r.new_outcome in (UNSOUND, RELATION)]
     # The program is not accepted only because another body is not judged yet.
-    kinds += [f"{NEW} accepts the wrong `{'`, `'.join(r.accepted_wrong)}` beside an unsupported body: {r.key}"
+    kinds += [f"{NEW} accepts the wrong `{'`, `'.join(r.accepted_wrong)}` in a program that it does not judge: {r.key}"
               for r in results if r.accepted_wrong]
+    kinds += [f"ambiguous, one of the functions `{'`, `'.join(r.blamed_as(AMBIGUOUS))}` is accepted: {r.key}"
+              for r in results if r.blamed_as(AMBIGUOUS)]
+    kinds += [f"{found}: {r.key}" for r in results for found in crashes(r)]
+    if args.new and complete and not args.sample:
+        kinds += check_proof(results)
     kinds += [f"record rustc's verdict again, it does not name the function with the error: {r.key}"
               for r in results if r.new and r.new.accepted and FUNCTION in r.rust.blamed and not r.rust.functions]
     kinds += [f"{NEW} accepts it but for today's error, and rustc does not: {r.key}"
