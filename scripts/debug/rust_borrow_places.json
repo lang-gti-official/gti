@@ -1,6 +1,6 @@
 [
  {"match": "*/callable_owns_list.*_returned_*", "rust": "make", "gti": "main", "reason": "LC-7: the parameter's lifetime is unwritten, so `make` needs an argument that lives for `static`, and the caller that gives another one has the error. Rust needs that written in `make`."},
  {"match": "*/consumed.*_mut_*", "rust": "Loud::consumed", "gti": "main", "reason": "#1438: a consumed object is destroyed by its caller, so its destructor's write ends the borrow there. In Rust the method drops it."},
- {"match": "*/lost_need.*_generic_wrong/*", "rust": "main", "gti": "run", "reason": "A generic function has no lifetime bound for its callable in GTI. Each instance is judged by itself, and the call in it has the error. Rust compares the callable with the bound where `main` passes it."},
+ {"match": "*/lost_need.*_generic_wrong/*", "rust": "main", "gti": "run", "reason": "A generic function has no lifetime bound for its callable in GTI. Each instance is judged by itself, and the call in it has the error. Rust compares the callable with the bound where `main` passes it.", "open": "The error has to name the call in `main` that made the instance. On 19207e6c0 the checker reports only the line in `run`."},
  {"match": "*/store_into_capture.local/*", "rust": "main", "gti": "closure 1", "reason": "The same statement. rustc names the function around a closure, and GTI judges a closure as a body of its own."}
 ]

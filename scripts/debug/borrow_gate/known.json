@@ -78,6 +78,14 @@
   "method_ended_live": "not judged",
   "virtual_result_changed_rejected_live": "not judged"
  },
+ "need_by_route": {
+  "function_ref": "unsupported",
+  "function_ref_ok": "unsupported",
+  "param_function": "unsupported",
+  "param_function_ok": "unsupported",
+  "param_function_ref": "unsupported",
+  "param_function_ref_ok": "unsupported"
+ },
  "override_stores": {
   "base_changed": "not judged",
   "base_changed_copy_dead": "not judged",

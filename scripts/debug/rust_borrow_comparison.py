@@ -1379,7 +1379,8 @@ def run(args: argparse.Namespace) -> int:
     if agreed := Counter(r.agreed_place["match"] for r in results if r.agreed_place):
         print(f"\n{agreed.total()} wrong pairs that {NEW} rejects in another function than rustc, where GTI's rule has the error:")
         for match, count in agreed.items():
-            print(f"  {count:>5}  {match}: {next(one['reason'] for one in agreed_places() if one['match'] == match)}")
+            entry = next(one for one in agreed_places() if one["match"] == match)
+            print(f"  {count:>5}  {match}: {entry['reason']}" + (f"\n         OPEN: {entry['open']}" if "open" in entry else ""))
     if elsewhere := [r for r in results if r.rejected_elsewhere]:
         print(f"\n{len(elsewhere)} wrong pairs that {NEW} rejects in another function than rustc, which proves nothing:")
         for r in elsewhere:
