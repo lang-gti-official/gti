@@ -2796,12 +2796,10 @@ private:
       const auto known = madeIn.find(made);
       const HirFullExpressionId expression =
           known == madeIn.end() ? 0 : known->second;
-      if (std::ranges::find(fullEnds, expression, &FullEnd::expression) ==
-          fullEnds.end()) {
-        if (std::ranges::any_of(fullEnds, [&](const FullEnd &end) {
-              return end.instruction > made;
-            }))
-          unsupported("a temporary whose end is not known");
+      if (expression == 0 ||
+          std::ranges::find(fullEnds, expression, &FullEnd::expression) ==
+              fullEnds.end()) {
+        unsupported("a temporary whose end is not known");
         continue;
       }
       for (const FullEnd &end : fullEnds)

@@ -367,6 +367,9 @@ brk('a body without a usable row is taken for an accepted one', BODY,
 brk('a body that was not accepted gets a row', CHECKED,
     '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
     '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
+brk('a temporary without a known end is passed over', BODY,
+    '        unsupported("a temporary whose end is not known");\n        continue;',
+    '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
 brk('what only constants run is not judged', HIR,
     '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
     '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')

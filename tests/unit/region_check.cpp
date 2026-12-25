@@ -2402,6 +2402,281 @@ int main() { return 0; }
                {}, {}, true) != 0;
 }
 
+// A view of a temporary, kept (`w_`) or only used (`v_`), in each kind of
+// statement.
+GTI_UNIT_TEST(region_check_temporary_statements) {
+  return check("temporaries in every statement", R"(
+import std.string;
+import std.string_view;
+import std.vector;
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+class Plain {
+public:
+  int n;
+  Plain(int n) : n(n) {}
+  V<_> view(int by) { return V<_>(this.n); }
+  int& num() { return this.n; }
+};
+class Loudp {
+public:
+  mut int n;
+  Loudp(int n) : n(n) {}
+  ~Loudp() { this.n = 0; }
+  V<_> view(int by) { return V<_>(this.n); }
+};
+int sum(V<_> view, int by) { return view.p + by; }
+expected<int, int> check(int x) { if (x > 5) { return unexpected<int>(1); } return x; }
+void store<lifetime a>(mut std::vector<V<a>>& out, V<a> v) { out.push_back(v); }
+#macro int inner(int by) { int here = by; return here; }
+V<a> w_ret<lifetime a>(int&<a> x) { return Plain(4).view(1); }
+int&<a> w_ret_ref<lifetime a>(int&<a> x) { return Plain(4).num(); }
+int w_loop() { mut int s = 0; for (mut int i = 0; i < 3; i += 1) { V<_> k = Plain(i).view(1); s += k.p; } return s; }
+expected<int, int> w_loop_try() { mut int s = 0; for (mut int i = 0; i < 3; i += 1) { V<_> k = Plain(i).view(?check(i)); s += k.p; } return s; }
+int w_and(bool b, bool c) { V<_> k = Plain(4).view(b && c ? 1 : 2); return k.p; }
+int w_macro_twice() { V<_> k = Plain(inner!(2)).view(inner!(1)); return k.p; }
+int w_assign() { int g = 1; mut V<_> k = V<_>(g); k = Plain(4).view(1); return k.p; }
+int w_assign_choice(bool b) { int g = 1; mut V<_> k = V<_>(g); if (b) { k = Plain(4).view(1); } return k.p; }
+int w_store() { mut std::vector<V<_>> out{}; store(out, Plain(4).view(1)); return out[0u64].p; }
+int w_destructor() { V<_> k = Loudp(4).view(1); return k.p; }
+int w_string() { std::string_view sv = std::string("abcdefghijklmnopqrstuvwxyz").view(); return int(sv.size()); }
+int w_ref() { int& r = Plain(4).num(); return r; }
+int w_while(bool b) { mut int s = 0; while (b) { V<_> k = Plain(4).view(1); s += k.p; break; } return s; }
+int w_if(bool b) { int g = 1; mut V<_> k = V<_>(g); if (sum(k = Plain(4).view(1), 1) > 0) { return k.p; } return 0; }
+expected<int, int> w_try_after() { V<_> k = Plain(?check(1)).view(2); return k.p; }
+int w_nested_block() { int g = 1; mut V<_> k = V<_>(g); { k = Plain(4).view(1); } return k.p; }
+int w_lambda() { auto f = []() -> int { V<_> k = Plain(4).view(1); return k.p; }; return f(); }
+int w_switch(int x) { int g = 1; mut V<_> k = V<_>(g); switch (x) { case 1: k = Plain(4).view(1); break; default: break; } return k.p; }
+int v_same() { return sum(Plain(4).view(1), 2); }
+int v_copy() { int k = Plain(4).view(1).p; return k; }
+expected<int, int> v_loop() { mut int s = 0; for (mut int i = 0; i < 3; i += 1) { s += sum(Plain(i).view(1), ?check(i)); } return s; }
+int v_choice(bool b) { int k = b ? sum(Plain(4).view(1), 1) : 2; return k; }
+int v_local() { Plain p{4}; V<_> k = p.view(1); return k.p; }
+int v_string() { std::string s{"abc"}; std::string_view sv = s.view(); return int(sv.size()); }
+int v_macro() { return sum(Plain(inner!(2)).view(inner!(1)), inner!(3)); }
+int main() { return 0; }
+)",
+               {{"w_ret", rejected, "the end of its storage"},
+                {"w_ret_ref", rejected, "the end of its value"},
+                {"w_loop", rejected, "the end of its storage"},
+                {"w_loop_try", rejected, "the end of its storage"},
+                {"w_and", rejected, "the end of its storage"},
+                {"w_macro_twice", rejected, "the end of its storage"},
+                {"w_assign", rejected, "the end of its storage"},
+                {"w_assign_choice", rejected, "the end of its storage"},
+                {"w_store", rejected, "the end of its storage"},
+                {"w_destructor", rejected, "the end of its storage"},
+                {"w_string", rejected, "the end of its value"},
+                {"w_ref", rejected, "the end of its value"},
+                {"w_while", rejected, "the end of its storage"},
+                {"w_if", rejected, "the end of its storage"},
+                {"w_try_after", rejected, "the end of its storage"},
+                {"w_nested_block", rejected, "the end of its storage"},
+                {"closure 1", rejected, "the end of its storage"},
+                {"w_switch", rejected, "the end of its storage"},
+                {"v_same", accepted},
+                {"v_copy", accepted},
+                {"v_loop", accepted},
+                {"v_choice", accepted},
+                {"v_local", accepted},
+                {"v_string", accepted},
+                {"v_macro", accepted}},
+               {}, {}, true) != 0;
+}
+
+// A destructor below the consumed object, in a base, a field or a type
+// argument. `w_free` and `w_pass_deep` are accepted because the function they
+// call is not.
+GTI_UNIT_TEST(region_check_consumed_forms) {
+  return check("consumed objects by form", R"(
+import std.memory;
+import std.utility;
+import std.optional;
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Quiet<lifetime o> {
+public:
+  mut Box&<o> direct;
+  Quiet(mut Box&<o> direct) : direct(direct) {}
+  int&<o> consumed() && { return this.direct.value; }
+};
+class Self<lifetime o> {
+public:
+  mut Box&<o> direct;
+  Self(mut Box&<o> direct) : direct(direct) {}
+  ~Self() { this.direct.value = 97; }
+};
+class Mid<lifetime o> : public Quiet<o> { public: Mid(mut Box&<o> d) : Quiet<o>(d) {} };
+class Deep<lifetime o> : public Mid<o> { public: Deep(mut Box&<o> d) : Mid<o>(d) {} ~Deep() { this.direct.value = 96; } };
+class Noisy { public: mut int n = 0; Noisy() {} ~Noisy() { this.n = 1; } };
+class WithNoisy<lifetime o> : public Quiet<o> { public: mut Noisy extra{}; WithNoisy(mut Box&<o> d) : Quiet<o>(d) {} };
+class Part<lifetime o> { public: mut Box&<o> direct; Part(mut Box&<o> d) : direct(d) {} ~Part() { this.direct.value = 95; } };
+class HasPart<lifetime o> {
+public:
+  mut Part<o> part;
+  HasPart(mut Box&<o> d) : part(Part<o>(d)) {}
+  int&<o> consumed() && { return this.part.direct.value; }
+};
+class Wrap<T> { public: mut T inner; Wrap(T inner) : inner(std::move(inner)) {} };
+int&<o> free_quiet<lifetime o>(Quiet<o> q) { return q.direct.value; }
+int&<o> free_self<lifetime o>(Self<o> q) { return q.direct.value; }
+int&<o> free_deep<lifetime o>(Deep<o> q) { return q.direct.value; }
+int&<o> pass_quiet<lifetime o>(Quiet<o> q) { return std::move(q).consumed(); }
+int w_deep() { mut Box b{3}; int& r = Deep<_>(b).consumed(); return r; }
+int w_deep_moved() { mut Box b{3}; mut Deep<_> s{b}; int& r = std::move(s).consumed(); return r; }
+int w_haspart() { mut Box b{3}; int& r = HasPart<_>(b).consumed(); return r; }
+int w_wrapped() { mut Box b{3}; mut Wrap<Deep<_>> w{Deep<_>(b)}; int& r = std::move(w.inner).consumed(); return r; }
+int w_free() { mut Box b{3}; int& r = free_self(Self<_>(b)); return r; }
+int v_quiet() { mut Box b{3}; int& r = Quiet<_>(b).consumed(); return r; }
+int v_mid() { mut Box b{3}; int& r = Mid<_>(b).consumed(); return r; }
+int v_withnoisy() { mut Box b{3}; int& r = WithNoisy<_>(b).consumed(); return r; }
+int v_free_quiet() { mut Box b{3}; int& r = free_quiet(Quiet<_>(b)); return r; }
+int v_pass_quiet() { mut Box b{3}; int& r = pass_quiet(Quiet<_>(b)); return r; }
+int&<o> pass_deep<lifetime o>(Deep<o> q) { return std::move(q).consumed(); }
+int w_pass_deep() { mut Box b{3}; int& r = pass_deep(Deep<_>(b)); return r; }
+int w_branch(bool c) { mut Box b{3}; mut Deep<_> s{b}; if (c) { int& r = std::move(s).consumed(); return r; } return 0; }
+int w_loop() { mut Box b{3}; mut int t = 0; for (mut int i = 0; i < 2; i += 1) { int& r = Deep<_>(b).consumed(); t += r; } return t; }
+int w_cond(bool c) { mut Box b{3}; mut Deep<_> d{b}; mut int t = 0; if (c) { int& r = std::move(d).consumed(); t = r; } return t; }
+int main() { return 0; }
+)",
+               {{"free_quiet", accepted},
+                {"free_self", rejected, "a destructor"},
+                {"free_deep", rejected, "a destructor"},
+                {"pass_quiet", accepted},
+                {"w_deep", rejected, "a destructor"},
+                {"w_deep_moved", rejected, "a destructor"},
+                {"w_haspart", rejected, "a destructor"},
+                {"w_wrapped", rejected, "a destructor"},
+                {"w_free", accepted},
+                {"v_quiet", accepted},
+                {"v_mid", accepted},
+                {"v_withnoisy", accepted},
+                {"v_free_quiet", accepted},
+                {"v_pass_quiet", accepted},
+                {"pass_deep", rejected, "a destructor"},
+                {"w_pass_deep", accepted},
+                {"w_branch", rejected, "a destructor"},
+                {"w_loop", rejected, "a destructor"},
+                {"w_cond", rejected, "a destructor"}},
+               {}, {}, true) != 0;
+}
+
+// A closure whose signature says `static`, called through a type parameter, a
+// copy, another closure and beside other arguments. A generic function answers
+// for its own call.
+GTI_UNIT_TEST(region_check_closure_signatures) {
+  return check("lifetimes in the signatures of closures", R"(
+import std.string;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Sink { public: static mut int last = 0; };
+int with_local<F>(F f) { int k = 1; return f(V<_>(k)); }
+int with_other<F>(F f) { int k = 1; return f(V<_>(k)); }
+int with_text<F>(F f) { std::string s{"abcdefghijklmnopqrstuvwxyz"}; std::string_view<static> w = f(s.view()); return int(w.size()); }
+int twice<F>(F f) { F g = f; int k = 1; return g(V<_>(k)); }
+int w_generic_param() { return with_local([](V<static> v) -> int { return v.n; }); }
+int w_generic_result() { return with_text([](std::string_view v) -> std::string_view<static> { return v; }); }
+int w_copy() { int k = 1; auto f = [](V<static> v) -> int { return v.n; }; auto g = f; return g(V<_>(k)); }
+int w_copy_generic() { return twice([](V<static> v) -> int { return v.n; }); }
+int w_capture_result() { std::string s{"abcdefghijklmnopqrstuvwxyz"}; std::string_view sv = s.view(); auto f = [sv]() -> std::string_view<static> { return sv; }; std::string_view<static> w = f(); return int(w.size()); }
+int w_two_params() { int k = 1; int j = 2; auto f = [](V<static> a, V<_> b) -> int { return a.n + b.n; }; return f(V<_>(k), V<_>(j)); }
+int w_second_call() { int g = 1; auto f = [](V<static> v) -> int { return v.n; }; int k = 2; return f(V<_>(k)) + 1; }
+int w_nested() { int k = 1; auto f = [](V<_> v) -> int { auto h = [](V<_> u) -> int { auto g = [](V<static> w) -> int { return w.n; }; return g(u); }; return h(v); }; return f(V<_>(k)); }
+int w_ref_result() { auto f = [](int& x) -> int&<static> { return x; }; int k = 1; int&<static> r = f(k); return r; }
+int v_param() { auto f = [](V<_> v) -> int { return v.n; }; int k = 1; return f(V<_>(k)); }
+int v_generic() { return with_other([](V<_> v) -> int { return v.n; }); }
+int v_copy() { int k = 1; auto f = [](V<_> v) -> int { return v.n; }; auto g = f; return g(V<_>(k)); }
+int main() { return 0; }
+)",
+               {{"with_local", rejected, "the end of its storage"},
+                {"with_other", accepted},
+                {"with_text", rejected, "the end of its value"},
+                {"twice", rejected, "the end of its storage"},
+                {"w_generic_param", accepted},
+                {"w_generic_result", accepted},
+                {"w_copy", rejected, "the end of its storage"},
+                {"w_copy_generic", accepted},
+                {"w_capture_result", rejected, "the end of its value"},
+                {"w_two_params", rejected, "the end of its storage"},
+                {"w_second_call", rejected, "the end of its storage"},
+                {"w_nested", rejected, "the end of its storage"},
+                {"w_ref_result", rejected, "the end of its storage"},
+                {"v_param", accepted},
+                {"v_generic", accepted},
+                {"v_copy", accepted}},
+               {}, {}, true) != 0;
+}
+
+// What a caller makes and a forwarding function of the library moves on.
+GTI_UNIT_TEST(region_check_forwarded_objects) {
+  return check("borrowing objects through forwarders", R"(
+import std.memory;
+import std.optional;
+import std.vector;
+class P<lifetime a> { public: int&<a> p; P(int&<a> p) : p(p) {} };
+class K<lifetime a> {
+public:
+  mut std::vector<P<a>> items{};
+  K() {}
+  K(int& x) { this.items.push_back(P<_>(x)); }
+  int first() { return this.items[0u64].p; }
+};
+int uniqueKept() { int k = 1; mut std::unique_ptr<K<_>> keep = std::make_unique<K<_>>(); keep = std::make_unique<K<_>>(K<_>(k)); return keep->first(); }
+int uniqueDies() { mut std::unique_ptr<K<_>> keep = std::make_unique<K<_>>(); { int k = 1; keep = std::make_unique<K<_>>(K<_>(k)); } return keep->first(); }
+int optionKept() { int k = 1; mut std::optional<K<_>> keep{}; keep.emplace(K<_>(k)); return keep.value().first(); }
+int optionDies() { mut std::optional<K<_>> keep{}; { int k = 1; keep.emplace(K<_>(k)); } return keep.value().first(); }
+int listKept() { int k = 1; mut std::vector<K<_>> keep{}; keep.emplace_back(K<_>(k)); return keep[0u64].first(); }
+int listDies() { mut std::vector<K<_>> keep{}; { int k = 1; keep.emplace_back(K<_>(k)); } return keep[0u64].first(); }
+int main() { return uniqueKept() + optionKept() + listKept(); }
+)",
+               {{"uniqueKept", accepted},
+                {"uniqueDies", rejected, "the end of its storage"},
+                {"optionKept", accepted},
+                {"optionDies", rejected, "the end of its storage"},
+                {"listKept", accepted},
+                {"listDies", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
+// These functions take their arguments by value. An object that keeps one keeps
+// a borrow of the library's own copy, which ends with the call.
+GTI_UNIT_TEST(region_check_forwarded_arguments) {
+  return check("borrowed arguments through forwarders", R"(
+import std.memory;
+import std.optional;
+import std.vector;
+class P<lifetime a> { public: int&<a> p; P(int&<a> p) : p(p) {} };
+class K<lifetime a> {
+public:
+  mut std::vector<P<a>> items{};
+  K() {}
+  K(int& x) { this.items.push_back(P<_>(x)); }
+  int first() { return this.items[0u64].p; }
+};
+int uniqueCopied() { int k = 1; std::unique_ptr<K<_>> keep = std::make_unique<K<_>>(k); return keep->first(); }
+int optionCopied() { int k = 1; mut std::optional<K<_>> keep{}; keep.emplace(k); return keep.value().first(); }
+int listCopied() { int k = 1; mut std::vector<K<_>> keep{}; keep.emplace_back(k); return keep[0u64].first(); }
+int main() { return uniqueCopied() + optionCopied() + listCopied(); }
+)",
+               {{"make_unique", rejected, "the end of its storage"},
+                {"optional::emplace", rejected, "the end of its storage"},
+                {"construct_owned_at", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
+// In these places the program does not say where a temporary ends, and a body
+// that can't be judged for that says so.
+GTI_UNIT_TEST(region_check_temporary_without_end) {
+  return check("temporaries without an end", R"(
+class Plain { public: int n; Plain(int n) : n(n) {} int get() { return this.n; } };
+class Holder { public: mut int kept = Plain(4).get(); Holder() {} };
+int start = Plain(4).get();
+int main() { return start - Holder().kept; }
+)",
+               {{"Holder::fields", RegionVerdict::Unsupported,
+                 "a temporary whose end is not known"},
+                {"module", RegionVerdict::Unsupported,
+                 "a temporary whose end is not known"},
+                {"main", accepted}}) != 0;
+}
+
 // What a consumed object borrowed may leave a consuming method. The caller,
 // who destroys the object, answers for a destructor that may still use it.
 GTI_UNIT_TEST(region_check_consumed_objects) {
