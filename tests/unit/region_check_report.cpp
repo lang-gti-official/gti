@@ -4,6 +4,8 @@
 #include "unit_test.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -394,4 +396,37 @@ GTI_UNIT_TEST(region_check_shared_names) {
   report->bodies.erase(one);
   expect(" by-declaration=2 unaccounted=2\n", "one without a verdict");
   return failures;
+}
+
+// Only `--emit-mir` needs the text of the checked program, and that of a large
+// one takes gigabytes.
+GTI_UNIT_TEST(region_check_keeps_no_text) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  setenv("GTI_REGION_CHECK", "1", 1);
+  const auto run = [] {
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    printRegionCheck({}, [&](const FrontendOptions &options) {
+      return Frontend(options).analyze(
+          std::filesystem::current_path() / "text.gti",
+          "int main() { return 0; }", {root / "prelude.gti"}, {}, {root});
+    });
+    return checkedMirText().contains("main");
+  };
+  const bool kept = run();
+  keepCheckedMir();
+  const bool wanted = run();
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  if (kept)
+    std::cerr << "the text is kept for nobody\n";
+  if (!wanted)
+    std::cerr << "the text that was asked for is missing\n";
+  return int(kept) + int(!wanted);
 }

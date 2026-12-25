@@ -1118,7 +1118,13 @@ std::string regionInternalErrors(const RegionCheckReport &report) {
 namespace {
 std::mutex checkedMirMutex;
 std::string checkedMir;
+bool checkedMirWanted = false;
 } // namespace
+
+void keepCheckedMir() {
+  const std::lock_guard lock(checkedMirMutex);
+  checkedMirWanted = true;
+}
 
 std::string checkedMirText() {
   const std::lock_guard lock(checkedMirMutex);
@@ -1227,9 +1233,14 @@ std::optional<std::set<std::string>> printRegionCheck(
   // One analysis can lower a program again; the last MIR counts.
   std::optional<RegionCheckReport> report;
   std::string text;
+  const bool keepsText = [] {
+    const std::lock_guard lock(checkedMirMutex);
+    return checkedMirWanted;
+  }();
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    text = MirPrinter().print(mir);
+    if (keepsText)
+      text = MirPrinter().print(mir);
     report = checkRegions(hir, mir, schemes);
     settleRegionBodies(hir, mir, *report);
   };

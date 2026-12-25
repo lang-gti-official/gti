@@ -3037,6 +3037,8 @@ int runDirect(const Options &options, const char *driver) {
             {}, {}, options.rawPointerAuditLibraryFindings.value_or(false))
             .withCompileLimits(
                 lang::resolveCompileLimits({}, options.compileLimits));
+    if (options.emitMir)
+      lang::keepCheckedMir();
     const lang::driver::CompilationResult compilation =
         options.emitNativeHeader
             ? lang::driver::compileToNativeHeader(request, progress.observer())

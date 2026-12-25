@@ -181,7 +181,10 @@ std::optional<std::set<std::string>> printRegionCheck(
 
 // The text of the last program `printRegionCheck` checked, printed by
 // `MirPrinter` without the check. `--emit-mir` writes it when today's checker
-// rejects the program. Empty without the variable, and without MIR.
+// rejects the program. Empty without the variable, without MIR, and unless
+// `keepCheckedMir` was called before: the text of a large program needs
+// gigabytes.
+void keepCheckedMir();
 [[nodiscard]] std::string checkedMirText();
 
 } // namespace lang
