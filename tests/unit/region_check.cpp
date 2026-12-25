@@ -5666,6 +5666,112 @@ int main() { return 0; }
                {}, {}, true);
 }
 
+// An operator's receiver is borrowed after the arguments, but what its path
+// goes through is borrowed before them: a call that finds an element or an
+// owner's object, a payload. An argument that changes which place that is, or
+// frees it, is rejected, by rustc 1.99 too. A stored reference can't be set
+// again, and the value of an index is read before, so an argument cannot change
+// those paths. GTI accepts `through`, `whole` and `element`, which rustc
+// rejects (E0499): the argument has ended when the receiver is borrowed.
+GTI_UNIT_TEST(region_check_operator_receiver_paths) {
+  return check("arguments that change the receiver's path", R"(
+import std.vector;
+import std.memory;
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  Item(int n) { this.n = n; }
+  void operator+=(int other) mut { this.n += other; }
+  int operator+(int other) { return this.n + other; }
+};
+int grow(mut std::vector<Item>& v) { v.push_back(Item(5)); return 1; }
+int touch(mut Item& x) { x.n = 3; return 1; }
+int replace(mut std::unique_ptr<Item>& p) { p = std::make_unique<Item>(7); return 1; }
+int bump(mut int& x) { x = 2; return 1; }
+class RefInt<lifetime a> { public: mut Item&<a> x; int by; RefInt(mut Item&<a> x, int by) : x(x), by(by) {} };
+enum class Box { Empty, Full(Item item) };
+int empty(mut Box& b) { b = Box::Empty; return 1; }
+
+void vectorElement(mut std::vector<Item>& v) { v[0u64] += grow(v); }
+void vectorElementPlus(mut std::vector<Item>& v) { int a = v[0u64] + grow(v); }
+void vectorElementField(mut std::vector<Item>& v) { v[0u64].n += grow(v); }
+void vectorConstructor(mut std::vector<Item>& v) { mut RefInt r{v[0u64], grow(v)}; r.x += 1; }
+void arrayOfVectors() { mut std::vector<Item> v[2] = {std::vector<Item>(), std::vector<Item>()}; v[0][0u64] += grow(v[0]); }
+void owned(mut std::unique_ptr<Item>& p) { *p += replace(p); }
+void ownedPlus(mut std::unique_ptr<Item>& p) { int a = *p + replace(p); }
+void ownedConstructor(mut std::unique_ptr<Item>& p) { mut RefInt r{*p, replace(p)}; r.x += 1; }
+void payload(mut Box& b) { switch (b) { case Box::Full(mut auto& i): i += empty(b); break; case Box::Empty: break; } }
+
+void vectorOther(mut std::vector<Item>& v, mut std::vector<Item>& w) { v[0u64] += grow(w); }
+void vectorOtherPlus(mut std::vector<Item>& v, mut std::vector<Item>& w) { int a = v[0u64] + grow(w); }
+void vectorOtherConstructor(mut std::vector<Item>& v, mut std::vector<Item>& w) { mut RefInt r{v[0u64], grow(w)}; r.x += 1; }
+void ownedOther(mut std::unique_ptr<Item>& p, mut std::unique_ptr<Item>& q) { *p += replace(q); }
+void payloadOther(mut Box& b, mut Box& c) { switch (b) { case Box::Full(mut auto& i): i += empty(c); break; case Box::Empty: break; } }
+class Hold<lifetime a> { public: mut Item&<a> ref; mut int other = 0; Hold(mut Item&<a> ref) : ref(ref) {} };
+int write(mut Hold& h) { h.ref.n = 4; return 1; }
+int next(mut int& i) { i = 1; return 1; }
+void through(mut Hold& h) { h.ref += write(h); }
+void refFieldOther(mut Hold& h) { h.ref += bump(h.other); }
+void whole(mut Item& x) { x += touch(x); }
+void element() { mut Item v[2] = {Item(), Item()}; v[0] += touch(v[0]); }
+void indexChanged(mut int i) { mut Item v[2] = {Item(), Item()}; v[i] += next(i); }
+int main() { return 0; }
+)",
+               {
+                   {"vectorElement", rejected, "conflicts"},
+                   {"vectorElementPlus", rejected, "conflicts"},
+                   {"vectorElementField", rejected, "conflicts"},
+                   {"vectorConstructor", rejected, "conflicts"},
+                   {"arrayOfVectors", rejected, "conflicts"},
+                   {"owned", rejected, "conflicts"},
+                   {"ownedPlus", rejected, "conflicts"},
+                   {"ownedConstructor", rejected, "conflicts"},
+                   {"payload", rejected, "conflicts"},
+                   {"vectorOther", accepted},
+                   {"vectorOtherPlus", accepted},
+                   {"vectorOtherConstructor", accepted},
+                   {"ownedOther", accepted},
+                   {"payloadOther", accepted},
+                   {"refFieldOther", accepted},
+                   {"indexChanged", accepted},
+                   {"through", accepted},
+                   {"whole", accepted},
+                   {"element", accepted},
+               },
+               {}, {}, true);
+}
+
+// An implicit constructor makes the argument of a function or a method, never
+// that of an operator or a constructor. What it keeps is borrowed until the
+// call.
+GTI_UNIT_TEST(region_check_implicit_constructor_operands) {
+  return check("arguments made by implicit constructors", R"(
+class Data { public: mut int n = 1; Data() = default; };
+class Wrap<lifetime a> { public: Data&<a> of; implicit Wrap(Data&<a> of) : of(of) {} };
+class Item {
+public:
+  mut Data data; mut Data rest;
+  Item() : data(Data()), rest(Data()) {}
+  void operator+=(Wrap other) mut { this.data.n += other.of.n; }
+  void add(Wrap other) mut { this.data.n += other.of.n; }
+};
+void change(mut Data& x, Wrap by) { x.n = by.of.n; }
+void implicitArgument(mut Data& x) { change(x, x); }
+void implicitMethod(mut Item& x) { x.add(x.data); }
+void implicitOther(mut Data& x, Data& y) { change(x, y); }
+void implicitField(mut Item& x) { change(x.data, x.rest); }
+void implicitMethodOther(mut Item& x, Data& y) { x.add(y); }
+int main() { return 0; }
+)",
+               {{"implicitArgument", rejected, "conflicts"},
+                {"implicitMethod", rejected, "conflicts"},
+                {"implicitOther", accepted},
+                {"implicitField", accepted},
+                {"implicitMethodOther", accepted}},
+               {}, {}, true);
+}
+
 // No operand may be made at the point of another that it conflicts with: the
 // solver would not compare them. Lowering makes no such join.
 GTI_UNIT_TEST(region_check_operands_of_one_step) {
