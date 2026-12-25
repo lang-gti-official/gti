@@ -284,6 +284,17 @@ class NewCheckerTest(unittest.TestCase):
         self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
                          NOT_REACHED)
 
+    def test_what_the_checker_says_behind_a_stop(self):
+        def said(verdict, mark):
+            return report((("helper", "accepted"), ("main", verdict))).replace("region-check ", mark)
+        for mark in ("past-refusal ", "beside-error "):
+            self.assertEqual(tool.behind_stop(self.ENTRY, said("accepted", mark)), tool.ACCEPT)
+            self.assertEqual(tool.behind_stop(self.ENTRY, said("unsupported", mark)), "unsupported")
+            # A report that is cut off says nothing.
+            self.assertEqual(tool.behind_stop(self.ENTRY, said("accepted", mark).replace("verify-us", "")), "nothing")
+        # The verdict beside today's result is not the one behind the stop.
+        self.assertEqual(tool.behind_stop(self.ENTRY, said("accepted", "region-check ")), "nothing")
+
     def test_the_wrong_function_is_never_accepted_beside_an_unsupported_one(self):
         half = report((("helper", "unsupported"), ("main", "accepted")))
         for mir in (MIR, None):

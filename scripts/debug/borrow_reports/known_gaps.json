@@ -2020,6 +2020,7 @@
   {
    "name": "i1187_uncalled_constructor_other_lifetime",
    "got": "not reached",
+   "behind": "The constructor's need goes into its contract and its callers are rejected. Rust rejects the constructor.",
    "report": "refused before the checker (GTI-S2127)"
   },
   {

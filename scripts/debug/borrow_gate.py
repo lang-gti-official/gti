@@ -327,7 +327,10 @@ class Gate:
             run = subprocess.run([sys.executable, ROOT / "packages/prepare.py", "--gti", self.compiler, package],
                                  capture_output=True, text=True)
             if run.returncode:
-                self.unbuilt.append(f"projects: packages/prepare.py {package} failed: {(run.stdout + run.stderr)[-300:]}")
+                output = run.stdout + run.stderr
+                fault = re.search(r".*\berror: .*", output)  # the last lines only repeat the command
+                self.unbuilt.append(f"projects: packages/prepare.py {package} failed: {fault[0] if fault else output[-300:]}"
+                                    + {"assimp": " (#1529, not about borrows)"}.get(package, ""))
         with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
             for part in ("examples", "packages"):
                 shutil.copytree(ROOT / part, Path(folder) / part, ignore=shutil.ignore_patterns("build"))

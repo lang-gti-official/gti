@@ -77,7 +77,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
 from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
-                                          REJECT, RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
+                                          REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti,
+                                          classify_rust, invoke, judge_new, marked_lines)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -365,6 +366,25 @@ class Measured:
     verdict: Verdict
     # Whether an internal error also happens without the new checker.
     todays: bool = False
+    # What the new checker says about a program that something else stopped first. No verdict:
+    # such a program counts as not judged. But a wrong one that it would accept has to be seen.
+    behind: str = ""
+
+
+def behind_stop(entry: Entry, output: str) -> str:
+    for mark in ("past-refusal ", "beside-error "):
+        if lines := marked_lines(output, mark):
+            try:
+                report = region_check.read("\n".join(f"region-check {line}" for line in lines))
+            except region_check.NotJudged:
+                continue
+            if report.counts["rejected"]:
+                return placed(entry, report.rejections).kind
+            if report.counts["unsupported"]:
+                return WRONG_FUNCTION if accepts_wrong_function(entry, "", report) else "unsupported"
+            if report.reached:
+                return ACCEPT
+    return "nothing"
 
 
 def measure(entry: Entry, options: Options, work: Path) -> Measured:
@@ -396,7 +416,12 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     todays = options.new and verdict.kind in BROKEN and classify_gti(*invoke(
         [part for part in command if part != region_check.ENVIRONMENT]
         + ["--emit-mir", "-o", os.devnull], work)).kind in BROKEN
-    return Measured(result(entry, verdict, exit_status), verdict, todays)
+    behind = ""
+    if options.new and (verdict.kind in BROKEN or verdict.kind == NOT_REACHED):
+        behind = behind_stop(entry, invoke([
+            region_check.ENVIRONMENT + ",past-refusals,beside-errors" if part == region_check.ENVIRONMENT else part
+            for part in command] + ["--emit-mir", "-o", os.devnull], work)[1])
+    return Measured(result(entry, verdict, exit_status), verdict, todays, behind)
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
@@ -459,6 +484,18 @@ def run(args: argparse.Namespace) -> int:
                 if e.expect == results[e.name] == REJECT and measured[e.name].verdict.message}
         print(f"  {len(more)} of the right rejections come with a false one in another function"
               + "".join(f"\n    {name}: also {places}" for name, places in more.items()))
+        for expect in (REJECT, ACCEPT):
+            behind = Counter(measured[e.name].behind for e in entries if e.expect == expect and measured[e.name].behind)
+            print(f"  behind something else that stops them, no verdicts: {behind.total()} that must {expect}: "
+                  + ", ".join(f"{count} {got}" for got, count in sorted(behind.items())))
+        hidden = {e.name for e in entries if e.expect == REJECT and measured[e.name].behind in (ACCEPT, WRONG_FUNCTION)}
+        listed = {name for name, gap in known.items() if "behind" in gap}
+        for name in sorted(hidden):
+            print(f"    wrong, and accepted there: {name}: {known.get(name, {}).get('behind', 'NOT LISTED')}")
+        findings += [Finding(e, measured[e.name].behind, "accepted behind something else that stops it, and not listed")
+                     for e in entries if e.name in hidden - listed]
+        findings += [Finding(e, measured[e.name].behind, "no longer accepted behind a stop: remove `behind`")
+                     for e in entries if e.name in listed - hidden]
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")
         unfinished = sum(m.verdict.message == INCOMPLETE for m in measured.values())

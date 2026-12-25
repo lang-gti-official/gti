@@ -419,6 +419,13 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 
 
+def marked_lines(output: str, mark: str) -> list[str]:
+    """The report that the compiler wrote with this mark, without the mark."""
+    return [line.removeprefix(mark) for line in output.splitlines()
+            if line.startswith((mark + "summary", mark + "body", mark + "reject", mark + "unsupported", mark + "total",
+                                mark + "NO MIR", mark + "taken"))]
+
+
 def judge_beside_error(output: str, mark: str = "beside-error ") -> tuple[str, list[str], list[str]]:
     """The new checker on MIR that an internal error left behind, or "" without one.
 
@@ -426,9 +433,7 @@ def judge_beside_error(output: str, mark: str = "beside-error ") -> tuple[str, l
 
     The lists are those of `functions_by_verdict`.
     """
-    marked = [line.removeprefix(mark) for line in output.splitlines()
-              if line.startswith((mark + "summary", mark + "body", mark + "reject", mark + "unsupported", mark + "total",
-                                  mark + "NO MIR", mark + "taken"))]
+    marked = marked_lines(output, mark)
     if not marked:
         return "", [], []
     if marked == ["NO MIR"]:
