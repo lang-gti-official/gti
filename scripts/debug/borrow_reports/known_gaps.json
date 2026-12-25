@@ -1574,6 +1574,21 @@
    "name": "rule_destroyed_inside_same_class",
    "got": "accept",
    "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_method_relation",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_relation_beside_static",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_static_from_unjudged_ok",
+   "got": "reject",
+   "report": "today's checker does not see that the text is static"
   }
  ],
  "new": [
@@ -3084,6 +3099,16 @@
   },
   {
    "name": "rule_unjudged_override_keeps_argument_ok",
+   "got": "unsupported",
+   "report": "not judged yet: closures are not covered yet"
+  },
+  {
+   "name": "rule_need_static_from_unjudged",
+   "got": "unsupported",
+   "report": "not judged yet: closures are not covered yet"
+  },
+  {
+   "name": "rule_need_static_from_unjudged_ok",
    "got": "unsupported",
    "report": "not judged yet: closures are not covered yet"
   }

@@ -1,0 +1,25 @@
+// RFC 0021 LC-7: The function called before keeps the text in a global. So the text is static, and the class may keep it as well.
+import std.string_view;
+mut std::string_view last = "none";
+int look(std::string_view text) {
+  last = text;
+  auto count = [&text](int n) { return int(text.size()) + n; };
+  return count(1);
+}
+class Shelf<lifetime a> {
+  mut std::string_view<a> one;
+  mut int seen = 0;
+
+public:
+  Shelf(std::string_view<a> one) : one(one) {}
+  void put(std::string_view next) mut {
+    this.seen = look(next);
+    this.one = next;
+  }
+  int size() { return int(this.one.size()); }
+};
+int main() {
+  mut Shelf<_> shelf{"first"};
+  shelf.put("second");
+  return shelf.size() - 6;
+}

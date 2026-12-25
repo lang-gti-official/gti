@@ -504,6 +504,9 @@ COVERAGE_ONLY = {
 # need a fault of the compiler as well. Its unit case changes the MIR, and is the right proof.
 FORGED = "a defence against wrong lowering; its unit case changes the MIR"
 NO_PAIR = {
+    "a callee without a body hides every error": "it only turns a rejection into `unsupported`",
+    "an unjudged callee hides every error": "it only turns a rejection into `unsupported`",
+    "a callee without a body can undo no error": "a second rule stops it: `mostProvable` adds what such a callee could need itself",
     "no flow: a join": "only the optimizer gives a block parameters, after the check and for scalars",
     "replacing destroys nothing": "lowering destroys the old value with an instruction of its own, which the check reads as well",
     "a value nothing makes is not noticed": "it is a value from a call of a closure, and that call is unsupported itself, or "
