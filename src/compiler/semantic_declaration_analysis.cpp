@@ -6409,7 +6409,7 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
              "Base borrow-origin contract is declared here."});
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
-      } else if (candidate.declaration != nullptr &&
+      } else if (!sameTextOwner && candidate.declaration != nullptr &&
                  base.declaration != nullptr) {
         // A call through the base relies on which parameters supply each
         // region the result writes, as `first` from `x` in `Pair<a, b>

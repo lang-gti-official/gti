@@ -3060,10 +3060,18 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       (calleeRegion && calleeRegion->lexeme == "this") ||
       (elidedResult && resolved->borrowOrigin == BorrowOriginKind::Receiver);
   // A method result follows the same rule as a field read from the carrier;
-  // a `this`-region or elided result borrows the carrier's own storage.
+  // a `this`-region or elided result borrows the carrier's own storage. A
+  // region the method itself binds comes from its arguments, checked below.
+  const bool boundByCallee =
+      calleeRegion && std::ranges::any_of(callee.lifetimeParameters(),
+                                          [&](const auto &parameter) {
+                                            return parameter.name.lexeme ==
+                                                   calleeRegion->lexeme;
+                                          });
   if (const auto *member = exprAs<Get>(call->callee().get());
       member != nullptr &&
-      ((calleeRegion && calleeRegion->kind == TokenKind::IDENTIFIER) ||
+      ((calleeRegion && calleeRegion->kind == TokenKind::IDENTIFIER &&
+        !boundByCallee) ||
        receiverStorage)) {
     const auto *object = exprAs<Variable>(member->object().get());
     for (const auto &parameter : syntax.parameters()) {
