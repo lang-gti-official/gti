@@ -2202,11 +2202,22 @@ private:
   // LC-10: without the callee's body, a relation that it needs and does not
   // write is unknown, not absent.
   template <typename Instance>
-  void needBody(const Instance &callee, const SignatureShape &shape) {
-    if ((callee.definitionKind != MirDefinitionKind::Source ||
-         callee.body.blocks.empty()) &&
-        shape.canInfer())
-      unsupported("a call of a function without a body here");
+  void needBody(const Instance &callee, const SignatureShape &shape,
+                MirBodyKind kind) {
+    if ((callee.definitionKind == MirDefinitionKind::Source &&
+         !callee.body.blocks.empty()) ||
+        !shape.canInfer())
+      return;
+    unsupported(std::string(missingCalleeBody));
+    InferredRelations needs;
+    for (std::size_t longer = 0; longer < shape.unwritten.size(); ++longer) {
+      if (shape.inferableStatic(longer))
+        needs.emplace_back(longer, staticSlotPosition);
+      for (std::size_t shorter = 0; shorter < shape.unwritten.size(); ++shorter)
+        if (longer != shorter && shape.inferableOutlives(shorter))
+          needs.emplace_back(longer, shorter);
+    }
+    output.missingNeeds.insert_or_assign({kind, callee.id}, std::move(needs));
   }
 
   // Fresh lifetimes for one call, with what the callee requires of them.
@@ -2273,7 +2284,7 @@ private:
     // compared with that. An `extern` function's declaration is all there is.
     if (!callee->virtualMethod && !callee->overrideMethod &&
         callee->linkage == LanguageLinkage::Gti)
-      needBody(*callee, *signature);
+      needBody(*callee, *signature, MirBodyKind::Function);
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Function, callee->id}, at);
     std::size_t next = 0;
@@ -2461,7 +2472,7 @@ private:
       unsupported("a call with a different number of arguments");
       return std::nullopt;
     }
-    needBody(*callee, *signature);
+    needBody(*callee, *signature, MirBodyKind::Constructor);
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Constructor, callee->id}, at);
     for (std::size_t i = 0; i < values.size(); ++i)

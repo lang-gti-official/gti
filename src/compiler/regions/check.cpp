@@ -536,12 +536,23 @@ private:
       if (!error.source)
         error.source = error.borrow;
     }
+    // Conflicts stand whatever a callee without its body needs.
+    std::vector<RegionCheckError> certain = report.errors;
     for (const MissingRelation &missing : solution.missing)
       infer(key, generated, missing, report);
     // What the callers provide can also prove what only `return` needs, such
     // as a parameter kept in the receiver and returned with it.
     const std::set<std::pair<Region, Region>> proven =
-        closure(generated, report);
+        closure(generated, report.inferred);
+    // What the callers might also provide if the callees without a body need
+    // all they could.
+    const bool lacksCallee =
+        report.unsupported.size() == 1 &&
+        report.unsupported.contains(std::string(missingCalleeBody));
+    const std::set<std::pair<Region, Region>> provable =
+        lacksCallee && !solution.missing.empty()
+            ? mostProvable(key, address, generated)
+            : proven;
     for (const MissingRelation &missing : solution.missing)
       if (!proven.contains({missing.longer, missing.shorter})) {
         // A virtual method has no callers to ask. What its type arguments
@@ -552,9 +563,18 @@ private:
              isArgument(generated, missing.shorter)))
           ++report.unsupported["a virtual method that relates the lifetimes of "
                                "its type arguments"];
-        else
+        else {
           relationError(key, body, generated, missing, report);
+          if (!provable.contains({missing.longer, missing.shorter}))
+            certain.push_back(report.errors.back());
+        }
       }
+    if (lacksCallee && report.unsupported.size() == 1 && !certain.empty() &&
+        !report.verification) {
+      report.unsupported.clear();
+      report.inferred.clear();
+      report.errors = std::move(certain);
+    }
     // What stands in for an unsupported part says nothing about callers.
     if (!report.unsupported.empty())
       report.inferred.clear();
@@ -586,15 +606,11 @@ private:
       return;
     std::pair relation{longer->second, staticSlotPosition};
     if (missing.shorter == staticRegion) {
-      // A slot of a type argument is the callers' choice in any case.
-      const SignatureShape &signature = *generated.signature;
-      if (longer->second < signature.names.size() &&
-          !(signature.unwritten[longer->second] &&
-            signature.input[longer->second]))
+      if (!generated.signature->inferableStatic(longer->second))
         return;
     } else {
       if (shorter == generated.positionOf.end() ||
-          !generated.signature->unwritten[shorter->second])
+          !generated.signature->inferableOutlives(shorter->second))
         return;
       relation.second = shorter->second;
     }
@@ -603,11 +619,27 @@ private:
       report.inferred.push_back(relation);
   }
 
+  // The relations a body can count on if the functions it calls without their
+  // bodies need all they could, and its callers provide it.
+  std::set<std::pair<Region, Region>>
+  mostProvable(const Key &key, const MirBodyAddress &address,
+               const GeneratedBody &known) {
+    InferredTable needs = inferred;
+    for (const auto &[callee, relations] : known.missingNeeds)
+      needs.insert_or_assign(callee, relations);
+    const GeneratedBody generated =
+        generateBody(hir, program, types, address, needs);
+    RegionBodyReport report;
+    for (const MissingRelation &missing : solve(generated.problem).missing)
+      infer(key, generated, missing, report);
+    return closure(generated, report.inferred);
+  }
+
   // The missing relations that follow from the declared and inferred ones.
   static std::set<std::pair<Region, Region>>
-  closure(const GeneratedBody &generated, const RegionBodyReport &report) {
+  closure(const GeneratedBody &generated, const InferredRelations &inferred) {
     std::set<std::pair<Region, Region>> proven;
-    if (report.inferred.empty())
+    if (inferred.empty())
       return proven;
     std::map<std::size_t, Region> regionAt{{staticSlotPosition, staticRegion}};
     for (const auto &[region, position] : generated.positionOf)
@@ -615,7 +647,7 @@ private:
     std::map<Region, std::vector<Region>> shorter;
     for (const auto &[longer, shorterOne] : generated.problem.known)
       shorter[longer].push_back(shorterOne);
-    for (const auto &[longer, shorterOne] : report.inferred)
+    for (const auto &[longer, shorterOne] : inferred)
       shorter[regionAt.at(longer)].push_back(regionAt.at(shorterOne));
     for (const auto &[start, unused] : shorter) {
       std::vector<Region> work{start};

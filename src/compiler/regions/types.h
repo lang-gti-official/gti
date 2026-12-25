@@ -96,6 +96,18 @@ struct SignatureShape {
         return true;
     return false;
   }
+
+  // Whether the callers can have to provide that a position is `static`, or
+  // outlives another one (LC-7). A slot of a type argument is their choice in
+  // any case.
+  [[nodiscard]] bool inferableStatic(std::size_t longer) const {
+    if (longer >= names.size())
+      return true;
+    return unwritten[longer] && input[longer];
+  }
+  [[nodiscard]] bool inferableOutlives(std::size_t shorter) const {
+    return unwritten[shorter];
+  }
 };
 
 // What one compiler operation does with the borrows of its inputs, for one set

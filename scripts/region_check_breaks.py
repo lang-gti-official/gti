@@ -103,10 +103,13 @@ brk('a holder passed by value is not borrowed', BODY, '          values[i] = bor
 
 # --- what is reported instead of guessed
 brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrowed value that nothing makes");', '        if (!BROKEN) unsupported("a borrowed value that nothing makes");')
-brk('a callee without a body needs nothing', BODY, '      unsupported("a call of a function without a body here");', '      if (!BROKEN) unsupported("a call of a function without a body here");')
+brk('a callee without a body needs nothing', BODY, '    unsupported(std::string(missingCalleeBody));', '    if (!BROKEN) unsupported(std::string(missingCalleeBody));')
+brk('a callee without a body hides every error', CHECK, '    if (lacksCallee && report.unsupported.size() == 1 &&', '    if (!BROKEN && lacksCallee && report.unsupported.size() == 1 &&')
+brk('a callee without a body can undo no error', CHECK, '      needs.insert_or_assign(callee, relations);', '      if (!BROKEN) needs.insert_or_assign(callee, relations);')
+brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
 brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
-brk('a store in a global is an error in the body', CHECK, '          !(signature.unwritten[longer->second] &&', '          !(!BROKEN && signature.unwritten[longer->second] &&')
-brk('a written lifetime stored in a global is left to the callers', CHECK, '      if (longer->second < signature.names.size() &&', '      if (!BROKEN && longer->second < signature.names.size() &&')
+brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
+brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
 brk('a static result is left to the callers', BODY, '        if (region != staticRegion &&\n            output.positionOf.at(region) >= shape->names.size())', '        if (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size())')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
 

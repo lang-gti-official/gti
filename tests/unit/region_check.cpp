@@ -771,9 +771,28 @@ int writtenOwn() {
 int looked() { int x = 2; return look(View<_>(x)); }
 int lookedWritten() { int x = 2; return lookWritten(View<_>(x)); }
 int counted() { return count(1); }
+int conflict() {
+  mut int x = 1; View<_> seen{x};
+  int first = look(seen);
+  x = 2;
+  return first + seen.get();
+}
+class Two<lifetime a, lifetime b> {
+  mut View<a> one;
+  View<b> two;
+public:
+  Two(View<a> one, View<b> two) : one(one), two(two) {}
+  void crossed() mut { [[discard]] look(this.two); this.one = this.two; }
+  void perhaps(View<_> next) mut { [[discard]] look(next); this.one = next; }
+};
+int both() {
+  int n = 1; mut Two two{View<_>(n), View<_>(n)};
+  two.crossed(); two.perhaps(View<_>(n));
+  return 0;
+}
 int main() {
   return unknown() + written() + writtenOwn() + looked() + lookedWritten() +
-         counted();
+         counted() + conflict() + both();
 }
 )",
                {{"unknown", unsupported},
@@ -782,7 +801,12 @@ int main() {
                 // `look` could keep its argument in a global.
                 {"looked", unsupported},
                 {"lookedWritten", accepted},
-                {"counted", accepted}});
+                {"counted", accepted},
+                // No body of `look` could undo these two errors.
+                {"conflict", rejected, "conflicts"},
+                {"Two::crossed", rejected, "'b' must outlive 'a'"},
+                // If `look` keeps `next` in a global, `next` is `static`.
+                {"Two::perhaps", unsupported}});
 }
 
 // LC-7: a global keeps only what is `static`. Where the lifetime of an input
