@@ -2425,7 +2425,7 @@ DIFFERENCES = Group(
             own_name("parameter_written", (
                 "Cursor pass(Cursor<a> other) { return Cursor(other.item); }",
                 "fn pass(&self, other: Self) -> Self { Cursor { item: other.item } }"),
-                ("d = d.pass(first);", "d = d.pass(first);")))),
+                ("d = d.pass(first);", "d = d.pass(first);"), "-> Self"))),
         Shape("late_receiver", (
             late("local", "d.decode(d.step());", *in_order("d")),
             late("local_passed", "d.decode(bump(d));", "let x = bump(&mut d); d.decode(x);",

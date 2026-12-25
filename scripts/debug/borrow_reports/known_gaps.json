@@ -1204,6 +1204,31 @@
    "name": "pr1202_list_of_guards_returned",
    "got": "accept",
    "report": "#1202"
+  },
+  {
+   "name": "i1433_view_in_list_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_generic_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_function_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_interface_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
   }
  ],
  "new": [
