@@ -550,29 +550,29 @@ class Base {
   int& value;
 public:
   Base(int& value) : value(value) {}
-  virtual Base& same() { return this; }
+  virtual mut Base& put(int n) mut { return this; }
   virtual Base copy(Base& other) { return this; }
   virtual Base other(Base& other) { return this; }
 };
 class Derived : public Base {
 public:
   Derived(int& value) : Base(value) {}
-  Base& same() override { return this; }
+  mut Base& put(int n) mut override { return this; }
   Base copy(Base& other) override { Base& mine = this; return mine; }
   Base other(Base& other) override { return other; }
 };
 int main() {
   int value = 1;
-  Derived derived{value};
-  Base& base = derived;
-  Base same = base.same();
-  Base copy = base.copy(same);
+  mut Derived derived{value};
+  mut Base& base = derived;
+  mut Base& again = base.put(1).put(2);
+  Base copy = base.copy(derived);
   Base other = base.other(copy);
   return 0;
 }
 )",
-               {{"Base::same", accepted},
-                {"Derived::same", accepted},
+               {{"Base::put", accepted},
+                {"Derived::put", accepted},
                 {"Derived::copy", accepted},
                 {"Derived::other", rejected}});
 }
