@@ -235,15 +235,10 @@ public:
          cast("Counting", "Reader", "2:5 3:static 5:2") +
          cast("Further", "Reader", "2:5 3:static 5:2") +
          cast("Further", "Counting", "2:5 3:6 5:2 6:3") +
-         // No lifetime of the object names the base's slot. It is not `static`.
-         withFlow(
-             classes + "void sample(Computed<std::string_view()>& object, "
-                       "Reader<std::string_view>& target) {}\n",
-             IntrinsicKind::UniqueOwnerUpcast,
-             [](const IntrinsicFlow &flow, const IntrinsicUse &) {
-               return flow.incomplete.has_value();
-             },
-             own) +
+         // The class has a slot of its own for what its base computes.
+         related(classes + "void sample(Computed<std::string_view()>& object, "
+                           "Reader<std::string_view>& target) {}\n",
+                 IntrinsicKind::UniqueOwnerUpcast, "2:4 4:2", own) +
          // An unrelated class is not a base.
          withFlow(
              classes + "void sample(Direct<std::string_view>& object, "

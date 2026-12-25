@@ -89,10 +89,6 @@ struct RegionCheckReport {
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes);
 
-// A reason to leave a body unsupported that no program should lead to starts
-// with this.
-inline constexpr std::string_view internalErrorReason = "internal error: ";
-
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
 // with them, and tools treat such a line as a failure.
