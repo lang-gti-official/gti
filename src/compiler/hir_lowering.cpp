@@ -1914,6 +1914,25 @@ private:
     // visitation order, and class statics share the module body with globals.
   }
 
+  // The references that an object keeps in its fields, bases and parts.
+  std::size_t storedReferences(HirClassInstanceId id, std::size_t depth = 0) {
+    if (depth == 16)
+      return 0;
+    std::vector<SemanticType> parts;
+    for (const auto &base : output.program.classes[id - 1].bases)
+      parts.push_back(base.type);
+    for (const auto &field : output.program.classes[id - 1].fields)
+      parts.push_back(field.info.type);
+    std::size_t count = 0;
+    for (const SemanticType &part : parts)
+      if (part.kind == SemanticType::Reference)
+        ++count;
+      else if (part.kind == SemanticType::Class)
+        if (const auto nested = enqueueClass(part))
+          count += storedReferences(*nested, depth + 1);
+    return count;
+  }
+
   // An application may construct what its package never does.
   void seedPackageConstructor(const ConstructorDecl &declaration,
                               const ConstructorInfo &info) {
@@ -1951,7 +1970,9 @@ private:
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = *info.borrowParameter;
       construction.borrowAccess = info.borrowAccess;
-      construction.borrowArguments = info.borrowParameters;
+      // As in a source call: one stored reference names its first supplier.
+      if (!uncalledConstructors || storedReferences(*instance) != 1)
+        construction.borrowArguments = info.borrowParameters;
     } else if (info.completeBorrow &&
                !info.completeBorrow->dependencies.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
