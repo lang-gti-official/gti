@@ -38,6 +38,18 @@ BORROW, OTHER = "x.gti:1:1: error[GTI-S2017]: borrowed\n", "x.gti:1:1: error[GTI
 
 
 class Judge(unittest.TestCase):
+    def test_program_that_compiles_today_is_judged_behind_its_stop(self):
+        def said(kind, refusal="", beside=""):
+            return gate.still_valid({"new": {"kind": kind, "behind_refusal": refusal, "beside_error": beside}})
+        self.assertEqual(said("accept"), RIGHT)
+        self.assertEqual(said("reject"), FALSE)
+        self.assertEqual(said("unsupported"), UNSUPPORTED)
+        self.assertEqual(said("not reached", refusal="accept"), RIGHT)
+        self.assertEqual(said("not reached", refusal="reject"), FALSE)
+        self.assertEqual(said("ice", beside="unsupported"), UNSUPPORTED)
+        for unknown in (said("not reached"), said("ice", beside="no MIR"), said("ice", refusal="accept")):
+            self.assertEqual(unknown, NOT_JUDGED)
+
     def test_reads_the_verdict(self) -> None:
         for status, output, kind in (
                 (0, GOOD, "accept"), (0, BAD, "reject"), (1, BAD + BORROW, "reject"),

@@ -1,6 +1,6 @@
 {
  "about": "What the new checker judges as rustc does, measured on `commit`. By shape: rejected wrong pairs, wrong pairs, accepted right pairs, right pairs. `too_strict` names the right pairs that it rejects.",
- "commit": "19207e6c0",
+ "commit": "68a6ae5af",
  "shapes": {
   "async_result": [0, 29, 0, 21],
   "async_store": [0, 22, 0, 21],
@@ -15,7 +15,7 @@
   "capture_copy": [8, 8, 12, 20],
   "capture_reference": [9, 18, 14, 24],
   "construct": [18, 26, 24, 39],
-  "constructor_lifetime": [54, 88, 84, 91],
+  "constructor_lifetime": [56, 88, 84, 91],
   "consumed": [20, 24, 40, 40],
   "container": [27, 45, 32, 55],
   "container_variance": [149, 168, 45, 144],
@@ -89,7 +89,7 @@
   "store_into_capture": [14, 22, 12, 21],
   "stored_function": [2, 20, 0, 12],
   "task_argument": [0, 12, 0, 20],
-  "task_borrow": [11, 17, 0, 23],
+  "task_borrow": [4, 17, 0, 23],
   "temporary": [35, 42, 38, 44],
   "two_phase": [16, 19, 14, 23],
   "two_steps": [6, 16, 3, 10],

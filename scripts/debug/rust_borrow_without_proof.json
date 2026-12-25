@@ -4,44 +4,11 @@
  "types with lifetimes": "a lifetime written in the body, a member whose lifetimes are not kept, a name that can bring a lifetime",
  "no_wrong_pair_rejected": [
   {
-   "shape": "captured",
-   "pairs": 28,
-   "first": [
-    "closures"
-   ]
-  },
-  {
-   "shape": "store_into_capture",
-   "pairs": 22,
-   "first": [
-    "closures",
-    "mutable globals"
-   ],
-   "internal_errors": "5, message 11"
-  },
-  {
    "shape": "erased_swap",
    "pairs": 22,
    "first": [
     "closures"
    ]
-  },
-  {
-   "shape": "called_through_value",
-   "pairs": 15,
-   "first": [
-    "closures",
-    "types with lifetimes"
-   ],
-   "note": "3 also need virtual methods that relate the lifetimes of their type arguments"
-  },
-  {
-   "shape": "initialized_capture",
-   "pairs": 13,
-   "first": [
-    "closures"
-   ],
-   "refused_today": "2: 1 unsupported behind it, 1 message 18"
   },
   {
    "shape": "global_state",
@@ -113,13 +80,6 @@
  ],
  "no_right_pair_accepted": [
   {
-   "shape": "returned",
-   "pairs": 45,
-   "first": [
-    "types with lifetimes"
-   ]
-  },
-  {
    "shape": "payload_position",
    "pairs": 14,
    "first": [
@@ -127,144 +87,11 @@
    ]
   },
   {
-   "shape": "written_in_body",
-   "pairs": 99,
-   "first": [
-    "types with lifetimes"
-   ],
-   "note": "9 also need closures"
-  },
-  {
-   "shape": "kept",
-   "pairs": 282,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "30 message 11, 6 message 20"
-  },
-  {
-   "shape": "method",
-   "pairs": 270,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "30 message 11, 6 message 20"
-  },
-  {
-   "shape": "constructor",
-   "pairs": 90,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "14 #1395, 7 message 11"
-  },
-  {
-   "shape": "out_parameter",
-   "pairs": 81,
-   "first": [
-    "types with lifetimes"
-   ],
-   "note": "2 bodies are left unfinished by today's error"
-  },
-  {
-   "shape": "virtual_store",
-   "pairs": 24,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "5 message 11, 2 message 12"
-  },
-  {
-   "shape": "override_keeps",
-   "pairs": 24,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "7 message 11",
-   "note": "1 body is left unfinished by today's error"
-  },
-  {
-   "shape": "quiet_member",
-   "pairs": 32,
-   "first": [
-    "types with lifetimes"
-   ],
-   "refused_today": "13: 3 unsupported behind it, 10 stop at a second refusal"
-  },
-  {
-   "shape": "from_temporary",
-   "pairs": 12,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "2 message 3, 2 #1445",
-   "refused_today": "2, message 3 behind it"
-  },
-  {
-   "shape": "unguarded_returned",
-   "pairs": 10,
-   "first": [
-    "types with lifetimes"
-   ],
-   "internal_errors": "4 message 8",
-   "refused_today": "4, message 8 behind it"
-  },
-  {
-   "shape": "untyped_handle",
-   "pairs": 19,
-   "first": [
-    "types with lifetimes",
-    "pointers that hide where their object's borrows are kept"
-   ]
-  },
-  {
-   "shape": "captured",
-   "pairs": 36,
-   "first": [
-    "closures"
-   ],
-   "internal_errors": "14 #1366"
-  },
-  {
-   "shape": "capture_copy",
-   "pairs": 20,
-   "first": [
-    "closures"
-   ],
-   "internal_errors": "8 #1366"
-  },
-  {
-   "shape": "capture_reference",
-   "pairs": 26,
-   "first": [
-    "closures"
-   ],
-   "internal_errors": "8 with the message of #1306, #1426, #896 and #1319"
-  },
-  {
-   "shape": "initialized_capture",
-   "pairs": 24,
-   "first": [
-    "closures"
-   ],
-   "internal_errors": "3 #1366",
-   "refused_today": "4: 2 unsupported behind it, 2 message 18"
-  },
-  {
    "shape": "erased_swap",
    "pairs": 29,
    "first": [
     "closures"
    ]
-  },
-  {
-   "shape": "called_through_value",
-   "pairs": 21,
-   "first": [
-    "closures",
-    "types with lifetimes"
-   ],
-   "note": "4 also need virtual methods that relate the lifetimes of their type arguments"
   },
   {
    "shape": "erased_reference",
@@ -283,14 +110,6 @@
    "refused_today": "42: 36 unsupported behind it, 6 message 10"
   },
   {
-   "shape": "callable_owns_list",
-   "pairs": 48,
-   "first": [
-    "closures"
-   ],
-   "refused_today": "48 by S2018 and S2019; no setting overlooks these two"
-  },
-  {
    "shape": "stored_function",
    "pairs": 12,
    "first": [
@@ -298,15 +117,6 @@
    ],
    "internal_errors": "1 #1363",
    "refused_today": "11; no setting overlooks these two"
-  },
-  {
-   "shape": "store_into_capture",
-   "pairs": 21,
-   "first": [
-    "closures",
-    "mutable globals"
-   ],
-   "internal_errors": "6 message 11"
   },
   {
    "shape": "global_state",
@@ -370,14 +180,6 @@
     "today's S2127"
    ],
    "refused_today": "30: 6 accepted behind it, 12 unsupported, 12 `explicit return-borrow` errors"
-  },
-  {
-   "shape": "disjoint_cursor",
-   "pairs": 16,
-   "first": [
-    "false rejection"
-   ],
-   "note": "planned: a borrow of one element, kept past its step of a `mut` loop, stops the next step"
   },
   {
    "shape": "late_receiver",

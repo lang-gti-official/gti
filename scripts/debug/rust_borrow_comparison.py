@@ -656,6 +656,8 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
     refused, broken = Verdict(""), judge_beside_error(output)
     if new.kind in (NOT_REACHED, TAKEN_BACK) or new.kind == ICE and broken.kind in ("", "no MIR"):
         _, output = ask(",past-refusals,beside-errors")
+        if "unknown value" in output:  # An older check does not take the two words together.
+            _, output = ask(",past-refusals")
         refused = judge_beside_error(output, "past-refusal ")
         broken = judge_beside_error(output) if new.kind != ICE or not broken.kind else broken
     new.behind_refusal, new.beside_error = refused.kind, broken.kind

@@ -17,5 +17,6 @@
  {"name": "kept_task", "match": "*/kept_task.*", "pairs": 322},
  {"name": "own_beside", "match": "*/own_beside.*", "pairs": 420},
  {"name": "block_end", "match": "*/block_end.*", "pairs": 160},
- {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80}
+ {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80},
+ {"name": "must_compile", "keys": "must_compile.keys", "pairs": 379, "stays_valid": true}
 ]

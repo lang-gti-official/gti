@@ -10,7 +10,9 @@ The large comparison with rustc is `rust_borrow_comparison.py run`. This one tak
 goes first. Its parts:
 
     borrow_gate/sets.json       hand-written programs, `borrow_gate/SET/PROGRAM.gti`
-    borrow_gate/pairs.json      generated pairs, compared with the recorded verdicts of rustc
+    borrow_gate/pairs.json      generated pairs, compared with the recorded verdicts of rustc.
+                                `must_compile` is a list of valid ones that users can compile
+                                today. None may be rejected at the switch, so no record excuses that
     borrow_gate/projects.json   the projects of `examples/`, built with the check
     examples                    each program in `examples/` that is not in a project
     past bugs                   `borrow_reports.py run --checker new`
@@ -416,7 +418,8 @@ class Gate:
                 run = subprocess.run(
                     [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", self.compiler,
                      "--new", self.compiler, "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
-                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed, "--only", one["match"]], capture_output=True, text=True)
+                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
+                     *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
                 results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
                 # What the comparison itself finds wrong with these pairs.
                 self.problems += [f"{name}: {found}" for found in (json.loads(failed.read_text(encoding="utf-8")) if failed.exists()
@@ -425,9 +428,16 @@ class Gate:
                 self.pairs_as_default(name, results)
             if len(results) != one["pairs"]:
                 self.problems.append(f"{name}: {len(results)} pairs, not {one['pairs']}: {(run.stdout + run.stderr)[-300:]}")
-            self.report(name, {r["key"]: r["rust"]["kind"] for r in results},
-                        {r["key"]: (pair_outcome(r, one.get("caller_blamed", False)), r["new"]["message"][:200]
-                                    or " ".join(r["new"]["codes"])) for r in results})
+            stays = one.get("stays_valid", False)
+            found = {r["key"]: (still_valid(r) if stays else pair_outcome(r, one.get("caller_blamed", False)),
+                                r["new"]["message"][:200] or " ".join(r["new"]["codes"])) for r in results}
+            self.report(name, {r["key"]: r["rust"]["kind"] for r in results}, found)
+            if stays:
+                # Users compile these programs today. A record must not make it right that they no longer can.
+                self.problems += [f"{name}: {key}: {what}, and it compiles before the switch"
+                                  for key, (what, _) in found.items() if what not in (RIGHT, UNSUPPORTED)]
+                behind = sum(r["new"]["kind"] in ("not reached", "ice") for r in results)
+                print(f"  judged behind an error of today's compiler: {behind}")
 
     def pairs_as_default(self, name: str, results: list[dict]) -> None:
         known = {case.key: case for case in cases()}
@@ -509,6 +519,13 @@ def pair_outcome(result: dict, caller_blamed: bool) -> str:
     # A false rejection may come beside the right one.
     said_so = set(new["codes"]) & BODY if result["rust"]["relation"] else set(new["codes"]) - BODY
     return RIGHT if said_so else ELSEWHERE
+
+
+def still_valid(result: dict) -> str:
+    """The outcome of a program that compiles today, also when today's compiler no longer builds it."""
+    new = result["new"]
+    kind = (new["behind_refusal"] if new["kind"] == "not reached" else new["beside_error"] if new["kind"] == "ice" else new["kind"])
+    return {"accept": RIGHT, "reject": FALSE, "unsupported": UNSUPPORTED, "crash": CRASH}.get(kind, NOT_JUDGED)
 
 
 def main(arguments: list[str] | None = None) -> int:
