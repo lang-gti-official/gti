@@ -16599,8 +16599,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                     referent.kind == SemanticType::StringView)
               ? findMirTemporaryCarrierDependency(body, *place)
               : MirTemporaryCarrierDependency{};
-      const bool borrowed = captureDependency ||
-                            (place && mirJoinedView(*place, materialization));
+      const bool borrowed =
+          captureDependency ||
+          (place && mirUnloanedView(body, *place, materialization));
       const bool callableConstruction =
           producer && producer->kind == MirInstructionKind::Compute &&
           ((referent.kind == SemanticType::Lambda &&
@@ -17620,7 +17621,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       // An explicitly moved local is materialized the same way, in its own
       // hidden slot.
       const auto materialization =
-          source && source->root == MirPlaceRootKind::Temporary
+          source && (source->root == MirPlaceRootKind::Temporary ||
+                     source->root == MirPlaceRootKind::Value)
               ? findMirTemporaryMaterialization(body, *source,
                                                 source->sourceValue)
               : MirTemporaryMaterialization{};
@@ -17641,7 +17643,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
            source->type.kind != SemanticType::StringView) ||
           source->access != AccessMode::Mutable ||
           source->traits.containsBorrowedState !=
-              (receiver || mirJoinedView(*source, materialization)) ||
+              (receiver || mirUnloanedView(body, *source, materialization)) ||
           (!receiver && loan.storedDependency != 0)) {
         return failure(body, owner,
                        "call-argument loan " + std::to_string(loan.id) +

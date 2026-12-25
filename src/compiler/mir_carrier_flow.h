@@ -47,6 +47,12 @@ mirJoinedView(const MirPlace &place,
          load->operands.front().place == place.id;
 }
 
+// A text temporary without a stored loan of its own: a joined view, or text
+// that belongs to the caller.
+[[nodiscard]] bool
+mirUnloanedView(const MirBody &body, const MirPlace &place,
+                const MirTemporaryMaterialization &materialization);
+
 // A passive class value copied from an owned constructor field. This shape
 // alone grants no authority: the completed CFG must prove what the read holds.
 [[nodiscard]] inline bool mirConstructorFieldCopy(const MirBody &body,

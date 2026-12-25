@@ -1085,6 +1085,10 @@ contract and every selected staged input independently has known-empty live
 and expired carrier facts. Missing facts, expression traits and absence of a
 result loan do not establish ownerlessness. The ordinary materialization,
 consumer result, argument loan and full-expression cleanup checks still apply.
+The same argument may take text that a call copies out of the one field its
+contract names if the object is a parameter or the receiver, or lies inside of
+one. The caller owns that text, so no loan of this body stands for it. The proof
+fails if the carrier flow knows an owner in this body, or an expired one.
 A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry

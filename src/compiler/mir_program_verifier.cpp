@@ -2017,6 +2017,38 @@ mirFieldTypeThroughBases(const MirProgram &program,
     const std::function<bool(HirFunctionInstanceId)> &completeReturnProof) {
   const mir_detail::MirBodyReadScope readScope(body);
   std::optional<MirCarrierFlow> ownerlessInputs;
+  // The caller owns the text that a call copies out of a parameter's field, or
+  // out of the receiver's. The call itself was verified to need no loan. If the
+  // flow knows an owner in this body, that text is not the caller's.
+  const auto callerTextProducer = [&](const MirInstruction &producer,
+                                      const MirFunctionInstance &target) {
+    if (!mir_detail::callerTextResult(body, producer) ||
+        producer.borrowOrigin != target.returnBorrowOrigin ||
+        producer.borrowAccess != target.returnBorrowAccess ||
+        producer.borrowArgument != target.returnBorrowParameter ||
+        producer.borrowFields != target.returnBorrowFields)
+      return false;
+    const auto &operand = producer.borrowOrigin == BorrowOriginKind::Receiver
+                              ? *producer.receiver
+                              : producer.operands[producer.borrowArgument];
+    const auto *input = operand.kind == MirOperandKind::Value
+                            ? definitionFor(body, operand.value)
+                            : nullptr;
+    if (!input)
+      return false;
+    if (!ownerlessInputs)
+      ownerlessInputs = deriveMirCarrierFlow(body, &program);
+    const auto held = ownerlessInputs->reads.find(input->id);
+    const auto expired = ownerlessInputs->unavailableReads.find(input->id);
+    const auto ownedHere = [&](MirLoanId id) {
+      const auto *loan = body.findLoan(id);
+      return !loan || !loan->entry;
+    };
+    return (held == ownerlessInputs->reads.end() || !held->second ||
+            std::ranges::none_of(*held->second, ownedHere)) &&
+           (expired == ownerlessInputs->unavailableReads.end() ||
+            !expired->second || expired->second->empty());
+  };
   // A text relay can publish no Stored loan when every declared supplier
   // independently holds no live or expired dependency at its staged read.
   // Neither an absent loan nor an earlier expression trait proves this.
@@ -2712,7 +2744,8 @@ mirFieldTypeThroughBases(const MirProgram &program,
               (target != nullptr && argumentPlace != nullptr &&
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
-                retainedCarrier || ownerlessTextProducer(*producer, *target)));
+                retainedCarrier || ownerlessTextProducer(*producer, *target) ||
+                callerTextProducer(*producer, *target)));
         } else if (producer && argumentPlace &&
                    producer->kind == MirInstructionKind::Compute &&
                    producer->info.type == argumentPlace->type &&
