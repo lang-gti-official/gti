@@ -725,7 +725,8 @@ auto SemanticVisitor::Impl::resultBorrowsContentsOnly(
       (unit->role != SourceUnitRole::StandardLibrary && !unit->prelude))
     return true;
   // Lowering does not look into the library's bodies. One that takes or holds
-  // a callable can return what that makes from any reference.
+  // a callable can return what that makes from any reference. A method of T
+  // that a requires-expression finds cannot: its result must be owned.
   const auto mentions = [](const auto &self, const SemanticType &type,
                            const SemanticType &parameter) -> bool {
     return type == parameter ||

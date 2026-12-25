@@ -1,5 +1,6 @@
-// A getter with a compile-time branch or a closure is refused even where it
-// lends no storage: what such a body returns is not examined (#1486).
+// A getter is refused even where it lends no storage if it, or a function it
+// calls, has a compile-time branch, a closure or a call that changes an object:
+// what such a body returns is not examined (#1486).
 //@ check-fail
 import std.meta;
 
@@ -9,7 +10,7 @@ struct Num<lifetime a> {
 };
 class Cell<T> {
   mut T item;
-  int own = 1;
+  mut int own = 1;
 
 public:
   Cell(T item) : item(item) {}
@@ -25,17 +26,34 @@ public:
     int number = read();
     return this.item;
   }
+  int kind() {
+    if constexpr (std::meta::type_of<T>().is_struct()) { return 1; }
+    return 0;
+  }
+  T called_branch() {
+    int number = this.kind();
+    return this.item;
+  }
+  void count() mut { this.own += 1; }
+  T counted() mut {
+    this.count();
+    return this.item;
+  }
 };
 void same_arms<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.same_arms()); }  //~ ERROR GTI-S2045
 void closure<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.closure()); }  //~ ERROR GTI-S2045
+void called_branch<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.called_branch()); }  //~ ERROR GTI-S2045
+void counted<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.counted()); }  //~ ERROR GTI-S2045
 
 int main() {
   int number = 4;
   mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
   {
-    Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
+    mut Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
     same_arms(to, from);
     closure(to, from);
+    called_branch(to, from);
+    counted(to, from);
   }
   return 0;
 }

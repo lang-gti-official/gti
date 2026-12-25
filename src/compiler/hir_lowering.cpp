@@ -4327,10 +4327,11 @@ private:
   }
 
   // A generic body is checked for every T, so it cannot make a T from the
-  // storage of an input. Three things can: a branch or loop that is checked
-  // only for concrete types, a closure, and a call whose own result says less
-  // or whose callee is unknown.
-  // An override answers for the method it overrides. The standard library is
+  // storage of an input. A compile-time branch and a closure are checked only
+  // for concrete types, and a call that changes an object can put such a T
+  // into it, as `emplace_back(args...)` does. A result is what the inputs hold
+  // only if its body, and every function it calls, has none of these. An
+  // override answers for the method it overrides. The standard library is
   // trusted, whether or not its bodies are lowered.
   void settleContentsOnlyResults() {
     auto &functions = output.program.functions;
@@ -4352,21 +4353,6 @@ private:
         failed.push_back(node);
       }
     };
-    std::unordered_map<FunctionId, std::size_t> roots;
-    for (std::size_t index = 0; index < functions.size(); ++index) {
-      const auto &function = functions[index];
-      if (function.resultBorrowsContentsOnly)
-        reach(index);
-      else
-        fail(index);
-      for (const FunctionId root : function.virtualRoots) {
-        const auto [entry, first] = roots.emplace(root, index);
-        if (!first) {
-          users[index].push_back(entry->second);
-          users[entry->second].push_back(index);
-        }
-      }
-    }
     const auto byValueObject = [](const SemanticType &type) {
       return type.kind != SemanticType::Void &&
              type.kind != SemanticType::RawPointer &&
@@ -4374,28 +4360,54 @@ private:
              !(type.kind >= SemanticType::Int8 &&
                type.kind <= SemanticType::Char);
     };
+    const auto changesInput = [](const std::vector<SemanticType> &parameters) {
+      return std::any_of(parameters.begin(), parameters.end(),
+                         [](const SemanticType &type) {
+                           return type.kind == SemanticType::Reference &&
+                                  type.referenceAccess == AccessMode::Mutable;
+                         });
+    };
+    std::unordered_map<FunctionId, std::size_t> roots;
+    for (std::size_t index = 0; index < functions.size(); ++index) {
+      const auto &function = functions[index];
+      if (function.resultBorrowsContentsOnly)
+        reach(index);
+      else if (byValueObject(function.returnType))
+        fail(index);
+      for (const FunctionId root : function.virtualRoots) {
+        reach(index);
+        const auto [entry, first] = roots.emplace(root, index);
+        if (!first) {
+          users[index].push_back(entry->second);
+          users[entry->second].push_back(index);
+        }
+      }
+    }
     while (!pending.empty()) {
       const std::size_t node = pending.back();
       pending.pop_back();
-      const bool function = node < functions.size();
-      const HirBody &body = function
-                                ? functions[node].body
-                                : constructors[node - functions.size()].body;
+      const auto *function =
+          node < functions.size() ? &functions[node] : nullptr;
+      const auto *constructor =
+          function ? nullptr : &constructors[node - functions.size()];
       const Token *name = nullptr;
-      if (function && functions[node].source != nullptr)
-        name = &functions[node].source->name();
-      if (!function && constructors[node - functions.size()].source != nullptr)
-        name = &constructors[node - functions.size()].source->name();
-      if (name != nullptr && trustedSources.contains(name->source.text()))
+      if (function && function->source != nullptr)
+        name = &function->source->name();
+      if (constructor && constructor->source != nullptr)
+        name = &constructor->source->name();
+      if (name != nullptr && trustedSources.contains(name->source.text())) {
+        // Such a constructor makes what it holds from other types.
+        if (constructor && !constructor->typeArguments.empty())
+          fail(node);
         continue;
-      const bool omitted =
-          function ? functions[node].bodyOmitted
-                   : constructors[node - functions.size()].bodyOmitted;
-      if (omitted || std::any_of(body.statements.begin(), body.statements.end(),
-                                 [](const HirStatement &statement) {
-                                   return statement.kind ==
-                                          HirStatementKind::CompileTimeBranch;
-                                 })) {
+      }
+      const HirBody &body = function ? function->body : constructor->body;
+      if ((function ? function->bodyOmitted : constructor->bodyOmitted) ||
+          std::any_of(body.statements.begin(), body.statements.end(),
+                      [](const HirStatement &statement) {
+                        return statement.kind ==
+                               HirStatementKind::CompileTimeBranch;
+                      })) {
         fail(node);
         continue;
       }
@@ -4403,31 +4415,41 @@ private:
         users[target].push_back(node);
         reach(target);
       };
-      if (!function)
-        for (const auto &initializer :
-             constructors[node - functions.size()].initializers)
+      const auto constructs = [&](HirConstructorInstanceId target) {
+        if (target == 0 || target > constructors.size())
+          return;
+        if (changesInput(constructors[target - 1].parameterTypes))
+          fail(node);
+        uses(functions.size() + target - 1);
+      };
+      if (constructor)
+        for (const auto &initializer : constructor->initializers)
           if (initializer.constructorTarget)
-            uses(functions.size() + *initializer.constructorTarget - 1);
+            constructs(*initializer.constructorTarget);
       for (const HirValue &value : body.values) {
         // The callee of an erased or expanded call is not named here.
         const bool unknownCall = (value.kind == HirValueKind::Call ||
                                   value.kind == HirValueKind::PackExpansion ||
+                                  value.kind == HirValueKind::PackFold ||
                                   value.kind == HirValueKind::Await) &&
                                  !value.functionTarget &&
-                                 !value.constructorTarget &&
-                                 byValueObject(value.info.type);
+                                 !value.constructorTarget;
         if (value.kind == HirValueKind::Lambda || value.lambdaTarget ||
             unknownCall) {
           fail(node);
           break;
         }
         if (value.functionTarget && *value.functionTarget != 0 &&
-            *value.functionTarget <= functions.size() &&
-            byValueObject(functions[*value.functionTarget - 1].returnType))
+            *value.functionTarget <= functions.size()) {
+          const auto &callee = functions[*value.functionTarget - 1];
+          if ((callee.owner && !callee.staticMember &&
+               callee.receiverMutability == ReceiverMutability::Mutable) ||
+              changesInput(callee.parameterTypes))
+            fail(node);
           uses(*value.functionTarget - 1);
-        if (value.constructorTarget && *value.constructorTarget != 0 &&
-            *value.constructorTarget <= constructors.size())
-          uses(functions.size() + *value.constructorTarget - 1);
+        }
+        if (value.constructorTarget)
+          constructs(*value.constructorTarget);
       }
     }
     while (!failed.empty()) {
