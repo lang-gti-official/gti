@@ -610,6 +610,57 @@ PROMISES = Shape("override_promises", (
               "fn pick<'b, 'a>(&self, x: $Q, y: $P) -> $P { y }", **OTHER)))
 
 
+def consumed(method: str, destructor: str, stored: str, receiver: str) -> Route:
+    """A `&&` method returns a borrow through the stored reference of an object that ends (#1438).
+
+    The destructor writes through that reference after the call, while the borrow is in use.
+    One that only reads does no harm. Rust can't move a base out of a type with `Drop`, so its
+    method belongs to the outer struct; that struct holds the base and has the destructor.
+    """
+    writes = stored == "mut"
+    holds, name = destructor == "field", "guard.to" if destructor == "field" else "to"
+    kind = "mut Box&<o>" if writes else "Box&<o>"
+    body = "this.to.value = 99;" if writes else "int seen = this.to.value;"
+    rust_kind = "&'o mut Box" if writes else "&'o Box"
+
+    def end(where: str, of: str) -> str:
+        return f"  ~{of}() {{ {body} }}\n" if where == destructor else ""
+
+    def rust_end(of: str, path: str) -> str:
+        act = f"self.{path}.value = 99;" if writes else f"let seen = self.{path}.value;"
+        return f"impl Drop for {of}<'_> {{ fn drop(&mut self) {{ {act} }} }}\n"
+
+    getter = f"  int&<o> consumed() && {{ return this.{name}.value; }}\n"
+    gti = "struct Box {\n  mut int value;\n  Box(int value) : value(value) {}\n};\n"
+    if holds:
+        gti += (f"class Guard<lifetime o> {{\npublic:\n  {kind} to;\n  Guard({kind} to) : to(to) {{}}\n"
+                + end("field", "Guard") + "};\n")
+    gti += ("class Holder<lifetime o> {\nprotected:\n"
+            + ("  mut Guard<o> guard;\n" if holds else f"  {kind} to;\n")
+            + f"public:\n  Holder({kind} to) : {'guard(Guard<o>(to))' if holds else 'to(to)'} {{}}\n"
+            + end("base", "Holder") + (getter if method == "base" else "") + "};\n"
+            f"class Loud<lifetime o> : public Holder<o> {{\npublic:\n  Loud({kind} to) : Holder<o>(to) {{}}\n"
+            + end("derived", "Loud") + (getter if method == "derived" else "") + "};")
+    path, guarded = "base.guard.to" if holds else "base.to", "guard: Guard<'o>"
+    rust = (f"struct Box {{ value: i32 }}\nstruct Guard<'o> {{ to: {rust_kind} }}\n"
+            f"struct Holder<'o> {{ {guarded if holds else 'to: ' + rust_kind} }}\nstruct Loud<'o> {{ base: Holder<'o> }}\n"
+            + (rust_end("Guard", "to") if holds else "")
+            + (rust_end("Loud", path) if destructor in ("base", "derived") else "")
+            + f"impl<'o> Loud<'o> {{ fn consumed(self) -> &'o i32 {{ &self.{path}.value }} }}")
+    borrow = "&mut kept" if writes else "&kept"
+    inner = f"guard: Guard {{ to: {borrow} }}" if holds else f"to: {borrow}"
+    made = f"Loud {{ base: Holder {{ {inner} }} }}"
+    call = (("int& r = Loud<_>(kept).consumed();", f"let r = {made}.consumed();")
+            if receiver == "temporary" else
+            ("mut Loud<_> loud{kept};\n  int& r = std::move(loud).consumed();",
+             f"let loud = {made};\n  let r = loud.consumed();"))
+    wrong = writes and destructor != "none"
+    return variant(f"{method}_{destructor}_{stored}_{receiver}", T(gti, rust), NONE, T(
+        "mut Box kept{3};\n  " + call[0], "let mut kept = Box { value: 3 };\n  " + call[1]),
+        Pair("r", "*r"), None, repeatable=False, inner=True, never=wrong, owners=("int",),
+        holders=ONE, twin=f"consumed.{method}_none_{stored}_{receiver}" if wrong else "")
+
+
 INHERITANCE = Group(
     "A base class is a field of the derived struct, and a base reference is a reference to "
     "that field. An interface is a trait, a call through it a call on `dyn Trait`. A written "
@@ -631,6 +682,13 @@ INHERITANCE = Group(
             unwritten_constructor("unwritten_constructor_leaf", LEAF_BASE, "x",
                                   holders=("class", "nested", "list"))),
               approximate="a base class is a field in Rust"),
+        # A receiver through a reference to the base cannot be written: `std::move` takes no
+        # reference (GTI-S2018).
+        Shape("consumed", tuple(
+            consumed(method, destructor, stored, receiver) for method in ("base", "derived")
+            for destructor in ("none", "base", "derived", "field") for stored in ("mut", "read")
+            for receiver in ("temporary", "moved")),
+              approximate="the method that Rust's Loud has for itself is inherited in GTI"),
         # An interface is a trait and a call through it one on `dyn Trait`: nothing differs.
         Shape("virtual_store", (
             sinks("direct", store=("l.put($O);", "l.put($O);")),
@@ -2484,26 +2542,36 @@ def elided_link(name: str, method: tuple[str, str], function: tuple[str, str], n
         unrelated=never, **options)
 
 
+ELIDED_RESULT = "a function's result with two lifetimes to choose from"
+
+
 def elided_forms() -> tuple[Route, ...]:
     """Each result as a method's and a function's, unwritten and written."""
     routes = []
     for holds, *unwritten, long in (("object", "$H(e)", "$H(x)", "$H(a)"),
                                     ("text", "$E", "$x", "$P")):
         for way in ("method", "function"):
-            def forms(result: tuple[str, str], written: bool):
+            def forms(result: tuple[str, str], written: bool, same_words: bool = False):
                 if way == "method":
                     return ((f"  {result[0]} get() {{ return this.item; }}\n",
                              f"  fn get<'x>(&'x self) -> {result[1]} {{ self.item }}\n"), ("", ""))
                 return (("", ""), (
                     f"{result[0]} get{'<lifetime a>' if written else ''}"
                     f"(Keeper{'<a>' if written else ''}& k) {{ return k.item; }}\n",
+                    f"fn get(k: &Keeper) -> {result[0].replace('(e)', '(_)').replace('$E', '&str')} "
+                    "{ k.item }\n" if same_words else
                     f"fn get<'x, 'a>(k: &'x Keeper<'a>) -> {result[1]} {{ k.item }}\n"))
             name = f"{way}_{holds}"
+
+            def unwritten_form(suffix: str, same_words: bool = False, **more) -> Route:
+                return elided(name + suffix, holds, *forms(unwritten, False, same_words),
+                              alive=suffix != "_unwritten", never=suffix == "_unwritten",
+                              twin="" if suffix != "_unwritten" else f"elided_result.{name}_written",
+                              **more)
             routes += [
-                elided(f"{name}_unwritten", holds, *forms(unwritten, False), alive=False, never=True,
-                       twin=f"elided_result.{name}_written"),
-                elided(f"{name}_unwritten_alive", holds, *forms(unwritten, False), alive=True,
-                       never=False),
+                *(unwritten_form(suffix) if way == "method" else unwritten_form(
+                    suffix, difference=ELIDED_RESULT, direct=unwritten_form(suffix, True))
+                  for suffix in ("_unwritten", "_unwritten_alive")),
                 elided(f"{name}_written", holds, *forms((long, long), True), alive=False,
                        never=False)]
     body = ("return this.item;", "self.item")
@@ -2585,11 +2653,12 @@ HINT = "$H(_) hint = $M($O;_);\n  ", "let hint = $M($O;_);\n  "
 UNCALLED = dict(repeatable=False, holders=ONE)
 
 
-def uncalled(name: str, functions, imports, wrong: str = "", owners=("int", "string")) -> Route:
+def uncalled(name: str, functions, imports, wrong: str = "", owners=("int", "string"),
+             **more) -> Route:
     """`wrong` names the route that is right."""
     return variant(name, functions, NONE, T("$H(_) out = $M($O;_);", "let out = $M($O;_);"),
                    Pair("read(out)", "read(&out)"), None, imports=imports, owners=owners,
-                   never=bool(wrong), unrelated=bool(wrong), twin=wrong, **UNCALLED)
+                   never=bool(wrong), unrelated=bool(wrong), twin=wrong, **more, **UNCALLED)
 
 
 def shortened(name: str) -> tuple[Route, ...]:
@@ -2640,14 +2709,21 @@ def shortened(name: str) -> tuple[Route, ...]:
         alone("in_mutex", "", "", "std::mutex<@>", "std::sync::Mutex<@>", "mutex"))
 
 
+SIGNATURE_CHANGES = "a callable's signature may change"
 CALLABLES = "function_ref", "function", "move_only_function", "transfer_function"
 
 
-def signature(result, parameter, kind: str = "") -> str:
+# What owns or refers to a callable in Rust. Its signature may not change at all, while the
+# signature of the function pointer that the Rust texts use may, as in GTI.
+OBJECTS = {"function_ref": "&'c (dyn {} + 'c)", "function": "Box<dyn {}>",
+           "move_only_function": "Box<dyn {}>", "transfer_function": "Box<dyn {} + Send>"}
+
+
+def signature(result, parameter, kind: str = "", rust_object: str = "") -> str:
     """A callable's type. Each part is a lifetime, another signature or None for an `int`."""
     def part(what) -> str:
         if isinstance(what, tuple):
-            return signature(*what, kind)
+            return signature(*what, kind, rust_object)
         return f"$H({what})" if what else "int" if kind else "i32"
     if not kind:  # unwritten in a signature means bound by it
         result, parameter = ("z" if what == "e" else what for what in (result, parameter))
@@ -2655,6 +2731,8 @@ def signature(result, parameter, kind: str = "") -> str:
     argument = part(parameter) if parameter else ""
     if kind:
         return f"std::{kind}<{'for<lifetime z> ' * bound}{part(result)}({argument})>"
+    if rust_object:
+        return OBJECTS[rust_object].format("for<'z> " * bound + f"Fn({argument}) -> {part(result)}")
     return "for<'z> " * bound + f"fn({argument}) -> {part(result)}"
 
 
@@ -2679,6 +2757,8 @@ CHANGES = {
     "nested_shorter": ((None, (None, "a")), (None, (None, "b")), ""),
     "nested_longer": ((None, (None, "b")), (None, (None, "a")), "nested_shorter"),
     "same": (("a", "b"), ("a", "b"), "")}
+# An object type may give up a lifetime that its signature binds, in Rust as well.
+SAME_IN_RUST = "same", "bound", "bound_to_written", "unwritten_to_written"
 BASIC = "parameter_longer", "parameter_shorter", "result_shorter", "result_longer"
 # How the callable is handed on: a parameter type and a result type.
 CARRIED = {"by_value": ("@", "@"), "read_only": ("@&<c>", "&'c @"), "mut": ("mut @&<c>", "&'c mut @"),
@@ -2699,34 +2779,49 @@ def signatures() -> tuple[Route, ...]:
                     if (way, change) != ("mut", "same"):
                         continue
                 x, y = (carried[0].replace("@", signature(*s, kind)) for s in (given, wanted))
-                u, v = (carried[1].replace("@", signature(*s)) for s in (given, wanted))
                 value = "x" if "&" in x[-5:] or kind == "function_ref" and way == "by_value" else "std::move(x)"
-                routes.append(uncalled(f"{kind}_{way}_{change}", T(
-                    f"{WRAP[0]}{y} change<lifetime a, lifetime b, lifetime c>({x} x, $H(a)&<b> hint) "
-                    f"{{ return {value}; }}",
-                    f"{WRAP[1]}fn change<'a, 'b, 'c>(x: {u}, hint: &'b $H(a)) -> {v} {{ x }}"),
-                    ("std.functional", "std.utility"),
-                    f"callable_variance.{kind}_{way}_{right}" if right else ""))
+
+                def handed_on(rust_object: str = "", **more) -> Route:
+                    u, v = (carried[1].replace("@", signature(*s, rust_object=rust_object))
+                            for s in (given, wanted))
+                    return uncalled(f"{kind}_{way}_{change}", T(
+                        f"{WRAP[0]}{y} change<lifetime a, lifetime b, lifetime c>({x} x, "
+                        f"$H(a)&<b> hint) {{ return {value}; }}",
+                        f"{WRAP[1]}fn change<'a, 'b, 'c>(x: {u}, hint: &'b $H(a)) -> {v} {{ x }}"),
+                        ("std.functional", "std.utility"),
+                        f"callable_variance.{kind}_{way}_{right}" if right else "", **more)
+                routes.append(handed_on() if right or change in SAME_IN_RUST else handed_on(
+                    difference=SIGNATURE_CHANGES, direct=handed_on(kind)))
         for change in BASIC:  # the class's own lifetime, kept in a field and handed on by a method
             given, wanted, right = CHANGES[change]
-            for way, gti, rust in (
-                    ("in_field", f"class Keep<lifetime a, lifetime b> {{\n  {signature(*wanted, kind)} item;\n"
-                     f"public:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : item(std::move(x)) {{}}\n}};",
-                     f"struct Keep<'a, 'b> {{ item: {signature(*wanted)}, rest: [&'b $H(a); 0] }}\n"
-                     f"impl<'a, 'b> Keep<'a, 'b> {{ fn new(x: {signature(*given)}, hint: &'b $H(a)) "
-                     "-> Self { Keep { item: x, rest: [] } } }"),
-                    ("by_method", f"class Keep<lifetime a, lifetime b> {{\n  {signature(*given, kind)} item;\n"
-                     f"  $H(a)&<b> hint;\npublic:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : "
-                     f"item(std::move(x)), hint(hint) {{}}\n  {signature(*wanted, kind)}&<this> get() "
-                     "{ return this.item; }\n};",
-                     f"struct Keep<'a, 'b> {{ item: {signature(*given)}, hint: &'b $H(a) }}\n"
-                     f"impl<'a, 'b> Keep<'a, 'b> {{ fn get(&self) -> &({signature(*wanted)}) {{ &self.item }} }}")):
-                routes.append(uncalled(f"{kind}_{way}_{change}", T(gti, rust),
-                                       ("std.functional", "std.utility"),
-                                       f"callable_variance.{kind}_{way}_{right}" if right else ""))
+            texts = {"in_field": (
+                f"class Keep<lifetime a, lifetime b> {{\n  {signature(*wanted, kind)} item;\n"
+                f"public:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : item(std::move(x)) {{}}\n}};",
+                "struct Keep<'a, 'b, 'c> { item: @w, rest: [&'c &'b $H(a); 0] }\n"
+                "impl<'a, 'b, 'c> Keep<'a, 'b, 'c> { fn new(x: @g, hint: &'b $H(a)) "
+                "-> Self { Keep { item: x, rest: [] } } }"),
+                "by_method": (
+                f"class Keep<lifetime a, lifetime b> {{\n  {signature(*given, kind)} item;\n"
+                f"  $H(a)&<b> hint;\npublic:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : "
+                f"item(std::move(x)), hint(hint) {{}}\n  {signature(*wanted, kind)}&<this> get() "
+                "{ return this.item; }\n};",
+                "struct Keep<'a, 'b, 'c> { item: @g, hint: &'b $H(a), rest: [&'c &'b $H(a); 0] }\n"
+                "impl<'a, 'b, 'c> Keep<'a, 'b, 'c> { fn get(&self) -> &(@w) { &self.item } }")}
+            for way, (gti, rust) in texts.items():
+                def kept(rust_object: str = "", **more) -> Route:
+                    text = rust
+                    for mark, types in (("@g", given), ("@w", wanted)):
+                        text = text.replace(mark, signature(*types, rust_object=rust_object))
+                    return uncalled(f"{kind}_{way}_{change}", T(gti, text),
+                                    ("std.functional", "std.utility"),
+                                    f"callable_variance.{kind}_{way}_{right}" if right else "", **more)
+                routes.append(kept() if right else kept(
+                    difference=SIGNATURE_CHANGES, direct=kept(kind)))
     return tuple(routes)
 
 
+CONTAINERS = {**{name: "$H(@)" for name in ("vector", "deque", "list", "forward_list")},
+              "array": "$H(@), 2", "map": "int, $H(@)"}
 # One row for each kind of type that has a lifetime `@`: in GTI, in Rust, how it may change
 # (`+` shorter, `-` longer, `=` not at all) and the modules it needs.
 KIND_ROWS = {
@@ -2755,11 +2850,63 @@ KIND_ROWS = {
     "span_lifetime": ("std::span<int, @>", "&'@ [i32]", "+", "span"),
     "mutable_span": ("std::mutable_span<$H(@)>&<c>", "&'c mut [$H(@)]", "=", "span"),
     "paired_span": ("std::paired_span<$H(@), int>&<c>", "&'c (*mut $H(@), *mut i32)", "=", "paired_span"),
-    "vector_iterator": ("std::vector<$H(@)>::iterator", "std::slice::Iter<'c, $H(@)>", "+", "vector"),
-    "deque_iterator": ("std::deque<$H(@)>::iterator", "std::collections::vec_deque::Iter<'c, $H(@)>", "+", "deque"),
-    "list_iterator": ("std::list<$H(@)>::iterator", "std::collections::linked_list::Iter<'c, $H(@)>", "+", "list"),
-    "map_key": ("std::map<std::string_view<@>, int>", "std::collections::BTreeMap<&'@ str, i32>", "+", "map string_view"),
-    "set": ("std::set<std::string_view<@>>", "std::collections::BTreeSet<&'@ str>", "+", "set string_view"),
+    **{f"{name}_iterator": (f"std::{name}<{item}>::const_iterator", "std::slice::Iter<'c, $H(@)>", "+", name)
+       for name, item in CONTAINERS.items()},
+    **{f"{name}_mut_iterator": (f"std::{name}<{item}>::iterator", "std::slice::IterMut<'c, $H(@)>", "=", name)
+       for name, item in CONTAINERS.items()},
+    "span_iterator": ("std::span<$H(@), c>::const_iterator", "std::slice::Iter<'c, $H(@)>", "+", "span"),
+    "mutable_span_iterator": ("std::mutable_span<$H(@)>::iterator", "std::slice::IterMut<'c, $H(@)>", "=", "span"),
+    "map_key": ("std::map<Key<@>, int>", "std::collections::BTreeMap<Key<'@>, i32>", "+", "map"),
+    "set": ("std::set<Key<@>>", "std::collections::BTreeSet<Key<'@>>", "+", "set"),
+    "set_key_iterator": ("std::set<Key<@>>::const_iterator", "std::slice::Iter<'c, Key<'@>>", "+", "set"),
+    "set_insert_iterator": ("std::set<Key<@>>::iterator", "std::slice::IterMut<'c, Key<'@>>", "=", "set"),
+    "unordered_map_iterator": ("std::unordered_map<std::string_view<@>, int>::const_iterator",
+                               "std::slice::Iter<'c, &'@ str>", "+", "unordered_map string_view"),
+    "unordered_map_mut_iterator": ("std::unordered_map<std::string_view<@>, int>::iterator",
+                                   "std::slice::IterMut<'c, &'@ str>", "=", "unordered_map string_view"),
+    "unordered_set_key_iterator": ("std::unordered_set<std::string_view<@>>::const_iterator",
+                                   "std::slice::Iter<'c, &'@ str>", "+", "unordered_set string_view"),
+    "unordered_set_insert_iterator": ("std::unordered_set<std::string_view<@>>::iterator",
+                                      "std::slice::IterMut<'c, &'@ str>", "=", "unordered_set string_view"),
+    # A guard holds the cell itself, so the cell's own rule counts.
+    "ref_cell_guard": ("std::ref_cell_guard<$H(@)>", "&'c std::cell::RefCell<$H(@)>", "=", "ref_cell"),
+    "ref_cell_mut_guard": ("std::ref_cell_mut_guard<$H(@)>", "std::cell::RefMut<'c, $H(@)>", "=", "ref_cell"),
+    "mutex_guard": ("std::mutex_guard<$H(@)>", "std::sync::MutexGuard<'c, $H(@)>", "=", "mutex"),
+    "inline_polymorphic": ("std::inline_polymorphic<Look<@>, 64, 8>", "Box<dyn Look<'@>>", "=", "polymorphic"),
+    "buffered_reader": ("std::io::buffered_reader<Feed<@>>", "&'c mut Feed<'@>", "=", "io span cstdio"),
+    "buffered_writer": ("std::io::buffered_writer<Feed<@>>", "&'c mut Feed<'@>", "=", "io span cstdio"),
+    "server_connection": ("std::http::server_connection<Feed<@>>", "Feed<'@>", "+", "http io span cstdio"),
+    "output_step": ("std::http::output_step<@>", "Slot<'@>", "+", "http"),
+    "either": ("std::async::either<$H(@), int>", "Result<$H(@), i32>", "+", "async"),
+    "timed": ("std::async::timed<$H(@)>", "Result<$H(@), $H(@)>", "+", "async"),
+    # A channel keeps its values behind a mutex. An object with a reference is not relocatable.
+    **{name: (f"std::async::{name}<std::string_view<@>>", "std::sync::Arc<std::sync::Mutex<&'@ str>>", "=",
+              "async.channel string_view") for name in ("channel", "sender", "receiver")},
+    "next_awaitable": ("std::async::next_awaitable<$H(@)>", "&'c mut Unused<$H(@)>", "=", "async"),
+    # Untyped storage that declares nothing.
+    "uninitialized": ("std::uninitialized<$H(@)>&<c>", "&'c std::cell::UnsafeCell<$H(@)>", "=", "memory"),
+    # The elements may hold no borrow, but the resource may.
+    "resource_ref": ("std::resource_ref<Source<@>>", "&'c Source<'@>", "+", "resource memory"),
+    "resource_vector": ("std::resource_vector<int, Source<@>>", "&'c Source<'@>", "+",
+                        "resource memory resource_vector"),
+    "resource_storage": ("std::resource_storage<int, Source<@>>", "&'c Source<'@>", "+", "resource memory"),
+    "resource_vector_iterator": ("std::resource_vector<int, Source<@>>::const_iterator", "&'c Source<'@>", "+",
+                                 "resource memory resource_vector"),
+    "resource_vector_mut_iterator": ("std::resource_vector<int, Source<@>>::iterator", "&'c mut Source<'@>",
+                                     "=", "resource memory resource_vector"),
+    "unexpected_value": ("std::unexpected_value<$H(@)>", "Choice<$H(@)>", "+", ""),
+    # No field has the argument, so nothing says how it may change.
+    "pack": ("Pack<$H(@), int>", "Unused<$H(@)>", "=", ""),
+    "codec": ("std::json::codec<$H(@)>", "Unused<$H(@)>", "=", "json"),
+    "formatter": ("std::formatter<$H(@)>", "Unused<$H(@)>", "=", "format"),
+    "task_group": ("std::async::task_group<$H(@)>", "Unused<$H(@)>", "=", "async"),
+    "forward_list_sentinel": ("std::forward_list<$H(@)>::sentinel", "Unused<$H(@)>", "=", "forward_list"),
+    "hash": ("std::hash<$H(@)>", "Unused<$H(@)>", "=", "functional"),
+    "default_hash": ("std::default_hash<$H(@)>", "Unused<$H(@)>", "=", "functional"),
+    "less": ("std::less<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
+    "greater": ("std::greater<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
+    "equal_to": ("std::equal_to<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
+    "not_equal_to": ("std::not_equal_to<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
     "unordered_map_key": ("std::unordered_map<std::string_view<@>, int>",
                           "std::collections::HashMap<&'@ str, i32>", "+", "unordered_map string_view"),
     "unordered_set": ("std::unordered_set<std::string_view<@>>", "std::collections::HashSet<&'@ str>",
@@ -2788,17 +2935,28 @@ TYPE_KINDS = {
     **{kind: "a function item has no slot (LC-1)" for kind in ("Function", "FunctionItem", "NativeFunction")},
     "Unknown": "stands for an error", "TypeName": "names a type and is no value",
     "TypeParameter": "every row is also an argument of `Wrap` and of `std::vector`",
-    "TypePack": "no row yet", "Lambda": "cannot be named in a signature; see the closure shapes"}
+    "TypePack": ("pack",), "Lambda": "cannot be named in a signature; see the closure shapes"}
 # The library's generic types without a row of their own name.
 LIBRARY_ROWS = {
-    "span_iterator": "no row yet", "arena_iterator": "no row yet", "vector_consuming_range": "no row yet",
-    "array_iterator": "no row yet", "set_key_iterator": "no row yet", "set_insert_iterator": "no row yet",
-    "unordered_set_key_iterator": "no row yet", "unordered_set_insert_iterator": "no row yet",
-    "paired_span_element": "no row yet", "paired_span_iterator": "no row yet",
-    "resource_vector": "no row yet", "resource_vector_iterator": "no row yet",
-    "resource_storage": "no row yet", "polymorphic_storage": "no row yet", "inline_polymorphic": "no row yet",
-    "buffered_reader": "no row yet", "buffered_writer": "no row yet", "server_connection": "no row yet",
-    "codec": "no row yet", "formatter": "no row yet",
+    **{name: f"its argument may hold no borrow (std::storage_element); its own slot: library_view.{view}"
+       for name, view in {
+           "arena_iterator": "arena_iterator", "arena_mut_iterator": "arena_mut_iterator",
+           "sparse_iterator": "pool_iterator", "sparse_mut_iterator": "pool_mut_iterator",
+           "storage_iterator": "string_iterator", "string_mut_iterator": "string_mut_iterator",
+           "paired_span_element": "paired_span_element", "paired_span_iterator": "paired_span_iterator"}.items()},
+    **{name: "no program can name it" for name in (
+        "vector_consuming_range", "polymorphic_storage", "blocking_job", "async_pool_result", "async_pool_run",
+        "async_pool_run_with", "async_pool_spawn", "async_pool_spawn_with", "map_entry", "map_entry_projection",
+        "map_node", "unordered_map_node", "unordered_map_nodes", "unordered_map_entry_projection",
+        "function_pointer", "key_removal_predicate", "shared_owner", "unique_owner", "uninitialized_storage",
+        "prefix_owner", "prefix_slots", "prefix_drain", "prefix_suffix_drain", "raw_buffer", "sparse_slots",
+        "sparse_drain", "bulk_relocation_probe", "resource_lease", "forward_list_node", "mutex_lock_token",
+        "thread_result_handle", "check_operand", "scalar_check_operand", "async_channel_source",
+        "async_channel_state", "temporal_formatter")},
+    **{name: "its argument is a unit or a time, which holds nothing" for name in (
+        "duration", "unit", "time_pattern", "prepared_time_pattern")},
+    **{name: "computes the type of `expected`, which has a row" for name in (
+        "expected_error_identity", "expected_mapping", "expected_state", "expected_void_state")},
     **{name: "its argument is a scalar or a value" for name in (
         "atomic", "atomic_compare_exchange_result", "simd", "simd_iterator", "simd_mut_iterator", "simd_mask",
         "simd_mask_iterator", "simd_mask_mut_iterator", "sort_less", "text_view_iterator")},
@@ -2812,7 +2970,8 @@ LIBRARY_ROWS = {
     **{prefix + suffix: "a part of the callables" for prefix in (
         "", "move_", "once_", "once_move_", "mut_", "mut_move_")
        for suffix in ("function_target", "function_model")},
-    **{f"{prefix}transfer_function_model": "a part of the callables" for prefix in ("", "mut_", "once_")},
+    **{f"{prefix}transfer_function_{part}": "a part of the callables" for prefix in ("", "mut_", "once_")
+       for part in ("model", "target")},
     **{f"{first}move_{second}reference_{part}": "a part of the callables" for first in ("", "mut_")
        for second in ("", "mut_") for part in ("target", "model")}}
 SLOT_TYPES = (
@@ -2823,11 +2982,39 @@ SLOT_TYPES = (
     "struct Unused<T> {\n  int n = 0;\n  Unused() {}\n};\n"
     "struct Two<A, B> {\n  A first;\n  B second;\n"
     "  Two(A first, B second) : first(std::move(first)), second(std::move(second)) {}\n};\n"
-    "interface Look<lifetime a> { int look(int&<a> at); };\n",
+    "interface Look<lifetime a> { int look(int&<a> at); };\n"
+    "struct Pack<Ts...> {\n  int n = 0;\n  Pack() {}\n};\n"
+    "class Key<lifetime a> {\npublic:\n  int&<a> n;\n  Key(int&<a> n) : n(n) {}\n"
+    + "".join(f"  bool operator{sign}(Key& o) {{ return this.n {sign} o.n; }}\n"
+              for sign in ("<", "<=", ">", ">=", "==", "!=")) + "};\n",
     WRAP[1] + "enum Slot<'a> { None, Some(&'a i32) }\nenum Choice<T> { None, Some(T) }\n"
     "struct Base<'a> { n: &'a i32 }\nstruct Derived<'a> { base: Base<'a> }\n"
     "struct Unused<T> { rest: std::marker::PhantomData<std::cell::Cell<T>> }\n"
-    "struct Two<A, B> { first: A, second: B }\ntrait Look<'a> { fn look(&self, at: &'a i32) -> i32; }\n")
+    "struct Two<A, B> { first: A, second: B }\nstruct Key<'a> { n: &'a i32 }\ntrait Look<'a> { fn look(&self, at: &'a i32) -> i32; }\n")
+
+
+# With a second parameter that borrows, the unwritten slot of these results has two lifetimes to
+# choose from, which is an error of its own. What relates the lifetimes comes in the same object.
+ALONE = re.compile(r".*_(iterator|guard)|resource_.*|next_awaitable|buffered_.*|server_connection|output_step|either|timed"
+                   r"|unexpected_value|inline_polymorphic")
+WITH = ("struct With<T, lifetime a, lifetime b> {\n  mut T item;\n  $H(b)&<a> hint;\n"
+        "  With(T item, $H(b)&<a> hint) : item(std::move(item)), hint(hint) {}\n};\n",
+        "struct With<'a, 'b, T> { item: T, hint: &'a $H(b) }\n")
+# A stream that borrows, for the types that read from one. It needs `std.cstdio` and `std.span`.
+FEED = ("class Feed<lifetime a> {\n  mut int&<a> n;\npublic:\n  Feed(mut int&<a> n) : n(n) {}\n"
+        "  expected<std::size_t, std::io_errc> read_some(mut std::mutable_span<uint8_t>& output) mut "
+        "{ return std::size_t(0); }\n"
+        "  expected<std::size_t, std::io_errc> write_some(std::span<uint8_t>& input) mut "
+        "{ return std::size_t(0); }\n"
+        "  expected<void, std::io_errc> flush() mut { return; }\n};\n",
+        "struct Feed<'a> { n: &'a i32 }\n")
+SOURCE = ("class Source<lifetime a> {\n  std::process_resource process{};\n  int&<a> n;\npublic:\n"
+          "  Source(int&<a> n) : n(n) {}\n"
+          "  unsafe expected<std::raw_allocation, std::alloc_errc> allocate(std::layout request) "
+          "{ unsafe { return this.process.allocate(request); } }\n"
+          "  unsafe void release(std::raw_allocation allocation) "
+          "{ unsafe { this.process.release(allocation); } }\n};\n",
+          "struct Source<'a> { n: &'a i32 }\n")
 
 
 def slots() -> tuple[Route, ...]:
@@ -2844,16 +3031,247 @@ def slots() -> tuple[Route, ...]:
             value = "x" if not nested and re.search(r"&<.>$|\*$|^std::string_view|^c_string", gti) else "std::move(x)"
             right = {"+": ("b", "$H(b)&<a>", "&'a $H(b)"), "-": ("b", "$H(a)&<b>", "&'b $H(a)"),
                      "=": ("a", "int&<a>", "&'a i32")}[way]
-            for suffix, (source, hint, rust_hint), wrong in (
-                    ("_unrelated", ("b", "int&<a>", "&'a i32"), f"type_slot.{name}{nested}"),
-                    ("", right, "")):
+            twin = f"type_slot.{name}{nested}"
+            forms = [("_unrelated", ("b", "int&<a>", "&'a i32"), twin), ("", right, "")]
+            if way == "=":  # neither direction, even with the relation that a change needs
+                forms += [("_shorter", ("b", "$H(b)&<a>", "&'a $H(b)"), twin),
+                          ("_longer", ("b", "$H(a)&<b>", "&'b $H(a)"), twin)]
+            for suffix, (source, hint, rust_hint), wrong in forms:
+                x, u = written(source)
+                extra, rust_extra, result = f", {hint} hint", f", hint: {rust_hint}", value
+                classes, rust_classes = FEED if "Feed" in gti else SOURCE if "Source" in gti else ("", "")
+                if ALONE.fullmatch(name):
+                    extra, rust_extra = "", ""
+                    if "$H" in hint:  # the change needs a relation
+                        classes, rust_classes = classes + WITH[0], rust_classes + WITH[1]
+                        order = "a, b" if "$H(b)" in hint else "b, a"
+                        x, u = f"mut With<{x}, {order}>", f"With<'{order.replace(', ', ', ' + chr(39))}, {u}>"
+                        result = "std::move(x.item)"
                 routes.append(uncalled(f"{name}{nested}{suffix}", T(
-                    SLOT_TYPES[0] + f"{written('a')[0]} pass<lifetime a, lifetime b, lifetime c>("
-                    f"{written(source)[0]} x, {hint} hint) {{ return {value}; }}",
-                    SLOT_TYPES[1] + f"fn pass<'a, 'b, 'c>(x: {written(source)[1]}, hint: {rust_hint}) "
-                    f"-> {written('a')[1]} {{ x }}"),
+                    SLOT_TYPES[0] + classes + f"{written('a')[0]} pass<lifetime a, lifetime b, "
+                    f"lifetime c>({x} x{extra}) {{ return {result}; }}",
+                    SLOT_TYPES[1] + rust_classes + f"fn pass<'a, 'b, 'c>(x: {u}{rust_extra}) "
+                    f"-> {written('a')[1]} {{ {'x.item' if '.item' in result else 'x'} }}"),
                     ("std.utility", "std.vector", *(f"std.{module}" for module in modules.split())),
                     wrong, owners=("int",)))
+    return tuple(routes)
+
+
+# A view of the library: a local `c` it looks at, its type, how it is made, a change of `c`
+# that ends it, a use, and the modules. No lifetime of these types can be written, so only a
+# caller shows whether the checker has a slot for the owner.
+VECTOR = "mut std::vector<int> c{}; c.push_back(1);"
+PAIRED = "std::paired_span<int, int>"
+BOTH = VECTOR + " mut std::vector<int> d{}; d.push_back(1);"
+OVER_BOTH = f"{BOTH} {PAIRED} s{{c.as_span(), d.as_span()}};"
+TABLE = ("mut auto made = std::try_make_{}<int>(4u64); mut std::{}<int> c = std::move(made).value(); "
+         "[[discard]] c.try_insert(1);")
+VIEWS = {
+    "mutable_span": (VECTOR, "std::mutable_span<int>", "c.as_mutable_span()", "c.clear();", "kept[0u64]", "span vector"),
+    "span": (VECTOR, "std::span<int>", "c.as_span()", "c.clear();", "kept[0u64]", "span vector"),
+    "span_iterator": (VECTOR + " std::span<int> s = c.as_span();", "std::span<int>::const_iterator", "s.begin()",
+                      "c.clear();", "*kept", "span vector"),
+    "mutable_span_iterator": (VECTOR + " mut std::mutable_span<int> s = c.as_mutable_span();",
+                              "std::mutable_span<int>::iterator", "s.begin_mut()", "c.clear();", "*kept", "span vector"),
+    "paired_span": (BOTH, PAIRED, f"{PAIRED}(c.as_span(), d.as_span())", "c.clear();", "int(kept.size())",
+                    "paired_span span vector"),
+    "paired_span_second": (BOTH, PAIRED, f"{PAIRED}(c.as_span(), d.as_span())", "d.clear();", "int(kept.size())",
+                           "paired_span span vector"),
+    "paired_span_iterator": (OVER_BOTH, f"{PAIRED}::const_iterator", "s.begin()", "c.clear();", "(*kept).first()",
+                             "paired_span span vector"),
+    "paired_span_element": (OVER_BOTH, f"{PAIRED}::value_type", "*s.begin()", "c.clear();", "kept.first()",
+                            "paired_span span vector"),
+    "resource_ref": ("mut std::process_resource c{};", "std::resource_ref<std::process_resource>", "bound(c)",
+                     "renew(c);", "used(kept)", "resource")}
+for _name, _made, _end in (
+        *((name, f"mut std::{name}<int> c{{}}; c.{add}(1);", "c.clear();") for name, add in (
+            ("vector", "push_back"), ("deque", "push_back"), ("list", "push_back"), ("forward_list", "push_front"),
+            ("set", "insert"), ("unordered_set", "insert"))),
+        ("array", "mut std::array<int, 2> c = std::array<int, 2>({1, 2});", "c[0u64] = 2;"),
+        ("map", "mut std::map<int, int> c{}; c.insert(1, 1);", "c.clear();"),
+        ("unordered_map", "mut std::unordered_map<int, int> c{}; c.insert_or_assign(1, 1);", "c.clear();"),
+        ("string", 'mut std::string c{"text"};', "c.clear();"),
+        ("arena", TABLE.format("arena", "arena"), "c.reset();"), ("pool", TABLE.format("pool", "pool"), "c.clear();")):
+    _type = "std::string" if _name == "string" else "std::" + _name + {
+        "array": "<int, 2>", "map": "<int, int>", "unordered_map": "<int, int>"}.get(_name, "<int>")
+    _use = "(*kept == 't' ? 1 : 2)" if _name == "string" else "kept.key()" if _name.endswith("map") else "*kept"
+    _module = "memory" if _name in ("arena", "pool") else _name
+    VIEWS[f"{_name}_iterator"] = (_made, f"{_type}::const_iterator", "c.cbegin()", _end,
+                                  "kept->first" if _name.endswith("map") else _use, _module)
+    VIEWS[f"{_name}_mut_iterator"] = (
+        _made + (" mut auto put = c.insert(2);" if _name.endswith("set") else ""), f"{_type}::iterator",
+        "std::move(put.first)" if _name.endswith("set") else "c.begin_mut()", _end, _use, _module)
+RESOURCE = ("std::resource_ref<std::process_resource> bound(std::process_resource& c) "
+            "{ unsafe { return std::bind_resource(c); } }\n"
+            "void renew(mut std::process_resource& c) { c = std::process_resource(); }\n"
+            "int used(std::resource_ref<std::process_resource>& kept) { return 1; }\n")
+
+
+def library_view(name: str, wrong: bool) -> Route:
+    """A function hands the view on. What it looks at changes after its last use, or before it."""
+    made, kind, view, change, use, modules = VIEWS[name]
+    mutable, second = "mut" in name, name.endswith("_second")
+    steps = [f"int n = {use};", change]
+    rust = ["let n = kept.at.len() as i32;", "d.clear();" if second else "c.clear();"]
+    if wrong:
+        steps.reverse()
+        rust.reverse()
+    borrow = "&'v mut" if mutable else "&'v"
+    return variant(name + ("_changed" if wrong else ""), T(
+        (RESOURCE if name == "resource_ref" else "") + f"{kind} same_view({kind} x) {{ return std::move(x); }}",
+        f"struct Look<'v> {{ at: {borrow} Vec<i32>, other: &'v Vec<i32> }}\n"
+        "fn same_view<'v>(x: Look<'v>) -> Look<'v> { x }"), NONE, T(
+        f"{made}\n  mut {kind} kept = same_view({view});\n  " + "\n  ".join(steps),
+        "let mut c = vec![1];\n  let mut d = vec![1];\n"
+        f"  let kept = same_view(Look {{ at: {borrow.replace(chr(39) + 'v', '').strip()} c, other: &d }});\n  "
+        + "\n  ".join(rust)), Pair("n", "n"), None, repeatable=False, inner=True, never=wrong,
+        owners=("int",), holders=ONE, imports=tuple(f"std.{m}" for m in modules.split() if m != "string"),
+        twin=f"library_view.{name}" if wrong else "")
+
+
+WRITTEN = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  Look(int&<a> n) : n(n) {}\n};\n"
+           "T same<T>(T x) { return std::move(x); }\n",
+           "#[derive(Clone, Copy)]\nstruct Look<'a> { n: &'a i32 }\nfn same<T>(x: T) -> T { x }\n")
+LIST = "std::vector<Look<{}>>"
+# What a body does with `y`, where `@` is the lifetime it writes, and whether an exact match is needed.
+WRITES = {
+    "local": ("Look<@> q = y;", "let q: Look<'@> = y;", False),
+    "local_reference": ("int&<@> q = y.n;", "let q: &'@ i32 = y.n;", False),
+    "constructed": ("int n = Look<@>(y.n).n;", "let n = *(Look::<'@> { n: y.n }).n;", False),
+    "type_argument": ("int n = same<Look<@>>(y).n;", "let n = *same::<Look<'@>>(y).n;", False),
+    "element": (f"mut {LIST.format('@')} q{{}};\n  q.push_back(y);",
+                "let mut q: Vec<Look<'@>> = vec![];\n  q.push(y);", False),
+    "lambda_parameter": ("auto g = [](Look<@> q) { return 1; };\n  int n = g(y);",
+                         "let g = |q: Look<'@>| 1;\n  let n = g(y);", False),
+    "mut_container": (f"mut {LIST.format('@')}& q = y;\n  q.clear();",
+                      "let q: &mut Vec<Look<'@>> = y;\n  q.clear();", True)}
+
+
+def written_in_body() -> tuple[Route, ...]:
+    """A lifetime written inside a body holds as one in a signature does (LC-3)."""
+    routes = []
+    for name, (gti, rust, exact) in WRITES.items():
+        def body(suffix: str, wrong: bool, target: str, source: str, bound: str = "", name=name,
+                 gti=gti, rust=rust, exact=exact) -> Route:
+            x, u = f"Look<{source}>", f"Look<{chr(39)}{source}>"
+            if exact:
+                x, u = f"mut {LIST.format(source)}&", f"&mut Vec<{u}>"
+            relation = f"{bound[0]}: '{bound[1]}" if bound else ""
+            return uncalled(name + suffix, T(
+                WRITTEN[0] + f"void write<lifetime a, lifetime b>({x} y)"
+                + (f" requires outlives<{bound[0]}, {bound[1]}>" if bound else "")
+                + f" {{\n  {gti.replace('@', target)}\n}}",
+                WRITTEN[1] + f"fn write<'a, 'b>(y: {u})" + (f" where '{relation}" if bound else "")
+                + f" {{\n  {rust.replace('@', target)}\n}}"),
+                ("std.utility", "std.vector"), f"written_in_body.{name}" if wrong else "", owners=("int",))
+        routes += [body("", False, "a", "a"), body("_unrelated", True, "a", "b"),
+                   body("_static", False, "static", "static"), body("_not_static", True, "static", "b"),
+                   body("_longer", exact, "a", "b", "ba"), body("_shorter", True, "a", "b", "ab")]
+    for name, back, wrong in (("shorter_returned", "q", True), ("shorter_unused", "y", False)):
+        routes.append(uncalled(name, T(
+            WRITTEN[0] + "Look<a> write<lifetime a, lifetime b>(Look<a> y) requires outlives<a, b> {\n"
+            f"  Look<b> q = y;\n  return {back};\n}}",
+            WRITTEN[1] + "fn write<'a, 'b>(y: Look<'a>) -> Look<'a> where 'a: 'b {\n"
+            f"  let q: Look<'b> = y;\n  {back}\n}}"), ("std.utility",),
+            "written_in_body.shorter_unused" if wrong else "", owners=("int",)))
+    return tuple(routes)
+
+
+BOOK = ("struct Part {\n  mut int n;\n  Part(int n) : n(n) {}\n};\n"
+        "class Book {\npublic:\n  mut Part part;\n  Book() : part(Part(3)) {}\n"
+        "  int&<a> pick<lifetime a>(int&<a> x) { return x; }\n"
+        "  int&<a> operator()<lifetime a>(int&<a> x) { return x; }\n"
+        "  int&<a> operator[]<lifetime a>(int&<a> x) { return x; }\n"
+        "  int& shown() { return this.part.n; }\n  Part& piece() { return this.part; }\n"
+        "  void grow() mut { this.part.n = 4; }\n};\n"
+        "class Holds<lifetime w> {\n  mut Part&<w> target;\npublic:\n"
+        "  Holds(mut Part&<w> target) : target(target) {}\n"
+        "  int&<a> pick<lifetime a>(int&<a> x) mut { this.target.n = 4; return x; }\n};",
+        "struct Part { n: i32 }\nstruct Book { part: Part }\nimpl Book {\n"
+        "  fn new() -> Self { Book { part: Part { n: 3 } } }\n"
+        "  fn pick<'a>(&self, x: &'a i32) -> &'a i32 { x }\n"
+        "  fn shown(&self) -> &i32 { &self.part.n }\n  fn piece(&self) -> &Part { &self.part }\n"
+        "  fn grow(&mut self) { self.part.n = 4; }\n}\n"
+        "struct Holds<'w> { target: &'w mut Part }\nimpl<'w> Holds<'w> {\n"
+        "  fn pick<'a>(&mut self, x: &'a i32) -> &'a i32 { self.target.n = 4; x }\n}")
+BOOKS = "mut Book b{};\n  mut Book c{};", "let mut b = Book::new();\n  let mut c = Book::new();"
+GROW = "b.grow();", "b.grow();"
+# The call, and what changes the owner of its argument.
+FROM_RECEIVER = {
+    "field": ("b.pick(b.part.n)", "b.pick(&b.part.n)", GROW),
+    "accessor": ("b.pick(b.shown())", "b.pick(b.shown())", GROW),
+    "accessor_field": ("b.pick(b.piece().n)", "b.pick(&b.piece().n)", GROW),
+    "call_operator": ("b(b.part.n)", "b.pick(&b.part.n)", GROW),
+    "index_operator": ("b[b.part.n]", "b.pick(&b.part.n)", GROW),
+    "moved": ("b.pick(b.shown())", "b.pick(b.shown())", ("Book moved = std::move(b);", "let moved = b;")),
+    "other_object": ("b.pick(c.part.n)", "b.pick(&c.part.n)", ("c.grow();", "c.grow();")),
+    "twice": ("c.pick(b.pick(b.part.n))", "c.pick(b.pick(&b.part.n))", GROW),
+    "element": ("c.pick(all[0u64].part.n)", "c.pick(&all[0].part.n)", ("all.clear();", "all.clear();"))}
+
+
+def scene(shape: str, name: str, functions: tuple[str, str], made: tuple[str, str],
+          use: tuple[str, str], change: tuple[str, str], imports=("std.utility",)) -> tuple[Route, Route]:
+    """`use` before `change`, which is right, and after it."""
+    return tuple(variant(name + ("_changed" if wrong else ""), T(*functions), NONE, T(
+        *("\n  ".join((made[i], *((change[i], use[i]) if wrong else (use[i], change[i])))) for i in (0, 1))),
+        Pair("n", "n"), None, repeatable=False, inner=True, never=wrong, owners=("int",), holders=ONE,
+        imports=imports, twin=f"{shape}.{name}" if wrong else "") for wrong in (False, True))
+
+
+def from_receiver() -> tuple[Route, ...]:
+    """The argument of a method belongs to the receiver, and the result borrows the argument."""
+    routes = []
+    for name, (gti, rust, change) in FROM_RECEIVER.items():
+        extra = ("mut std::vector<Book> all{};\n  all.push_back(Book());\n  ",
+                 "let mut all = vec![Book::new()];\n  ") if name == "element" else ("", "")
+        routes += scene("from_receiver", name, BOOK, (
+            f"{BOOKS[0]}\n  {extra[0]}int& kept = {gti};", f"{BOOKS[1]}\n  {extra[1]}let kept = {rust};"),
+            ("int n = kept;", "let n = *kept;"), change, ("std.utility", "std.vector"))
+    # The receiver may change while the result borrows another object.
+    routes.append(variant("receiver_changes", T(*BOOK), NONE, T(
+        f"{BOOKS[0]}\n  int& kept = b.pick(c.part.n);\n  b.grow();\n  int n = kept;",
+        f"{BOOKS[1]}\n  let kept = b.pick(&c.part.n);\n  b.grow();\n  let n = *kept;"), Pair("n", "n"), None,
+        repeatable=False, inner=True, owners=("int",), holders=ONE, imports=("std.utility", "std.vector")))
+    for name, wrong, part in (("holds_other", False, "c"), ("holds_argument_owner", True, "b")):
+        routes.append(variant(name, T(*BOOK), NONE, T(
+            f"{BOOKS[0]}\n  mut Holds w = Holds(b.part);\n  int n = w.pick({part}.part.n);",
+            f"{BOOKS[1]}\n  let mut w = Holds {{ target: &mut b.part }};\n  let n = *w.pick(&{part}.part.n);"),
+            Pair("n", "n"), None, repeatable=False, inner=True, never=wrong, owners=("int",), holders=ONE,
+            imports=("std.utility", "std.vector"), twin="from_receiver.holds_other" if wrong else ""))
+    return tuple(routes)
+
+
+STEPS = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  int own = 5;\n  Look(int&<a> n) : n(n) {}\n};\n",
+         "struct Look<'a> { n: &'a i32, own: i32 }\n")
+
+
+def two_steps() -> tuple[Route, ...]:
+    """The signature says `c: b` and `b: a`, from which `c: a` follows."""
+    def body(name: str, result: tuple[str, str], bounds: str, wrong: str = "", h=("Look<c>&", "&Look<'c>")):
+        pairs = bounds.split()
+        return uncalled(name, T(
+            STEPS[0] + f"int&<a> last<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<b> y, {h[0]} h)"
+            f" requires {' && '.join(f'outlives<{p[0]}, {p[1]}>' for p in pairs)} {{ return {result[0]}; }}",
+            STEPS[1] + f"fn last<'a, 'b, 'c>(x: &'a i32, y: &'b i32, h: {h[1]}) -> &'a i32"
+            f" where {', '.join(f'{chr(39)}{p[0]}: {chr(39)}{p[1]}' for p in pairs)} {{ {result[1]} }}"),
+            (), f"two_steps.{wrong}" if wrong else "", owners=("int",))
+    held, own = ("h.n", "h.n"), ("h.own", "&h.own")
+    tied = ("Look<c>&<c>", "&'c Look<'c>")
+    routes = [body("held", held, "ba cb"), body("held_first_missing", held, "cb", "held"),
+              body("held_second_missing", held, "ba", "held"), body("held_backwards", held, "ab bc", "held"),
+              body("own_part", own, "ba cb", h=tied), body("own_part_untied", own, "ba cb", "own_part"),
+              body("own_part_missing", own, "ba", "own_part", tied)]
+    functions = (STEPS[0] + "int&<a> last<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<b> y, Look<c>& h)"
+                 " requires outlives<b, a> && outlives<c, b> { return h.n; }",
+                 STEPS[1] + "fn last<'a, 'b, 'c>(x: &'a i32, y: &'b i32, h: &Look<'c>) -> &'a i32"
+                 " where 'b: 'a, 'c: 'b { h.n }")
+    for name, owner in (("called", "third"), ("called_middle", "second")):
+        routes += scene("two_steps", name, functions, (
+            "int first = 1;\n  mut int second = 2;\n  mut int third = 3;\n  Look h = Look(third);\n"
+            "  int& kept = last(first, second, h);",
+            "let first = 1;\n  let mut second = 2;\n  let mut third = 3;\n"
+            "  let h = Look { n: &third, own: 5 };\n  let kept = last(&first, &second, &h);"),
+            ("int n = kept;", "let n = *kept;"), (f"{owner} = 4;", f"{owner} = 4;"), ())
     return tuple(routes)
 
 
@@ -2866,7 +3284,11 @@ VARIANCE = Group(
     "known type and a raw pointer `*mut` or `*const`. Every kind of type is returned with an "
     "unrelated lifetime, which is accepted only if the checker has no slot for it.", (
         Shape("container_variance", tuple(route for name in OWNING for route in shortened(name))),
-        Shape("callable_variance", signatures()), Shape("type_slot", slots())))
+        Shape("callable_variance", signatures()), Shape("type_slot", slots()),
+        Shape("written_in_body", written_in_body()),
+        Shape("from_receiver", from_receiver()), Shape("two_steps", two_steps()),
+        Shape("library_view", tuple(library_view(name, wrong) for name in VIEWS for wrong in (False, True)),
+              approximate="a library view is a struct with a reference")))
 
 
 # Decided differences ----------------------------------------------------------------------
@@ -2925,7 +3347,7 @@ LINK = ("class Link<lifetime a> {\npublic:\n  mut Decoder&<a> to;\n"
 
 
 def late(name: str, gti: str, rust: str, direct: str = "", make=("", ""), inside: int = 0,
-         never: bool = False, extra=("", "")) -> Route:
+         never: bool = False, extra=("", ""), imports=()) -> Route:
     """`gti` is a call whose argument uses its receiver. `rust` says in which order."""
     def route(text: str, **more) -> Route:
         bodies = [["", ""], ["", ""]]
@@ -2940,10 +3362,40 @@ def late(name: str, gti: str, rust: str, direct: str = "", make=("", ""), inside
             "let mut d = Decoder { n: 1 };\n  let mut e = Decoder { n: 1 };\n"
             f"  let mut c = Case {{ inner: Decoder {{ n: 1 }} }};\n  {make[1]}{here[1]}"),
             Pair("1", "1"), None, repeatable=False, inner=True, never=never, owners=("int",),
-            holders=ONE, twin="late_receiver.local" if never else "", **more)
+            holders=ONE, twin="late_receiver.local" if never else "", imports=imports, **more)
     if not direct:
         return route(rust)
     return route(rust, difference=LATE, direct=route(direct))
+
+
+def owner_changed(name: str, kinds: tuple[str, str], make: tuple[str, str], call: tuple[str, str],
+                  change: tuple[str, str] = ("", ""), extra: tuple[str, str] = ("", "")) -> Route:
+    """The receiver is a place inside an owner, and the argument can destroy that place.
+
+    Computing the place first is a use after free, but with the argument in a local first rustc
+    accepts the Rust text. So the Rust text has the same words as GTI. `change` is what the
+    function `change` does to the owner.
+    """
+    functions = (f"int change(mut {kinds[0]}& all) {{ {change[0]} return 1; }}",
+                 f"fn change(all: &mut {kinds[1]}) -> i32 {{ {change[1]} 1 }}")
+    return late(f"owner_{name}", call[0], call[1], never=True,
+                imports=tuple(f"std.{module}" for kind, module in
+                              (("unique_ptr", "memory"), ("optional", "optional"), ("map", "map"))
+                              if f"std::{kind}<" in kinds[0]),
+                make=(f"mut {kinds[0]} all{make[0]};\n  ", f"let mut all = {make[1]};\n  "),
+                extra=extra if extra[0] else functions)
+
+
+LIST = ("std::vector<Decoder>", "Vec<Decoder>")
+ONE_DECODER = ("{};\n  all.push_back(Decoder())", "vec![Decoder { n: 1 }]")
+GROWN = ("for (mut int i = 0; i < 1000; ++i) { all.push_back(Decoder()); }",
+         "for _ in 0..1000 { all.push(Decoder { n: 1 }); }")
+OWNER = ("struct Owner {\n  mut std::vector<Decoder> items{};\n  Owner() = default;\n"
+         "  mut Decoder& first() mut { return this.items[0u64]; }\n"
+         f"  int grow() mut {{ {GROWN[0].replace('all.', 'this.items.')} return 1; }}\n}};",
+         "struct Owner { items: Vec<Decoder> }\nimpl Owner {\n"
+         "  fn first(&mut self) -> &mut Decoder { &mut self.items[0] }\n"
+         f"  fn grow(&mut self) -> i32 {{ {GROWN[1].replace('all.', 'self.items.')} 1 }}\n}}")
 
 
 def in_order(receiver: str, argument: str = "") -> tuple[str, str]:
@@ -3008,6 +3460,39 @@ DIFFERENCES = Group(
                  "let r = &mut *links[0].to; let x = turn(&mut links, &mut e); r.decode(x);",
                  make=("mut std::vector<Link<_>> links{};\n  links.push_back(Link<_>(d));\n  ",
                        "let mut links = vec![Link { to: &mut d }];\n  "), never=True, extra=LINK),
+            # The receiver is inside an owner, which the argument grows, empties or replaces.
+            owner_changed("grown", LIST, ONE_DECODER,
+                          ("all[0u64].decode(change(all));", "all[0].decode(change(&mut all));"), GROWN),
+            owner_changed("cleared", LIST, ONE_DECODER,
+                          ("all[0u64].decode(change(all));", "all[0].decode(change(&mut all));"),
+                          ("all.clear(); all.shrink_to_fit();", "all.clear(); all.shrink_to_fit();")),
+            owner_changed("front_grown", LIST, ONE_DECODER,
+                          ("all.front().decode(change(all));",
+                           "all.first_mut().unwrap().decode(change(&mut all));"), GROWN),
+            # This one is harmless when it runs, but a checker can't tell it from the others.
+            owner_changed("element_used", LIST, ONE_DECODER,
+                          ("all[0u64].decode(all[0u64].step());", "all[0].decode(all[0].step());")),
+            owner_changed("unique_replaced", ("std::unique_ptr<Decoder>", "Box<Decoder>"),
+                          (" = std::make_unique<Decoder>()", "Box::new(Decoder { n: 1 })"),
+                          ("all->decode(change(all));", "all.decode(change(&mut all));"),
+                          ("all = std::make_unique<Decoder>();", "*all = Box::new(Decoder { n: 1 });")),
+            owner_changed("optional_emptied", ("std::optional<Decoder>", "Option<Decoder>"),
+                          (" = std::optional<Decoder>(Decoder())", "Some(Decoder { n: 1 })"),
+                          ("all.value().decode(change(all));",
+                           "all.as_mut().unwrap().decode(change(&mut all));"),
+                          ("all = std::optional<Decoder>();", "*all = None;")),
+            owner_changed("entry_erased", ("std::map<int, Decoder>",
+                                           "std::collections::BTreeMap<i32, Decoder>"),
+                          ("{};\n  all.insert(1, Decoder())",
+                           "std::collections::BTreeMap::from([(1, Decoder { n: 1 })])"),
+                          ("all.at(1).decode(change(all));",
+                           "all.get_mut(&1).unwrap().decode(change(&mut all));"),
+                          ("all.erase(1);", "all.remove(&1);")),
+            owner_changed("method_result", ("Owner", "Owner"),
+                          ("{};\n  all.items.push_back(Decoder())",
+                           "Owner { items: vec![Decoder { n: 1 }] }"),
+                          ("all.first().decode(all.grow());", "all.first().decode(all.grow());"),
+                          extra=OWNER),
             # Only the receiver of a method is borrowed late.
             late("first_parameter", "feed(d, d.step());",
                  "let r = &mut d; let x = d.step(); feed(r, x);", never=True))),

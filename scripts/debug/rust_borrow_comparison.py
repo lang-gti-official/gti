@@ -64,6 +64,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -152,6 +153,9 @@ class Verdict:
     relation: bool = False
     # What rustc blames: variables of `main`, and "a function" for any other function.
     blamed: list[str] = field(default_factory=list)
+    # What the new checker says of the MIR that an internal error of today's compiler left
+    # behind. It is no verdict on the program, so nothing here counts it as one.
+    beside_error: str = ""
 
 
 @dataclass
@@ -224,7 +228,8 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     if refused := region_check.refusal(output):
         # Without a program there is nothing that was built without a check.
         refusals = [text for _, text in re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output)]
-        stopped = status != 0 and refused in refusals and region_check.SUMMARY not in output
+        stopped = (status != 0 and refused.removeprefix(region_check.REFUSED_TODAY) in refusals
+                   and region_check.SUMMARY not in output)
         return Verdict(NOT_REACHED if stopped else UNCHECKED, message=refused), None
     if status == 0 and re.search(r"^region-check summary:.* (mir=no|checked=0)\b", output, re.M):
         return Verdict(UNCHECKED), None
@@ -256,15 +261,20 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
         return Verdict(ACCEPT)
     if status < 0:
         return Verdict(OTHER, [], output if status == -1 else f"signal {-status}")
-    errors = [(code, text) for code, text in
-              re.findall(r"^error(?:\[(E\d+)\])?: (.*)$", output, re.M)
-              if not text.startswith(("aborting due to", "could not compile"))]
+    # Each error with its own notes: the note of one says nothing about the next.
+    blocks = re.split(r"^(?=error(?:\[E\d+\])?: )", output, flags=re.M)[1:]
+    errors, foreign = [], []
+    for block in blocks:
+        code, text = re.match(r"error(?:\[(E\d+)\])?: (.*)", block).groups(default="")
+        if text.startswith(("aborting due to", "could not compile")):
+            continue
+        errors.append((code, text))
+        if not (code in RUST_BORROW or not code and RUST_LIFETIME in text
+                or text == RUST_OVERRIDE and "lifetime mismatch" in block
+                or text == RUST_SIGNATURE and "the lifetime requirements from the" in block
+                or code == "E0308" and RUST_GENERAL in block):
+            foreign.append(text)
     codes = sorted({code or "lifetime" for code, _ in errors})
-    foreign = [text for code, text in errors
-               if code not in RUST_BORROW and not (not code and RUST_LIFETIME in text)
-               and not (text == RUST_OVERRIDE and "lifetime mismatch" in output)
-               and not (text == RUST_SIGNATURE and "the lifetime requirements from the" in output)
-               and not (code == "E0308" and RUST_GENERAL in output)]
     if foreign or not errors:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
     start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
@@ -276,6 +286,25 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
         blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
     return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed),
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
+
+
+def judge_beside_error(output: str) -> str:
+    """The new checker on MIR that an internal error left behind, or "" without one."""
+    marked = [line.removeprefix("beside-error ") for line in output.splitlines()
+              if line.startswith("beside-error ")]
+    if not marked:
+        return ""
+    if marked == ["NO MIR"]:
+        return "no MIR"
+    try:
+        report = region_check.read("\n".join(f"region-check {line}" for line in marked))
+    except region_check.NotJudged:
+        return NOT_JUDGED
+    if not report.reached:
+        return NOT_REACHED
+    if report.counts["rejected"]:
+        return REJECT
+    return UNSUPPORTED if report.counts["unsupported"] else ACCEPT
 
 
 def outcome(gti: Verdict, rust: Verdict) -> str:
@@ -355,19 +384,36 @@ class Tools:
     work: Path
     new: str = ""
     memory: MemoryCheck | None = None
+    # rustc's verdicts by the hash of the program, if another machine ran rustc.
+    recorded: dict[str, Verdict] | None = None
+    # Where to keep them, if this machine is that other one.
+    asked: dict[str, Verdict] | None = None
 
 
 # The variables whose end the memory check has to be told about.
 WATCHED = ("o", "p", "local", "c", "x")
 
 
+def digest(source: str) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
 def judge_rust(name: str, source: str, tools: Tools) -> Verdict:
+    key = digest(source)
+    if tools.recorded is not None:
+        if key not in tools.recorded:
+            raise ValueError(f"no recorded verdict of rustc on {name}; run `rustc` again")
+        return tools.recorded[key]
+    if tools.asked is not None and key in tools.asked:
+        return tools.asked[key]
     file, metadata = tools.work / f"{name}.rs", tools.work / f"{name}.rmeta"
     file.write_text(source, encoding="utf-8")
     verdict = classify_rust(*invoke(
         [tools.rustc, "--edition", "2021", "--crate-name", "pair", "--emit",
          f"metadata={metadata}", file.name], tools.work), source)
     metadata.unlink(missing_ok=True)
+    if tools.asked is not None:
+        tools.asked[key] = verdict
     return verdict
 
 
@@ -402,26 +448,33 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
                                tools.work))
     if not tools.new:
         return gti, None
-    status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, tools.new, file.name,
-                             "--emit-mir", "-o", mir.name], tools.work)
+    status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",beside-errors",
+                             tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
     new, _ = judge_new(status, output, source,
                        mir.read_text(encoding="utf-8") if mir.exists() else None)
+    new.beside_error = judge_beside_error(output)
     mir.unlink(missing_ok=True)
     return gti, new
+
+
+def judge_rust_side(case: Case, tools: Tools) -> tuple[Verdict, str, Verdict | None]:
+    """All that rustc says for `case`: of the program, of a second fault, of the same words."""
+    name = case.key.replace("/", "-")
+    rust = judge_rust(name, render(case).rust, tools)
+    direct = find_route(case.route).direct
+    return rust, second_fault(case, rust, tools), direct and judge_rust(
+        f"{name}-direct", render(case, route=direct).rust, tools)
 
 
 def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
     program, name, work = render(case), case.key.replace("/", "-"), tools.work
     gti, new = judge_gti(name, program.gti, tools)
-    rust = judge_rust(name, program.rust, tools)
-    result = Result(case.key, outcome(gti, rust), gti, rust,
-                    second_fault=second_fault(case, rust, tools))
+    rust, fault, direct = judge_rust_side(case, tools)
+    result = Result(case.key, outcome(gti, rust), gti, rust, direct=direct, second_fault=fault)
     if new:
         result.new, result.new_outcome = new, outcome(new, rust)
     if flat := find_route(case.route).flat:
         result.flat, result.new_flat = judge_gti(f"{name}-flat", render(case, route=flat).gti, tools)
-    if direct := find_route(case.route).direct:
-        result.direct = judge_rust(f"{name}-direct", render(case, route=direct).rust, tools)
     if shape_of(case) in BESIDE_UNSAFE:
         result.beside, result.new_beside = judge_gti(
             f"{name}-unsafe", beside_unsafe(program.gti), tools)
@@ -784,8 +837,41 @@ def find_clang(args: argparse.Namespace) -> str | None:
     return None
 
 
-def run(args: argparse.Namespace) -> int:
+def record_rust(args: argparse.Namespace) -> int:
+    """Writes what rustc says of every selected program, for a run on a machine without it."""
     rustc = shutil.which(args.rustc)
+    if rustc is None:
+        print(f"{args.rustc} not found", file=sys.stderr)
+        return 2
+    version = invoke([rustc, "--version"], ROOT)[1].strip()
+    file = Path(args.file)
+    verdicts: dict[str, Verdict] = {}
+    if file.exists():
+        known, verdicts = load_rust(file)
+        if known != version:
+            raise ValueError(f"{file} is from {known}, not {version}")
+    before = len(verdicts)
+
+    selected = [c for c in cases() if any(fnmatchcase(c.key, only) for only in args.only)]
+    with tempfile.TemporaryDirectory(prefix="gti-rust-") as temporary:
+        tools = Tools("", rustc, Path(temporary), asked=verdicts)
+        with ThreadPoolExecutor(args.jobs) as pool:
+            list(pool.map(lambda case: judge_rust_side(case, tools), selected))
+    file.write_text(json.dumps({"rustc": version, "verdicts": {
+        key: asdict(verdict) for key, verdict in sorted(verdicts.items())}}) + "\n",
+        encoding="utf-8")
+    print(f"{len(selected)} pairs, {len(verdicts)} programs, {len(verdicts) - before} new; {version}")
+    return 0
+
+
+def load_rust(file: Path) -> tuple[str, dict[str, Verdict]]:
+    stored = json.loads(file.read_text(encoding="utf-8"))
+    return stored["rustc"], {key: Verdict(**verdict) for key, verdict in stored["verdicts"].items()}
+
+
+def run(args: argparse.Namespace) -> int:
+    version, recorded = load_rust(Path(args.rust_verdicts)) if args.rust_verdicts else ("", None)
+    rustc = "recorded" if args.rust_verdicts else shutil.which(args.rustc)
     if rustc is None:
         print(f"{args.rustc} not found; this comparison needs rustc", file=sys.stderr)
         return 2
@@ -813,7 +899,7 @@ def run(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="gti-rust-") as temporary:
         work = keep or Path(temporary)
         tools = Tools(compiler, rustc, work, str(Path(args.new).resolve()) if args.new else "",
-                      MemoryCheck(compiler, clang, work, invoke) if clang else None)
+                      MemoryCheck(compiler, clang, work, invoke) if clang else None, recorded)
         checked = set(selected) if args.memory == "all" else sample(selected)
         with ThreadPoolExecutor(args.jobs) as pool:
             progress = Progress(len(selected), args.json)
@@ -824,7 +910,7 @@ def run(args: argparse.Namespace) -> int:
     explained = {id(r): explain(r, entries) for r in differences}
     unexplained = [r for r in differences if explained[id(r)] is None]
     counts = Counter(r.outcome for r in results)
-    print(f"{len(results)} pairs; {invoke([rustc, '--version'], ROOT)[1].strip()}")
+    print(f"{len(results)} pairs; {version or invoke([rustc, '--version'], ROOT)[1].strip()}")
     print(f"  {'':<14}" + "".join(f"{checker:>18}" for checker in checkers))
     for name in OUTCOMES:
         print(f"  {name:<14}" + "".join(
@@ -875,6 +961,11 @@ def run(args: argparse.Namespace) -> int:
     if args.new:
         print(f"\nwhy {NEW} did not judge:")
         print("\n".join(unjudged(results)))
+        beside = Counter((r.rust.kind, r.new.beside_error) for r in results if r.new.beside_error)
+        if beside:
+            print(f"\nNOT VERDICTS: {NEW} on MIR beside an internal error of today's compiler:")
+            for (rust, said), count in sorted(beside.items()):
+                print(f"  {count:>5}  rustc {rust}, {NEW} {said}")
     named, wrongly_named = named_differences(results)
     if named:
         print("\ndecided differences, valid in GTI and refused by rustc in the same words:")
@@ -960,6 +1051,8 @@ def main() -> int:
     runner = commands.add_parser("run", help="compile the pairs and report differences")
     runner.add_argument("--compiler", default=str(ROOT / "build-release" / "gti"))
     runner.add_argument("--rustc", default="rustc")
+    runner.add_argument("--rust-verdicts", metavar="FILE",
+                        help="use the verdicts that `rustc FILE` wrote instead of rustc")
     runner.add_argument("--new", help="a gti with RFC 0021's checker; it is reported separately")
     runner.add_argument("--memory", choices=("sample", "all", "none"), default="sample",
                         help="which accepted programs run under AddressSanitizer")
@@ -978,11 +1071,17 @@ def main() -> int:
     runner.add_argument("--check", choices=("unsound", "all"),
                         help="fail on an unexplained difference of this kind, or a stale entry")
     runner.set_defaults(handler=run)
+    recorder = commands.add_parser("rustc", help="write rustc's verdicts for a run elsewhere")
+    recorder.add_argument("file", help="it is extended if it exists")
+    recorder.add_argument("--rustc", default="rustc")
+    recorder.add_argument("--only", action="append")
+    recorder.add_argument("--jobs", type=int, default=3)
+    recorder.set_defaults(handler=record_rust)
     viewer = commands.add_parser("show", help="print one pair")
     viewer.add_argument("key")
     viewer.set_defaults(handler=show)
     args = parser.parse_args()
-    if args.command == "run" and not args.only:
+    if args.command != "show" and not args.only:
         args.only = ["*"]
     return args.handler(args)
 

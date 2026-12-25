@@ -21,13 +21,16 @@ REASON = re.compile(r"region-check unsupported: (.*): \d+ bodies")
 # Today's checker can leave the MIR of a body that it refuses incomplete, so the new one takes
 # its acceptance of such a body back.
 TAKEN_BACK = "today's checker reported an error"
+# What it puts before the error of today's compiler that left it no program.
+REFUSED_TODAY = "refused today: "
 # Bodies without anything to check: empty ones, and the compiler's own call of `main`.
 SKIPPED = ("skipped-empty", "skipped-startup")
 # Bodies that another object or analysis has. Older versions do not count them.
 ELSEWHERE = "skipped-omitted"
 STARTUP_KIND = "7"
-# A function of the program itself that is not generic, so it always has a body.
-FUNCTION = re.compile(r"^(?!async\b|extern\b|return\b|else\b)[A-Za-z_][\w:<>&*, ]* (\w+)"
+# A function of the program itself that is not generic, so it always has a body. `int(` is
+# the signature in a callable's type.
+FUNCTION = re.compile(r"^(?!async\b|extern\b|return\b|else\b)[A-Za-z_][\w:<>&*, ]* (?!(?:int|bool|void|char)\()(\w+)"
                       r"\([^;{}]*\)(?: requires [^;{}]*)? \{", re.M)
 
 

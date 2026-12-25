@@ -540,7 +540,8 @@ class RunTest(unittest.TestCase):
         arguments = comparison.argparse.Namespace(first=None,
             rustc=self.rust_reject, compiler=self.reject, jobs=1, keep=None, json=None, all=False,
             only=["int/class/push/once/none/value"], check=None, new=new, memory="none",
-            clang=None, kinds=False, sample=False)
+            clang=None, kinds=False, sample=False,
+            rust_verdicts=None)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(comparison.run(arguments), 1, output.getvalue())
@@ -566,7 +567,8 @@ class RunTest(unittest.TestCase):
             arguments = comparison.argparse.Namespace(first=None,
                 rustc=rustc or self.accept, compiler=compiler or self.reject, only=only,
                 jobs=4, keep=None, json=None, all=False, check=kind, new=None, memory="none",
-                clang=None, kinds=False, sample=False)
+                clang=None, kinds=False, sample=False,
+            rust_verdicts=None)
             with open("/dev/null", "w", encoding="utf-8") as sink:
                 stdout, sys.stdout = sys.stdout, sink
                 try:
@@ -597,7 +599,8 @@ class RunTest(unittest.TestCase):
         comparison.cases = lambda: [model.parse_key("int/class/push/once/none/value")]
         arguments = comparison.argparse.Namespace(first=None,
             rustc=self.accept, compiler=self.accept, only=["*"], jobs=1, keep=None, json=None,
-            all=False, check="unsound", new=None, memory="none", clang=None, kinds=False, sample=False)
+            all=False, check="unsound", new=None, memory="none", clang=None, kinds=False, sample=False,
+            rust_verdicts=None)
         with open("/dev/null", "w", encoding="utf-8") as sink:
             stdout, sys.stdout = sys.stdout, sink
             try:
@@ -662,12 +665,32 @@ class Breaks(unittest.TestCase):
 
 
 
-class GeneralTypes(unittest.TestCase):
-    def test_only_a_type_that_is_too_general_is_a_lifetime_error(self):
-        wrong = "error[E0308]: mismatched types\n --> a.rs:1:1\n"
-        general = wrong + "  = note: one type is more general than the other\n"
-        self.assertEqual(comparison.classify_rust(1, wrong).kind, comparison.OTHER)
-        self.assertEqual(comparison.classify_rust(1, general).kind, REJECT)
+class NotesOfErrors(unittest.TestCase):
+    """Some errors are about lifetimes only if their own note says so."""
+
+    KINDS = {
+        "error[E0308]: mismatched types\n --> a.rs:1:1\n":
+            "  = note: one type is more general than the other\n",
+        "error: `impl` item signature doesn't match `trait` item signature\n --> a.rs:1:1\n":
+            "  = help: the lifetime requirements from the `impl` do not correspond to\n",
+        "error[E0053]: method not compatible with trait\n --> a.rs:1:1\n":
+            "  = note: lifetime mismatch\n"}
+
+    def kind(self, output: str) -> str:
+        return comparison.classify_rust(1, output + "error: aborting due to 1 previous error\n").kind
+
+    def test_the_note_decides(self) -> None:
+        for error, note in self.KINDS.items():
+            with self.subTest(error=error):
+                self.assertEqual(self.kind(error), comparison.OTHER)
+                self.assertEqual(self.kind(error + note), REJECT)
+
+    def test_the_note_of_another_error_does_not_count(self) -> None:
+        for error, note in self.KINDS.items():
+            with self.subTest(error=error):
+                self.assertEqual(self.kind(error + note + error), comparison.OTHER)
+                self.assertEqual(self.kind(error + error + note), comparison.OTHER)
+                self.assertEqual(self.kind(error + note + error + note), REJECT)
 
 
 class TypeKinds(unittest.TestCase):
@@ -687,14 +710,21 @@ class TypeKinds(unittest.TestCase):
 
     def test_each_generic_library_type_has_a_row_or_a_reason(self):
         found = set()
-        for file in (self.SOURCE / "stdlib/std").rglob("*.gti"):
-            if "detail" not in file.parts:
-                found |= set(re.findall(r"^(?:export )?(?:class|struct|enum|interface) (\w+)<",
-                                        file.read_text(), re.M))
-        self.assertGreater(len(found), 60)
-        named = set(shapes.KIND_ROWS) | {name for row in shapes.KIND_ROWS.values() for name in re.findall(r"std::(\w+)<", row[0])}
+        for file in (self.SOURCE / "stdlib").rglob("*.gti"):
+            found |= set(re.findall(r"^ *(?:export )?(?:\[\[[^\n]*\]\] )?"
+                                    r"(?:class|struct|enum|enum class|interface) (\w+)<",
+                                    file.read_text(), re.M))
+        self.assertGreater(len(found), 150)
+        named = set(shapes.KIND_ROWS) | {name for row in shapes.KIND_ROWS.values()
+                                         for name in re.findall(r"std::(?:\w+::)*(\w+)<", row[0])}
         self.assertEqual(sorted(found - named - set(shapes.LIBRARY_ROWS)), [])
         self.assertEqual(sorted(set(shapes.LIBRARY_ROWS) - found), [])
+
+    def test_no_type_is_left_open(self):
+        for name, reason in (shapes.TYPE_KINDS | shapes.LIBRARY_ROWS).items():
+            self.assertTrue(reason and "no row yet" not in reason, name)
+            for view in re.findall(r"library_view\.(\w+)", str(reason)):
+                self.assertIn(view, shapes.VIEWS, name)
 
 
 if __name__ == "__main__":

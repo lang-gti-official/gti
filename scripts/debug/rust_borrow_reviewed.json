@@ -124,5 +124,31 @@
     "match": "*/own_name.parameter/*",
     "outcome": "relation?",
     "reason": "Today's checker follows the text through the call. The signature does not relate the argument to the result, which RFC 0021 and Rust require."
+  },
+  {
+    "match": "*/consumed.*_mut_temporary/*",
+    "outcome": "UNSOUND?",
+    "issue": 1438,
+    "reason": "A destructor writes through the stored reference that the result of a consuming method borrows. Only a method and a destructor in the same class are refused."
+  },
+  {
+    "match": "*/written_in_body.element_*/*",
+    "outcome": "relation?",
+    "reason": "Today's checker doesn't compare a lifetime written in the type of an empty container with what is put in. RFC 0021 LC-3 does."
+  },
+  {
+    "match": "*/written_in_body.type_argument_*/*",
+    "outcome": "relation?",
+    "reason": "Nor a lifetime written in an explicit type argument."
+  },
+  {
+    "match": "*/written_in_body.lambda_parameter_*/*",
+    "outcome": "relation?",
+    "reason": "Nor a lifetime written in the parameter of a lambda."
+  },
+  {
+    "match": "*/written_in_body.mut_container_longer/*",
+    "outcome": "relation?",
+    "reason": "Nor that a `mut` reference to a container needs exactly the lifetime it writes. Storing through it is still rejected."
   }
 ]
