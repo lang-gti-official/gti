@@ -3252,7 +3252,7 @@ def from_receiver() -> tuple[Route, ...]:
     return tuple(routes)
 
 
-COUNT = ("struct Whole {\n  mut int left = 1;\n  mut int right = 5;\n  Whole() = default;\n"
+WHOLE = ("struct Whole {\n  mut int left = 1;\n  mut int right = 5;\n  Whole() = default;\n"
          "  int& value() { return this.right; }\n  mut int& slot() mut { return this.right; }\n"
          "  void add() mut { this.right = 6; }\n};\nmut int total = 1;\nmut Whole whole{};\n"
          "int&<a> same<lifetime a>(int&<a> x) { return x; }",
@@ -3276,7 +3276,7 @@ def global_alias() -> tuple[Route, ...]:
             ("mut_method", "mut int& kept = whole.slot();", "let kept = whole.slot();", WRITE, ADD),
             ("reborrowed", "int& first = whole.value();\n  int& kept = same(first);",
              "let first = whole.value();\n  let kept = same(first);", READ, ADD)):
-        routes += scene("global_alias", name, COUNT, (
+        routes += scene("global_alias", name, WHOLE, (
             gti, "let mut total = 1;\n  let mut whole = Whole { left: 1, right: 5 };\n  " + rust), use, change, ())
     return tuple(routes)
 
@@ -3363,6 +3363,71 @@ def payload_position() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# A range loop whose cursor gives disjoint elements: one element is kept after its step.
+MARKS = ("class Mark<lifetime a> {\npublic:\n  int&<a> n;\n  Mark(int&<a> n) : n(n) {}\n};\n"
+         "class Ends {\npublic:\n  Ends() = default;\n};\n"
+         "[[unsafe_disjoint]] class Walk<lifetime a> {\n  mut int&<a> one;\n  mut int&<a> two;\n"
+         "  mut int step = 0;\npublic:\n  Walk(mut int&<a> one, mut int&<a> two) : one(one), two(two) {}\n"
+         "  int& operator*() { if (this.step == 0) { return this.one; } return this.two; }\n"
+         "  mut int& operator*() mut { if (this.step == 0) { return this.one; } return this.two; }\n"
+         "  void operator++() mut { this.step += 1; }\n  bool operator!=(Ends end) { return this.step != 2; }\n};\n"
+         "class Both {\npublic:\n  mut int one = 1;\n  mut int two = 2;\n  Both() = default;\n"
+         "  Walk<_> begin_mut() mut { return Walk<_>(this.one, this.two); }\n  Ends end() { return Ends(); }\n"
+         "  void change() mut { this.one = 7; }\n};\n"
+         "void eat_list(std::vector<int> v) {}\nvoid eat_both(Both v) {}",
+         "struct Both { one: i32, two: i32 }\nimpl Both {\n"
+         "  fn iter_mut(&mut self) -> std::array::IntoIter<&mut i32, 2> { [&mut self.one, &mut self.two].into_iter() }\n"
+         "  fn change(&mut self) { self.one = 7; }\n}\n#[derive(Clone, Copy)]\nstruct Mark<'a> { n: &'a i32 }\n"
+         "fn eat_list(_v: Vec<i32>) {}\nfn eat_both(_v: Both) {}")
+WALKED = {
+    "vector": ("mut std::vector<int> all{};\n  all.push_back(1);\n  all.push_back(2);", "let mut all = vec![1, 2];",
+               ("all.push_back(3);", "all.push(3);"), "eat_list"),
+    "cursor": ("mut Both all{};", "let mut all = Both { one: 1, two: 2 };",
+               ("all.change();", "all.change();"), "eat_both"),
+}
+KEPT_MARK = "int zero = 0;\n  mut Mark<_> kept = Mark<_>(zero);", "let zero = 0;\n  let mut kept = Mark { n: &zero };"
+EACH = ("for (mut int& x : all) { x += 1; kept = Mark<_>(x); }", "for x in all.iter_mut() { *x += 1; kept = Mark { n: x }; }")
+READ_MARK = ("int n = kept.n;", "let n = *kept.n;")
+
+
+def disjoint_cursor() -> tuple[Route, ...]:
+    routes = []
+    for kind, (gti, rust, change, eat) in WALKED.items():
+        def route(name: str, texts: tuple[str, str], wrong: bool = False, made=(gti, rust), start=KEPT_MARK) -> None:
+            routes.append(variant(f"{kind}_{name}", T(*MARKS), NONE, T(
+                f"{made[0]}\n  {start[0]}\n  {texts[0]}", f"{made[1]}\n  {start[1]}\n  {texts[1]}"),
+                Pair("n", "n"), None, repeatable=False, inner=True, never=wrong, owners=("int",), holders=ONE,
+                imports=("std.utility", "std.vector"), twin=f"disjoint_cursor.{kind}_kept" if wrong else ""))
+
+        def after(name: str, change: tuple[str, str], wrong: bool = True) -> None:
+            route(name, tuple("\n  ".join((EACH[i], change[i], READ_MARK[i])) for i in (0, 1)), wrong)
+        after("kept", ("", ""), False)
+        route("read_then_changed", tuple("\n  ".join((EACH[i], READ_MARK[i], change[i])) for i in (0, 1)))
+        route("read_in_later_step", (
+            "mut int n = 0;\n  for (mut int& x : all) { x += 1; n += kept.n; kept = Mark<_>(x); }",
+            "let mut n = 0;\n  for x in all.iter_mut() { *x += 1; n += *kept.n; kept = Mark { n: x }; }"))
+        route("all_kept", (
+            "mut std::vector<Mark<_>> marks{};\n  for (mut int& x : all) { x += 1; marks.push_back(Mark<_>(x)); }\n"
+            "  int n = marks[0u64].n;",
+            "let mut marks = vec![];\n  for x in all.iter_mut() { *x += 1; marks.push(Mark { n: x }); }\n"
+            "  let n = *marks[0].n;"))
+        after("changed", change)
+        after("moved", (f"{eat}(std::move(all));", f"{eat}(all);"))
+        after("walked_again", ("for (mut int& x : all) { x += 1; }", "for x in all.iter_mut() { *x += 1; }"))
+        route("dropped", (f"{{\n  {gti}\n  {EACH[0]}\n  }}\n  {READ_MARK[0]}",
+                          f"{{\n  {rust}\n  {EACH[1]}\n  }}\n  {READ_MARK[1]}"), True, ("", ""))
+        route("same_element_changed", (
+            "mut int n = 0;\n  for (mut int& x : all) { kept = Mark<_>(x); x += 1; n += kept.n; }",
+            "let mut n = 0;\n  for x in all.iter_mut() { kept = Mark { n: x }; *x += 1; n += *kept.n; }"), True)
+        # The loop is a statement of an outer loop, so the second round walks the range again.
+        route("in_outer_loop", (
+            "mut int n = 0;\n  for (mut int i = 0; i < 2; ++i) { for (mut int& x : all) { x += 1; n += kept.n; "
+            "kept = Mark<_>(x); } }",
+            "let mut n = 0;\n  for _ in 0..2 { for x in all.iter_mut() { *x += 1; n += *kept.n; "
+            "kept = Mark { n: x }; } }"), True)
+    return tuple(routes)
+
+
 STEPS = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  int own = 5;\n  Look(int&<a> n) : n(n) {}\n};\n",
          "struct Look<'a> { n: &'a i32, own: i32 }\n")
 
@@ -3415,7 +3480,8 @@ VARIANCE = Group(
                 f"mut int own = 1;\n  int more = 2;\n  int& kept = {gti};",
                 f"let mut own = 1;\n  let more = 2;\n  let kept = {rust};"),
             READ, ("own = 4;", "own = 4;"), ()))),
-        Shape("from_holder", from_holder()), Shape("payload_position", payload_position()),
+        Shape("from_holder", from_holder()), Shape("disjoint_cursor", disjoint_cursor()),
+        Shape("payload_position", payload_position()),
         Shape("library_view", tuple(library_view(name, wrong) for name in VIEWS for wrong in (False, True)),
               approximate="a library view is a struct with a reference")))
 
@@ -3476,7 +3542,7 @@ LINK = ("class Link<lifetime a> {\npublic:\n  mut Decoder&<a> to;\n"
 
 
 def late(name: str, gti: str, rust: str, direct: str = "", make=("", ""), inside: int = 0,
-         never: bool = False, extra=("", ""), imports=()) -> Route:
+         never: bool = False, extra=("", ""), imports=(), twin: str = "late_receiver.local") -> Route:
     """`gti` is a call whose argument uses its receiver. `rust` says in which order."""
     def route(text: str, **more) -> Route:
         bodies = [["", ""], ["", ""]]
@@ -3491,10 +3557,70 @@ def late(name: str, gti: str, rust: str, direct: str = "", make=("", ""), inside
             "let mut d = Decoder { n: 1 };\n  let mut e = Decoder { n: 1 };\n"
             f"  let mut c = Case {{ inner: Decoder {{ n: 1 }} }};\n  {make[1]}{here[1]}"),
             Pair("1", "1"), None, repeatable=False, inner=True, never=never, owners=("int",),
-            holders=ONE, twin="late_receiver.local" if never else "", imports=imports, **more)
+            holders=ONE, twin=twin if never else "", imports=imports, **more)
     if not direct:
         return route(rust)
     return route(rust, difference=LATE, direct=route(direct))
+
+
+# Read-only methods of another class: the argument changes the object first.
+METER = ("class Grip<lifetime a> {\npublic:\n  mut int&<a> n;\n  Grip(mut int&<a> n) : n(n) {}\n};\n"
+         "class Meter {\npublic:\n  mut int n = 1;\n  Meter() = default;\n"
+         "  int bump(int x) mut { this.n += x; return this.n; }\n  mut int& slot() mut { return this.n; }\n"
+         "  int show(int x) { return this.n + x; }\n  int& at(int x) { return this.n; }\n"
+         "  int look(int& x) { return this.n + x; }\n  int hold(Grip<_> x) { return this.n + x.n; }\n"
+         "  int operator+(int x) { return this.n + x; }\n  int inside() mut { return $1; }\n};\n"
+         "struct Panel {\n  mut Meter meter{};\n  Panel() = default;\n  int inside() mut { return $2; }\n};\n"
+         "int raise(mut Meter& a) { return a.bump(3); }\nint eat(Meter a) { return a.n; }",
+         "struct Grip<'a> { n: &'a mut i32 }\nstruct Meter { n: i32 }\nimpl Meter {\n"
+         "  fn bump(&mut self, x: i32) -> i32 { self.n += x; self.n }\n"
+         "  fn slot(&mut self) -> &mut i32 { &mut self.n }\n  fn show(&self, x: i32) -> i32 { self.n + x }\n"
+         "  fn at(&self, _x: i32) -> &i32 { &self.n }\n  fn look(&self, x: &i32) -> i32 { self.n + *x }\n"
+         "  fn hold(&self, x: Grip) -> i32 { self.n + *x.n }\n  fn plus(&self, x: i32) -> i32 { self.n + x }\n"
+         "  fn inside(&mut self) -> i32 { $1 }\n}\nstruct Panel { meter: Meter }\n"
+         "impl Panel { fn inside(&mut self) -> i32 { $2 } }\n"
+         "fn raise(a: &mut Meter) -> i32 { a.bump(3) }\nfn eat(a: Meter) -> i32 { a.n }")
+METERS = ("mut Meter a{};\n  mut Panel panel{};",
+          "let mut a = Meter { n: 1 };\n  let mut panel = Panel { meter: Meter { n: 1 } };")
+
+
+def reader(name: str, gti: str, first: str, call: str, make=("", ""), inside: int = 0,
+           direct: str = "", never: bool = False) -> Route:
+    """A read-only method. `first` is the argument, and `call` the call with `x` for it."""
+    def route(text: str, **more) -> Route:
+        bodies = [["0", "0"], ["0", "0"]]
+        if inside:
+            bodies[0][inside - 1], bodies[1][inside - 1] = gti, text
+        functions = [part.replace("$1", body[0]).replace("$2", body[1]) for part, body in zip(METER, bodies)]
+        here = (gti, text) if not inside else (("a.inside()",) * 2 if inside == 1 else ("panel.inside()",) * 2)
+        return variant(name, T(*functions), NONE, T(
+            f"{METERS[0]}\n  {make[0]}int n = {here[0]};", f"{METERS[1]}\n  {make[1]}let n = {here[1]};"),
+            Pair("n", "n"), None, repeatable=False, inner=True, never=never, owners=("int",), holders=ONE,
+            imports=("std.utility",), twin="late_reader.local" if never else "", **more)
+    in_turn = f"{{ let x = {first}; {call} }}"
+    return route(in_turn) if never else route(in_turn, difference=LATE, direct=route(direct or call.replace("x", first)))
+
+
+LATE_READERS = (
+    reader("local", "a.show(a.bump(3))", "a.bump(3)", "a.show(x)"),
+    reader("local_passed", "a.show(raise(a))", "raise(&mut a)", "a.show(x)"),
+    reader("nested", "a.show(a.show(a.bump(3)))", "{ let y = a.bump(3); a.show(y) }", "a.show(x)",
+           direct="a.show(a.show(a.bump(3)))"),
+    reader("this", "this.show(this.bump(3))", "self.bump(3)", "self.show(x)", inside=1),
+    reader("field", "panel.meter.show(panel.meter.bump(3))", "panel.meter.bump(3)", "panel.meter.show(x)"),
+    reader("field_of_this", "this.meter.show(this.meter.bump(3))", "self.meter.bump(3)", "self.meter.show(x)", inside=2),
+    reader("reference", "r.show(r.bump(3))", "r.bump(3)", "r.show(x)",
+           make=("mut Meter& r = a;\n  ", "let r = &mut a;\n  ")),
+    reader("operator", "a + a.bump(3)", "a.bump(3)", "a.plus(x)"),
+    reader("result_kept", "a.at(a.bump(3))", "a.bump(3)", "*a.at(x)"),
+    # Wrong: the argument still holds a `mut` borrow of the receiver.
+    reader("argument_borrows", "a.look(a.slot())", "a.slot()", "a.look(x)", never=True),
+    reader("argument_holds", "a.hold(Grip<_>(a.slot()))", "Grip { n: a.slot() }", "a.hold(x)", never=True),
+    # Wrong: the borrow is there before the call.
+    reader("earlier_reference", "r.show(a.bump(3))", "a.bump(3)", "r.show(x)",
+           make=("Meter& r = a;\n  ", "let r = &a;\n  "), never=True),
+    reader("moved_under_reference", "r.show(eat(std::move(a)))", "eat(a)", "r.show(x)",
+           make=("Meter& r = a;\n  ", "let r = &a;\n  "), never=True))
 
 
 def owner_changed(name: str, kinds: tuple[str, str], make: tuple[str, str], call: tuple[str, str],
@@ -3567,6 +3693,7 @@ DIFFERENCES = Group(
                 "Cursor pass(Cursor<a> other) { return Cursor(other.item); }",
                 "fn pass(&self, other: Self) -> Self { Cursor { item: other.item } }"),
                 ("d = d.pass(first);", "d = d.pass(first);"), "-> Self"))),
+        Shape("late_reader", LATE_READERS),
         Shape("late_receiver", (
             late("local", "d.decode(d.step());", *in_order("d")),
             late("local_passed", "d.decode(bump(d));", "let x = bump(&mut d); d.decode(x);",
