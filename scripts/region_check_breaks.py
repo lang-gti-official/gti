@@ -377,8 +377,8 @@ brk('what only constants run is not judged', HIR,
     '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
     '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')
 brk('a consteval function that nothing calls is not judged', HIR,
-    '          (function->isConsteval() && !inspectsEveryBody) ||',
-    '          (function->isConsteval() && (BROKEN || !inspectsEveryBody)) ||')
+    '(function->isConsteval() && !inspectsEveryBody)',
+    '(function->isConsteval() && (BROKEN || !inspectsEveryBody))')
 brk('a body of a constant without MIR is not mentioned', CHECK,
     '    for (const auto &one : constants->missingFrom(hir)) {',
     '    for (const auto &one : constants->missingFrom(hir)) {\n      if (BROKEN)\n        continue;')
