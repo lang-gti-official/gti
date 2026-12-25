@@ -1474,6 +1474,16 @@
    "name": "i1304_stored_text_enum_passed_on",
    "got": "accept",
    "report": "#1304"
+  },
+  {
+   "name": "static_field_from_unwritten",
+   "got": "accept",
+   "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
+  },
+  {
+   "name": "static_field_from_written",
+   "got": "accept",
+   "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
   }
  ],
  "new": [

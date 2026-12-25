@@ -1,16 +1,20 @@
 {
- "about": "What stands between RFC 0021's checker and becoming the only one. Provisional: measured on ec0e1667d, for the pairs that today's checks refuse, with those refusals overlooked (GTI_REGION_CHECK=past-refusals).",
+ "about": "What stands between RFC 0021's checker and becoming the only one. Provisional: measured on ec0e1667d, for the 682 pairs that today's checks refuse and past-refusals (GTI_REGION_CHECK) didn't judge.",
  "rule": "Whenever a type or a form below is opened, its wrong programs are judged first. Only then do its right programs count.",
  "counts": "wrong: rustc rejects the pair. right: rustc accepts it, so the refusal is a wrong rejection for gate 4. Every pair is sorted by the LAST line of the setting; an earlier table used the first refusal and was wrong.",
- "internal_errors": "None of the 360 crashes the compiler today: today's refusal comes first. They appear when that refusal goes. `same_message` lists open issues that quote the same verifier message. The message alone doesn't prove the same cause.",
+ "internal_errors": "None of the 295 crashes the compiler today: today's refusal comes first. They appear when that refusal goes. `same_message` lists open issues that quote the same verifier message. The message alone doesn't prove the same cause.",
  "totals": {
   "type rule": {
    "wrong": 141,
    "right": 181
   },
   "internal error": {
-   "wrong": 234,
-   "right": 126
+   "wrong": 193,
+   "right": 102
+  },
+  "judged with the repaired setting": {
+   "wrong": 41,
+   "right": 24
   }
  },
  "other_wrong_rejections": [
@@ -191,18 +195,6 @@
   },
   {
    "kind": "internal error",
-   "sorted_by": "failed to construct valid HIR",
-   "wrong": 63,
-   "right": 41,
-   "shapes": {
-    "type_slot": 98,
-    "container": 6
-   },
-   "example": "field/class/container.array_element/if/write_second/value",
-   "same_message": []
-  },
-  {
-   "kind": "internal error",
    "sorted_by": "explicit return-borrow constraint has no resolved origin",
    "wrong": 54,
    "right": 3,
@@ -218,11 +210,11 @@
   {
    "kind": "internal error",
    "sorted_by": "body lowering rejected its checked HIR before program initialization",
-   "wrong": 14,
-   "right": 11,
+   "wrong": 30,
+   "right": 23,
    "shapes": {
+    "type_slot": 33,
     "drop_stores": 11,
-    "type_slot": 5,
     "reborrow_chain": 3,
     "ending_holder": 3,
     "temporary": 2,
@@ -241,14 +233,15 @@
   {
    "kind": "internal error",
    "sorted_by": "instruction has an invalid shape or reference",
-   "wrong": 12,
-   "right": 12,
+   "wrong": 15,
+   "right": 14,
    "shapes": {
     "ending_holder": 16,
+    "container": 5,
     "temporary": 4,
     "from_temporary": 4
    },
-   "example": "int/enum/temporary.argument_used/once/none/value",
+   "example": "field/class/container.array_element/if/write_second/value",
    "same_message": [
     "#1445",
     "#1434",
@@ -318,6 +311,20 @@
   },
   {
    "kind": "internal error",
+   "sorted_by": "argument return dependency does not identify one exact access-compatible reference, stored-reference carrier, or dynamic text-borrow parameter",
+   "wrong": 4,
+   "right": 10,
+   "shapes": {
+    "type_slot": 10,
+    "unguarded_returned": 4
+   },
+   "example": "element/enum/unguarded_returned/once/none/value",
+   "same_message": [
+    "#1354"
+   ]
+  },
+  {
+   "kind": "internal error",
    "sorted_by": "contextual construction HIR value differs from its semantic construction",
    "wrong": 0,
    "right": 12,
@@ -343,20 +350,6 @@
   },
   {
    "kind": "internal error",
-   "sorted_by": "argument return dependency does not identify one exact access-compatible reference, stored-reference carrier, or dynamic text-borrow parameter",
-   "wrong": 2,
-   "right": 7,
-   "shapes": {
-    "type_slot": 5,
-    "unguarded_returned": 4
-   },
-   "example": "element/enum/unguarded_returned/once/none/value",
-   "same_message": [
-    "#1354"
-   ]
-  },
-  {
-   "kind": "internal error",
    "sorted_by": "raw borrow loses its typed address, explicit owner witness, access or loan identity",
    "wrong": 1,
    "right": 7,
@@ -372,6 +365,25 @@
   },
   {
    "kind": "internal error",
+   "sorted_by": "derived loan endpoint refers to inactive loan N after statement N",
+   "wrong": 8,
+   "right": 0,
+   "shapes": {
+    "held_or_own": 2,
+    "async_result": 2,
+    "method_result": 1,
+    "container": 1,
+    "flow": 1,
+    "construct": 1
+   },
+   "example": "object/enum/method_result.parameter_unwritten/loop/none/value",
+   "same_message": [
+    "#1404",
+    "#1383"
+   ]
+  },
+  {
+   "kind": "internal error",
    "sorted_by": "loan N is used after its borrow has ended in an instruction operand",
    "wrong": 8,
    "right": 0,
@@ -383,24 +395,6 @@
     "#1328",
     "#1223",
     "#1193"
-   ]
-  },
-  {
-   "kind": "internal error",
-   "sorted_by": "derived loan endpoint refers to inactive loan N after statement N",
-   "wrong": 7,
-   "right": 0,
-   "shapes": {
-    "held_or_own": 2,
-    "async_result": 2,
-    "method_result": 1,
-    "flow": 1,
-    "construct": 1
-   },
-   "example": "object/enum/method_result.parameter_unwritten/loop/none/value",
-   "same_message": [
-    "#1404",
-    "#1383"
    ]
   },
   {
@@ -559,5 +553,6 @@
     "#1422"
    ]
   }
- ]
+ ],
+ "compiler": "ec0e1667d with one repair: the HIR no longer counts as invalid because of an error that the setting overlooks (HirLoweringResult::valid in hir.h, valid_ in hir_lowering.cpp). Without it 104 of the pairs end in `failed to construct valid HIR`. With it 65 of these are judged: 41 wrong ones rejected, none accepted; 15 right ones accepted, 9 rejected (arrays and their iterators in a vector)."
 }
