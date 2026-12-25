@@ -95,6 +95,9 @@ struct RegionCheckReport {
   // judged. A declaration without code here is no body.
   std::size_t programBodies = 0;
   std::map<std::string, std::size_t> skipped;
+  // Bodies in the program's own generic code that nothing instantiates, as
+  // "NAME (FILE:LINE)". They have no MIR, and rustc would judge them.
+  std::vector<std::string> uninstantiated;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
   // All of the check, its shared tables included.
@@ -123,7 +126,12 @@ struct RegionCheckReport {
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
 //
-// each on one line. `unaccounted`
+// each on one line. If generic code of the program has no instance, also
+//
+//   region-check uninstantiated: N generic bodies without a verdict
+//   region-check uninstantiated: NAME (FILE:LINE)
+//
+// with the names if `everyBody` is set. `unaccounted`
 // is 0 unless a body was neither judged nor skipped for a named reason.
 // `incomplete` counts the unsupported bodies that lowering stopped in, most of
 // them after an error of today's checker. A line or column that is not known is

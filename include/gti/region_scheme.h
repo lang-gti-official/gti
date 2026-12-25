@@ -322,9 +322,22 @@ using RegionSource = std::function<SchemeRegion()>;
 
 // Schemes on demand. Building one never changes the analysis, and a program
 // that asks for none does none of this work.
+// A body in generic code. It gets MIR only where something instantiates it.
+struct GenericBody {
+  std::string name;
+  const Token *place = nullptr;
+  // The declarations that an instance can name as its source.
+  std::vector<const void *> sources;
+};
+
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  // All in the program's own sources, in no order.
+  [[nodiscard]] virtual std::vector<GenericBody> genericBodies() const {
+    return {};
+  }
 
   // What an analysis of the same sources in another build finds each instance
   // of `program` by.

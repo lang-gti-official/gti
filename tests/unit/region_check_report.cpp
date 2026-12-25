@@ -284,6 +284,58 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
 
 } // namespace
 
+// Generic code gets no MIR where nothing instantiates it, and the report says
+// which bodies that leaves without a verdict.
+GTI_UNIT_TEST(region_check_uninstantiated_bodies) {
+  const std::string source = R"(
+T used<T>(T x) { return x; }
+T unused<T>(T x) { return x; }
+int plain() { return 1; }
+class Box<T> {
+public:
+  T item;
+  Box(T item) : item(item) {}
+  T get() { return this.item; }
+  T other() { return this.item; }
+};
+class Never<T> {
+public:
+  int item;
+  Never() : item(1) {}
+  ~Never() {}
+};
+class Plain { public: Plain() {} T of<T>(T x) { return x; } };
+int main() { return used<int>(1) + Box<int>(2).get(); }
+)";
+  int failures = 0;
+  for (const bool inside : {true, false}) {
+    RegionCheckReport report;
+    FrontendOptions options;
+    options.lowerReachableOnly = true;
+    options.inspectionOnly = !inside;
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      report = checkRegions(hir, mir, schemes);
+    };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    std::string names;
+    for (const std::string &one : report.uninstantiated)
+      names += one.substr(0, one.find(' ')) + ' ';
+    const std::string expected = "Box::other Never::constructor "
+                                 "Never::destructor Plain::of unused ";
+    const std::string brief = formatRegionReport(report, false);
+    if (names != expected ||
+        !contains(brief, "uninstantiated: 5 generic bodies") ||
+        contains(brief, "Never::constructor") ||
+        !contains(formatRegionReport(report, true),
+                  "uninstantiated: Never::constructor (")) {
+      std::cerr << (inside ? "in a build: " : "apart: ") << names << '\n';
+      ++failures;
+    }
+  }
+  return failures;
+}
+
 // What only a constant runs is judged like everything else, once for each
 // instance and with what it calls.
 GTI_UNIT_TEST(region_check_constant_instances) {

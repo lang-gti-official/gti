@@ -397,6 +397,13 @@ public:
   bool recordsLambdaSchemes = false;
   // Workers share the request's StagedConstantResults, which carries it.
   std::shared_ptr<HirConstantInstances> constantInstances;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const {
+    std::vector<GenericBody> found;
+    for (const SourceUnit &unit : sourceGraph->sourceUnits())
+      if (!sourceGraph->isCompilerTrusted(unit.id))
+        model().collectGenericBodies(unit.id, found);
+    return found;
+  }
   SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;

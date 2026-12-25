@@ -123,6 +123,10 @@ const HirConstantInstances *SemanticVisitor::constantInstances() const {
   return impl->constantInstances.get();
 }
 
+std::vector<GenericBody> SemanticVisitor::genericBodies() const {
+  return impl->genericBodies();
+}
+
 void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
   impl->onMacroUnit = std::move(observer);
 }

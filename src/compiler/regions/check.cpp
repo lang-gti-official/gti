@@ -165,6 +165,7 @@ public:
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
     countMissingConstants(result);
+    nameUninstantiated(result);
     // An empty override is listed only for its signature.
     if (listed.size() != order.size())
       result.skipped["empty"] -= listed.size() - order.size();
@@ -336,6 +337,24 @@ private:
       result.bodies.push_back(std::move(body));
       ++result.programBodies;
     }
+  }
+
+  void nameUninstantiated(RegionCheckReport &result) const {
+    std::unordered_set<const void *> made;
+    for (const HirFunctionInstance &one : hir.functionInstances())
+      made.insert(one.source);
+    for (const HirConstructorInstance &one : hir.constructorInstances())
+      made.insert(one.source);
+    for (const HirDestructorInstance &one : hir.destructorInstances())
+      made.insert(one.source);
+    for (const GenericBody &body : schemes.genericBodies())
+      if (std::ranges::none_of(body.sources, [&](const void *source) {
+            return source && made.contains(source);
+          }))
+        result.uninstantiated.push_back(
+            body.name + " (" + std::string(body.place->source.text()) + ":" +
+            std::to_string(body.place->line) + ")");
+    std::ranges::sort(result.uninstantiated);
   }
 
   // From the program's own tables, so that a body the loop above misses shows.
@@ -1276,6 +1295,12 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " generate-us=" << total.generateMicroseconds
       << " solve-us=" << total.solveMicroseconds
       << " verify-us=" << total.verifyMicroseconds << '\n';
+  if (!report.uninstantiated.empty())
+    out << "region-check uninstantiated: " << report.uninstantiated.size()
+        << " generic bodies without a verdict\n";
+  if (everyBody)
+    for (const std::string &name : report.uninstantiated)
+      out << "region-check uninstantiated: " << name << '\n';
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";

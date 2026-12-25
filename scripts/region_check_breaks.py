@@ -382,6 +382,9 @@ brk('a consteval function that nothing calls is not judged', HIR,
 brk('a body of a constant without MIR is not mentioned', CHECK,
     '    for (const auto &one : constants->missingFrom(hir)) {',
     '    for (const auto &one : constants->missingFrom(hir)) {\n      if (BROKEN)\n        continue;')
+brk('generic code without an instance is not mentioned', CHECK,
+    '    for (const GenericBody &body : schemes.genericBodies())',
+    '    if (BROKEN)\n      return;\n    for (const GenericBody &body : schemes.genericBodies())')
 brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,

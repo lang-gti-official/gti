@@ -145,6 +145,7 @@ public:
   // check().
   void setConstantInstanceRecording(bool record);
   [[nodiscard]] const HirConstantInstances *constantInstances() const override;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =
       std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
   void setMacroUnitObserver(MacroUnitObserver observer);
