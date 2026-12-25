@@ -6365,6 +6365,11 @@ private:
   // Whether a provisional summary grew in the current evaluation.
   bool provisionalTextBorrowGrew = false;
 
+  // Reports an override that writes `this` on its text result although the
+  // text of its root, which writes no lifetime, does not borrow the receiver.
+  void validateWrittenTextOverride(const FunctionDecl &stmt,
+                                   const FunctionInfo &function);
+
   // Whether `function`'s summary is still being computed: a call to it is
   // recursive and reads its current approximation.
   [[nodiscard]] bool textBorrowSummaryInProgress(const FunctionInfo &function);

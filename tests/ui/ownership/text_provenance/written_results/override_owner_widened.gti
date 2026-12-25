@@ -1,0 +1,42 @@
+// The base's unwritten result borrows its parameter, or nothing. A call through
+// it does not keep the object borrowed, so an override may not return its text.
+import std.string;
+class Root {
+public:
+  mut std::string own;
+  Root() : own("root text that is on the heap") {}
+  virtual std::string_view relayed(std::string_view other) { return other; }
+  virtual std::string_view constant() { return "constant"; }
+  virtual std::string_view<static> written() { return "constant"; }
+};
+class Middle : public Root {
+public:
+  Middle() : Root() {}
+  std::string_view constant() override { return "middle"; }
+};
+class Leaf : public Middle {
+public:
+  Leaf() : Middle() {}
+  std::string_view<this> relayed(std::string_view other) override {  //~ ERROR GTI-S2042
+    return this.own.view();
+  }
+  std::string_view<this> constant() override {  //~ ERROR GTI-S2042
+    return this.own.view();
+  }
+  std::string_view<this> written() override {  //~ ERROR GTI-S2042
+    return this.own.view();
+  }
+};
+interface Named {
+  std::string_view name();
+};
+class Person : public Named {
+  std::string own;
+
+public:
+  Person() : own("person") {}
+  std::string_view<this> name() override {  //~ ERROR GTI-S2042
+    return this.own.view();
+  }
+};
+int main() { return 0; }

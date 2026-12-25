@@ -1,0 +1,24 @@
+import std.io;
+import std.string;
+import words;
+
+std::string_view<a> through<lifetime a>(words::Picks& picks, std::string&<a> text, std::string& other) {
+  return picks.choose(text, other);
+}
+int main() {
+  std::string text{"text"};
+  mut std::string other{"other"};
+  mut words::Book book{};
+  words::Left left{};
+  std::string_view one = words::of(text);
+  std::string_view two = book.pick(text);
+  std::string_view three = through(left, text, other);
+  // None of the results borrows the receiver or `other`.
+  book.rename();
+  other.append("!");
+  std::println(one);
+  std::println(two);
+  std::println(three);
+  std::println(words::first(text, other));
+  return 0;
+}
