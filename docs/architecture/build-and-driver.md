@@ -90,8 +90,8 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
-A body that runs only while a constant is evaluated gets no verdict. The report
-names it under `constant only`.
+A body that runs only while a constant is evaluated is judged like every other.
+If it has no MIR, the report counts it as unsupported.
 
 ## Target Boundaries
 

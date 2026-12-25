@@ -164,6 +164,7 @@ public:
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
+    countMissingConstants(result);
     // An empty override is listed only for its signature.
     if (listed.size() != order.size())
       result.skipped["empty"] -= listed.size() - order.size();
@@ -311,6 +312,29 @@ private:
              .source = declarationOf(key),
              .borrow = declarationOf({MirBodyKind::Function, missing.method})});
       }
+    }
+  }
+
+  // What a constant runs and the program does not have. No body may be left
+  // out in silence, so each counts as one that could not be checked.
+  void countMissingConstants(RegionCheckReport &result) const {
+    const HirConstantInstances *const constants = schemes.constantInstances();
+    if (!constants)
+      return;
+    for (const auto &one : constants->missingFrom(hir)) {
+      RegionBodyReport body;
+      body.address.kind = MirBodyKind::Function;
+      body.name =
+          "constant " + std::visit(
+                            [](const auto *source) {
+                              return source->name().lexeme + ':' +
+                                     std::to_string(source->name().line);
+                            },
+                            one.source);
+      body.verdict = RegionVerdict::Unsupported;
+      body.unsupported["a body that only a constant runs, without MIR"] = 1;
+      result.bodies.push_back(std::move(body));
+      ++result.programBodies;
     }
   }
 
@@ -1248,14 +1272,6 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " generate-us=" << total.generateMicroseconds
       << " solve-us=" << total.solveMicroseconds
       << " verify-us=" << total.verifyMicroseconds << '\n';
-  if (!report.constantOnly.empty())
-    out << "region-check constant only: bodies=" << report.constantOnly.size()
-        << '\n';
-  std::map<std::string, std::size_t> constants;
-  for (const std::string &name : report.constantOnly)
-    ++constants[name];
-  for (const auto &[name, count] : constants)
-    out << "region-check constant only: " << name << " x" << count << '\n';
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
@@ -1395,7 +1411,6 @@ struct BuildRegionCheck::State {
   std::optional<RegionCheckReport> report;
   std::string text;
   bool keepsText = false;
-  ConstantBodies constants;
   std::vector<Diagnostic> overlooked;
 
   bool asks(std::string_view name) const { return hasWord(setting, name); }
@@ -1405,10 +1420,6 @@ struct BuildRegionCheck::State {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
     }();
-    options.onConstantProgram = [this](const HirProgram &program,
-                                       const FunctionDecl *entry) {
-      constants.note(program, entry);
-    };
     options.inspectMir = [this](RegionSchemeProvider &schemes,
                                 const HirProgram &hir, const MirProgram &mir) {
       if (keepsText)
@@ -1417,7 +1428,6 @@ struct BuildRegionCheck::State {
       const UncountedWork uncounted;
       report = checkRegions(hir, mir, schemes, asks("records"));
       settleRegionBodies(hir, mir, schemes, *report);
-      report->constantOnly = constants.notIn(hir);
     };
   }
 
@@ -1434,8 +1444,10 @@ struct BuildRegionCheck::State {
     std::cerr << message;
     const bool judged = !message.starts_with("region-check NOT JUDGED");
     if (judged && !result.inspectionGap.empty())
-      std::cerr << "region-check NOT JUDGED: constructors that nothing calls: "
-                << result.inspectionGap << '\n';
+      std::cerr
+          << "region-check NOT JUDGED: what nothing calls or only a constant "
+             "runs: "
+          << result.inspectionGap << '\n';
     return accountedRegionBodies(judged && result.hirValid ? checked : nullptr);
   }
 };

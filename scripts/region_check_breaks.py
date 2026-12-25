@@ -367,6 +367,15 @@ brk('a body without a usable row is taken for an accepted one', BODY,
 brk('a body that was not accepted gets a row', CHECKED,
     '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
     '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
+brk('what only constants run is not judged', HIR,
+    '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
+    '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')
+brk('a consteval function that nothing calls is not judged', HIR,
+    '          (function->isConsteval() && !inspectsEveryBody) ||',
+    '          (function->isConsteval() && (BROKEN || !inspectsEveryBody)) ||')
+brk('a body of a constant without MIR is not mentioned', CHECK,
+    '    for (const auto &one : constants->missingFrom(hir)) {',
+    '    for (const auto &one : constants->missingFrom(hir)) {\n      if (BROKEN)\n        continue;')
 brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,

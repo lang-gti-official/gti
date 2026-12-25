@@ -29,6 +29,7 @@
 namespace lang {
 
 class Expr;
+class HirConstantInstances;
 class Stmt;
 class VariableDecl;
 
@@ -381,6 +382,11 @@ public:
   // operation for different types.
   [[nodiscard]] virtual std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) = 0;
+
+  // The instances that the analysis evaluated constants from, if it kept them.
+  [[nodiscard]] virtual const HirConstantInstances *constantInstances() const {
+    return nullptr;
+  }
 
   // Every type alias, class, enum, function, concept and conformance of the
   // program, in no particular order.

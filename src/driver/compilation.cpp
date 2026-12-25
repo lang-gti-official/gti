@@ -126,7 +126,6 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     suggestionOptions.preambleCache.reset();
     suggestionOptions.inspectMir = {};
     suggestionOptions.inspectionOnly = true;
-    suggestionOptions.onConstantProgram = {};
     addIncludeSuggestions(result, suggestionOptions, request.entry(),
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},

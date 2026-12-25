@@ -95,34 +95,10 @@ struct RegionCheckReport {
   // judged. A declaration without code here is no body.
   std::size_t programBodies = 0;
   std::map<std::string, std::size_t> skipped;
-  // The bodies that run only while a constant is evaluated, a macro among
-  // them. The program does not have them, so they are not judged.
-  std::vector<std::string> constantOnly;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
-};
-
-// Collects the written bodies that constants are evaluated from, to name those
-// that the program itself does not have.
-class ConstantBodies {
-public:
-  void note(const HirProgram &constant, const FunctionDecl *entry);
-  [[nodiscard]] std::vector<std::string> notIn(const HirProgram &program) const;
-
-private:
-  struct Row {
-    MirBodyKind kind;
-    const void *source;
-    std::vector<SemanticType> types;
-    std::vector<CompileTimeValue> values;
-    std::string name;
-
-    [[nodiscard]] bool sameBody(const Row &other) const;
-  };
-  static std::vector<Row> rows(const HirProgram &program);
-  std::vector<Row> noted;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
@@ -146,10 +122,8 @@ private:
 //       incomplete=N
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
-//   region-check constant only: bodies=N
-//   region-check constant only: NAME xN
 //
-// each on one line, the last two only if there are such bodies. `unaccounted`
+// each on one line. `unaccounted`
 // is 0 unless a body was neither judged nor skipped for a named reason.
 // `incomplete` counts the unsupported bodies that lowering stopped in, most of
 // them after an error of today's checker. A line or column that is not known is
