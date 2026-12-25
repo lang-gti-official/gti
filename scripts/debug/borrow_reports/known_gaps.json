@@ -1319,6 +1319,111 @@
    "name": "raw_pointer_object_stored_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list",
+   "got": "accept",
+   "report": "#1455"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list_longer",
+   "got": "accept",
+   "report": "RFC 0021 rejects it (LC-9)"
+  },
+  {
+   "name": "i1456_temporary_list_span_kept",
+   "got": "accept",
+   "report": "#1456"
+  },
+  {
+   "name": "i1456_temporary_list_span_kept_by_function",
+   "got": "accept",
+   "report": "#1456"
+  },
+  {
+   "name": "i1456_named_list_span_kept_ok",
+   "got": "ice",
+   "report": "#1462"
+  },
+  {
+   "name": "i1456_named_list_span_kept_by_function_ok",
+   "got": "ice",
+   "report": "#1462"
+  },
+  {
+   "name": "gen_slot_kept_in_loop",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_slot_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_enum_of_object_kept",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_method_keeps_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_local_in_loop",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_enum_of_object_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_dead_field",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_vector_element",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_own_part_kept_by_function",
+   "got": "accept",
+   "report": "#1369"
+  },
+  {
+   "name": "gen_own_part_other_field_changed",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "gen_own_part_changed",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "gen_own_part_dead",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "gen_own_part_moved",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "pr1202_stored_mut_reference_reborrowed_longer",
+   "got": "accept",
+   "report": "RFC 0021 rejects it"
   }
  ],
  "new": [
@@ -1623,6 +1728,11 @@
    "report": "refused before the checker (GTI-S2127)"
   },
   {
+   "name": "i1187_uncalled_constructor_same_lifetime",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "i1190_recursive_result_other_lifetime",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2127)"
@@ -1661,6 +1771,16 @@
    "name": "i1303_result_lifetimes_swapped",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i1303_payload_lifetimes_match",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1303_list_enum_lifetimes_match",
+   "got": "unsupported",
+   "report": "not judged yet: a call of a body that is not covered, a member of Two, whose lifetimes are not kept"
   },
   {
    "name": "i1315_enum_of_local_read",
@@ -1711,6 +1831,11 @@
    "name": "i1344_held_reference_via_local",
    "got": "ice",
    "report": "#1344, without the new checker too"
+  },
+  {
+   "name": "i1344_held_reference",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "i1346_elided_text_of_parameter",
@@ -1778,9 +1903,19 @@
    "report": "refused before the checker (GTI-S2127)"
   },
   {
+   "name": "pr1178_parts_of_value_parameter_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "pr1202_own_field_as_held_reference",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "pr1218_constructor_keeps_argument",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "i1219_awaited_list_owner_changed",
@@ -1893,9 +2028,29 @@
    "report": "#1401"
   },
   {
+   "name": "i1401_view_of_local_holder_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1409_result_through_local_guard_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1409_result_of_guard_method_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "i1409_result_of_lambda_given_guard_ok",
    "got": "unsupported",
    "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "pr1202_reference_through_guard_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "pr1202_object_through_guard_ok",
@@ -1903,9 +2058,24 @@
    "report": "#1202, without the new checker too"
   },
   {
+   "name": "pr1202_list_through_guard_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "pr1202_record_through_guard_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "pr1202_payload_through_guard",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2045)"
+  },
+  {
+   "name": "pr1202_payload_through_guard_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "pr1202_reference_through_guard_inside_object_ok",
@@ -1913,14 +2083,49 @@
    "report": "not judged yet: a body that was not lowered completely"
   },
   {
+   "name": "pr1202_object_through_guard_inside_object_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "pr1202_list_through_guard_inside_object_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "pr1202_record_through_guard_inside_object_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "pr1202_payload_through_guard_inside_object",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2045)"
   },
   {
+   "name": "pr1202_payload_through_guard_inside_object_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "pr1202_reference_through_guard_changed_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "pr1202_object_through_guard_changed_ok",
    "got": "ice",
    "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "pr1202_list_through_guard_changed_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "pr1202_record_through_guard_changed_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "pr1202_payload_through_guard_changed",
@@ -1941,6 +2146,11 @@
    "name": "pr1202_object_with_guard_returned_ok",
    "got": "ice",
    "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "pr1202_list_of_guards_returned_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "i1411_callable_copies_enum",
@@ -2033,6 +2243,41 @@
    "report": "not judged yet: a base initializer without its instruction, a call of a body that is not covered"
   },
   {
+   "name": "i1422_constructor_calls_interface_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_calls_itself_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_base_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_bound_local_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_braced_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_called_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_derived_member_init_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "i1422_constructor_lambda",
    "got": "unsupported",
    "report": "closures and stored callables are not judged yet"
@@ -2041,6 +2286,66 @@
    "name": "i1422_constructor_lambda_ok",
    "got": "unsupported",
    "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1422_constructor_member_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_member_init_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_method_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_nested_construction_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_nested_member_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_relayed_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_returned_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_returned_twice_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_static_factory_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_constructor_temporary_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_call_recursive_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_call_mutually_recursive_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "i1422_call_lambda_argument_ok",
@@ -2093,6 +2398,71 @@
    "report": "#1422, without the new checker too"
   },
   {
+   "name": "i1422_guard_through_helper_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_through_virtual_argument_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_through_relay_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_result_view_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_result_text_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_result_numbers_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_result_point_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_result_maybe_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_element_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_front_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_pointee_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_cleared_after_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "i1422_guard_local_through_virtual_argument_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "i1433_view_in_closure_beside_unsafe",
    "got": "unsupported",
    "report": "closures and stored callables are not judged yet"
@@ -2101,6 +2471,26 @@
    "name": "i1433_view_in_closure_beside_unsafe_ok",
    "got": "unsupported",
    "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "k1_c15_ok_quiet_then_return",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "k1_h07_ok_reads_arms",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "k1_h08_ok_guard_only_in_condition",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "k1_s01_member_of_member_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "i1438_destructor_in_derived",
@@ -2126,6 +2516,76 @@
    "name": "i1202_kept_in_nested_list_owner_dies",
    "got": "ice",
    "report": "#1202"
+  },
+  {
+   "name": "raw_pointer_text_returned",
+   "got": "wrong place",
+   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_text_returned_ok",
+   "got": "reject",
+   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_object_returned",
+   "got": "wrong place",
+   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_object_returned_ok",
+   "got": "reject",
+   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_reference_returned",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "raw_pointer_reference_returned_ok",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "raw_pointer_text_of_object",
+   "got": "wrong place",
+   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_text_of_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "global_store_of_literal_ok",
+   "got": "reject",
+   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+  },
+  {
+   "name": "global_store_of_dead_text",
+   "got": "wrong place",
+   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+  },
+  {
+   "name": "global_store_then_reset",
+   "got": "wrong place",
+   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1456_named_list_span_kept_ok",
+   "got": "ice",
+   "report": "#1462, without the new checker too"
+  },
+  {
+   "name": "i1456_named_list_span_kept_by_function_ok",
+   "got": "ice",
+   "report": "#1462, without the new checker too"
   },
   {
    "name": "reviewer/lc11_one_body_for_all_callers",
@@ -2208,6 +2668,11 @@
    "report": "async functions are not judged yet"
   },
   {
+   "name": "reviewer/lc3_enum_param_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a call of a body that is not covered, a member of V, whose lifetimes are not kept"
+  },
+  {
    "name": "reviewer/lc3_param_into_box_ok",
    "got": "ice",
    "report": "#1339, without the new checker too"
@@ -2216,6 +2681,11 @@
    "name": "reviewer/lc3_param_into_user_box_ok",
    "got": "ice",
    "report": "#1339, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc3_ret_view_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "reviewer/lc4_mut_ref_invariant_ok",
@@ -2231,6 +2701,11 @@
    "name": "reviewer/lc6_async_param_return_ok",
    "got": "unsupported",
    "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc6_implied_bound_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
   },
   {
    "name": "reviewer/lc6_local_ref_return",
@@ -2333,6 +2808,11 @@
    "report": "closures and stored callables are not judged yet"
   },
   {
+   "name": "reviewer/lc9_override_keeps_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
    "name": "reviewer/lc9_override_result_from_param",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2017)"
@@ -2348,59 +2828,69 @@
    "report": "closures and stored callables are not judged yet"
   },
   {
-   "name": "raw_pointer_text_returned",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+   "name": "gen_slot_kept_in_loop",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_text_returned_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+   "name": "gen_slot_kept_in_loop_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_object_returned",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+   "name": "gen_slot_of_local_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_object_returned_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+   "name": "gen_enum_of_object_kept",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_text_of_object",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+   "name": "gen_enum_of_object_kept_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_text_of_object_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a lifetime behind a raw pointer counts as an input"
+   "name": "gen_nested_list_of_local_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_reference_returned",
-   "got": "not reached",
-   "report": "refused before the checker (GTI-S2017)"
+   "name": "gen_method_keeps_local_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "raw_pointer_reference_returned_ok",
-   "got": "not reached",
-   "report": "refused before the checker (GTI-S2017)"
+   "name": "gen_nested_list_of_local_in_loop_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "global_store_of_literal_ok",
-   "got": "reject",
-   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+   "name": "gen_enum_of_object_of_local_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "global_store_of_dead_text",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+   "name": "gen_nested_list_of_dead_field",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   },
   {
-   "name": "global_store_then_reset",
-   "got": "wrong place",
-   "report": "RFC 0021 as of 37512bd: a store of an unwritten parameter in a global is part of the contract"
+   "name": "gen_nested_list_of_dead_field_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
+  },
+  {
+   "name": "gen_nested_list_of_vector_element",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
+  },
+  {
+   "name": "gen_nested_list_of_vector_element_ok",
+   "got": "unsupported",
+   "report": "not judged yet: an enum case named with its type"
   }
  ]
 }
