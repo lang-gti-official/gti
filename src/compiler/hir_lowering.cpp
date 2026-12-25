@@ -44,6 +44,7 @@ public:
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
         uncalledConstructors(scope.uncalledConstructors),
+        retainMadeSyntax(scope.retainMadeSyntax),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -2789,6 +2790,10 @@ private:
     const auto &symbols = model.database().symbols();
     output.program.concreteSymbols.insert(output.program.concreteSymbols.end(),
                                           symbols.begin(), symbols.end());
+    if (retainMadeSyntax)
+      std::ranges::move(
+          model.madeSyntax(),
+          std::back_inserter(output.program.sourceStatementOwners_));
   }
 
   [[nodiscard]] SemanticInstanceAnalysis *
@@ -9391,6 +9396,7 @@ private:
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
   bool uncalledConstructors = false;
+  bool retainMadeSyntax = false;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

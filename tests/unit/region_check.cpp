@@ -4186,7 +4186,9 @@ int main() { return plain(1); }
                 {"V::through", unsupported, "a static call"},
                 {"plain", accepted}}) +
          // An associated type, and what the program does not say by name.
-         check("written lifetimes of other declarations", R"(
+         check(
+             "written lifetimes of other declarations", R"(
+import std.meta;
 import std.utility;
 import std.vector;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -4232,6 +4234,36 @@ public:
 #endif
   Choice() {}
 };
+class ChoiceOf<T> {
+public:
+#if target.os == "windows"
+  using Picked = T;
+#else
+  using Picked = T;
+#endif
+  ChoiceOf() = default;
+  int own(T x) { Picked y = x; return 1; }
+};
+class Own<lifetime a> {
+public:
+  using Same = V<a>;
+  using Twice = Same;
+  int&<a> n;
+  Own(int&<a> n) : n(n) {}
+  int filled<T, U = V<a>>(T x, U y) { return 1; }
+  void called<lifetime b>(V<b> y) { int n = Same(y.n).n; }
+  void calledTwice<lifetime b>(V<b> y) { int n = Twice(y.n).n; }
+  void typed<lifetime b>(V<b> y) { Same z = y; }
+  void asArgument<lifetime b>(V<b> y) { take<Same>(y); }
+  void byDefault<lifetime b>(V<b> y) { int n = this.filled<int>(1, y); }
+  void throughClass<lifetime b>(V<b> y) { int n = Own::Same(y.n).n; }
+  void plain<lifetime b>(V<b> y) { int n = V<_>(y.n).n; }
+};
+int placeholder() {
+  mut int count = 0;
+  constexpr for (auto field : std::meta::fields_of<H>()) { count += 1; }
+  return count;
+}
 class Generic<T> {
 public:
   using Held = V<static>;
@@ -4276,23 +4308,33 @@ int harmless<T>(T x) requires std::vector_element<T> {
   other.push_back(x);
   return n;
 }
-int main() { mut List<int> l{}; return harmless(1) + l.own(1); }
+int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
+  return harmless(1) + l.own(1) + c.own(1); }
 )",
-               {{"argument", unsupported, "can bring a lifetime: element"},
-                {"local", unsupported, "can bring a lifetime: element"},
-                {"element", unsupported, "can bring a lifetime: element"},
-                {"behind", unsupported, "can bring a lifetime: Behind"},
-                {"expanded", unsupported, reason},
-                {"defaulted", unsupported, "can bring a lifetime: put"},
-                {"ofClass", unsupported, "can bring a lifetime: iterator"},
-                {"ofGeneric", unsupported, "can bring a lifetime: Held"},
-                {"ofNested", unsupported, "can bring a lifetime: Deep"},
-                {"Fixed::own", unsupported, "can bring a lifetime: iterator"},
-                {"Owner::own", unsupported, "can bring a lifetime: iterator"},
-                {"chosen", unsupported, "can bring a lifetime: Chosen"},
-                {"List::own", accepted},
-                {"elsewhere", accepted},
-                {"harmless", accepted}});
+             {{"argument", unsupported, "can bring a lifetime: element"},
+              {"local", unsupported, "can bring a lifetime: element"},
+              {"element", unsupported, "can bring a lifetime: element"},
+              {"behind", unsupported, "can bring a lifetime: Behind"},
+              {"expanded", unsupported, reason},
+              {"defaulted", unsupported, "can bring a lifetime: put"},
+              {"ofClass", unsupported, "can bring a lifetime: iterator"},
+              {"ofGeneric", unsupported, "can bring a lifetime: Held"},
+              {"ofNested", unsupported, "can bring a lifetime: Deep"},
+              {"Fixed::own", unsupported, "can bring a lifetime: iterator"},
+              {"Owner::own", unsupported, "can bring a lifetime: iterator"},
+              {"chosen", unsupported, "can bring a lifetime: Chosen"},
+              {"List::own", accepted},
+              {"ChoiceOf::own", accepted},
+              {"Own::called", unsupported, "can bring a lifetime: Same"},
+              {"Own::calledTwice", unsupported, "can bring a lifetime: Twice"},
+              {"Own::typed", unsupported, "can bring a lifetime: Same"},
+              {"Own::asArgument", unsupported, "can bring a lifetime: Same"},
+              {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
+              {"Own::throughClass", unsupported, "can bring a lifetime: Same"},
+              {"Own::plain", accepted},
+              {"placeholder", unsupported, "__constexpr_for_element"},
+              {"elsewhere", accepted},
+              {"harmless", accepted}});
 }
 
 // A callable's slots leave out what its signature names. That is right for a

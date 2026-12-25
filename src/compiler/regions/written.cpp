@@ -186,7 +186,9 @@ struct Entry {
 };
 
 // What a class or a conformance declares, inside `mut` groups and in every
-// branch of an `#if`, too.
+// branch of an `#if`, too. An alias that this would not find is still known by
+// itself, but without the parameters around it, so it counts as harmful
+// wherever its target uses them.
 void forEachMember(const StmtList &members,
                    const std::function<void(const Stmt &)> &visit) {
   for (const StmtPtr &member : members) {
@@ -388,6 +390,9 @@ public:
                  ", whose lifetimes are not kept");
       }
       if (const auto *call = exprAs<Call>(&expression))
+        // As a token, a name is caught only when it is known to be harmful by
+        // itself. An alias that names a lifetime of its own class and a callee
+        // that nothing declares are caught only here.
         if (const auto *name = exprAs<Variable>(call->callee().get());
             name && !values.contains(name->name().lexeme))
           note(this->names.harm(NamePath({name->name()}), scope, false));

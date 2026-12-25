@@ -386,6 +386,8 @@ def caught_by(binary, cases, number):
 
 
 NOTHING_YET = "nothing yet: "
+# Names of breaks that can never let a mistake through.
+COVERAGE = set()
 
 
 def main():
@@ -415,7 +417,9 @@ def main():
                 missed += not caught
                 unnoticed += bool(caught) and caught[0].startswith(NOTHING_YET)
                 print(f"{number}\t{breaks[number - 1][0]}\t{' '.join(caught) or 'NOT CAUGHT'}", flush=True)
+    coverage = sum(breaks[number - 1][0] in COVERAGE for number in numbers)
     print(f"{len(numbers)} breaks: {len(numbers) - missed - unnoticed} caught, "
+          f"{coverage} of all can cost coverage only, "
           f"{unnoticed} that nothing can catch yet, {missed} not caught")
     return 1 if missed else 0
 
