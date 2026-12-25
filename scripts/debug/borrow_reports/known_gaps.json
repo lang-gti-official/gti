@@ -1601,6 +1601,26 @@
    "report": "#1496"
   },
   {
+   "name": "i1385_own_part_object_of_element",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_element_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
    "name": "i1526_view_of_conditional_temporary",
    "got": "accept",
    "report": "#1526"
@@ -1707,6 +1727,26 @@
   }
  ],
  "new": [
+  {
+   "name": "i1385_own_part_object_of_element",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_element_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
   {
    "name": "implied_bound_field_return",
    "got": "not reached",
