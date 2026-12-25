@@ -2263,6 +2263,10 @@ private:
         callee->typeArguments, callee->parameterTypes, &callee->returnType);
     if (!signature)
       return;
+    // The class's own lifetimes come from the name it is called through, and
+    // MIR does not have that.
+    if (callee->staticMember && owner && types.slots(owner->type) != 0)
+      unsupported("a static call through a class with lifetimes");
     if (signature->callable) {
       unsupported("a call through a callable");
       return;

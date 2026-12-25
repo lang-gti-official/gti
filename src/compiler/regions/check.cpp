@@ -50,7 +50,7 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes)
       : hir(hir), program(program), types(program, schemes),
-        writing(namesThatWrite(schemes.declarations())) {
+        writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
@@ -96,16 +96,17 @@ private:
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
-  // Names that bring a written lifetime into a body.
-  const Names writing;
+  const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
 
-  // What an unsupported body requires of its callers is not known, so a caller
-  // without errors is not accepted. One with errors stays rejected: a further
-  // requirement only adds errors.
+  // A signature leaves relations between its unwritten lifetimes to its body.
+  // Those of an unsupported body are not known, so a caller without errors is
+  // not accepted. One with errors stays rejected: a further requirement only
+  // adds errors. Callers of a signature that leaves nothing open (`relating`)
+  // keep their verdict.
   void doubtCallers() {
     // A call through a base may run any override of the method.
     std::map<FunctionId, std::vector<Key>> dispatchedFrom;
@@ -674,14 +675,12 @@ private:
     };
     std::optional<std::string> result;
     const auto search = [&](const auto *instance) {
-      if (instance && instance->source)
-        result =
-            writtenLifetime(*instance->source, owner(instance->owner), writing);
+      if (instance)
+        result = writtenTypes.reason(instance->source, owner(instance->owner),
+                                     instance->body);
     };
-    const auto initializer = [&](const VariableDecl &variable,
-                                 const ClassDecl *type) {
-      if (!result)
-        result = writtenLifetime(variable, type, writing);
+    const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
+      result = writtenTypes.initializerReason(type, body);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));
@@ -689,20 +688,19 @@ private:
       search(hir.findConstructorInstance(key.second));
     if (key.first == MirBodyKind::Destructor)
       search(hir.findDestructorInstance(key.second));
-    const bool fields = key.first == MirBodyKind::FieldInitializers;
-    if (fields || key.first == MirBodyKind::StaticFieldInitializers)
-      if (const ClassDecl *type = owner(key.second))
-        for (const VariableDecl *field : fieldsOf(*type))
-          if (field->isStatic() != fields)
-            initializer(*field, type);
+    for (const HirClassInstance &type : hir.classInstances())
+      if (type.id == key.second) {
+        if (key.first == MirBodyKind::FieldInitializers)
+          initializers(type.source, type.fieldInitializers);
+        if (key.first == MirBodyKind::StaticFieldInitializers)
+          initializers(type.source, type.staticFieldInitializers);
+      }
     if (key.first == MirBodyKind::Module)
-      for (const HirStatement &statement : hir.module().statements)
-        if (const auto *variable = stmtAs<VariableDecl>(statement.source))
-          initializer(*variable, nullptr);
+      initializers(nullptr, hir.module());
     if (key.first == MirBodyKind::ThreadLocalInitializer)
       for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
-        if (storage.symbol == key.second && storage.source)
-          initializer(*storage.source, nullptr);
+        if (storage.symbol == key.second)
+          initializers(nullptr, storage.initializer);
     return writtenBodies.emplace(key, std::move(result)).first->second;
   }
 

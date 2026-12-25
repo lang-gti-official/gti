@@ -319,6 +319,9 @@ def caught_by(binary, cases, number):
     return caught
 
 
+NOTHING_YET = "nothing yet: "
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", type=Path, help="configured build tree")
@@ -340,12 +343,14 @@ def main():
         if failing := caught_by(binary, cases, 0):
             sys.exit("error: cases fail without a break: " + " ".join(failing))
         numbers = options.only or range(1, len(breaks) + 1)
-        missed = 0
+        missed = unnoticed = 0
         with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
             for number, caught in zip(numbers, pool.map(lambda n: caught_by(binary, cases, n), numbers)):
                 missed += not caught
+                unnoticed += bool(caught) and caught[0].startswith(NOTHING_YET)
                 print(f"{number}\t{breaks[number - 1][0]}\t{' '.join(caught) or 'NOT CAUGHT'}", flush=True)
-    print(f"{len(numbers)} breaks, {missed} not caught")
+    print(f"{len(numbers)} breaks: {len(numbers) - missed - unnoticed} caught, "
+          f"{unnoticed} that nothing can catch yet, {missed} not caught")
     return 1 if missed else 0
 
 

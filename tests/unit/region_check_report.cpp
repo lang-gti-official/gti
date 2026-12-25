@@ -90,6 +90,30 @@ GTI_UNIT_TEST(region_check_past_refusals) {
   return 1;
 }
 
+// An analysis that runs twice over the same syntax reports an error once. That
+// must stay so when nothing is overlooked, and beside what is.
+GTI_UNIT_TEST(region_check_repeated_errors) {
+  const std::string source =
+      "class Box<T> { using hidden = T; public: Box() = default; };\n"
+      "using Bad = Box<int>::hidden;\nint main() { return 0; }\n";
+  int failures = 0;
+  for (const bool overlooking : {false, true}) {
+    FrontendOptions options;
+    if (overlooking)
+      options.overlook = [](const Diagnostic &) { return false; };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    const auto errors =
+        std::ranges::count_if(result.diagnostics, [](const Diagnostic &error) {
+          return error.code == "GTI-S2007";
+        });
+    if (errors != 1) {
+      std::cerr << "reported " << errors << " times\n";
+      ++failures;
+    }
+  }
+  return failures;
+}
+
 // The check also reads constructors that nothing calls. Their borrows and
 // their classes must be as a call would find them.
 GTI_UNIT_TEST(region_check_uncalled_borrows) {

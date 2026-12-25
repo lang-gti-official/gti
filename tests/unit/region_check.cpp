@@ -3534,14 +3534,167 @@ int main() { return Fields().k; }
                 {"elementShort", unsupported, reason},
                 {"elementStatic", unsupported, reason},
                 {"containerReference", unsupported, reason},
-                {"throughAlias", unsupported, reason},
-                {"throughAliases", unsupported, reason},
+                {"throughAlias", unsupported, "can bring a lifetime: Always"},
+                {"throughAliases", unsupported, "can bring a lifetime: Again"},
                 {"genericAlias", unsupported, reason},
-                {"throughDefault", unsupported, reason},
-                {"Inside::own", unsupported, reason},
+                {"throughDefault", unsupported,
+                 "can bring a lifetime: Defaulted"},
+                {"Inside::own", unsupported, "can bring a lifetime: Mine"},
                 {"Fields::fields", unsupported, reason},
                 {"module", unsupported, reason},
-                {"plainAlias", accepted}});
+                {"plainAlias", accepted}}) +
+         // A name that goes through a class. The parser does not keep the
+         // class's lifetimes there, so none of these is judged.
+         check("members of classes with lifetimes", R"(class V<lifetime a> {
+public:
+  static constexpr int count = 1;
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+  static int read(int&<a> x) { return x; }
+  int through<lifetime b>(int&<b> x) { return read(x); }
+};
+class Outer {
+public:
+  class In<lifetime a> {
+  public:
+    int&<a> n;
+    In(int&<a> n) : n(n) {}
+    static int read(int&<a> x) { return x; }
+  };
+  Outer() {}
+};
+class Derived : public V<static> {
+public:
+  Derived(int&<static> n) : V(n) {}
+};
+class Plain {
+public:
+  static int twice(int x) { return x; }
+  Plain() = default;
+};
+int written<lifetime b>(int&<b> y) { return V<static>::read(y); }
+int inferred<lifetime b>(int&<b> y) { return V<_>::read(y); }
+int nested<lifetime b>(int&<b> y) { return Outer::In<static>::read(y); }
+int derived<lifetime b>(int&<b> y) { return Derived::read(y); }
+int field<lifetime b>(int&<b> y) { return V<static>::count; }
+int plain(int x) { return Plain::twice(x); }
+int main() { return plain(1); }
+)",
+               {{"written", unsupported, "a member of V"},
+                {"inferred", unsupported, "a member of V"},
+                {"nested", unsupported, "a member of In"},
+                {"field", unsupported, "a member of V"},
+                {"derived", unsupported, "a static call"},
+                {"V::through", unsupported, "a static call"},
+                {"plain", accepted}}) +
+         // An associated type, and what the program does not say by name.
+         check("written lifetimes of other declarations", R"(
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+concept observed<T> { typename element; int id(T source); };
+concept counted<T> { typename amount; int id(T source); };
+class H { public: H() {} };
+for concept observed<H> {
+  using element = V<static>;
+  int id(H source) { return 1; }
+};
+for concept counted<H> {
+  using amount = int;
+  int id(H source) { return 1; }
+};
+using Behind = observed<H>::element;
+// Every class names its own iterator. One that writes a lifetime spoils only
+// the name behind a class, and its own class.
+class List<T> {
+public:
+  using iterator = T;
+  List() = default;
+  int own(T x) { iterator y = x; return 1; }
+};
+class Fixed {
+public:
+  using iterator = V<static>;
+  Fixed() {}
+  int own<lifetime b>(V<b> x) { iterator y = x; return 1; }
+};
+class Owner<lifetime a> {
+public:
+  using iterator = V<a>;
+  int&<a> n;
+  Owner(int&<a> n) : n(n) {}
+  int own<lifetime b>(V<b> x) { iterator y = x; return 1; }
+};
+class Choice {
+public:
+#if target.os == "windows"
+  using Chosen = V<static>;
+#else
+  using Chosen = V<static>;
+#endif
+  Choice() {}
+};
+class Generic<T> {
+public:
+  using Held = V<static>;
+  Generic() = default;
+};
+class Around {
+public:
+  class Within {
+  public:
+    using Deep = V<static>;
+    Within() {}
+  };
+  Around() {}
+};
+void ofGeneric<lifetime b>(V<b> y) { Generic<int>::Held z = y; }
+void ofNested<lifetime b>(V<b> y) { Around::Within::Deep z = y; }
+void ofClass<lifetime b>(V<b> y) { Fixed::iterator z = y; }
+void chosen<lifetime b>(V<b> y) { Choice::Chosen z = y; }
+int elsewhere() {
+#if target.os == "none"
+  return count_nothing<V<static>>();
+#else
+  return 1;
+#endif
+}
+int put<T, U = observed<H>::element>(T x, U y) { return 1; }
+int defaulted<lifetime b>(V<b> y) { return put(1, y); }
+void take<T>(T x) {}
+#macro made(V<_> x) { take<V<static>>(x); }
+void argument<lifetime b>(V<b> y) { take<observed<H>::element>(y); }
+void local<lifetime b>(V<b> y) { observed<H>::element z = y; }
+void element<lifetime b>(V<b> y) {
+  mut auto list = std::vector<observed<H>::element>();
+  list.push_back(y);
+}
+void behind<lifetime b>(V<b> y) { Behind z = y; }
+void expanded<lifetime b>(V<b> y) { made!(y); }
+int harmless<T>(T x) requires std::vector_element<T> {
+  counted<H>::amount n = 1;
+  std::pair<T, uint64_t> both{x, 1u64};
+  mut auto other = std::vector<T>();
+  other.push_back(x);
+  return n;
+}
+int main() { mut List<int> l{}; return harmless(1) + l.own(1); }
+)",
+               {{"argument", unsupported, "can bring a lifetime: element"},
+                {"local", unsupported, "can bring a lifetime: element"},
+                {"element", unsupported, "can bring a lifetime: element"},
+                {"behind", unsupported, "can bring a lifetime: Behind"},
+                {"expanded", unsupported, reason},
+                {"defaulted", unsupported, "can bring a lifetime: put"},
+                {"ofClass", unsupported, "can bring a lifetime: iterator"},
+                {"ofGeneric", unsupported, "can bring a lifetime: Held"},
+                {"ofNested", unsupported, "can bring a lifetime: Deep"},
+                {"Fixed::own", unsupported, "can bring a lifetime: iterator"},
+                {"Owner::own", unsupported, "can bring a lifetime: iterator"},
+                {"chosen", unsupported, "can bring a lifetime: Chosen"},
+                {"List::own", accepted},
+                {"elsewhere", accepted},
+                {"harmless", accepted}});
 }
 
 // A callable's slots leave out what its signature names. That is right for a

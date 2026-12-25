@@ -481,7 +481,12 @@ private:
       const auto &node = static_cast<const ConditionalStmt &>(statement);
       std::vector<ConditionalBranch> branches;
       branches.reserve(node.branches().size());
+      const StmtList *active = options && options->target
+                                   ? node.activeBranch(*options->target)
+                                   : nullptr;
       for (const ConditionalBranch &branch : node.branches()) {
+        if (options && options->target && &branch.statements != active)
+          continue;
         ConditionalBranch copy;
         if (branch.condition) {
           copy.condition.emplace(cloneCompileCondition(*branch.condition));

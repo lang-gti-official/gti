@@ -117,7 +117,7 @@ brk('an object passed by value is not borrowed', BODY, '        argument.type.ki
     '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
 brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
 brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
-    'every use starts it now; this guards the next change')
+    'lowering starts every reserved borrow; testable once it moves the borrow of a receiver behind the arguments')
 brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
     'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
@@ -167,9 +167,16 @@ brk('a type inside itself always writes', TYPES, 'if (runsDestructor(value, met,
 brk('the class behind an owner is known when it writes', TYPES, '      if (open(owned.type)) {\n        path', '      if (open(owned.type) && !BROKEN) {\n        path')
 
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
-brk('a written lifetime behind a name is overlooked', WRITTEN, 'this->writing.contains(token.lexeme);', '(!BROKEN && this->writing.contains(token.lexeme));')
-brk('a written lifetime in an initializer is overlooked', CHECK, '      if (!result)\n', '      if (!result && !BROKEN)\n')
-brk('a plain generic argument is no lifetime', WRITTEN, 'names.contains(spelling(type)) &&', 'names.contains(spelling(type)) && !BROKEN &&')
+brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
+brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
+brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
+brk('a type called by its name is not looked at', WRITTEN, 'name && !values.contains(name->name().lexeme))', 'name && !BROKEN && !values.contains(name->name().lexeme))')
+brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
+brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
+brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
+brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
+brk("a static call's class lifetimes are not missed", BODY, 'if (callee->staticMember && owner && types.slots(owner->type) != 0)', 'if (!BROKEN && callee->staticMember && owner && types.slots(owner->type) != 0)')
+brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.source && !seen.contains(value.source))', 'if (value.source && !seen.contains(value.source) && !BROKEN)')
 
 # --- the two places of an error
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
@@ -221,7 +228,7 @@ def caught_by(binary, cases, number):
         if fails(binary, case, number):
             return [case]
     name = breaks[number - 1][0]
-    return [f"nothing yet: {known[name]}"] if name in known else []
+    return [shared.NOTHING_YET + known[name]] if name in known else []
 
 
 if __name__ == "__main__":
