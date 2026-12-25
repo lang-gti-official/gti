@@ -79,6 +79,12 @@
    "program": "import std.async;\nimport std.functional;\nimport std.vector;\nasync int one() { return 1; }\nint main() {\n  mut std::vector<std::task<int>> kept{};\n  return 0;\n}\n"},
   {"form": "an assignment to a task",
    "codes": ["GTI-S2003", "GTI-S2136"],
-   "program": "import std.async;\nimport std.functional;\nimport std.vector;\nasync int one() { return 1; }\nasync int go() {\n  mut std::task<int> kept = one();\n  int n = await std::move(kept);\n  kept = one();\n  return n;\n}\nint main() { return std::async::run(go()) - 1; }\n"}
+   "program": "import std.async;\nimport std.functional;\nimport std.vector;\nasync int one() { return 1; }\nasync int go() {\n  mut std::task<int> kept = one();\n  int n = await std::move(kept);\n  kept = one();\n  return n;\n}\nint main() { return std::async::run(go()) - 1; }\n"},
+  {"form": "an `expected` that carries an object with a reference",
+   "codes": ["GTI-S2045"],
+   "program": "struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nexpected<V<a>, int> give<lifetime a>(int&<a> n) { return V<_>(n); }\nint main() {\n  int n = 1;\n  auto r = give(n);\n  return r.has_value() ? 0 : 1;\n}\n"},
+  {"form": "a `std::optional` that carries an object with a reference",
+   "codes": ["GTI-S2045"],
+   "program": "import std.optional;\nstruct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint main() {\n  int n = 1;\n  std::optional<V<_>> o = std::optional<V<_>>(V<_>(n));\n  return o.has_value() ? 0 : 1;\n}\n"}
  ]
 }

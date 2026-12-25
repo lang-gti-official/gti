@@ -5080,9 +5080,7 @@ KEEPERS = {
     "field": (("mut Box<_> b = Box<_>($N);", "let mut b = Holder { item: $N };"), ("b.item = $;", "b.item = $;"),
               ("seen(b.item)", "b.item.seen()")),
     "built": (("", ""), ("Box<_> b = Box<_>($);", "let b = Holder { item: $ };"), ("seen(b.item)", "b.item.seen()")),
-    "stored": (("mut $V<_> h = $N;", "let mut h = $N;"), ("put(h, $);", "put(&mut h, $);"), ("seen(h)", "h.seen()")),
-    "optional": (("", ""), ("std::optional<$V<_>> o = std::optional<$V<_>>($);", "let o = Some($);"),
-                 ("seen(o.value())", "o.unwrap().seen()"))}
+    "stored": (("mut $V<_> h = $N;", "let mut h = $N;"), ("put(h, $);", "put(&mut h, $);"), ("seen(h)", "h.seen()"))}
 # Where the branch stands. `$1` is the expression with `@`, `$0` the one without a branch.
 POSITIONS = {
     "after": ("pass($0, @)", "pass($0, @)"), "before": ("later(@, $0)", "later(@, $0)"),
@@ -5107,6 +5105,8 @@ def statement_ends() -> tuple[Route, ...]:
     routes, main = [], ("int n = 1;\n  int k = n;", "let n = 1;\n  let k = n;")
 
     def add(name: str, view: tuple[str, str], keeper: str, is_text: bool, used: tuple[str, str] = ("", "")) -> None:
+        if keeper == "returned" and "?" in view[1]:
+            return  # GTI-S2045: an `expected` can't carry a view
         kind, waits = "W" if is_text else "V", "_await" in name
         near = ('W<_>("abc")', 'W { text: "abc" }') if is_text else ("V<_>(k)", "V { value: k }")
         view = tuple(part.replace("$N", other) for part, other in zip(view, near))
@@ -5116,10 +5116,10 @@ def statement_ends() -> tuple[Route, ...]:
                 value = view[at] if side == "wrong" else near[at]
                 inside = "" if side == "wrong" else seen.replace("$", used[at] or view[at])
                 if keeper == "returned":
-                    give = (f"expected<$V<a>, int> give<lifetime a>(int&<a> k, bool c) {{ {inside} return {value}; }}\n"
-                            "expected<int, int> run(int& k, bool c) { return seen(?give(k, c)); }\n",
-                            f"fn give<'a>(k: &'a i32, c: bool) -> Result<$V<'a>, i32> {{ {inside} Ok({value}) }}\n"
-                            "fn run(k: &i32, c: bool) -> Result<i32, i32> { Ok(give(k, c)?.seen()) }\n")[at]
+                    give = (f"$V<a> give<lifetime a>(int&<a> k, bool c) {{ {inside} return {value}; }}\n"
+                            "expected<int, int> run(int& k, bool c) { $V<_> v = give(k, c); return seen(v); }\n",
+                            f"fn give<'a>(k: &'a i32, c: bool) -> $V<'a> {{ {inside} {value} }}\n"
+                            "fn run(k: &i32, c: bool) -> Result<i32, i32> { Ok(give(k, c).seen()) }\n")[at]
                 else:
                     before, step, read = (part[at] for part in KEEPERS[keeper])
                     body = f"{before} {inside} {step.replace('$V', '#').replace('$N', '%').replace('$', value).replace('#', '$V')}"
