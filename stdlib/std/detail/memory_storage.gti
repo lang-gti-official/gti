@@ -286,6 +286,8 @@ public:
 
 // Byte ownership has no knowledge of initialized objects. A sequence supplies
 // its one live length; every raw operation requires that sequence's proof.
+// The compiler counts the elements as this class's own when it shortens their
+// lifetimes, so nothing may write one through a shared reference to it.
 export class raw_buffer<std::layout_queryable T, byte_lease Lease> {
 public:
   // Compiler-private namespace visibility seals these source-only fields.
@@ -576,7 +578,9 @@ public:
 
 // Owns element lifetimes only. Enclosing leases keep both disjoint regions
 // alive until after this object is destroyed, and alone release their bytes.
-// This is source policy, not a compiler-recognized capability or public type.
+// This is source policy, not a public type. As for `raw_buffer`, the compiler
+// counts the elements as this class's own when it shortens their lifetimes, so
+// nothing may write one through a shared reference to it.
 // Destruction only destroys the live slots; it reads no element.
 export [[unsafe_transfer(T), unsafe_share(T), unsafe_drop_unobserved]]
 class sparse_slots<gti_internal::sparse_element T> {

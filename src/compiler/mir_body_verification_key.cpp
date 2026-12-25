@@ -890,14 +890,15 @@ struct StagedProgramIdentity {
     // The snapshot and global source table include the unfinished caller.
     // Normalize their references, never hash the entire application.
     const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-                 sourceDebugProfile, target, executionProfile, programKind,
-                 failureMetadata, embeddingPlan, programInitialization,
-                 textStaticSymbols, pendingImmutableData, hostedStartupPlan,
-                 hostedStartupBody, moduleBody, threadLocalStorage,
-                 payloadEnums, integralEnums, classes, classesByType,
-                 noAmbientStorageImports, checkedPackageDefinitions,
-                 omitsApplicationDefinitions, hiddenImplementations,
-                 assumedPointerTargets, packageRetentions, packageConstructors,
+                 incompleteBodies, sourceDebugProfile, target, executionProfile,
+                 programKind, failureMetadata, embeddingPlan,
+                 programInitialization, textStaticSymbols, pendingImmutableData,
+                 hostedStartupPlan, hostedStartupBody, moduleBody,
+                 threadLocalStorage, payloadEnums, integralEnums, classes,
+                 classesByType, noAmbientStorageImports,
+                 checkedPackageDefinitions, omitsApplicationDefinitions,
+                 hiddenImplementations, assumedPointerTargets,
+                 packageRetentions, packageConstructors, regionRelations,
                  packageDestructors, functions, nativeCallbacks, threadTasks,
                  constructors, destructors, lambdas] = program;
     // A derived lookup index, like the archive's.
@@ -908,7 +909,7 @@ struct StagedProgramIdentity {
     if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
         !assumedPointerTargets.empty() || !checkedPackageDefinitions.empty() ||
         !packageRetentions.empty() || !packageConstructors.empty() ||
-        !packageDestructors.empty())
+        !packageDestructors.empty() || !incompleteBodies.empty())
       throw std::logic_error("Incomplete verified macro identity");
 
     // The program-wide native layout flag is not part of the identity: it can
@@ -922,6 +923,15 @@ struct StagedProgramIdentity {
              hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
              integralEnums, classes, noAmbientStorageImports, functions,
              nativeCallbacks, threadTasks, constructors, destructors, lambdas);
+    // A scalar import may carry a row. No code depends on it, so it is named
+    // and never refused.
+    w.fields(regionRelations.size());
+    for (const auto &[body, row] : regionRelations) {
+      w.fields(body.first, body.second, row.determined, row.positions,
+               row.pairs.size());
+      for (const auto &[longer, shorter] : row.pairs)
+        w.fields(longer, shorter);
+    }
     w.fields(failureMetadata.assignments().size());
     for (const auto &a : failureMetadata.assignments())
       w.fields(w.label(Space::Source, a.sourceUnit), a.start, a.end, a.line,

@@ -25,7 +25,7 @@
   },
   {
     "match": "*/*/swapped_*/*",
-    "outcome": "UNSOUND?",
+    "outcome": "relation?",
     "issue": 1303,
     "reason": "Two lifetimes swapped inside a payload enum are not compared."
   },
@@ -34,5 +34,35 @@
     "outcome": "UNSOUND?",
     "issue": 1321,
     "reason": "A view stored in the caller's container outlives the destructor of the object it was made through."
+  },
+  {
+    "match": "*/drop_ends_first.late_owner/*",
+    "outcome": "UNSOUND?",
+    "issue": 1338,
+    "reason": "An owner declared after an object may end while the object's destructor still reads the borrow."
+  },
+  {
+    "match": "*/own_unwritten.*",
+    "outcome": "UNSOUND?",
+    "issue": 1369,
+    "reason": "A function stores a borrow of an object it gets by reference, and the caller may end or change the object."
+  },
+  {
+    "match": "*/own_unrelated.*",
+    "outcome": "relation?",
+    "issue": 1369,
+    "reason": "The function stores the result of a call on the object although its signature relates no lifetimes."
+  },
+  {
+    "match": "*/own_unrelated.*",
+    "outcome": "UNSOUND?",
+    "issue": 1369,
+    "reason": "The function stores the result of a call on the object although its signature relates no lifetimes."
+  },
+  {
+    "match": "*/held_or_own.parameter_own/*",
+    "outcome": "UNSOUND?",
+    "issue": 1385,
+    "reason": "The result is a part of the argument. The caller ties it only to what the argument holds."
   }
 ]

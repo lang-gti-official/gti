@@ -1,0 +1,16 @@
+// RULE: LC-1
+// EXPECT: reject
+// PAIR: lc1_enum_holder_ok
+// WHY: a generic owner has the slots of its argument; the owner of the borrow ends first
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+enum class Maybe<T> { none, some(T value) };
+int main() {
+  mut Maybe<View<_>> held = Maybe<View<_>>::none;
+  { int x = 7; held = Maybe<View<_>>::some(View<_>(x)); }
+  switch (held) { case Maybe<View<_>>::some(auto& v): return v.get(); default: return 0; }
+}

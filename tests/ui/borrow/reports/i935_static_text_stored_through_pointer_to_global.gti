@@ -1,0 +1,11 @@
+// #935: The text is static.
+//@ check-pass
+import std.string;
+mut std::string_view kept = "none";
+void keep(mut std::string_view* target, std::string_view text) { unsafe { *target = text; } }
+int main() {
+  {
+    keep(&kept, "text");
+  }
+  return kept == "text" ? 0 : 1;
+}

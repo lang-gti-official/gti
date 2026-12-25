@@ -1,0 +1,20 @@
+// RULE: LC-6
+// EXPECT: accept
+// WHY: View<a>&<b> implies a: b, so View<a> may be used as View<b>
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+int g<lifetime a, lifetime b>(View<a>&<b> v, int&<b> y) { View<b> w = v; return w.get() + y; }
+int main() { int x = 0; View<_> v = View<_>(x); return g(v, x); }

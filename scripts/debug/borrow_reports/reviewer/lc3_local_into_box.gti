@@ -1,0 +1,21 @@
+// RULE: LC-3
+// EXPECT: reject
+// PAIR: lc3_param_into_user_box_ok
+// WHY: local stored in caller storage through a user container
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void bad<lifetime a>(mut Box<View<a>>& b) { int local = 3; b.set(View<_>(local)); }
+int main() { int x = 1; mut Box<View<_>> b = Box<View<_>>(View<_>(x)); bad(b); return b.get().get(); }

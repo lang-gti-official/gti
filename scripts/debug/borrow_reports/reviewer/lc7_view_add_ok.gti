@@ -1,0 +1,7 @@
+// RULE: LC-7
+// EXPECT: accept
+// WHY: RFC example 1
+import std.vector;
+import std.string;
+void add(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+int main() { std::string s = "ab"; mut std::vector<std::string_view> l{}; add(l, s.view()); return l[0u64].size() == 2u64 ? 0 : 1; }

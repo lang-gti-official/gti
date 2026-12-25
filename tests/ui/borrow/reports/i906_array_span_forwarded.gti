@@ -1,0 +1,22 @@
+// #906: Text reaches the list through a span of an array parameter; the owner then
+// changes.
+//@ check-fail
+import std.array;
+import std.span;
+import std.string;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) { list.push_back(text); }
+}
+void forward(mut std::vector<std::string_view>& list, std::array<std::string_view, 1>& texts) {
+  add(list, texts.as_span());  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  mut std::string owner{"text"};
+  mut std::array<std::string_view, 1> texts{};
+  texts[0] = owner.view();
+  forward(list, texts);
+  owner.clear();  //~ ERROR GTI-S2017
+  return list[0u64].size() == 4u64 ? 0 : 1;
+}

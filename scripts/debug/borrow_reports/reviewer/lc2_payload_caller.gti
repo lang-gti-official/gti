@@ -1,0 +1,28 @@
+// RULE: LC-2
+// EXPECT: reject
+// PAIR: lc2_payload_caller_ok
+// WHY: T link through a payload and a call result
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+enum class Opt<T> { none, some(T v) };
+Opt<T> wrap<T>(T v) { return Opt<T>::some(v); }
+int main() {
+  int outer = 0;
+  mut std::vector<Opt<View<_>>> keep{};
+  keep.push_back(wrap(View<_>(outer)));
+  { int inner = 7; keep.push_back(wrap(View<_>(inner))); }
+  switch (keep[1u64]) { case Opt<View<_>>::some(auto& v): return v.get(); default: return 0; }
+}

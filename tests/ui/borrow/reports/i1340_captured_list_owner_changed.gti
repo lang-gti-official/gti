@@ -1,0 +1,12 @@
+// #1340: The owner changes before the list is read.
+//@ check-fail
+import std.string;
+import std.vector;
+int main() {
+  mut std::string s{"ab"};
+  mut std::vector<std::string_view> list{};
+  mut auto push = [mut &list](std::string_view t) { list.push_back(t); };
+  push(s.view());
+  s.append("x");
+  return list[0u64].size() == 2u64 ? 0 : 1;  //~ ERROR GTI-S2017
+}

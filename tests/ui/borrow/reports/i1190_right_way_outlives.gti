@@ -1,0 +1,9 @@
+// #1190: The declared relation provides what the result needs.
+//@ check-pass
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+int&<a> f<lifetime a, lifetime b>(Pair<a, b>& p) requires outlives<b, a> { return p.second; }
+int main() { int o = 1; int q = 0; Pair<_, _> p{o, q}; return f(p); }

@@ -1,0 +1,9 @@
+// #1103: A method that returns text is called on the element directly.
+//@ check-pass
+import std.string;
+int main() {
+  std::string x{"ab"};
+  std::string y{"cd"};
+  std::string_view[2] a = {x.view(), y.view()};
+  return int(a[0].substr(0, 1).size()) - 1;
+}

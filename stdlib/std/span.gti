@@ -42,6 +42,8 @@ unsafe constexpr T&<source> borrow_span_element<T, lifetime source>(
 
 class span_iterator<std::layout_queryable T, uint64_t Reverse, lifetime source> {
   span_owner<source> owner;
+  // Read-only so that `T` stays covariant (LC-4): no method may cast the const
+  // away and store through it.
   const T* address = nullptr;
   mut size_t current_position;
   size_t first_position;
@@ -233,6 +235,8 @@ public:
 /// A checked read-only view over one source-defined contiguous owner.
 export class span<std::layout_queryable T, lifetime source> {
   detail::span_owner<source> owner;
+  // Read-only so that `T` stays covariant (LC-4): no method may cast the const
+  // away and store through it.
   const T* address = nullptr;
   size_t first_position;
   size_t element_count;

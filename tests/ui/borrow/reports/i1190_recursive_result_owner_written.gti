@@ -1,0 +1,13 @@
+// #1190: An argument the recursion may return is written while the result is used.
+//@ check-fail
+int&<a> pick<lifetime a>(int&<a> x, int&<a> y, int n) {
+  if (n == 0) { return x; }
+  return pick(y, x, n - 1);
+}
+int main() {
+  int o = 1;
+  mut int q = 0;
+  int& f = pick(o, q, 1);
+  q = 2;  //~ ERROR GTI-S2017
+  return f;
+}

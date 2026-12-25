@@ -1,0 +1,30 @@
+// RULE: LC-2/LC-4
+// EXPECT: reject
+// PAIR: lc2_generic_move_ok
+// WHY: one T: the caller must unify both boxes; inner dies while a is used
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void move_item<T>(mut Box<T>& dst, mut Box<T>& src) { dst.set(src.get()); }
+int main() {
+  int outer = 0;
+  mut Box<View<_>> a = Box<View<_>>(View<_>(outer));
+  {
+    int inner = 7;
+    mut Box<View<_>> b = Box<View<_>>(View<_>(inner));
+    move_item(a, b);
+  }
+  return a.get().get();
+}

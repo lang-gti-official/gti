@@ -1,0 +1,17 @@
+// PR #887: A callee swaps two lists of the caller; the owner of the text then changes.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+void forward(mut std::vector<std::string_view>& list, mut std::vector<std::string_view>& texts) {
+  std::swap(list, texts);
+}
+int main() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  mut std::vector<std::string_view> texts{};
+  texts.push_back(owner.view());
+  forward(list, texts);
+  owner = std::string("a new text");  //~ ERROR GTI-S2017
+  return list[0u64] == "text" ? 0 : 1;
+}
