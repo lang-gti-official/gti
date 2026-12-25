@@ -483,6 +483,100 @@ int main() { return early() + late(); }
                 {"late", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// A class that only runs callbacks over another one does not hold it. One that
+// also stores it does, and lends itself for good.
+GTI_UNIT_TEST(region_check_callback_recursion) {
+  return check("callback recursion", R"(
+import std.functional;
+import std.vector;
+class Registry {
+  mut std::vector<std::function<void(mut Context&)>> later{};
+  mut int seen = 0;
+public:
+  Registry() {}
+  void note(int id) mut { this.seen += id; }
+};
+class Context {
+  mut Registry& registry;
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+  void open(int id) mut { this.registry.note(id); }
+};
+void update(mut Context& cx) { cx.open(1); }
+void drive(mut Registry& registry) {
+  for (mut int i = 0; i < 2; i++) {
+    mut Context cx{registry};
+    update(cx);
+  }
+  registry.note(1);
+}
+class Keeper {
+  mut std::vector<std::function<void(mut Kept&)>> later{};
+  mut std::vector<Kept> kept{};
+  mut int seen = 0;
+public:
+  Keeper() {}
+  void note(int id) mut { this.seen += id; }
+};
+class Kept {
+  mut Keeper& keeper;
+public:
+  Kept(mut Keeper& keeper) : keeper(keeper) {}
+  void open(int id) mut { this.keeper.note(id); }
+};
+void change(mut Kept& cx) { cx.open(1); }
+void keep(mut Keeper& keeper) {
+  for (mut int i = 0; i < 2; i++) {
+    mut Kept cx{keeper};
+    change(cx);
+  }
+  keeper.note(1);
+}
+int main() {
+  mut Registry registry{};
+  drive(registry);
+  mut Keeper keeper{};
+  keep(keeper);
+  return 0;
+}
+)",
+               {{"drive", accepted}, {"update", accepted}, {"keep", rejected}});
+}
+
+// A method's result that names a base is checked against this object's base.
+GTI_UNIT_TEST(region_check_base_results) {
+  return check("base results", R"(
+class Base {
+  int& value;
+public:
+  Base(int& value) : value(value) {}
+  virtual Base& same() { return this; }
+  virtual Base copy(Base& other) { return this; }
+  virtual Base other(Base& other) { return this; }
+};
+class Derived : public Base {
+public:
+  Derived(int& value) : Base(value) {}
+  Base& same() override { return this; }
+  Base copy(Base& other) override { Base& mine = this; return mine; }
+  Base other(Base& other) override { return other; }
+};
+int main() {
+  int value = 1;
+  Derived derived{value};
+  Base& base = derived;
+  Base same = base.same();
+  Base copy = base.copy(same);
+  Base other = base.other(copy);
+  return 0;
+}
+)",
+               {{"Base::same", accepted},
+                {"Derived::same", accepted},
+                {"Derived::copy", accepted},
+                {"Derived::other", rejected}});
+}
+
 // Matching an argument with its parameter's type is not a check of it: every
 // slot of the actual value must still flow into the parameter.
 GTI_UNIT_TEST(region_check_repeated_parameters) {
