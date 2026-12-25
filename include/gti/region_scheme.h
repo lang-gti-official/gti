@@ -355,6 +355,9 @@ public:
   // answer is incomplete where a type cannot be described, and where a closure
   // names a lifetime of the function or class around it.
   //
+  // Both read the syntax they are given. The source that HIR names for a macro
+  // expansion in a generic instance can be gone by then (gti#1428).
+  //
   // The type written for a local. A parameter's is in its scheme.
   [[nodiscard]] virtual RegionTypes
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,

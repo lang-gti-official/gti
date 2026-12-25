@@ -817,6 +817,7 @@ int look(View<_> value) {
   std::string_view<static> text = "text";
   return value.get();
 }
+void take<T>(T value) {}
 int fixed<lifetime a>(View<a> value) {
   std::string_view<static> text = "text";
   return value.get();
@@ -839,9 +840,11 @@ public:
     [[discard]] look(next); this.one = next; this.one = this.two;
   }
   void judged(View<_> next) mut { [[discard]] fixed(next); this.one = next; }
+  void written(View<_> next) mut { take<View<static>>(next); this.one = next; }
 };
 int main() {
   int n = 1; mut Two two{View<_>(n), View<_>(n)};
+  two.written(View<_>(n));
   two.crossed(); two.perhaps(View<_>(n)); two.both(View<_>(n));
   two.judged(View<_>(n));
   return conflict() + fine();
@@ -856,7 +859,11 @@ int main() {
                 {"Two::perhaps", unsupported},
                 {"Two::both", rejected, "'b' must outlive 'a'"},
                 // `fixed` writes all that it could need.
-                {"Two::judged", rejected, "must outlive 'a'"}});
+                {"Two::judged", rejected, "must outlive 'a'"},
+                // Wrong, until the check reads what a body writes (K2b): the
+                // written `static` makes `next` one, and then the store is
+                // right. It has to be accepted, and `main` rejected.
+                {"Two::written", rejected, "must outlive 'a'"}});
 }
 
 // LC-7: a global keeps only what is `static`. Where the lifetime of an input
