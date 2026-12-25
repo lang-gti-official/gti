@@ -1,0 +1,64 @@
+// The compiler does not report that `keep` swaps two lifetimes (#1303, rustc
+// does). Its callers are safe anyway: they keep every owner borrowed for as
+// long as the enum, or either reference in it, is used.
+//@ check-fail
+import std.vector;
+
+enum class Two<lifetime a, lifetime b> { none, both(int&<a> left, int&<b> right) };
+
+void keep<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& out, int&<a> x, int&<b> y) {
+  out.push_back(Two<_, _>::both(y, x));
+}
+
+int read(Two& value) {
+  switch (value) {
+    case Two::none: return 0;
+    case Two::both(auto& left, auto& right): return left + right;
+  }
+}
+int&<b> right_of<lifetime a, lifetime b>(Two<a, b> value, int&<b> other) {
+  switch (value) {
+    case Two::none: return other;
+    case Two::both(auto& left, auto& right): return right;
+  }
+}
+
+int first_dead() {
+  mut std::vector<Two<_, _>> out{};
+  int second = 2;
+  {
+    int first = 1;
+    keep(out, first, second);
+  }
+  return read(out[0u64]);  //~ ERROR GTI-S2017
+}
+int second_dead() {
+  mut std::vector<Two<_, _>> out{};
+  int first = 1;
+  {
+    int second = 2;
+    keep(out, first, second);
+  }
+  return read(out[0u64]);  //~ ERROR GTI-S2017
+}
+int copy_changed() {
+  mut std::vector<Two<_, _>> out{};
+  int first = 1;
+  mut int second = 2;
+  keep(out, first, second);
+  Two<_, _> copy = out[0u64];
+  out.clear();
+  second = 3;  //~ ERROR GTI-S2017
+  return read(copy);
+}
+int one_reference() {
+  mut std::vector<Two<_, _>> out{};
+  mut int first = 1;
+  int second = 2;
+  keep(out, first, second);
+  int& right = right_of(out[0u64], second);
+  first = 3;  //~ ERROR GTI-S2017
+  return right;
+}
+
+int main() { return first_dead() + second_dead() + copy_changed() + one_reference(); }

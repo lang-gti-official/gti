@@ -1,0 +1,58 @@
+// #1329: These calls are valid: the object lives on and is not changed. They
+// are still refused, because a caller cannot show that yet. rustc accepts them.
+// The functions themselves are accepted, as the error is only at the calls.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  Pair(int&<a> held) : held(held) {}
+  void bump() mut { this.count = 9; }
+};
+
+int&<b> own_of<lifetime a, lifetime b>(Pair<a>&<b> pair) { return pair.count; }
+
+void add<lifetime a>(mut std::vector<View<a>>& out, Pair<a>&<a> pair) {
+  out.push_back(View<a>(own_of(pair)));
+}
+
+class PairSink<lifetime a> {
+public:
+  PairSink() = default;
+  virtual void add(mut std::vector<View<a>>& out, Pair<a>&<a> pair) {}
+};
+
+class ByFunction<lifetime a> : public PairSink<a> {
+public:
+  ByFunction() = default;
+  void add(mut std::vector<View<a>>& out, Pair<a>&<a> pair) override {
+    out.push_back(View<a>(own_of(pair)));
+  }
+};
+
+int function_live() {
+  int x = 7;
+  Pair<_> pair{x};
+  mut std::vector<View<_>> out{};
+  add(out, pair);  //~ ERROR GTI-S2045
+  return out[0u64].value;
+}
+
+int override_live() {
+  int x = 7;
+  Pair<_> pair{x};
+  mut std::vector<View<_>> out{};
+  ByFunction<_> sink{};
+  sink.add(out, pair);  //~ ERROR GTI-S2045
+  return out[0u64].value;
+}
+
+int main() { return 0; }
