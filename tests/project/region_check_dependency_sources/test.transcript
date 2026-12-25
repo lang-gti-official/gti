@@ -1,0 +1,18 @@
+// The RFC 0021 check judges a caller by the source of what it calls, two
+// packages away, and not by the archives it links. When that source starts to
+// store its argument, the caller that changes the owner is rejected.
+env GTI_REGION_CHECK=all
+$ gti build client
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: NOT JUDGED
+$ cp stores.gti store/src/lib.gti
+$ gti build client
+? 65
+stderr: region-check reject: kind=mutably-borrowed-while-borrowed function=main line=8
+!stderr: NOT JUDGED
+$ cp keeps.gti store/src/lib.gti
+$ gti build client
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: NOT JUDGED

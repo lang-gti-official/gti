@@ -1,0 +1,11 @@
+// #1315: The caller's value outlives the list.
+import std.vector;
+enum class V { none, some(int& value) };
+int read(V& v) { switch (v) { case V::some(auto& value): return value; default: return 1; } }
+void add(mut std::vector<V>& list, int& owner) { list.push_back(V::some(owner)); }
+int main() {
+  int owner = 0;
+  mut std::vector<V> list{};
+  add(list, owner);
+  return read(list[0u64]);
+}

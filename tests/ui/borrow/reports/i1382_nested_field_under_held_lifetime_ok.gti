@@ -1,0 +1,26 @@
+// #1382: The function returns the reference that the argument holds.
+//@ check-pass
+import std.vector;
+struct In { mut int n; In() : n(3) {} };
+class Own<lifetime a> {
+public:
+  mut In in;
+  int&<a> held;
+  Own(int&<a> held) : in(In()), held(held) {}
+};
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+int&<a> f<lifetime a>(Own<a>& h) { return h.held; }
+int main() {
+  int s = 5;
+  mut std::vector<View<_>> l{};
+  {
+    Own<_> h{s};
+    l.push_back(View<_>(f(h)));
+  }
+  return l[0u64].get() - 5;
+}

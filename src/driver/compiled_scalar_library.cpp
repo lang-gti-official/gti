@@ -196,6 +196,12 @@ PersistentFunctionKey decodedKey(const CompiledScalarSignature &signature) {
       signature.key,
       compiledInterfaceSyntheticRegistry(signature.typeMetadata));
 }
+constexpr std::string_view interfaceMagic = "gti.callable-interface.4\n";
+constexpr std::string_view storageInterfaceMagic = "gti.callable-interface.5\n";
+// Each function also says whether its borrow relations are known. In an older
+// interface they are not.
+constexpr std::string_view relationInterfaceMagic =
+    "gti.callable-interface.6\n";
 std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
   if (signatures.empty() || signatures.size() > 256)
     throw std::invalid_argument("invalid callable interface count");
@@ -216,8 +222,13 @@ std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
             [](const auto &a, const auto &b) { return a.key < b.key; });
   const bool hasStorageContracts =
       std::ranges::any_of(sorted, &CompiledScalarSignature::noAmbientStorage);
-  std::string out = hasStorageContracts ? "gti.callable-interface.5\n"
-                                        : "gti.callable-interface.4\n";
+  const bool hasRelations =
+      std::ranges::any_of(sorted, [](const auto &signature) {
+        return !signature.relationPositions.empty();
+      });
+  std::string out(hasRelations          ? relationInterfaceMagic
+                  : hasStorageContracts ? storageInterfaceMagic
+                                        : interfaceMagic);
   std::string previous;
   for (const auto &signature : sorted) {
     if (signature.key == previous)
@@ -238,8 +249,10 @@ std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
                    ? "hint"
                    : "never");
     field(out, signature.codegenAttributes.cold ? "1" : "0");
-    if (hasStorageContracts)
+    if (hasStorageContracts || hasRelations)
       field(out, signature.noAmbientStorage ? "none" : "unknown");
+    if (hasRelations)
+      field(out, signature.relationPositions);
     out += '\n';
     if (out.size() > 1024U * 1024U)
       throw std::invalid_argument("callable interface exceeds metadata limit");
@@ -247,11 +260,12 @@ std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
   return out;
 }
 std::vector<CompiledScalarSignature> readInterface(std::string_view bytes) {
+  const bool hasRelations = bytes.starts_with(relationInterfaceMagic);
   const bool hasStorageContracts =
-      bytes.starts_with("gti.callable-interface.5\n");
-  const std::string_view header = hasStorageContracts
-                                      ? "gti.callable-interface.5\n"
-                                      : "gti.callable-interface.4\n";
+      hasRelations || bytes.starts_with(storageInterfaceMagic);
+  const std::string_view header = hasRelations          ? relationInterfaceMagic
+                                  : hasStorageContracts ? storageInterfaceMagic
+                                                        : interfaceMagic;
   if (bytes.size() > 1024U * 1024U || !bytes.starts_with(header))
     throw std::invalid_argument("unsupported compiled interface profile");
   auto rest = bytes.substr(header.size());
@@ -300,6 +314,14 @@ std::vector<CompiledScalarSignature> readInterface(std::string_view bytes) {
         throw std::invalid_argument(
             "invalid compiled persistent storage contract");
       signature.noAmbientStorage = storage == "none";
+    }
+    if (hasRelations) {
+      signature.relationPositions = takeField(rest);
+      if (!signature.relationPositions.empty()) {
+        const auto row = decodeRegionRelations(signature.relationPositions);
+        if (!row.determined || !row.pairs.empty())
+          throw std::invalid_argument("invalid compiled borrow relations");
+      }
     }
     if (rest.empty() || rest.front() != '\n')
       throw std::invalid_argument("malformed callable interface");
@@ -541,6 +563,7 @@ toolchainPackage(const CompilationRequest &request,
       entries->scope = expected.library + package.nativeClosure;
       entries->symbols = std::move(package.symbols);
       entries->retentions = std::move(package.retentions);
+      entries->relations = std::move(package.relations);
       entries->toolchain = true;
       result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
           std::move(digest), std::move(entries),
@@ -1232,7 +1255,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         auto entries = projectPackageEntries(
             frontend.sourceGraph, frontend.semantics, frontend.hir,
             frontend.mir, id.library + nativeClosure.digest,
-            code.storageEffects, code.retentions, code.storageSymbols);
+            code.storageEffects, code.retentions, code.relations,
+            code.storageSymbols);
         std::erase_if(code.storageSymbols, [&](const auto &item) {
           const auto *s = frontend.semantics.database().findSymbol(item.first);
           return !s || !nativeClosure.closure.contains(s->sourceUnit);
@@ -1264,9 +1288,12 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     archive.symbols = std::move(code.symbols);
     archive.storage = std::move(code.storageEffects);
     archive.retentions = std::move(code.retentions);
-    std::erase_if(archive.retentions, [&](const auto &row) {
+    archive.relations = std::move(code.relations);
+    const auto unbound = [&](const auto &row) {
       return !archive.symbols.contains(row.first);
-    });
+    };
+    std::erase_if(archive.retentions, unbound);
+    std::erase_if(archive.relations, unbound);
     archive.foreignImports = std::move(code.foreignImports);
     compiled_module::markNativeEntries(archive, nativeRows);
     const auto &object = result.compilation.artifact->singleObject();
@@ -1520,7 +1547,7 @@ struct LibraryFacade {
   std::string source;
   std::vector<CompiledScalarSignature> signatures;
   std::shared_ptr<const CompiledTemplateModule> recipe;
-  std::vector<std::size_t> noAmbientStorage;
+  CompiledDeclarationFacts declarations;
   std::vector<CompiledModuleEntry> moduleEntries;
   std::shared_ptr<const CompiledModuleScope> scope;
 };
@@ -1546,8 +1573,7 @@ struct AdmittedLibraries {
         graph.attachCompiledTemplate(unit, std::move(facade.recipe));
         continue;
       }
-      graph.markCompiledScalarInterface(unit,
-                                        std::move(facade.noAmbientStorage));
+      graph.markCompiledScalarInterface(unit, std::move(facade.declarations));
       for (auto &signature : facade.signatures) {
         auto found = optimizationBodies.find(compiledScalarSymbol(signature));
         inputs.imports.push_back(
@@ -1896,12 +1922,12 @@ AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
         }
       for (const auto &dependency : typePaths)
         source += "import " + importPath(group.path, dependency) + ";\n";
-      std::vector<std::size_t> noAmbientStorage;
-      appendCompiledInterfaceSource(source, group.signatures, noAmbientStorage);
+      CompiledDeclarationFacts declarations;
+      appendCompiledInterfaceSource(source, group.signatures, declarations);
       facades.push_back({.path = group.path.string(),
                          .source = std::move(source),
                          .signatures = std::move(group.signatures),
-                         .noAmbientStorage = std::move(noAmbientStorage)});
+                         .declarations = std::move(declarations)});
       for (auto &owner : sources)
         if (registered(group.path, name) &&
             owners.ownerForPath(group.path)->identity == owner.identity)
@@ -1955,6 +1981,7 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::set<std::string> symbols;
     PackageStorageEffects storage;
     PackageRetentions retentions;
+    PackageRelations relations;
   };
   std::vector<LocalObject> localObjects;
   std::vector<LibraryBundleMember> packageObjects;
@@ -2039,7 +2066,8 @@ CompiledLibraryInputs prepareScalarConsumer(
                ? nullptr
                : std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                      expected.library + package.nativeClosure, package.symbols,
-                     std::move(package.storage), package.retentions})});
+                     std::move(package.storage), package.retentions,
+                     package.relations})});
     auto packageImports = system.runtimeSymbols;
     packageImports.insert(packageImports.end(), package.foreignImports.begin(),
                           package.foreignImports.end());
@@ -2052,10 +2080,10 @@ CompiledLibraryInputs prepareScalarConsumer(
       code->symbols.insert(package.symbols.begin(), package.symbols.end());
       if (detached && !package.nativeClosure.empty() &&
           !package.symbols.empty() && package.modules.contains(package.module))
-        localObjects.push_back({root / package.modules.at(package.module),
-                                expected.library, std::move(package.symbols),
-                                std::move(package.storage),
-                                std::move(package.retentions)});
+        localObjects.push_back(
+            {root / package.modules.at(package.module), expected.library,
+             std::move(package.symbols), std::move(package.storage),
+             std::move(package.retentions), std::move(package.relations)});
       packageObjects.push_back(std::move(bundle.objects.front()));
     }
     if (selected.directDependency)
@@ -2253,7 +2281,8 @@ CompiledLibraryInputs prepareScalarConsumer(
           auto entries =
               std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                   object.library + native.digest, std::move(object.symbols),
-                  std::move(object.storage), std::move(object.retentions)});
+                  std::move(object.storage), std::move(object.retentions),
+                  std::move(object.relations)});
           attach(native.closure, object.library, entries);
         }
     }

@@ -1,0 +1,21 @@
+// RULE: LC-1/LC-2
+// EXPECT: accept
+// WHY: the stored reference is a parameter and its owner is alive in the caller
+import std.vector;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Node<std::vector_element T> {
+public:
+  T item;
+  mut std::vector<Node<T>> next{};
+  Node(T item) : item(item) {}
+};
+void grow(mut Node<Ref>& n, int& y) {
+  n.next.push_back(Node<Ref>(Ref(y)));
+}
+int main() { int x = 0; int y = 7; mut Node<Ref> n = Node<Ref>(Ref(x)); grow(n, y); return n.next[0u64].item.get() - 7; }

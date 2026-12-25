@@ -18,12 +18,11 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
-PackageEntrySymbols
-projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
-                      const HirProgram &hir, const MirProgram &mir,
-                      std::string_view scope, PackageStorageEffects &storage,
-                      PackageRetentions &retentions,
-                      std::map<SymbolId, std::string> &roots) {
+PackageEntrySymbols projectPackageEntries(
+    const SourceGraph &graph, const SemanticModel &model, const HirProgram &hir,
+    const MirProgram &mir, std::string_view scope,
+    PackageStorageEffects &storage, PackageRetentions &retentions,
+    PackageRelations &relations, std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
   const auto summaries = nativePackageStorageSummaries(mir);
   const auto &closed = summaries.functions;
@@ -202,6 +201,17 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
   std::erase_if(entries.functions, unclear);
   std::erase_if(entries.constructors, unclear);
   std::erase_if(entries.destructors, unclear);
+  // A row for every entry: one that is not determined sends the consumer's
+  // check to the source body.
+  const auto relate = [&](MirBodyKind kind, const auto &rows) {
+    for (const auto &[id, name] : rows) {
+      const auto *row = mir.regionRelations({kind, id});
+      relations.emplace(name, row ? *row : RegionRelations{});
+    }
+  };
+  relate(MirBodyKind::Function, entries.functions);
+  relate(MirBodyKind::Constructor, entries.constructors);
+  relate(MirBodyKind::Destructor, entries.destructors);
   return entries;
 }
 namespace {
@@ -375,13 +385,13 @@ compiledInterfaceCallableSource(const CompiledScalarSignature &signature) {
 std::string
 compiledInterfaceSource(std::span<const CompiledScalarSignature> signatures) {
   std::string source;
-  std::vector<std::size_t> ignored;
+  CompiledDeclarationFacts ignored;
   appendCompiledInterfaceSource(source, signatures, ignored);
   return source;
 }
 void appendCompiledInterfaceSource(
     std::string &source, std::span<const CompiledScalarSignature> signatures,
-    std::vector<std::size_t> &noAmbientStorage) {
+    CompiledDeclarationFacts &facts) {
   std::set<std::string> identifiers, metadata;
   const auto retain = [&](std::string_view name) {
     if (!isCompiledInterfaceName(name))
@@ -419,7 +429,10 @@ void appendCompiledInterfaceSource(
     std::size_t offset = 0;
     auto declaration = callableSource(signature, prefix, &offset);
     if (signature.noAmbientStorage)
-      noAmbientStorage.push_back(source.size() + offset);
+      facts.noAmbientStorage.push_back(source.size() + offset);
+    if (!signature.relationPositions.empty())
+      facts.relationPositions.emplace(source.size() + offset,
+                                      signature.relationPositions);
     source += declaration;
   }
 }
@@ -485,6 +498,19 @@ CompiledBorrowContract borrowContract(const MirFunctionInstance &function) {
     throw std::invalid_argument(
         "compiled conditional borrow dependencies require complete metadata");
   return result;
+}
+// A scalar interface has no source body to fall back on, and its signature
+// cannot say what the body requires of callers.
+std::string relationPositions(const MirProgram &mir,
+                              const MirFunctionInstance &function) {
+  const auto *row = mir.regionRelations({MirBodyKind::Function, function.id});
+  if (!row || !row->determined)
+    return {};
+  if (!row->pairs.empty())
+    throw std::invalid_argument(
+        "compiled callable stores a borrow that its signature does not "
+        "declare");
+  return row->positions;
 }
 bool supportsCompiledStorage(const LoweredProgram &program) {
   // Object data has no startup/retirement ordering to compose. Admit only the
@@ -836,7 +862,8 @@ std::vector<CompiledScalarSignature> CompiledScalarUnitBuilder::selectExports(
         {writePersistentFunctionKey(key, registry), function->returnType,
          metadata, writePersistentType(function->returnType, registry),
          borrowContract(*function), function->codegenAttributes,
-         noAmbientStorage.contains(function->id)});
+         noAmbientStorage.contains(function->id),
+         relationPositions(program.mir(), *function)});
   }
   std::sort(signatures.begin(), signatures.end(),
             [](const auto &a, const auto &b) { return a.key < b.key; });

@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Break the region checker on purpose and show which test notices (RFC 0021).
+
+    region_check_breaks.py --build build-release              # every break
+    region_check_breaks.py --build build-release --only 3 17
+    region_check_breaks.py --check                            # anchors only
+
+Each break drops one flow, inverts one rule or skips one step of the checker,
+its solver or its verifier. It works like region_scheme_breaks.py, which has
+the breaks of the lifetime schemes: one build holds all of them, and the
+sources are restored when that build ends.
+
+Run it after changing the checker. A break is done with the first unit case
+that catches it. The exit status is 1 when none does, unless the list below
+says why the two cannot be told apart yet.
+"""
+
+import concurrent.futures
+import os
+import subprocess
+import sys
+import time
+
+import region_scheme_breaks as shared
+
+ROOT = shared.ROOT
+BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN = (
+    f"src/compiler/regions/{name}.cpp"
+    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written"))
+breaks = []  # (name, file, anchor, replacement)
+# Without these, only bodies without a mistake lose their verdict.
+COVERAGE = {'an alias in an `#if` is overlooked'}
+known = {}  # name -> why no test can catch it yet
+
+
+def brk(name, path, anchor, replacement, unnoticed=None):
+    breaks.append((name, path, anchor, replacement))
+    if unnoticed:
+        known[name] = unnoticed
+
+
+# --- the flows of LC-3
+FLOW = '    output.problem.flows.push_back({at, longer, shorter});\n'
+for flow in ('a store', 'an argument', 'the result of a call', 'a return', 'a field initializer', 'a base',
+             'a payload', 'an element', 'a conversion', 'a construction', 'an operation',
+             'a relation the callee declares', 'a store in the callee', 'a parameter', 'a borrow through it',
+             'a borrow', 'a read', 'a move', 'an address', 'a value'):
+    brk(f'no flow: {flow}', BODY, FLOW, f'    if (BROKEN && what == "{flow}")\n      return;\n{FLOW}')
+brk('no flow: a join', BODY, FLOW, f'    if (BROKEN && what == "a join")\n      return;\n{FLOW}')
+
+# --- what the slots of a callable leave out (LC-10)
+brk('signature: a lifetime from outside is lost', TYPES, '  if (!same)\n    fail("a callable', '  if (!same && !BROKEN)\n    fail("a callable')
+
+brk("a computed type drops its input's lifetimes", 'src/compiler/semantic_region_schemes.cpp',
+    '  if (isClass && isComputed(id) &&\n', '  if (isClass && isComputed(id) && !BROKEN &&\n')
+
+brk('signature: a class member binds nothing', TYPES,
+    '      substitution.regions.emplace(region, fresh());', '      substitution.regions.emplace(region, BROKEN ? staticRegion : fresh());')
+brk('signature: a parameter binds nothing', TYPES,
+    '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
+
+# --- variance (LC-4)
+brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
+    'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')
+brk('variance: nothing flows back from an invariant place', TYPES + '|h',
+    'if (variance != RegionVariance::Covariant)', 'if (!BROKEN && variance != RegionVariance::Covariant)')
+brk('variance: behind a `mut` reference is covariant', TYPES,
+    'type.referenceAccess == AccessMode::Mutable', 'type.referenceAccess == AccessMode::Mutable && !BROKEN')
+brk('variance: behind a writable pointer is covariant', TYPES,
+    'type.pointerAccess == AccessMode::Mutable', 'type.pointerAccess == AccessMode::Mutable && !BROKEN')
+brk('variance: every type argument is covariant', TYPES,
+    '                             : parameter.variance;', '                             : BROKEN ? RegionVariance::Covariant : parameter.variance;')
+brk('variance: the outer type does not count', TYPES,
+    '  return outer == inner ? Covariant : Contravariant;', '  if (BROKEN) return inner;\n  return outer == inner ? Covariant : Contravariant;')
+
+# --- control flow
+brk('no failure edge', BODY, '  case MirTerminatorKind::Invoke:\n    return {terminator.target, terminator.elseTarget};',
+    '  case MirTerminatorKind::Invoke:\n    if (BROKEN && terminator.kind == MirTerminatorKind::Invoke) return {terminator.target};\n    return {terminator.target, terminator.elseTarget};')
+brk('no exit by failure', BODY, '    case MirTerminatorKind::Exit:\n      exits.push_back(at);',
+    '    case MirTerminatorKind::Exit:\n      if (!BROKEN) exits.push_back(at);')
+
+# --- what ends, is destroyed and is replaced (LC-5, LC-8)
+brk('a destructor writes nothing', BODY, '{at, std::move(part), AccessKind::Exclusive, std::nullopt}',
+    '{at, std::move(part), BROKEN ? AccessKind::Read : AccessKind::Exclusive, std::nullopt}')
+brk('a destructor needs nothing', BODY, '        output.problem.variables[storage.variable].drops.push_back(at);',
+    '        if (!BROKEN) output.problem.variables[storage.variable].drops.push_back(at);')
+brk('the end of a scope is ignored', BODY, '{at, {.root = storage}, AccessKind::End, std::nullopt}',
+    '{at, {.root = storage}, BROKEN ? AccessKind::Read : AccessKind::End, std::nullopt}')
+brk('the end of the body is ignored', BODY, '{at, {}, AccessKind::EndBody, std::nullopt}',
+    '{at, {}, BROKEN ? AccessKind::Read : AccessKind::EndBody, std::nullopt}')
+brk('replacing keeps the old borrows', BODY, '        if (target.place.projections.empty()) {\n          // The old',
+    '        if (!BROKEN && target.place.projections.empty()) {\n          // The old')
+brk('replacing destroys nothing', BODY, '        destroyPart(target, at);\n        if (', '        if (!BROKEN) destroyPart(target, at);\n        if (')
+brk('an overwrite keeps the loans', BODY, '    if (target.place.projections.empty())\n      define(target.storage, at);',
+    '    if (!BROKEN && target.place.projections.empty())\n      define(target.storage, at);')
+brk('a moved value keeps its destructor', BODY, '        output.problem.variables[storage.variable].moves.push_back(at);',
+    '        if (!BROKEN) output.problem.variables[storage.variable].moves.push_back(at);')
+brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
+    '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
+
+# --- places, two-phase borrows, raw storage
+brk('a store through a pointer replaces the root', BODY, 'const bool replaces = !leavesObject(place) &&', 'const bool replaces = (BROKEN || !leavesObject(place)) &&')
+brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive : AccessKind::Read',
+    'exclusive && (BROKEN || !reserve) ? AccessKind::Exclusive : AccessKind::Read')
+brk('no steps back to earlier relations', BODY, '.writable = layout.variance[i] != RegionVariance::Covariant',
+    '.writable = !BROKEN && layout.variance[i] != RegionVariance::Covariant')
+brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    checkEnded', '    if (!BROKEN) checkRegained();\n    checkEnded')
+brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(at, *holder, declared.type.referenceAccess);',
+    '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(at, *holder, declared.type.referenceAccess);')
+
+# --- what is reported instead of guessed
+brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrowed value that nothing makes");', '        if (!BROKEN) unsupported("a borrowed value that nothing makes");')
+brk('a callee without a body needs nothing', BODY, '    unsupported(std::string(missingCalleeBody));', '    if (!BROKEN) unsupported(std::string(missingCalleeBody));')
+brk('a callee without a body hides every error', CHECK, '    if (lacksCallee && report.unsupported.size() == 1 &&', '    if (!BROKEN && lacksCallee && report.unsupported.size() == 1 &&')
+brk('a callee without a body can undo no error', BODY, '    output.missingNeeds.insert_or_assign({kind, callee.id}, shape.everyNeed());', '    if (!BROKEN) output.missingNeeds.insert_or_assign({kind, callee.id}, shape.everyNeed());')
+brk('an unjudged callee can undo no error', CHECK, '    const std::set<Relation> provable = mostProvable(key, needs);', '    const std::set<Relation> provable = BROKEN ? std::set<Relation>{} : mostProvable(key, needs);')
+brk('an unjudged callee hides every error', CHECK, '          !provable.contains(*known->second[i]))', '          (!BROKEN && !provable.contains(*known->second[i])))')
+brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
+brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
+brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
+brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
+brk('a static result is left to the callers', BODY, '        if (region != staticRegion &&\n            output.positionOf.at(region) >= shape->names.size())', '        if (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size())')
+brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
+
+# --- nothing is left out in silence
+brk('an object passed by value is not borrowed', BODY, '        argument.type.kind != Kind::NullPtr) {\n      if (operand',
+    '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
+brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
+brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
+    'lowering starts every reserved borrow; testable once it moves the borrow of a receiver behind the arguments')
+brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
+    'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
+brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
+brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
+brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
+brk('a body that was not lowered completely is accepted', CHECK, 'if (incomplete.contains(&body))', 'if (incomplete.contains(&body) && !BROKEN)')
+brk('callers through a base are not in doubt', CHECK, '      if (key.first == MirBodyKind::Function)\n        for (const FunctionId root', '      if (key.first == MirBodyKind::Function && !BROKEN)\n        for (const FunctionId root')
+
+# --- signatures and inferred relations (LC-7, LC-9)
+brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
+brk('inferred relations are not published', CHECK, '      inferred[key] = report.inferred;', '      if (!BROKEN) inferred[key] = report.inferred;')
+brk('one round of inference', CHECK, '        if (queued.insert(caller).second)', '        if (!(BROKEN && reports[caller].rounds != 0) && queued.insert(caller).second)')
+brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    Region', '    if (!BROKEN) doubtCallers();\n    Region')
+brk('overrides are not compared', CHECK, '    checkOverrides(listed);', '    if (!BROKEN) checkOverrides(listed);')
+brk('override: only the first method counts', OVERRIDE, '              (!roots.contains(method.declaration) &&\n', '              (!roots.contains(method.declaration) && !BROKEN &&\n')
+brk('override: what it takes for granted is not asked', OVERRIDE, '      flow(mine[longer], mine[shorter]);', '      if (!BROKEN) flow(mine[longer], mine[shorter]);')
+brk('override: its parameters are not compared', OVERRIDE, '    for (std::size_t i = 0; i < own.parameters.size(); ++i)\n      relate', '    for (std::size_t i = 0; i < own.parameters.size() && !BROKEN; ++i)\n      relate')
+brk('override: its result is not compared', OVERRIDE, '    if (own.result)\n', '    if (own.result && !BROKEN)\n')
+
+# --- the solver
+brk('solver: stops one step early', SOLVER, '    while (!work.empty()) {', '    while (work.size() > (BROKEN ? 1U : 0U)) {')
+brk('solver: a value is lost where paths meet', SOLVER, '        result.dropped[v] = common(result.dropped[v], result.present[v]);',
+    '        result.dropped[v] = BROKEN ? Ranges{} : common(result.dropped[v], result.present[v]);')
+brk('solver: a move does not end a destructor', SOLVER, 'common(result.dropped[v], result.present[v]);',
+    '(BROKEN ? result.dropped[v] : common(result.dropped[v], result.present[v]));')
+
+# --- the verifier
+brk('verifier: flows', VERIFIER, 'return fail("a flow is not accounted for");', 'if (!BROKEN) return fail("a flow is not accounted for");')
+brk('verifier: borrows', VERIFIER, 'return fail("a borrow is not accounted for");', 'if (!BROKEN) return fail("a borrow is not accounted for");')
+brk('verifier: conflicts', VERIFIER, 'return fail("a conflict is not reported");', '{ if (BROKEN) continue; return fail("a conflict is not reported"); }')
+brk('verifier: missing relations', VERIFIER, 'return fail("a missing relation is not reported");', 'if (!BROKEN) return fail("a missing relation is not reported");')
+brk('verifier: what is needed', VERIFIER, '    checkNeeds();', '    if (!BROKEN) checkNeeds();')
+brk("verifier: a caller's lifetime is always needed", VERIFIER, '    if (info.universal)\n', '    if (info.universal && !BROKEN)\n')
+brk('verifier: a value is lost by a move only', VERIFIER, 'fail("a value is lost without a move");', 'if (!BROKEN) fail("a value is lost without a move");')
+
+# --- what lowering leaves out
+brk('a place is used after its end', BODY, 'return unsupported("a place that is used after its end");', 'if (!BROKEN) return unsupported("a place that is used after its end");')
+brk('a temporary has only its own name', BODY, 'result != heldResults.end())', 'result != heldResults.end() && !BROKEN)')
+brk('a missing initializer is not noticed', BODY, 'if (!needsInstruction(initializer) || stagedInitializers', 'if (BROKEN || !needsInstruction(initializer) || stagedInitializers')
+brk('a constructor without instructions is empty', CHECK, 'return incomplete.contains(&body) || initializes(body) ||', 'return incomplete.contains(&body) || (!BROKEN && initializes(body)) ||')
+
+# --- destruction (LC-8)
+brk('a type inside itself observes everything', TYPES, 'into.met.end())\n      return;', 'into.met.end())\n      return BROKEN ? everything() : void();')
+brk('a type that nests too deeply observes nothing', TYPES, '      into.tooDeep = true;\n      everything();', '      into.tooDeep = true;\n      if (!BROKEN) everything();')
+brk('a type inside itself writes nothing', TYPES, '  if (depth >= depthLimit)\n    return true;', '  if (BROKEN)\n    return false;\n  if (depth >= depthLimit)\n    return true;')
+brk('a type inside itself always writes', TYPES, 'if (runsDestructor(value, met, 0))\n        found', 'if (BROKEN || runsDestructor(value, met, 0))\n        found')
+brk('the class behind an owner is known when it writes', TYPES, '      if (open(owned.type)) {\n        path', '      if (open(owned.type) && !BROKEN) {\n        path')
+
+brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
+brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
+brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
+brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
+brk('a type called by its name is not looked at', WRITTEN, 'name && !values.contains(name->name().lexeme))', 'name && !BROKEN && !values.contains(name->name().lexeme))')
+brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
+brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
+brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
+brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
+brk("a static call's class lifetimes are not missed", BODY, 'if (callee->staticMember && owner && types.slots(owner->type) != 0)', 'if (!BROKEN && callee->staticMember && owner && types.slots(owner->type) != 0)')
+brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.source && !seen.contains(value.source))', 'if (value.source && !seen.contains(value.source) && !BROKEN)')
+
+# --- the two places of an error
+brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
+brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
+
+
+GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
+
+
+def broken_sources():
+    texts = {}
+    for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
+        path = path.replace(".cpp|h", ".h")
+        text = texts.get(path) or (ROOT / path).read_text()
+        if anchor not in text:
+            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
+        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+    # The copies include each other's headers and never the originals, so each
+    # header of the checker is copied, and each source that includes one.
+    for path in sorted((ROOT / "src/compiler/regions").iterdir()):
+        name = str(path.relative_to(ROOT))
+        texts.setdefault(name, path.read_text())
+    return {path: GUARDED + text for path, text in texts.items()}
+
+
+def fails(binary, case, number):
+    environment = dict(os.environ, GTI_REGION_BREAK=str(number))
+    try:
+        return subprocess.run([binary, "--test", case], cwd=ROOT, env=environment,
+                              capture_output=True, timeout=300).returncode != 0
+    except subprocess.TimeoutExpired:
+        return True
+
+
+order = []
+
+
+def caught_by(binary, cases, number):
+    if number == 0:
+        # Without a break, all of them; the quickest are asked first later.
+        def timed(case):
+            start = time.monotonic()
+            return fails(binary, case, 0), time.monotonic() - start, case
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            results = sorted(pool.map(timed, cases), key=lambda result: result[1])
+        order.extend(case for _, _, case in results)
+        return [case for failed, _, case in results if failed]
+    for case in order:
+        if fails(binary, case, number):
+            return [case]
+    name = breaks[number - 1][0]
+    return [shared.NOTHING_YET + known[name]] if name in known else []
+
+
+if __name__ == "__main__":
+    shared.__doc__ = __doc__
+    shared.breaks = breaks
+    shared.COVERAGE = COVERAGE
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.broken_sources = broken_sources
+    shared.caught_by = caught_by
+    sys.exit(shared.main())

@@ -1,0 +1,14 @@
+// #1351: Text is stored through a temporary guard; the owner then ends.
+import std.ref_cell;
+import std.string;
+import std.vector;
+using Names = std::vector<std::string_view>;
+int main() {
+  std::ref_cell<Names> cell{Names()};
+  {
+    std::string owner{"text"};
+    cell.borrow_mut()->push_back(owner.view());
+  }
+  auto names = cell.borrow();
+  return (*names)[0u64] == "text" ? 0 : 1;
+}

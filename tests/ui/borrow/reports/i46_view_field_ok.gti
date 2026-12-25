@@ -1,0 +1,14 @@
+// #46: The owner is unchanged while the field is used.
+//@ check-pass
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string_view name) : name(name) {}
+  uint64_t size() { return this.name.size(); }
+};
+int main() {
+  std::string text{"abc"};
+  Named named{text.view()};
+  return named.size() == 3u64 ? 0 : 1;
+}

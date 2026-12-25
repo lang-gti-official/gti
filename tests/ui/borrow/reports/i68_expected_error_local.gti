@@ -1,0 +1,11 @@
+// #68: The error of the returned result is a view of a local string.
+//@ check-fail
+import std.string;
+expected<int, std::string_view> error_view() {
+  std::string owner{"missing"};
+  return unexpected(owner.view());  //~ ERROR GTI-S2017
+}
+int main() {
+  auto result = error_view();
+  return result.error() == "missing" ? 0 : 1;
+}

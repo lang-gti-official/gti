@@ -1,0 +1,361 @@
+[
+  {
+    "where": "capture_copy: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "base_field: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "mut_reference: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "override_keeps: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "between_boxes: use whole",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "In this shape `whole` reads nothing that borrows, so no later change can be wrong."
+  },
+  {
+    "where": "drop_through_mut: control loop",
+    "checker": "rustc",
+    "missing": "accept",
+    "reason": "A loop stores a second `mut` borrow of the same owner beside the first, which is never valid."
+  },
+  {
+    "where": "mut_in_object: control loop",
+    "checker": "rustc",
+    "missing": "accept",
+    "reason": "A loop stores a second `mut` borrow of the same owner beside the first, which is never valid."
+  },
+  {
+    "where": "destructors: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "closures: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "inheritance: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "mut borrows: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "generics: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "False rejections of a list of borrowing objects (GTI-S2017). RFC 0021 accepts these programs."
+  },
+  {
+    "where": "drop_stores",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "Today's checker lets no destructor store a borrow (GTI-S2017, GTI-S2045). RFC 0021 accepts it if the lifetimes are the same."
+  },
+  {
+    "where": "stored_function",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "`std::function` may hold no borrow (GTI-S2018, GTI-S2019). RFC 0021 (LC-9) keeps that for erased types."
+  },
+  {
+    "where": "called_through_value",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "Today's checker refuses every callable whose target keeps an argument. RFC 0021 lets the call owe the relation."
+  },
+  {
+    "where": "closures: holder enum_class",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1366,
+    "reason": "Internal errors when a lambda captures a payload enum, by reference (#1306) or by copy."
+  },
+  {
+    "where": "closures: control if",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "The few cases with a branch store through a callable or into `std::function`, which today's checker refuses."
+  },
+  {
+    "where": "mut borrows: holder enum",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1171,
+    "reason": "An internal error at every element of a list of payload enums that hold a reference, and false rejections."
+  },
+  {
+    "where": "mut borrows: holder enum_class",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1171,
+    "reason": "An internal error at every element of a list of payload enums that hold a reference, and false rejections."
+  },
+  {
+    "where": "mut borrows: control loop",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "Only `two_phase` can be valid in a loop. Today's checker rejects `out.push_back(out[0u64])` for these holders."
+  },
+  {
+    "where": "route drop_on_replace.plain",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "The replaced object has no destructor, so nothing needs the old borrow. `reads` and `ignores` are the wrong programs beside it."
+  },
+  {
+    "where": "route drop_ends_first.reads",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "The object ends before anything happens to its owner. `late_owner` is the wrong program beside it."
+  },
+  {
+    "where": "route drop_ends_first.plain",
+    "checker": "rustc",
+    "missing": "reject",
+    "reason": "The object ends before anything happens to its owner. `late_owner` is the wrong program beside it."
+  },
+  {
+    "where": "capture_copy",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "capture_reference",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "store_into_capture",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "stored_function",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "called_through_value",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: owner int",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: owner field",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: owner element",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: owner string",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder nested",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder list",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: control once",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: control if",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: control loop",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: use value",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: use whole",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "store_into_capture",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "called_through_value",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: owner int",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder enum",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: holder list",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: control loop",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "closures: use whole",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "The new checker does not judge lambdas and callables yet (unsupported at 636679ff2). Remove this entry when it does."
+  },
+  {
+    "where": "mut borrows: control loop",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "Only `two_phase` can be valid in a loop. Its cases are unsupported at 636679ff2 or an internal error before the checker."
+  },
+  {
+    "where": "mut borrows: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "issue": 1171,
+    "reason": "An internal error before the checker at every element of a list of payload enums that hold a reference."
+  },
+  {
+    "where": "own_shared",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1329,
+    "reason": "Today's checker refuses this store with every written signature. RFC 0021 accepts it."
+  },
+  {
+    "where": "own_bounded",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1329,
+    "reason": "Today's checker refuses this store with every written signature. RFC 0021 accepts it."
+  },
+  {
+    "where": "own storage: holder nested",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1329,
+    "reason": "Today's checker refuses this store or lets the caller end the object (#1369)."
+  },
+  {
+    "where": "own storage: owner text_object",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1329,
+    "reason": "Today's checker refuses this store or lets the caller end the object (#1369)."
+  },
+  {
+    "where": "own storage: use whole",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1329,
+    "reason": "Today's checker refuses this store or lets the caller end the object (#1369)."
+  },
+  {
+    "where": "own storage: holder enum",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1373,
+    "reason": "Internal errors when the enum is stored (#1373) or read from the list (#1171)."
+  },
+  {
+    "where": "one_of_two",
+    "checker": "today's checker",
+    "missing": "accept",
+    "issue": 1375,
+    "reason": "Internal errors, and false rejections (GTI-S2017, GTI-S2045) of a generic class whose type arguments hold references."
+  }
+]

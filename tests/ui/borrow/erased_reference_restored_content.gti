@@ -1,0 +1,29 @@
+// A restored object still holds what it borrowed before it was erased, also
+// when a generic function restores it.
+import std.memory;
+
+struct Ref {
+  int& r;
+  Ref(int& r) : r(r) {}
+};
+int kept() {
+  int one = 1;
+  mut Ref out{one};
+  Ref held{one};
+  std::erased_object& hidden = std::erase_ref(held);
+  unsafe { out = std::restore_ref<Ref>(hidden); }
+  return out.r;
+}
+int expired() {
+  int one = 1;
+  mut Ref out{one};
+  {
+    int number = 3;
+    Ref held{number};
+    std::erased_object& hidden = std::erase_ref(held);
+    unsafe { out = std::restore_ref<Ref>(hidden); }
+  }
+  return out.r;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

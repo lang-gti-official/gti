@@ -5188,6 +5188,16 @@ auto SemanticVisitor::Impl::isMemoryLibraryUnit(SourceUnitId sourceUnit) const
          unit->standardLibraryName == "std/detail/memory_capabilities";
 }
 
+auto SemanticVisitor::Impl::isStorageLibraryUnit(SourceUnitId sourceUnit) const
+    -> bool {
+  if (sourceGraph == nullptr) {
+    return false;
+  }
+  const SourceUnit *unit = sourceGraph->findUnit(sourceUnit);
+  return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
+         unit->standardLibraryName == "std/detail/memory_storage";
+}
+
 auto SemanticVisitor::Impl::isOptionalLibraryUnit(SourceUnitId sourceUnit) const
     -> bool {
   if (sourceGraph == nullptr) {

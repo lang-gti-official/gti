@@ -1,0 +1,13 @@
+// PR #1178: A result with one lifetime is built from a by-value object with two.
+//@ check-fail
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+Pair<a, a> same<lifetime a, lifetime b>(Pair<a, b> q) { return Pair<a, a>(q.first, q.second); }  //~ ERROR GTI-S2127
+int main() {
+  int x = 1;
+  int y = 0;
+  return same(Pair<_, _>(x, y)).second;
+}

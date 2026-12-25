@@ -246,14 +246,25 @@ GTI_UNIT_TEST(package_format_retentions) {
              current.retentions == archive.retentions,
          "the current format lost what a function keeps");
 
-  // The previous format has the same layout.
-  expect(retentionPackageMagic.size() == packageMagic.size(), "format size");
-  bundle.interfaceMetadata.replace(0, packageMagic.size(),
-                                   retentionPackageMagic);
-  const auto older = readPackage(bundle);
-  expect(older.retentions.empty() && older.nativeClosure.empty(),
-         "an older format's record was read with the new meaning");
-  expect(older.sources == archive.sources,
-         "an older format cannot be compiled from source");
+  // The previous formats lack the list of relations, empty here, which
+  // follows what the functions keep.
+  std::string previous = bundle.interfaceMetadata;
+  std::string kept, none;
+  compiled_module::field(kept, "complete 1<2 n");
+  compiled_module::field(none, "");
+  const auto relations = previous.find(kept + none + none);
+  expect(relations != std::string::npos, "no list of relations");
+  previous.erase(relations + kept.size(), none.size());
+  for (const auto magic :
+       {compiled_module::namedStoresPackageMagic, retentionPackageMagic}) {
+    expect(magic.size() == packageMagic.size(), "format size");
+    bundle.interfaceMetadata = previous;
+    bundle.interfaceMetadata.replace(0, packageMagic.size(), magic);
+    const auto older = readPackage(bundle);
+    expect(older.retentions.empty() && older.nativeClosure.empty(),
+           "an older format's record was read with the new meaning");
+    expect(older.sources == archive.sources,
+           "an older format cannot be compiled from source");
+  }
   return 0;
 }

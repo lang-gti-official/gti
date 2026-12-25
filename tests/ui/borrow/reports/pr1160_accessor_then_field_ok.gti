@@ -1,0 +1,17 @@
+// PR #1160: The element is read before the list changes.
+//@ check-pass
+import std.vector;
+struct Holder { mut std::vector<int> items{}; Holder() { this.items.push_back(0); } };
+struct View {
+  mut Holder& holder;
+  View(mut Holder& holder) : holder(holder) {}
+  mut Holder& get() mut { return this.holder; }
+};
+int main() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut auto& h = view.get();
+  int first = h.items[0u64];
+  view.holder.items.push_back(2);
+  return first;
+}

@@ -1,0 +1,12 @@
+// RULE: LC-8
+// EXPECT: reject
+// PAIR: lc8_dropck_ok
+// WHY: v is destroyed after x and its elements read x
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> r;
+public:
+  Peek(int&<a> x) : r(x) {}
+  ~Peek() { int n = this.r; }
+};
+int main() { mut std::vector<Peek<_>> v{}; int x = 1; v.push_back(Peek<_>(x)); return 0; }

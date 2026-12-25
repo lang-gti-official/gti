@@ -636,6 +636,8 @@ export [[unsafe_owned, unsafe_transfer(std::transferable<T> && std::shareable<T>
   unsafe_share(std::transferable<T> && std::shareable<T>), unsafe_drop_unobserved]]
 class shared_ptr<T> {
   mut std::detail::shared_control* block = nullptr;
+  // Read-only so that `T` stays covariant (LC-4): no method may cast the const
+  // away and store through it.
   mut const T* view = nullptr;
 public:
   shared_ptr() {}
@@ -753,6 +755,8 @@ export [[unsafe_owned, unsafe_transfer(std::transferable<T> && std::shareable<T>
   unsafe_share(std::transferable<T> && std::shareable<T>), unsafe_drop_unobserved]]
 class weak_ptr<T> {
   mut std::detail::shared_control* block = nullptr;
+  // Read-only so that `T` stays covariant (LC-4): no method may cast the const
+  // away and store through it.
   mut const T* view = nullptr;
 public:
   weak_ptr() {}

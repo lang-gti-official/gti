@@ -1,0 +1,16 @@
+// #978: Replacing the object destroys the old one, which reads text that has changed.
+//@ check-fail
+import std.string;
+struct Label {
+  mut std::string_view text = "literal";
+  Label() = default;
+  ~Label() { std::println(this.text); }
+};
+int main() {
+  mut std::string owner{"text"};
+  mut Label label{};
+  label.text = owner.view();
+  owner = std::string("a new text");  //~ ERROR GTI-S2017
+  label = Label();
+  return 0;
+}

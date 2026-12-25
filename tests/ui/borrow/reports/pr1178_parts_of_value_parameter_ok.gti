@@ -1,0 +1,13 @@
+// PR #1178: The result keeps the two lifetimes.
+//@ check-pass
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+Pair<a, b> same<lifetime a, lifetime b>(Pair<a, b> q) { return Pair<a, b>(q.first, q.second); }
+int main() {
+  int x = 1;
+  int y = 0;
+  return same(Pair<_, _>(x, y)).second;
+}

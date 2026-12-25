@@ -1,0 +1,12 @@
+// PR #1132: The owner is unchanged while the part is used.
+//@ check-pass
+import std.memory;
+import std.string;
+struct Item { mut std::string_view text = "none"; Item() = default; };
+int main() {
+  std::string owner{"text"};
+  mut auto item = std::make_unique<Item>();
+  item->text = owner.view();
+  std::string_view part = item->text.substr(0, 4);
+  return part == "text" ? 0 : 1;
+}
