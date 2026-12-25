@@ -308,6 +308,19 @@ brk('intrinsic: an unrelated pointer is not reported', '      else if (use.resul
 brk("intrinsic: a pointer's slots flow one way", '        equate(argument(0), use.result, flow.relations);\n      else if', '        BROKEN ? flowInto(argument(0), use.result, flow.relations) : equate(argument(0), use.result, flow.relations);\n      else if')
 brk('intrinsic: a trampoline does not name its erased lifetime', '      found.push_back(parameter.regions.front());', '      if (!BROKEN) found.push_back(parameter.regions.front());')
 
+# --- lifetimes written in a body
+source = PRODUCER
+brk('body: a closure knows the names around it', '  if (body.kind != Kind::Lambda) {\n    const RegionScheme &open', '  if (BROKEN || body.kind != Kind::Lambda) {\n    const RegionScheme &open')
+brk('body: a definition keeps the names of its declaration', '        function->bodyDeclaration() != function->declaration) {', '        !BROKEN && function->bodyDeclaration() != function->declaration) {')
+brk('body: two slots that an alias made one are not told', 'nothing &= fresh.contains(region) && seen.insert(region).second;', 'nothing &= fresh.contains(region) && (seen.insert(region).second || BROKEN);')
+brk('body: a written lifetime is not told', 'nothing &= fresh.contains(region) &&', 'nothing &= (BROKEN || fresh.contains(region)) &&')
+brk('body: lifetime arguments of a call are not told', 'nothing && std::ranges::all_of(lifetimes,', 'nothing && std::ranges::all_of(BROKEN ? std::vector<SchemeRegion>{} : lifetimes,')
+brk('body: a constructor call has no type', '            if (isType(*path)) {', '            if (!BROKEN && isType(*path)) {')
+brk('body: an alias without arguments writes nothing', '              if (writes || impl.resolveTypeAliasPath(*path, space)) {', '              if (writes || (!BROKEN && impl.resolveTypeAliasPath(*path, space))) {')
+brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
+brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
+brk('body: a bound on a type parameter is lost', '  if (!bounds.empty())\n    throw', '  if (!BROKEN && !bounds.empty())\n    throw')
+
 
 def broken_sources():
     """The text of each source with every break in it."""

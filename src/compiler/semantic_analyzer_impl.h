@@ -300,6 +300,11 @@ public:
   RegionTypes freshRegionType(const SemanticType &type,
                               const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
+  RegionTypes writtenLocalType(const SchemeOwner &body,
+                               const VariableDecl &local,
+                               const RegionSource &fresh);
+  WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
+                                const RegionSource &fresh);
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
 

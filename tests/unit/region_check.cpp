@@ -3426,6 +3426,16 @@ GTI_UNIT_TEST(region_check_override_clauses) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
+    RegionTypes writtenLocalType(const SchemeOwner &body,
+                                 const VariableDecl &local,
+                                 const RegionSource &fresh) override {
+      return from.writtenLocalType(body, local, fresh);
+    }
+    WrittenRegions writtenRegions(const SchemeOwner &body,
+                                  const Expr &expression,
+                                  const RegionSource &fresh) override {
+      return from.writtenRegions(body, expression, fresh);
+    }
 
     std::vector<SchemeOwner>
     intrinsicDeclarations(IntrinsicKind kind) override {

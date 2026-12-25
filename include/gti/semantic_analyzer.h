@@ -245,6 +245,12 @@ public:
                                             const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
+  [[nodiscard]] RegionTypes
+  writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
+                   const RegionSource &fresh) override;
+  [[nodiscard]] WrittenRegions
+  writtenRegions(const SchemeOwner &body, const Expr &expression,
+                 const RegionSource &fresh) override;
   [[nodiscard]] std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) override;
   // Every declaration that has a scheme, in declaration order, or those of

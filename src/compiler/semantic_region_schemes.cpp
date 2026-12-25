@@ -360,6 +360,11 @@ public:
   RegionTypes freshType(const SemanticType &type, const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
   std::vector<SchemeOwner> intrinsics(IntrinsicKind kind);
+  RegionTypes writtenLocalType(const SchemeOwner &body,
+                               const VariableDecl &local,
+                               const RegionSource &fresh);
+  WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
+                                const RegionSource &fresh);
 
 private:
   using Kind = SchemeOwner::Kind;
@@ -486,6 +491,13 @@ private:
     std::optional<ClassId> owner;
     std::unordered_set<FunctionId> *demands;
   };
+
+  // What a body writes. `read` gets the frame its types are read in.
+  void inBody(const SchemeOwner &body, const RegionSource &fresh,
+              const std::function<void(Frame &)> &read);
+  static bool writesNothing(const std::vector<const RegionType *> &types,
+                            const std::vector<SchemeRegion> &lifetimes,
+                            const std::unordered_set<SchemeRegion> &fresh);
 
   // Written types.
   RegionType describe(const TypeRef &type, Frame &frame);
@@ -3552,6 +3564,258 @@ bool SemanticVisitor::Impl::RegionSchemes::dependsOnInstance(
   return lambda.declaration != nullptr &&
          (unknown(lambda.type) ||
           lambda.captures.size() != lambda.declaration->captures().size());
+}
+
+// ---- Lifetimes written in a body ------------------------------------------
+
+void SemanticVisitor::Impl::RegionSchemes::inBody(
+    const SchemeOwner &body, const RegionSource &fresh,
+    const std::function<void(Frame &)> &read) {
+  const FunctionInfo *function = nullptr;
+  ClassId owner = 0;
+  static const std::vector<GenericParameterInfo> none;
+  const std::vector<GenericParameterInfo> *parameters = &none;
+  switch (body.kind) {
+  case Kind::Function:
+    function = impl.semanticModel.findFunction(body.id);
+    break;
+  case Kind::Lambda: {
+    const LambdaInfo *lambda = impl.semanticModel.findLambda(body.id);
+    if (lambda == nullptr)
+      throw Incomplete{"the closure is unknown"};
+    owner = lambda->ownerClass;
+    if (lambda->lexicalFunction != nullptr)
+      function = impl.semanticModel.findFunction(*lambda->lexicalFunction);
+    break;
+  }
+  case Kind::Constructor: {
+    const RegionScheme &open = scheme(body);
+    const auto found = constructors.find(body.id);
+    if (open.incomplete || found == constructors.end())
+      throw Incomplete{"the constructor is unknown"};
+    owner = found->second->owner;
+    parameters = &found->second->genericParameters;
+    break;
+  }
+  case Kind::Destructor:
+    owner = body.id;
+    break;
+  case Kind::Class:
+  case Kind::Enum:
+  case Kind::Variable:
+    break;
+  }
+  if (function != nullptr) {
+    owner = owner != 0 ? owner : function->ownerClass;
+    parameters = &function->genericParameters;
+  }
+  if (function == nullptr && owner == 0)
+    throw Incomplete{"the place of a type in the body is unknown"};
+
+  std::vector<SchemeOutlives> bounds;
+  Frame frame;
+  frame.declared = &bounds;
+  frame.elide = fresh;
+  frame.add = [&fresh](const SchemeRegionInfo &) { return fresh(); };
+  // A closure's scheme lists the names of the function and the class around it,
+  // but its own lifetimes are not theirs.
+  if (body.kind != Kind::Lambda) {
+    const RegionScheme &open = scheme(body);
+    if (open.incomplete)
+      throw Incomplete{*open.incomplete};
+    const auto name = [](const RegionScheme &from, auto &names) {
+      for (SchemeRegion region = 1; region < from.regions.size(); ++region)
+        if (const SchemeRegionInfo &info = from.regions[region];
+            !info.name.empty() && info.kind != SchemeRegionKind::Bound)
+          names[info.name] = region;
+    };
+    // A member starts with its class's regions, under the same numbers.
+    if (owner != 0)
+      name(scheme({Kind::Class, owner}), frame.ownerNames);
+    name(open, frame.names);
+    // A definition outside its class can name the method's lifetimes anew.
+    if (body.kind == Kind::Function &&
+        function->bodyDeclaration() != function->declaration) {
+      const auto declared = function->declaration->lifetimeParameters();
+      const auto defined = function->bodyDeclaration()->lifetimeParameters();
+      if (declared.size() != defined.size())
+        throw Incomplete{"its definition has other lifetimes"};
+      const auto before = frame.names;
+      for (const GenericParameter &parameter : declared)
+        frame.names.erase(parameter.name.lexeme);
+      for (std::size_t index = 0; index < declared.size(); ++index)
+        frame.names[defined[index].name.lexeme] =
+            before.at(declared[index].name.lexeme);
+    }
+  }
+  const Scope scope(impl,
+                    function != nullptr ? function->sourceUnit
+                                        : impl.classInfo(owner).sourceUnit,
+                    function != nullptr ? function->namespaceScope
+                                        : impl.classInfo(owner).namespaceScope,
+                    owner, {parameters});
+  read(frame);
+  if (!bounds.empty())
+    throw Incomplete{"a lifetime in the body bounds a type parameter"};
+}
+
+// Whether every slot has a fresh region of its own. An alias can also make two
+// slots one without a name in the body.
+bool SemanticVisitor::Impl::RegionSchemes::writesNothing(
+    const std::vector<const RegionType *> &types,
+    const std::vector<SchemeRegion> &lifetimes,
+    const std::unordered_set<SchemeRegion> &fresh) {
+  std::unordered_set<SchemeRegion> seen;
+  bool nothing = true;
+  const std::function<void(const RegionType &,
+                           std::unordered_set<SchemeRegion>)>
+      visit =
+          [&](const RegionType &type, std::unordered_set<SchemeRegion> bound) {
+            const auto &binds = contentsOf(type.binder).regions;
+            bound.insert(binds.begin(), binds.end());
+            for (const SchemeRegion region : type.regions)
+              if (!bound.contains(region))
+                nothing &= fresh.contains(region) && seen.insert(region).second;
+            for (const RegionType &argument : type.arguments)
+              visit(argument, bound);
+          };
+  for (const RegionType *type : types)
+    visit(*type, {});
+  return nothing && std::ranges::all_of(lifetimes, [&](SchemeRegion region) {
+           return fresh.contains(region);
+         });
+}
+
+auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
+    const SchemeOwner &body, const VariableDecl &local,
+    const RegionSource &fresh) -> RegionTypes {
+  // The initializer decides the type; a written lifetime would be lost.
+  if (local.type().name.last().kind == TokenKind::AUTO &&
+      !writesLifetimes(local.type()))
+    return {};
+  RegionTypes result;
+  const auto *before = std::exchange(current, nullptr);
+  std::unordered_set<SchemeRegion> issued;
+  try {
+    inBody(
+        body, [&] { return *issued.insert(fresh()).first; },
+        [&](Frame &frame) {
+          RegionType type = describe(local.type(), frame);
+          if (!writesNothing({&type}, {}, issued))
+            result.types.push_back(std::move(type));
+        });
+  } catch (const Incomplete &incomplete) {
+    result = {.incomplete = incomplete.reason};
+  }
+  current = before;
+  return result;
+}
+
+auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
+    const SchemeOwner &body, const Expr &expression, const RegionSource &fresh)
+    -> WrittenRegions {
+  // The written name of a type with its arguments.
+  std::optional<TypeRef> type;
+  const std::vector<TypeRef> *arguments = nullptr;
+  const std::vector<TypeRef> *lifetimes = nullptr;
+  // What a path names, which only its scope tells: a type, or a member of one.
+  const NamePath *path = nullptr;
+  std::optional<NamePath> single;
+  const auto qualified = [&](const QualifiedName &name) {
+    if (name.ownerType())
+      type = *name.ownerType();
+    else
+      path = &name.name();
+  };
+  if (const auto *cast = exprAs<Conversion>(&expression)) {
+    type = cast->targetType();
+  } else if (const auto *name = exprAs<QualifiedName>(&expression)) {
+    qualified(*name);
+  } else if (const auto *call = exprAs<Call>(&expression)) {
+    arguments = &call->typeArguments();
+    lifetimes = &call->lifetimeArguments();
+    if (const auto *name = exprAs<QualifiedName>(call->callee().get()))
+      qualified(*name);
+    else if (const auto *name = exprAs<Variable>(call->callee().get()))
+      path = &single.emplace(name->name());
+  } else if (exprAs<LayoutQuery>(&expression) ||
+             exprAs<MemberRequirement>(&expression) ||
+             exprAs<ConceptTest>(&expression) || exprAs<Lambda>(&expression)) {
+    return {.incomplete = "the types in this expression are not described"};
+  } else {
+    return {};
+  }
+
+  WrittenRegions result;
+  const auto *before = std::exchange(current, nullptr);
+  std::unordered_set<SchemeRegion> issued;
+  try {
+    inBody(
+        body, [&] { return *issued.insert(fresh()).first; },
+        [&](Frame &frame) {
+          const std::vector<std::string> &space = impl.currentNamespace;
+          if (path != nullptr) {
+            const auto isType = [&](const NamePath &name) {
+              return impl.resolveTypeAliasPath(name, space) ||
+                     impl.resolveClassPath(name, space) ||
+                     impl.resolveEnumPath(name, space);
+            };
+            const bool writes = arguments != nullptr &&
+                                (!arguments->empty() || !lifetimes->empty());
+            if (isType(*path)) {
+              // Without arguments only an alias can bring a lifetime, and a
+              // class can leave its type arguments to the call's operands.
+              if (writes || impl.resolveTypeAliasPath(*path, space)) {
+                TypeRef constructed(*path);
+                if (arguments != nullptr) {
+                  constructed.arguments = *arguments;
+                  constructed.lifetimeArguments = *lifetimes;
+                }
+                type = std::move(constructed);
+              }
+              arguments = lifetimes = nullptr;
+            } else if (path->segments.size() > 1) {
+              const NamePath owner(std::vector<Token>(
+                  path->segments.begin(), path->segments.end() - 1));
+              if (impl.resolveTypeAliasPath(owner, space))
+                type = TypeRef(owner);
+            }
+          }
+          if (type)
+            result.type = describe(*type, frame);
+          if (arguments != nullptr)
+            for (const TypeRef &argument : *arguments)
+              result.arguments.push_back(describe(argument, frame));
+          if (lifetimes != nullptr)
+            for (const TypeRef &lifetime : *lifetimes)
+              result.lifetimes.push_back(named(lifetime, frame));
+          std::vector<const RegionType *> types;
+          if (result.type)
+            types.push_back(&*result.type);
+          for (const RegionType &argument : result.arguments)
+            types.push_back(&argument);
+          if (writesNothing(types, result.lifetimes, issued))
+            result = {};
+        });
+  } catch (const Incomplete &incomplete) {
+    result = {.incomplete = incomplete.reason};
+  }
+  current = before;
+  return result;
+}
+
+auto SemanticVisitor::Impl::writtenLocalType(const SchemeOwner &body,
+                                             const VariableDecl &local,
+                                             const RegionSource &fresh)
+    -> RegionTypes {
+  return regionSchemeBuilder().writtenLocalType(body, local, fresh);
+}
+
+auto SemanticVisitor::Impl::writtenRegions(const SchemeOwner &body,
+                                           const Expr &expression,
+                                           const RegionSource &fresh)
+    -> WrittenRegions {
+  return regionSchemeBuilder().writtenRegions(body, expression, fresh);
 }
 
 auto SemanticVisitor::Impl::lambdaScheme(const SemanticType &type)

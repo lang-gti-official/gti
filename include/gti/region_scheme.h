@@ -27,6 +27,9 @@
 
 namespace lang {
 
+class Expr;
+class VariableDecl;
+
 enum class IntrinsicKind;
 
 // The classes of `gti_internal` that own the elements behind their raw pointer
@@ -294,6 +297,16 @@ struct RegionTypes {
   std::optional<std::string> incomplete;
 };
 
+// What an expression in a body writes about lifetimes.
+struct WrittenRegions {
+  // The class it constructs, the target of a cast, or the type before `::`.
+  std::optional<RegionType> type;
+  // The type arguments and the lifetime arguments of a call, in order.
+  std::vector<RegionType> arguments;
+  std::vector<SchemeRegion> lifetimes;
+  std::optional<std::string> incomplete;
+};
+
 // Supplies the next region of a use.
 using RegionSource = std::function<SchemeRegion()>;
 
@@ -328,6 +341,24 @@ public:
   // describes the instance's type.
   [[nodiscard]] virtual const RegionScheme &
   lambdaScheme(const SemanticType &type) = 0;
+
+  // The lifetimes that a body writes (LC-3). `body` is the innermost
+  // declaration around them, so a closure's for what is inside it. A name has
+  // its number in the scheme of `body`, an unwritten slot takes a region from
+  // `fresh`, and in generic code the types are open. Nothing at all in the
+  // answer means that no lifetime is written, not even through an alias. The
+  // answer is incomplete where a type cannot be described, and where a closure
+  // names a lifetime of the function or class around it.
+  //
+  // The type written for a local. A parameter's is in its scheme.
+  [[nodiscard]] virtual RegionTypes
+  writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
+                   const RegionSource &fresh) = 0;
+  // What a call, a construction, a cast or a qualified name writes itself,
+  // without its operands.
+  [[nodiscard]] virtual WrittenRegions
+  writtenRegions(const SchemeOwner &body, const Expr &expression,
+                 const RegionSource &fresh) = 0;
 
   // The functions that declare a compiler intrinsic. Several can declare one
   // operation for different types.

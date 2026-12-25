@@ -192,6 +192,18 @@ const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
   return impl->lambdaScheme(type);
 }
 
+RegionTypes SemanticVisitor::writtenLocalType(const SchemeOwner &body,
+                                              const VariableDecl &local,
+                                              const RegionSource &fresh) {
+  return impl->writtenLocalType(body, local, fresh);
+}
+
+WrittenRegions SemanticVisitor::writtenRegions(const SchemeOwner &body,
+                                               const Expr &expression,
+                                               const RegionSource &fresh) {
+  return impl->writtenRegions(body, expression, fresh);
+}
+
 std::vector<SchemeOwner>
 SemanticVisitor::intrinsicDeclarations(IntrinsicKind kind) {
   return impl->intrinsicDeclarations(kind);

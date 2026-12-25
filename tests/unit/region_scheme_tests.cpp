@@ -2393,3 +2393,244 @@ int main() { return 0; }
        // Nothing relates these two until a body or a call does.
        {"function fill", "call: (mut Slot<View<'2>>&<'1>, View<'3>) -> void"}});
 }
+
+// LC-3: what a body writes about lifetimes. A name is its declaration's
+// lifetime, and nothing is said where nothing is written.
+GTI_UNIT_TEST(region_scheme_written_in_bodies) {
+  // Each body's answers: `local name: type` and `name(...): type | arguments |
+  // lifetimes`. An unwritten slot is a number.
+  std::map<std::string, std::string> found;
+  const auto tell = [&](SemanticVisitor &semantics, const SchemeOwner &owner,
+                        const std::string &prefix, const HirBody &body) {
+    RegionScheme names = semantics.regionScheme(owner);
+    const std::size_t declared = names.regions.size();
+    const auto reset = [&] {
+      names.regions.resize(declared);
+      return RegionSource([&names] {
+        names.regions.push_back({});
+        return static_cast<SchemeRegion>(names.regions.size() - 1);
+      });
+    };
+    const auto spell = [&](const RegionType &type) {
+      const std::string text =
+          printRegionScheme({.owner = {SchemeOwner::Kind::Variable, 0},
+                             .regions = names.regions,
+                             .variable = type},
+                            semantics.model());
+      const auto start = text.find("type: ") + 6;
+      return text.substr(start, text.find('\n', start) - start);
+    };
+    for (const HirBinding &binding : body.bindings) {
+      if (binding.variable == nullptr)
+        continue;
+      const RegionTypes type =
+          semantics.writtenLocalType(owner, *binding.variable, reset());
+      found[prefix + "local " + binding.variable->name().lexeme] =
+          type.incomplete      ? "incomplete: " + *type.incomplete
+          : type.types.empty() ? "nothing"
+                               : spell(type.types.front());
+    }
+    for (const HirValue &value : body.values) {
+      if (value.source == nullptr)
+        continue;
+      std::string name;
+      if (const auto *call = exprAs<Call>(value.source)) {
+        if (const auto *callee = exprAs<Variable>(call->callee().get()))
+          name = callee->name().lexeme;
+        else if (const auto *callee =
+                     exprAs<QualifiedName>(call->callee().get()))
+          name = callee->name().last().lexeme;
+        else if (const auto *callee = exprAs<Get>(call->callee().get()))
+          name = callee->name().lexeme;
+      }
+      if (name.empty())
+        continue;
+      const WrittenRegions written =
+          semantics.writtenRegions(owner, *value.source, reset());
+      std::string text = written.incomplete
+                             ? "incomplete: " + *written.incomplete
+                             : std::string();
+      if (written.type)
+        text += spell(*written.type);
+      for (const RegionType &argument : written.arguments)
+        text += " | " + spell(argument);
+      for (const SchemeRegion region : written.lifetimes)
+        text +=
+            " '" + (region < names.regions.size() ? names.regions[region].name
+                                                  : std::string("?"));
+      found[prefix + "call " + name] = text.empty() ? "nothing" : text;
+    }
+  };
+  int failures = !analyze(
+      R"(
+import std.optional;
+class View<lifetime v> {
+public:
+  int&<v> value;
+  View(int&<v> value) : value(value) {}
+  static View<v> make(int&<v> value) { return View<v>(value); }
+  static int read(int&<v> value) { return value; }
+};
+class Both<lifetime a, lifetime b> {
+public:
+  int&<a> x;
+  int&<b> y;
+  Both(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+class Box<T> { public: T value; Box(T value) : value(value) {} };
+using Fixed = View<static>;
+using Plain = View;
+using Same<lifetime s> = Both<s, s>;
+concept Observed<T> { typename element; int id(T source); };
+class Source { public: Source() {} };
+for concept Observed<Source> {
+  using element = View<static>;
+  int id(Source source) { return 1; }
+};
+void take<T>(T value) {}
+int number = 3;
+View<a> pass<T, lifetime a>(View<a> view) { return view; }
+void names<lifetime a, lifetime b>(View<a> x, int&<b> y) {
+  View<a> named = x;
+  View<_> underscored = x;
+  View plain = x;
+  auto inferred = x;
+  int count = 1;
+  int&<b> reference = y;
+  Both<a, _> half = Both<a, b>(x.value, y);
+  Same linked = Same(y, y);
+  Plain alias = Plain(y);
+}
+void constant() {
+  Fixed fixed = Fixed(number);
+  std::string_view<static> text = "text";
+  take<Observed<Source>::element>(fixed);
+  Observed<Source>::element element = fixed;
+  std::optional<View<static>> nested = fixed;
+}
+void calls<lifetime a>(View<a> x) {
+  [[discard]] pass<int, a>(x);
+}
+void unwritten<lifetime a>(View<a> x) {
+  [[discard]] pass<int>(x);
+  Box<View<a>> made = Box<View<a>>(x);
+}
+int longer<lifetime b>(int&<b> y) { return View<static>::read(y); }
+int shorter<lifetime b>(int&<b> y) { return View<_>::read(y); }
+void owned<T, lifetime a>(View<a> x, T value) {
+  Box<T> open = Box<T>(value);
+  Box<T, a> bounded = Box<T>(value);
+  [[discard]] View<a>::make(x.value);
+}
+class Holder<lifetime h> {
+  View<h> held;
+public:
+  Holder(View<h> held) : held(held) { View<h> local = held; }
+  int get<lifetime m>(View<m> other) {
+    View<h> own = this.held;
+    View<m> theirs = other;
+    return 1;
+  }
+  int me() { int&<this> mine = this.held.value; return mine; }
+  int outside<lifetime m, lifetime n>(View<m> first, View<n> second);
+};
+int Holder::outside<lifetime n, lifetime k>(View<n> first, View<k> second) {
+  View<n> one = first;
+  View<k> two = second;
+  return 1;
+}
+void closures<lifetime a>(View<a> x) {
+  auto inner = [x]() -> int {
+    View<_> open = x;
+    std::string_view<static> text = "t";
+    View<a> outer = x;
+    return 1;
+  };
+  [[discard]] inner();
+}
+int main() {
+  constant();
+  int n = 1;
+  names(View(n), n);
+  calls(View(n));
+  unwritten(View(n));
+  owned<int>(View(n), 2);
+  [[discard]] longer(n);
+  [[discard]] shorter(n);
+  Holder holder{View(n)};
+  [[discard]] holder.get(View(n));
+  [[discard]] holder.me();
+  [[discard]] holder.outside(View(n), View(n));
+  closures(View(n));
+  return 0;
+}
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        for (const HirFunctionInstance &function :
+             program.hir.functionInstances())
+          if (const FunctionInfo *info =
+                  semantics.model().findFunction(function.declaration))
+            tell(semantics, {SchemeOwner::Kind::Function, function.declaration},
+                 info->qualifiedName + " ", function.body);
+        for (const HirConstructorInstance &constructor :
+             program.hir.constructorInstances())
+          tell(semantics,
+               {SchemeOwner::Kind::Constructor, constructor.declaration},
+               "constructor ", constructor.body);
+        for (const HirLambda &lambda : program.hir.lambdaInstances())
+          tell(semantics, {SchemeOwner::Kind::Lambda, lambda.declaration},
+               "closure ", lambda.body);
+      },
+      FrontendPhase::Hir);
+  for (const auto &[what, expected] : std::map<std::string, std::string>{
+           {"names local named", "View<'a>"},
+           {"names local underscored", "nothing"},
+           {"names local plain", "nothing"},
+           {"names local inferred", "nothing"},
+           {"names local count", "nothing"},
+           {"names local reference", "int32_t&<'b>"},
+           {"names local half", "Both<'a, '3>"},
+           {"names call Both", "Both<'a, 'b>"},
+           {"names local linked", "Both<'3, '3>"},
+           {"names call Same", "Both<'3, '3>"},
+           {"names local alias", "nothing"},
+           {"names call Plain", "nothing"},
+           {"constant local fixed", "View<'static>"},
+           {"constant call Fixed", "View<'static>"},
+           {"constant local text", "string_view<'static>"},
+           {"constant call take", " | View<'static>"},
+           {"constant local element", "View<'static>"},
+           {"constant local nested", "std::optional<View<'static>>"},
+           {"calls call pass", " | int32_t 'a"},
+           {"unwritten call pass", "nothing"},
+           {"unwritten local made", "Box<View<'a>>"},
+           {"unwritten call Box", "Box<View<'a>>"},
+           {"owned local open", "nothing"},
+           {"owned call Box", "nothing"},
+           {"owned local bounded",
+            "incomplete: a lifetime in the body bounds a type parameter"},
+           {"owned call make", "View<'a>"},
+           {"longer call read", "View<'static>"},
+           {"shorter call read", "nothing"},
+           {"constructor local local", "View<'h>"},
+           {"Holder::get local own", "View<'h>"},
+           {"Holder::get local theirs", "View<'m>"},
+           {"Holder::me local mine", "int32_t&<'this>"},
+           // Its scheme calls the two `m` and `n`.
+           {"Holder::outside local one", "View<'m>"},
+           {"Holder::outside local two", "View<'n>"},
+           {"closure local open", "nothing"},
+           {"closure local outer",
+            "incomplete: lifetime 'a' is not declared here"},
+           {"closure local text", "string_view<'static>"},
+           {"main call View", "nothing"},
+           {"main call owned", "nothing"}}) {
+    const auto at = found.find(what);
+    if (at == found.end() || at->second != expected) {
+      ++failures;
+      std::cerr << what << ": " << (at == found.end() ? "missing" : at->second)
+                << ", expected " << expected << '\n';
+    }
+  }
+  return failures;
+}
