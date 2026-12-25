@@ -2227,10 +2227,81 @@ def ending(where: str, destructor: str, result: str, depth: int = 1, form: str =
                    twin=f"ending_holder.{named('none')}" if wrong else "")
 
 
+def quiet_member(reach: str, length: int, writes: bool) -> Route:
+    """A function returns what a member of a local reaches; the local's destructor writes there.
+
+    The member's own class has no destructor, so a check that only asks that class misses it.
+    `length` is how many members the path has before the reference. The last one is reached
+    directly, in its base, in an array, through a local reference or in a payload. The last
+    two borrow the local itself, so they are wrong without a destructor too.
+    """
+    middle = ".mid" * (length - 1)
+    member = {"element": ".cells", "payload": ".cell"}.get(reach, ".quiet")
+    item = {"element": Pair("mut std::array<Cell<a>, 1> cells;", "cells: [Cell<'a>; 1]"),
+            "payload": Pair("mut Slot<a> cell;", "cell: Slot<'a>")}.get(
+                reach, Pair("mut Cell<a> quiet;", "quiet: Cell<'a>"))
+    made = {"element": Pair("cells({Cell<a>(x)})", "cells: [Cell::new(x)]"),
+            "payload": Pair("cell(Slot<a>::some(Cell<a>(x)))", "cell: Slot::Some(Cell::new(x))")}.get(
+                reach, Pair("quiet(Cell<a>(x))", "quiet: Cell::new(x)"))
+    owner = ".base.owner" if reach == "base" else ".owner"
+
+    def functions(c: Context) -> Pair:
+        def leaf(rust: int, place: str) -> str:
+            return c.owner.leaf.shared[rust].replace("{}", place)
+
+        gti = "class Cell<lifetime a> {\npublic:\n  $X owner;\n  Cell($X x) : owner(x) {}\n};\n"
+        rust = "struct Cell<'a> { owner: $X }\nimpl<'a> Cell<'a> { fn new(x: $X) -> Self { Cell { owner: x } } }\n"
+        if reach == "base":
+            gti = (gti.replace("Cell", "Root") + "class Cell<lifetime a> : public Root<a> {\npublic:\n"
+                   "  Cell($X x) : Root<a>(x) {}\n};\n")
+            rust = (rust.replace("Cell", "Root") + "struct Cell<'a> { base: Root<'a> }\n"
+                    "impl<'a> Cell<'a> { fn new(x: $X) -> Self { Cell { base: Root::new(x) } } }\n")
+        if reach == "payload":
+            gti += "enum Slot<lifetime a> { none, some(Cell<a> cell) };\n"
+            rust += "enum Slot<'a> { None, Some(Cell<'a>) }\n"
+        place = Pair(f"{middle}{member}" + ("[0u64]" if reach == "element" else ""),
+                     f"{middle}{member}" + ("[0]" if reach == "element" else ""))
+        act = Pair(f"$S(this{place.gti}.owner);", f"$S(self{place.rust}{owner});") if reach != "payload" else Pair(
+            f"switch (this{place.gti}) {{\n    case Slot::some(mut auto& cell): $S(cell.owner); break;\n"
+            "    case Slot::none: break;\n  }",
+            f"if let Slot::Some(cell) = &mut self{place.rust} {{ $S(cell.owner); }}")
+        names = ["Late", "Middle", "Inner"][:length]
+        for i in reversed(range(length)):
+            name, last = names[i], i == length - 1
+            field = item if last else Pair(f"mut {names[i + 1]}<a> mid;", f"mid: {names[i + 1]}<'a>")
+            start = made if last else Pair(f"mid({names[i + 1]}<a>(x))", f"mid: {names[i + 1]}::new(x)")
+            drop = writes and i == 0
+            gti += (f"class {name}<lifetime a> {{\npublic:\n  {field.gti}\n  {name}($X x) : {start.gti} {{}}\n"
+                    + (f"  ~{name}() {{ {act.gti} }}\n" if drop else "") + "};\n")
+            rust += (f"struct {name}<'a> {{ {field.rust} }}\n"
+                     f"impl<'a> {name}<'a> {{ fn new(x: $X) -> Self {{ {name} {{ {start.rust} }} }} }}\n"
+                     + (f"impl<'a> Drop for {name}<'a> {{ fn drop(&mut self) {{ {act.rust} }} }}\n" if drop else ""))
+        body = Pair(f"return {leaf(0, f'late{place.gti}.owner')};", leaf(1, f"late{place.rust}{owner}"))
+        if reach == "reference":
+            body = Pair(f"mut Cell<_>& cell = late{place.gti};\n  return {leaf(0, 'cell.owner')};",
+                        f"let cell = &mut late{place.rust};\n  {leaf(1, 'cell.owner')}")
+        elif reach == "payload":
+            body = Pair(f"switch (late{place.gti}) {{\n    case Slot::some(mut auto& cell): return {leaf(0, 'cell.owner')};\n"
+                        "    case Slot::none: break;\n  }\n  panic(\"no value\");",
+                        f"match &mut late{place.rust} {{ Slot::Some(cell) => {leaf(1, 'cell.owner')}, Slot::None => panic!() }}")
+        return T(f"{gti}$P escape<lifetime a>($X x) {{\n  mut Late<_> late = Late<_>(x);\n  {body.gti}\n}}",
+                 f"{rust}fn escape<'a>(x: $X) -> $P {{\n  let mut late = Late::new(x);\n  {body.rust}\n}}")(c)
+
+    never = writes or reach in ("reference", "payload")
+    return variant(f"{reach}_{length}" + "_writes" * writes, functions, NONE, T("$E r = escape($W);", "let r = escape($W);"),
+                   T("$R(r)", "$R(r)"), repeatable=False, exclusive=True, holders=ONE, never=never, inner=never,
+                   imports=("std.array",) if reach == "element" else (),
+                   twin=f"quiet_member.{'direct' if reach in ('reference', 'payload') else reach}_{length}"
+                   if never else "")
+
+
 HOLDER_IS, KEEPS = ("local", "parameter", "temporary"), ("shared", "mut", "object")
 ENDINGS = Group(
     "The holder is a struct, its destructor `Drop`. rustc rejects every borrow through a `mut` "
     "reference of a value with `Drop`, and so does LC-8.", (
+        Shape("quiet_member", tuple(
+            quiet_member(reach, length, writes) for length in (1, 2, 3) for writes in (False, True)
+            for reach in ("direct", "base", "element", "reference", "payload"))),
         Shape("ending_holder", (
             *(ending(where, how, result) for where in HOLDER_IS for result in KEEPS
               for how in ("none", "reads", "writes")),
@@ -2895,18 +2966,22 @@ KIND_ROWS = {
     "resource_vector_mut_iterator": ("std::resource_vector<int, Source<@>>::iterator", "&'c mut Source<'@>",
                                      "=", "resource memory resource_vector"),
     "unexpected_value": ("std::unexpected_value<$H(@)>", "Choice<$H(@)>", "+", ""),
+    # A class that stores nothing puts no limit on its argument (LC-4). Rust has no word for
+    # that; a marker that may shrink is the closest.
+    "empty_class": ("Empty<$H(@)>", "Nothing<$H(@)>", "+", ""),
+    "mut_empty_class": ("mut Empty<$H(@)>&<c>", "&'c mut Nothing<$H(@)>", "=", ""),
     # No field has the argument, so nothing says how it may change.
     "pack": ("Pack<$H(@), int>", "Unused<$H(@)>", "=", ""),
-    "codec": ("std::json::codec<$H(@)>", "Unused<$H(@)>", "=", "json"),
+    "codec": ("std::json::codec<$H(@)>", "Nothing<$H(@)>", "+", "json"),
     "formatter": ("std::formatter<$H(@)>", "Unused<$H(@)>", "=", "format"),
     "task_group": ("std::async::task_group<$H(@)>", "Unused<$H(@)>", "=", "async"),
-    "forward_list_sentinel": ("std::forward_list<$H(@)>::sentinel", "Unused<$H(@)>", "=", "forward_list"),
+    "forward_list_sentinel": ("std::forward_list<$H(@)>::sentinel", "Nothing<$H(@)>", "+", "forward_list"),
     "hash": ("std::hash<$H(@)>", "Unused<$H(@)>", "=", "functional"),
-    "default_hash": ("std::default_hash<$H(@)>", "Unused<$H(@)>", "=", "functional"),
-    "less": ("std::less<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
-    "greater": ("std::greater<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
-    "equal_to": ("std::equal_to<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
-    "not_equal_to": ("std::not_equal_to<Key<@>>", "Unused<Key<'@>>", "=", "functional"),
+    "default_hash": ("std::default_hash<$H(@)>", "Nothing<$H(@)>", "+", "functional"),
+    "less": ("std::less<Key<@>>", "Nothing<Key<'@>>", "+", "functional"),
+    "greater": ("std::greater<Key<@>>", "Nothing<Key<'@>>", "+", "functional"),
+    "equal_to": ("std::equal_to<Key<@>>", "Nothing<Key<'@>>", "+", "functional"),
+    "not_equal_to": ("std::not_equal_to<Key<@>>", "Nothing<Key<'@>>", "+", "functional"),
     "unordered_map_key": ("std::unordered_map<std::string_view<@>, int>",
                           "std::collections::HashMap<&'@ str, i32>", "+", "unordered_map string_view"),
     "unordered_set": ("std::unordered_set<std::string_view<@>>", "std::collections::HashSet<&'@ str>",
@@ -2979,7 +3054,7 @@ SLOT_TYPES = (
     "enum Choice<T> { none, some(T item) };\n"
     "class Base<lifetime a> {\npublic:\n  int&<a> n;\n  Base(int&<a> n) : n(n) {}\n};\n"
     "class Derived<lifetime a> : public Base<a> {\npublic:\n  Derived(int&<a> n) : Base<a>(n) {}\n};\n"
-    "struct Unused<T> {\n  int n = 0;\n  Unused() {}\n};\n"
+    "struct Unused<T> {\n  int n = 0;\n  Unused() {}\n};\nstruct Empty<T> {\n  Empty() {}\n};\n"
     "struct Two<A, B> {\n  A first;\n  B second;\n"
     "  Two(A first, B second) : first(std::move(first)), second(std::move(second)) {}\n};\n"
     "interface Look<lifetime a> { int look(int&<a> at); };\n"
@@ -2990,6 +3065,7 @@ SLOT_TYPES = (
     WRAP[1] + "enum Slot<'a> { None, Some(&'a i32) }\nenum Choice<T> { None, Some(T) }\n"
     "struct Base<'a> { n: &'a i32 }\nstruct Derived<'a> { base: Base<'a> }\n"
     "struct Unused<T> { rest: std::marker::PhantomData<std::cell::Cell<T>> }\n"
+    "struct Nothing<T> { rest: std::marker::PhantomData<fn() -> T> }\n"
     "struct Two<A, B> { first: A, second: B }\nstruct Key<'a> { n: &'a i32 }\ntrait Look<'a> { fn look(&self, at: &'a i32) -> i32; }\n")
 
 
@@ -3134,7 +3210,8 @@ WRITTEN = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  Look(int&<a> n) :
            "#[derive(Clone, Copy)]\nstruct Look<'a> { n: &'a i32 }\nfn same<T>(x: T) -> T { x }\n")
 LIST = "std::vector<Look<{}>>"
 NAMED = ("concept observed<T> {\n  typename element;\n  int id(T source);\n};\n"
-         "class Home {\npublic:\n  using Kind = Look<static>;\n  Home() {}\n};\n"
+         "class Home {\npublic:\n  using Kind = Look<static>;\n#if target.os == \"never\"\n"
+         "  using Placed = Look<static>;\n#else\n  using Placed = Look<static>;\n#endif\n  Home() {}\n};\n"
          "for concept observed<Home> {\n  using element = Look<static>;\n  int id(Home source) { return 1; }\n};\n"
          "using Near = Look<static>;\nusing Far = observed<Home>::element;\n"
          "void filled<T, U = Look<static>>(T x, U y) {}\n",
@@ -3185,6 +3262,8 @@ def written_in_body() -> tuple[Route, ...]:
             ("associated_alias", "int n = same<Far>(y).n;", "let n = *same::<Far>(y).n;"),
             ("alias_argument", "int n = same<Near>(y).n;", "let n = *same::<Near>(y).n;"),
             ("class_alias", "int n = same<Home::Kind>(y).n;", "let n = *same::<Near>(y).n;"),
+            ("class_alias_in_if", "int n = same<Home::Placed>(y).n;", "let n = *same::<Near>(y).n;"),
+            ("alias_called", "int n = Near(y.n).n;", "let n = *(Near { n: y.n }).n;"),
             ("default_argument", "filled(1, y);", "filled::<i32>(1, y);")):
         for wrong in (False, True):
             source = "b" if wrong else "static"
@@ -3453,6 +3532,85 @@ def disjoint_cursor() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# A stored callable owns a list of borrows (#1455). RFC 0021 (LC-9) wants them to be `static`,
+# so the Rust types say it, and an owner that lives longer than the callable is refused as well.
+LONG_TEXT = "a text that is long enough to need the heap"
+OWNED_LISTS = {
+    "text": ("std::string_view", "&'a str", f'std::string owner{{"{LONG_TEXT}"}};', f'let owner = String::from("{LONG_TEXT}");',
+             "std::string&", "&'a String", "owner.view()", "owner.as_str()",
+             f'x == "{LONG_TEXT}" ? 1 : 0', f'(x == "{LONG_TEXT}") as i32'),
+    "reference": ("Item<_>", "Item<'a>", "int owner = 1;", "let owner = 1;", "int&", "&'a i32", "Item<_>(owner)",
+                  "Item { n: OWNER }", "x.n", "*x.n")}
+
+
+def owned_list(kind: str) -> tuple[Route, ...]:
+    item, rust_item, made, rust_made, taken, rust_taken, value, rust_value, read, rust_read = OWNED_LISTS[kind]
+    field = item.replace("<_>", "")
+    always, rust_always = ((f'"{LONG_TEXT}"',) * 2 if kind == "text" else ("Item<_>(always)", "Item { n: &ALWAYS }"))
+    functions = (
+        "int always = 1;\nclass Item<lifetime a> {\npublic:\n  int&<a> n;\n  Item(int&<a> n) : n(n) {}\n};\n"
+        f"int first(std::vector<{item}>& list) {{ return look(list[0u64]); }}\n"
+        f"struct Items {{\n  mut std::vector<{field}> list{{}};\n  Items() = default;\n"
+        "  int good() { return first(this.list); }\n};\n"
+        "struct Keep {\n  mut $F call{};\n  Keep() = default;\n};\n",
+        "static ALWAYS: i32 = 1;\n#[derive(Clone, Copy)]\nstruct Item<'a> { n: &'a i32 }\n"
+        f"fn first<'a>(list: &Vec<{rust_item}>) -> i32 {{ look(list[0]) }}\n"
+        f"struct Items<'a> {{ list: Vec<{rust_item}> }}\n"
+        "impl<'a> Items<'a> { fn good(&self) -> i32 { first(&self.list) } }\n"
+        "struct Keep { call: Box<dyn Fn() -> i32 + 'static> }\n")
+    functions = (functions[0].replace("int first(", f"int look({item} x) {{ return {read}; }}\nint first(", 1),
+                 functions[1].replace("fn first<", f"fn look<'a>(x: {rust_item}) -> i32 {{ {rust_read} }}\nfn first<", 1))
+    captures = {
+        "borrow": ("std::function<int()>", "\n  auto one = list[0u64];", "[one]() -> int { return look(one); }",
+                   "{ let one = list[0]; move || look(one) }"),
+        "moved": ("std::move_only_function<int()>", "", "[list = std::move(list)]() -> int { return first(list); }",
+                  "move || first(&list)"),
+        "in_struct": ("std::move_only_function<int()>", "\n  mut Items box{};\n  box.list = std::move(list);",
+                      "[box = std::move(box)]() -> int { return box.good(); }", "move || held.good()")}
+    routes = []
+    for how, (call, more, closure, rust_closure) in captures.items():
+        rust_more = "\n  let held = Items { list };" if how == "in_struct" else ""
+
+        def fill(borrow: str, rust_borrow: str) -> tuple[str, str]:
+            return (f"mut std::vector<{item}> list{{}};\n  list.push_back({borrow});{more}",
+                    f"let mut list = vec![];\n  list.push({rust_borrow});{rust_more}")
+        places = {
+            "local": (f"mut {call} call{{}};", "let mut call: Box<dyn Fn() -> i32 + 'static> = Box::new(|| 0);",
+                      f"call = {call}({closure});", f"call = Box::new({rust_closure});", "call()", "call()"),
+            "field": ("mut Keep keep{};", "let mut keep = Keep { call: Box::new(|| 0) };",
+                      f"keep.call = {call}({closure});", f"keep.call = Box::new({rust_closure});",
+                      "keep.call()", "(keep.call)()"),
+            "container": (f"mut std::vector<{call}> calls{{}};", "let mut calls: Vec<Box<dyn Fn() -> i32 + 'static>> = vec![];",
+                          f"calls.push_back({call}({closure}));", f"calls.push(Box::new({rust_closure}));",
+                          "calls[0u64]()", "calls[0]()"),
+            "returned": (f"mut {call} call{{}};", "let mut call: Box<dyn Fn() -> i32 + 'static> = Box::new(|| 0);",
+                         "call = make(owner);", "call = make(&owner);", "call()", "call()")}
+        for place, (start, rust_start, store, rust_store, use, rust_use) in places.items():
+            name = f"{kind}_{how}_{place}"
+            for borrowed in ("", "_longer", "_ended"):
+                parts = [functions[0].replace("$F", call), functions[1]]
+                values = (value, rust_value) if borrowed else (always, rust_always)
+                body = [f"{part}\n  {line}" for part, line in zip(
+                    fill(values[0], values[1].replace("OWNER", "&owner")), (store, rust_store))]
+                if place == "returned":
+                    inside = fill(values[0], values[1].replace("OWNER", "owner"))
+                    parts[0] += (f"{call} make({f'{taken} owner' if borrowed else ''}) {{\n  {inside[0]}\n"
+                                 f"  return {call}({closure});\n}}\n")
+                    parts[1] += (f"fn make<'a>({f'owner: {rust_taken}' if borrowed else ''})"
+                                 f" -> Box<dyn Fn() -> i32 + 'static> {{\n  {inside[1]}\n"
+                                 f"  Box::new({rust_closure})\n}}\n")
+                    body = [store, rust_store] if borrowed else ["call = make();"] * 2
+                texts = [f"{first}\n  {{\n  {own}\n  {rest}\n  }}" if borrowed == "_ended"
+                         else f"{own if borrowed else ''}\n  {first}\n  {rest}"
+                         for first, own, rest in zip((start, rust_start), (made, rust_made), body)]
+                routes.append(variant(name + borrowed, T(*parts), NONE, T(
+                    f"{texts[0]}\n  int n = {use};", f"{texts[1]}\n  let n = {rust_use};"), Pair("n", "n"), None,
+                    repeatable=False, inner=True, never=bool(borrowed), owners=("int",), holders=ONE,
+                    imports=("std.functional", "std.string", "std.string_view", "std.utility", "std.vector"),
+                    twin=f"callable_owns_list.{name}" if borrowed else ""))
+    return tuple(routes)
+
+
 STEPS = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  int own = 5;\n  Look(int&<a> n) : n(n) {}\n};\n",
          "struct Look<'a> { n: &'a i32, own: i32 }\n")
 
@@ -3505,7 +3663,8 @@ VARIANCE = Group(
                 f"mut int own = 1;\n  int more = 2;\n  int& kept = {gti};",
                 f"let mut own = 1;\n  let more = 2;\n  let kept = {rust};"),
             READ, ("own = 4;", "own = 4;"), ()))),
-        Shape("from_holder", from_holder()), Shape("disjoint_cursor", disjoint_cursor()),
+        Shape("from_holder", from_holder()), Shape("callable_owns_list", owned_list("text") + owned_list("reference")),
+        Shape("disjoint_cursor", disjoint_cursor()),
         Shape("payload_position", payload_position()),
         Shape("library_view", tuple(library_view(name, wrong) for name in VIEWS for wrong in (False, True)),
               approximate="a library view is a struct with a reference")))
