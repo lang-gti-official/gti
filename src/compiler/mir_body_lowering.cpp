@@ -845,6 +845,9 @@ public:
         } else if (output.returnType.kind == SemanticType::Void) {
           terminate({.kind = MirTerminatorKind::Return});
         } else {
+          // The front end proved that no path gets here.
+          if (!bodylessDefinition())
+            provenDeadEnd = current;
           terminate({.kind = MirTerminatorKind::Unreachable});
         }
       }
@@ -1167,6 +1170,8 @@ public:
   }
 
   [[nodiscard]] bool isValid() const { return valid; }
+  // Whether some of the source is missing from the lowered body.
+  [[nodiscard]] bool isIncomplete() const { return unlowered; }
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
@@ -1193,9 +1198,11 @@ public:
   // body still fail to verify once each group ends with its first carrier,
   // MIR refuses the program at that group's producer, or else at the first
   // container result that borrows, instead of reporting an internal error.
+  // A body that returns such a container of its own is refused at the return.
   bool rejectUnverifiedBorrowingResult() {
-    const auto producer =
-        relocatedCleanupGroup ? relocatedCleanupGroup : firstBorrowingResult;
+    const auto producer = relocatedCleanupGroup  ? relocatedCleanupGroup
+                          : firstBorrowingResult ? firstBorrowingResult
+                                                 : returnedBorrowingOwner;
     if (!producer || firstUserRejection)
       return false;
     rejectSource(*producer, MirBorrowRejectionKind::UnrepresentedRetention);
@@ -1250,6 +1257,7 @@ private:
   // enclosing scope, and the first call whose container result borrows.
   std::optional<HirValueId> relocatedCleanupGroup;
   std::optional<HirValueId> firstBorrowingResult;
+  std::optional<HirValueId> returnedBorrowingOwner;
   // Lowering records every possible retained group of a local. A consumer
   // that needs one physical authority must explicitly request exact(); it
   // cannot accidentally select the first owner of a control-flow join.
@@ -4395,6 +4403,10 @@ private:
     rebuildMirReachability(output);
     valid = rebuildMirValueUses(output) && valid;
     valid = validateSourceProvenance() && valid;
+    // What follows judges the finished body; everything before it built it.
+    unlowered =
+        unlowered || !valid ||
+        (provenDeadEnd != 0 && mirBlockIsExecutable(output, provenDeadEnd));
     finishSourceDebug();
     // A seed body (no retaining snapshot yet) only supplies storage-transfer
     // shapes to the rebuild; it is never executable and its verdict is never
@@ -14917,7 +14929,11 @@ private:
           if (const MirLoan *held =
                   output.findLoan(loanForValue(arguments[parameter]));
               held != nullptr && held->kind == MirLoanKind::Stored &&
-              !held->entry && held->source == source && !held->carriers.empty())
+              !held->entry && held->source == source &&
+              !held->carriers.empty() &&
+              // A container result copies what a plain shared group refers to
+              // and does not need the carrier that lent it.
+              !(opaqueBorrowResult(value) && plainSharedDependency(held->id)))
             through = held->id;
         if (source != 0 &&
             (source != origin ||
@@ -18780,6 +18796,8 @@ private:
     }
     markReached(id);
     emitValueImpl(id, discardResult);
+    if (!terminated() && !emittedValues.contains(id))
+      unlowered = true;
     finishTerminalFullExpression(id);
   }
 
@@ -23607,10 +23625,17 @@ private:
                  .target = continueContexts.back().target});
       return;
     case HirStatementKind::Return:
+      if (const HirValue *returned =
+              statement->value ? findValue(*statement->value) : nullptr;
+          returned != nullptr && !returnedBorrowingOwner &&
+          carrierTypes.opaqueBorrows(returned->info.type))
+        returnedBorrowingOwner = returned->id;
       if (!resultRegions.empty() || statement->resultRegion != 0)
         emitRegionReturn(*statement);
       else
         lowerReturn(*statement);
+      if (!terminated())
+        unlowered = true;
       return;
     case HirStatementKind::Empty:
       return;
@@ -26636,6 +26661,10 @@ private:
   std::unordered_map<MirLoanId, HirStatementId>
       enclosingTransferredLoanEndpoints;
   std::unordered_set<HirValueId> emittedValues;
+  // Some of the source is missing from the output.
+  bool unlowered = false;
+  // Where a body with a result ends without a return.
+  MirBlockId provenDeadEnd = 0;
   // Substituted program constants whose evaluation lowering has not entered
   // on a live path yet (see retainReachedProgramConstants).
   std::unordered_set<HirValueId> unreachedProgramConstants;
@@ -26761,8 +26790,10 @@ MirBody MirLowerer::lowerBody(
        lowerer->proof().errors.front().borrow.kind ==
            MirBorrowRejectionKind::None))
     (void)lowerer->rejectUnverifiedBorrowingResult();
-  if (inputs)
+  if (inputs) {
     inputs->owned = std::move(lowerer->ownedContents);
+    inputs->incomplete = lowerer->isIncomplete();
+  }
   if (lowerer->joinedExits()) {
     ++cleanupSharingStatistics_.exitSharingBodies;
   }

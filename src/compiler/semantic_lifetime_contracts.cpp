@@ -2094,11 +2094,32 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   const Expr *returned = value;
   while (const auto *group = exprAs<Grouping>(returned))
     returned = group->expression().get();
+  // A caller can store a borrow through a `mut` result, and does not see that
+  // it reaches what the argument refers to. Such a result keeps needing a
+  // declared relation when it can hold a borrow.
+  const bool storesThroughResult = [&] {
+    if constexpr (std::is_same_v<Declaration, FunctionDecl>) {
+      if (demand != nullptr || !syntax.returnType().reference ||
+          syntax.returnMutability() != Mutability::Mutable)
+        return false;
+      const ExpressionInfo *info = semanticModel.findExpression(*returned);
+      if (info == nullptr)
+        return true;
+      const SemanticType &type = info->type.kind == SemanticType::Reference &&
+                                         info->type.arguments.size() == 1
+                                     ? info->type.arguments.front()
+                                     : info->type;
+      return containsBorrowedState(type) || holdsOpaqueBorrows(type);
+    }
+    return false;
+  }();
   // A reference parameter is well formed only when every region its
   // referent's type carries outlives the reference's own (Rust's implied
   // bounds): `Pair<a>&<b>` implies that `a` outlives `b`.
   const auto relations = [&] {
     auto relations = declaredOutlives(syntax.requiresClause());
+    if (storesThroughResult)
+      return relations;
     for (const auto &parameter : syntax.parameters()) {
       if (parameter.pack || !parameter.type.reference ||
           !parameter.type.referenceLifetime ||
@@ -3100,10 +3121,18 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       (calleeRegion && calleeRegion->lexeme == "this") ||
       (elidedResult && resolved->borrowOrigin == BorrowOriginKind::Receiver);
   // A method result follows the same rule as a field read from the carrier;
-  // a `this`-region or elided result borrows the carrier's own storage.
+  // a `this`-region or elided result borrows the carrier's own storage. A
+  // region the method itself binds comes from its arguments, checked below.
+  const bool boundByCallee =
+      calleeRegion && std::ranges::any_of(callee.lifetimeParameters(),
+                                          [&](const auto &parameter) {
+                                            return parameter.name.lexeme ==
+                                                   calleeRegion->lexeme;
+                                          });
   if (const auto *member = exprAs<Get>(call->callee().get());
       member != nullptr &&
-      ((calleeRegion && calleeRegion->kind == TokenKind::IDENTIFIER) ||
+      ((calleeRegion && calleeRegion->kind == TokenKind::IDENTIFIER &&
+        !boundByCallee) ||
        receiverStorage)) {
     const auto *object = exprAs<Variable>(member->object().get());
     for (const auto &parameter : syntax.parameters()) {

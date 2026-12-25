@@ -1,0 +1,23 @@
+// RULE: LC-1/LC-2
+// EXPECT: reject
+// PAIR: lc1_selfrec_deep_store_ok
+// WHY: Node<T> owns a Node<T>; a local stored one level down must still be seen
+import std.vector;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Node<std::vector_element T> {
+public:
+  T item;
+  mut std::vector<Node<T>> next{};
+  Node(T item) : item(item) {}
+};
+void grow(mut Node<Ref>& n) {
+  int local = 7;
+  n.next.push_back(Node<Ref>(Ref(local)));
+}
+int main() { int x = 0; mut Node<Ref> n = Node<Ref>(Ref(x)); grow(n); return n.next[0u64].item.get() - 7; }

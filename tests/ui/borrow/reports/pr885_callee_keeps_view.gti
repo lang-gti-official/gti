@@ -1,0 +1,19 @@
+// PR #885: A callee keeps a view of its argument in the caller's list; the owner then
+// ends.
+//@ check-fail
+import std.utility;
+import std.vector;
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+};
+void put(mut std::vector<View>& kept, int& x) { kept.push_back(View(x)); }  //~ ERROR GTI-S2045
+int main() {
+  mut std::vector<View> list{};
+  {
+    int owner = 0;
+    put(list, owner);
+  }
+  return list[0u64].value;
+}

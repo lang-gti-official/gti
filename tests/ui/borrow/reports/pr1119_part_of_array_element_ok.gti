@@ -1,0 +1,11 @@
+// PR #1119: The owners are unchanged while the part is used.
+//@ check-pass
+import std.string;
+int main() {
+  std::string x{"text"};
+  std::string y{"other"};
+  std::string_view a[2] = {x.view(), y.view()};
+  std::string_view element = a[0];
+  std::string_view part = element.substr(0, 4);
+  return part == "text" ? 0 : 1;
+}

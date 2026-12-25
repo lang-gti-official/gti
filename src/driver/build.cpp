@@ -16,6 +16,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
+#include "gti/region_check.h"
 #include "gti/staged_dependency_cache.h"
 #include "gti/test_case.h"
 #include "native_dependency_fingerprints.h"
@@ -2981,8 +2982,12 @@ std::optional<std::filesystem::path>
 verifiedFunctionStamp(std::string_view key) {
 #if defined(__APPLE__) || defined(__linux__)
   const auto uid = ::geteuid();
-  const auto directory = std::filesystem::path("/tmp") /
-                         ("gti-verified-functions-" + std::to_string(uid));
+  // All projects of a user share these buckets, so one can cost another its
+  // saved results (#1450). A test sets a directory of its own.
+  const char *own = std::getenv("GTI_VERIFIED_STAMP_ROOT");
+  const auto directory =
+      std::filesystem::path(own && *own == '/' ? own : "/tmp") /
+      ("gti-verified-functions-" + std::to_string(uid));
   if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST)
     return std::nullopt;
   struct stat st{};
@@ -5109,7 +5114,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (compiledLibrary) {
     try {
       CompiledLibrarySnapshot reused;
-      if (request.cache()) {
+      if (request.cache() && !regionCheckRequested()) {
         const detail::CheckedLibrary checked(request);
         if (auto found = checked.find()) {
           reused = std::move(found->bytes);
@@ -5399,8 +5404,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       // generation consumes no link inputs. Always rebuild native inputs and
       // relink a reused object; a requested report/catalog must remain
       // complete.
-      if (linkIdentityPlan.hasUnresolvedLibrary && nativeObjectCache(request) &&
-          request.managedOutput() && !library &&
+      if (!regionCheckRequested() && linkIdentityPlan.hasUnresolvedLibrary &&
+          nativeObjectCache(request) && request.managedOutput() && !library &&
           !request.compilation().program().testSuite &&
           !request.compilation().optimizationOutputs().requested()) {
         std::string error, policyDetail;
@@ -5486,7 +5491,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 request.compilation().target().os == "macos",
             library, request.compilation().llvmCodegenUnits().units,
             keepsRecords);
-        if (lookup.status == CacheLookupStatus::Hit) {
+        // A result from the cache is not analysed, so it would not be judged.
+        if (lookup.status == CacheLookupStatus::Hit &&
+            !regionCheckRequested()) {
           cacheProgress.update("hit; restoring executable");
           result.cache.status = BuildCacheStatus::Hit;
           result.cache.detail = lookup.detail;
@@ -5654,7 +5661,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         // earlier entry valid. Compile the native inputs and link them again.
         const auto &native = request.nativeInputs();
         const bool relinks =
-            object && !library && !request.compilation().program().testSuite &&
+            !regionCheckRequested() && object && !library &&
+            !request.compilation().program().testSuite &&
             !request.compilation().optimizationOutputs().requested() &&
             (!native.cSources.empty() || !native.cppSources.empty() ||
              !native.libraryFiles.empty() || !native.libraries.empty() ||

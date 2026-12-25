@@ -1,0 +1,14 @@
+// RULE: LC-7/LC-3
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.async;
+import std.string;
+import std.vector;
+async uint64_t tick() { return 1u64; }
+async int add(mut std::vector<std::string_view>& list, std::string_view text) { uint64_t one = await tick(); list.push_back(text); return int(one); }
+async int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  int one = await add(list, owner.view());
+  return list[0u64].size() == 4u64 ? 0 : 1;
+}

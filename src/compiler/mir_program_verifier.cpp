@@ -6372,19 +6372,28 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
           return std::nullopt;
         const auto *input = definitionFor(body, operand.value);
         if (!input || input->kind != MirInstructionKind::CallInput ||
-            (input->callInputKind != HirCallInputKind::Value &&
-             input->callInputKind != HirCallInputKind::MoveValue) ||
-            input->operands.size() != 1 ||
-            input->operands.front().kind != MirOperandKind::Value)
+            input->operands.size() != 1)
           return std::nullopt;
-        const auto *copy = definitionFor(body, input->operands.front().value);
+        // A class is copied by the staged input itself.
+        const bool stagedCopy =
+            input->callInputKind == HirCallInputKind::CopyValue &&
+            opaqueBorrowResult(program, instruction.info.type);
+        if (!stagedCopy &&
+            ((input->callInputKind != HirCallInputKind::Value &&
+              input->callInputKind != HirCallInputKind::MoveValue) ||
+             input->operands.front().kind != MirOperandKind::Value))
+          return std::nullopt;
+        const auto *copy =
+            stagedCopy ? input
+                       : definitionFor(body, input->operands.front().value);
         // A container is moved in rather than copied (RFC 0003 M6).
         const bool moved =
             copy && copy->kind == MirInstructionKind::Move &&
             input->callInputKind == HirCallInputKind::MoveValue &&
             (opaqueBorrowResult(program, instruction.info.type) ||
              storedAndOpaqueBorrows(program, copy->info.type));
-        if (!copy || (copy->kind != MirInstructionKind::Load && !moved) ||
+        if (!copy ||
+            (copy->kind != MirInstructionKind::Load && !moved && !stagedCopy) ||
             copy->operands.size() != 1 ||
             copy->operands.front().kind !=
                 (moved ? MirOperandKind::Move : MirOperandKind::Copy))

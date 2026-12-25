@@ -1,0 +1,11 @@
+// RULE: LC-10/LC-7
+// EXPECT: reject
+// PAIR: lc10_raw_store_ok
+// WHY: the write through the pointer relates the text to the caller's slot; unsafe code does not hide that from the caller
+import std.string;
+void keep(mut std::string_view* target, std::string_view text) { unsafe { *target = text; } }
+int main() {
+  mut std::string_view kept = "none";
+  { std::string owner{"text"}; keep(&kept, owner.view()); }
+  return kept == "text" ? 0 : 1;
+}

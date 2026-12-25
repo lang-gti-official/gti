@@ -1,6 +1,6 @@
-"""Staged MIR format 7 round-trips package constexpr code whose operators take
+"""Staged MIR format 8 round-trips package constexpr code whose operators take
 mutable and consuming receivers. An archive or cache entry carrying an older
-format tag (5 or 6) is refused and recomputed with the same answer, never
+format tag (5 to 7) is refused and recomputed with the same answer, never
 misread."""
 from pathlib import Path
 import re
@@ -32,14 +32,14 @@ def tags():
 
 
 build(2)
-assert tags() == {b"GTI-STAGED-MIR-7\n"}, tags()
+assert tags() == {b"GTI-STAGED-MIR-8\n"}, tags()
 # An edit to the caller reuses the archived program (the round trip).
 assert restored in build(3)
-for n, old in ((4, b"GTI-STAGED-MIR-6"), (5, b"GTI-STAGED-MIR-5")):
+for n, old in ((4, b"GTI-STAGED-MIR-7"), (5, b"GTI-STAGED-MIR-6"), (6, b"GTI-STAGED-MIR-5")):
     for path in staged():
-        path.write_bytes(path.read_bytes().replace(b"GTI-STAGED-MIR-7", old))
+        path.write_bytes(path.read_bytes().replace(b"GTI-STAGED-MIR-8", old))
     log = build(n)
     assert restored not in log, log
-    assert b"GTI-STAGED-MIR-7\n" in tags(), tags()
+    assert b"GTI-STAGED-MIR-8\n" in tags(), tags()
     # The recomputed program is archived again and reused.
     assert restored in build(n + 10)

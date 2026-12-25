@@ -1294,6 +1294,25 @@ auto SemanticVisitor::Impl::resolveConcepts() -> void {
   }
 }
 
+const Token *SemanticVisitor::Impl::surplusConceptLifetime(
+    const ConceptApplication &application,
+    const RegisteredConcept &conceptInfo) {
+  const auto &written = application.lifetimeArguments;
+  if (written.empty())
+    return nullptr;
+  for (std::size_t index = conceptInfo.declaration->lifetimeParameters().size();
+       index < written.size(); ++index)
+    if (written[index].name.last().lexeme != "_")
+      return &written[index].name.last();
+  return nullptr;
+}
+
+std::string SemanticVisitor::Impl::surplusConceptLifetimeMessage(
+    const Token &lifetime, const RegisteredConcept &conceptInfo) {
+  return "Concept '" + conceptInfo.qualifiedName +
+         "' has no lifetime parameter for '" + lifetime.lexeme + "'.";
+}
+
 auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
     -> GenericConstraintSet {
   if (id == 0 || id > concepts.size()) {
@@ -1602,6 +1621,13 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
                 (required.declaration->typeParameters().size() == 1 ? "."
                                                                     : "s."),
             "GTI-S2049");
+        valid = false;
+        continue;
+      }
+      if (const Token *lifetime =
+              surplusConceptLifetime(requirement, required)) {
+        report(*lifetime, surplusConceptLifetimeMessage(*lifetime, required),
+               "GTI-S2049");
         valid = false;
         continue;
       }
@@ -6376,11 +6402,21 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
           });
       const bool opaqueResult = !containsBorrowedState(candidate.returnType) &&
                                 holdsOpaqueBorrows(candidate.returnType);
-      if ((candidate.returnType.kind == SemanticType::Reference ||
-           opaqueResult ||
-           (isAsyncTaskType(candidate.returnType) &&
-            (hasExplicitBorrowContract(*candidate.declaration) ||
-             hasExplicitBorrowContract(*base.declaration)))) &&
+      // A text result that writes no lifetime, or `static`, has no contract
+      // here. Calls read the root's, and the checks of the bodies hold every
+      // override to it (validateWrittenTextOverride where it writes `this`),
+      // so only an override and a base with two different contracts disagree.
+      const auto textOwner = [](const CallableCandidate &method) {
+        return (method.returnType.kind == SemanticType::StringView ||
+                method.returnType.kind == SemanticType::CString) &&
+               (method.returnBorrowOrigin == BorrowOriginKind::None ||
+                method.returnBorrowOrigin == BorrowOriginKind::Receiver);
+      };
+      const bool sameTextOwner = textOwner(base) && textOwner(candidate);
+      if (!sameTextOwner &&
+          (candidate.returnType.kind == SemanticType::Reference ||
+           opaqueResult || hasExplicitBorrowContract(*candidate.declaration) ||
+           hasExplicitBorrowContract(*base.declaration)) &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
@@ -6399,7 +6435,7 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
              "Base borrow-origin contract is declared here."});
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
-      } else if (candidate.declaration != nullptr &&
+      } else if (!sameTextOwner && candidate.declaration != nullptr &&
                  base.declaration != nullptr) {
         // A call through the base relies on which parameters supply each
         // region the result writes, as `first` from `x` in `Pair<a, b>
@@ -9220,6 +9256,32 @@ auto SemanticVisitor::Impl::inheritedClassInstance(const SemanticType &derived,
     }
   }
   return std::nullopt;
+}
+
+void SemanticVisitor::Impl::validateWrittenTextOverride(
+    const FunctionDecl &stmt, const FunctionInfo &function) {
+  if (!function.overrideMethod || function.virtualRoots.empty() ||
+      function.returnBorrowOrigin != BorrowOriginKind::Receiver ||
+      (function.returnType.kind != SemanticType::StringView &&
+       function.returnType.kind != SemanticType::CString))
+    return;
+  const FunctionInfo *root =
+      semanticModel.findFunction(function.virtualRoots.front());
+  if (root == nullptr && instanceBaseModel != nullptr)
+    root = instanceBaseModel->findFunction(function.virtualRoots.front());
+  if (root == nullptr || root->declaration == nullptr ||
+      root->returnBorrowOrigin == BorrowOriginKind::Receiver)
+    return;
+  // The unwritten summary of an override is that of its root.
+  FunctionInfo unwritten = function;
+  unwritten.returnBorrowOrigin = BorrowOriginKind::None;
+  const auto summary = dynamicTextReturnBorrowSummary(unwritten);
+  if (summary && summary->origin == BorrowOriginKind::Receiver)
+    return;
+  report(stmt.name(),
+         "Override reference lifetime must use the same borrow origin as the "
+         "base declaration.",
+         "GTI-S2042");
 }
 
 auto SemanticVisitor::Impl::dynamicTextReturnBorrowSummary(

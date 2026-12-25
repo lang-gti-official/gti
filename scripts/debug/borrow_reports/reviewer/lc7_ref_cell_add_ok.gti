@@ -1,0 +1,14 @@
+// RULE: LC-7/LC-4
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.ref_cell;
+import std.string;
+import std.vector;
+using Names = std::ref_cell<std::vector<std::string_view>>;
+void add(Names& names, std::string_view text) { names.borrow_mut()->push_back(text); }
+int main() {
+  std::string owner{"text"};
+  Names names{std::vector<std::string_view>()};
+  add(names, owner.view());
+  return names.borrow()->size() == 1u64 ? 0 : 1;
+}

@@ -1,0 +1,12 @@
+// RULE: LC-6
+// EXPECT: reject
+// PAIR: lc6_method_text_from_param_written_ok
+// WHY: an unwritten text result of a method borrows the receiver, so it cannot come from the parameter
+import std.string;
+class Book {
+  mut std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view pick(std::string& other) { return other.view(); }
+};
+int main() { Book b{}; std::string s = "cd"; std::string_view v = b.pick(s); return int(v.size()) - 2; }

@@ -1,0 +1,7 @@
+// RULE: LC-7
+// EXPECT: reject
+// PAIR: lc7_swap_ok
+// WHY: inferred in both directions
+import std.string;
+void swap_views(mut std::string_view& x, mut std::string_view& y) { std::string_view t = x; x = y; y = t; }
+int main() { std::string a = "ab"; mut std::string_view lo = a.view(); { std::string b = "c"; mut std::string_view sh = b.view(); swap_views(lo, sh); } return lo.size() == 1u64 ? 0 : 1; }

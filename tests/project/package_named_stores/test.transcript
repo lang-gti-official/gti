@@ -1,0 +1,35 @@
+// A package's function that stores what a temporary refers to is accepted like
+// the same function in one file. Its unsafe callers are rejected, also where
+// the package cannot name the store.
+$ gti run
+? 3
+$ gti run --release
+? 3
+$ cp variants/temporary.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017
+$ cp variants/vector.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017
+$ cp variants/method.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017
+$ cp variants/local.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017
+$ cp variants/hidden.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017
+$ cp variants/hidden_local.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017
+$ cp variants/behind_reference.gti src/main.gti
+$ gti check
+? 65
+stderr: GTI-S2017

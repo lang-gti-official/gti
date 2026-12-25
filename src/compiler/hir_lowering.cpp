@@ -46,6 +46,8 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
+        uncalledConstructors(scope.uncalledConstructors),
+        retainMadeSyntax(scope.retainMadeSyntax),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -1906,7 +1908,7 @@ private:
         for (const SemanticType &parameter : info->parameterTypes) {
           seedConcreteDeclarationType(parameter);
         }
-        if (packageConstructors)
+        if (packageConstructors || uncalledConstructors)
           seedPackageConstructor(*constructor, *info);
       }
       return;
@@ -1926,14 +1928,19 @@ private:
                     }))
       return;
     if (!owner || !owner->genericParameters.empty() || !declaration.body() ||
-        info.kind != ConstructorKind::Ordinary || info.compilerPrivate ||
-        info.parameterPack || !info.genericParameters.empty() ||
-        info.borrowParameter || !info.borrowParameters.empty() ||
-        info.completeBorrow)
+        info.compilerPrivate || info.parameterPack ||
+        !info.genericParameters.empty())
       return;
-    const SemanticType type = SemanticType::classType(info.owner);
+    if (!uncalledConstructors &&
+        (info.kind != ConstructorKind::Ordinary || info.borrowParameter ||
+         !info.borrowParameters.empty() || info.completeBorrow))
+      return;
+    // A class for one form of argument, as `Box<int>`, is named by it.
+    const SemanticType type =
+        SemanticType::classType(info.owner, owner->genericArgumentPatterns);
     const auto instance = enqueueClass(type);
-    if (!instance || output.program.classes[*instance - 1].polymorphic)
+    if (!instance || (!uncalledConstructors &&
+                      output.program.classes[*instance - 1].polymorphic))
       return;
     // Package and edited bodies can be checked before any construction
     // reaches them. Use the same declared suppliers as a source call.
@@ -1944,7 +1951,18 @@ private:
                                               info.parameterTypes};
     auto referents =
         info.declaredReferentParameters(info.parameterTypes.size());
-    if (!referents.empty()) {
+    if (info.borrowParameter) {
+      construction.borrowOrigin = BorrowOriginKind::Argument;
+      construction.borrowArgument = *info.borrowParameter;
+      construction.borrowAccess = info.borrowAccess;
+      construction.borrowArguments = info.borrowParameters;
+    } else if (info.completeBorrow &&
+               !info.completeBorrow->dependencies.empty()) {
+      construction.borrowOrigin = BorrowOriginKind::Argument;
+      construction.borrowArgument =
+          info.completeBorrow->dependencies.front().parameter;
+      construction.borrowFields = info.completeBorrow->dependencies;
+    } else if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
       construction.borrowAccess = AccessMode::ReadOnly;
@@ -2888,6 +2906,10 @@ private:
     const auto &symbols = model.database().symbols();
     output.program.concreteSymbols.insert(output.program.concreteSymbols.end(),
                                           symbols.begin(), symbols.end());
+    if (retainMadeSyntax)
+      std::ranges::move(
+          model.madeSyntax(),
+          std::back_inserter(output.program.sourceStatementOwners_));
   }
 
   [[nodiscard]] SemanticInstanceAnalysis *
@@ -3178,15 +3200,24 @@ private:
     return true;
   }
 
-  // The package entry that defines a constructor or destructor instance of
-  // `unit`. `symbol` names the instance within one package's scope.
-  template <class Symbol>
-  std::optional<HirPackageEntry> packageLifecycle(SourceUnitId unit,
+  // The row that says what callers of an entry must observe.
+  static std::optional<RegionRelations>
+  relationsRow(const CheckedPackageEntries &entries, const std::string &name) {
+    const auto row = entries.relations.find(name);
+    return row == entries.relations.end() ? std::nullopt
+                                          : std::optional(row->second);
+  }
+
+  // The package entry that defines a constructor or destructor instance.
+  // `symbol` names the instance within one package's scope.
+  template <class Instance, class Symbol>
+  std::optional<HirPackageEntry> packageLifecycle(const Instance &instance,
                                                   Symbol symbol) {
-    const auto *source = packageGraph ? packageGraph->findUnit(unit) : nullptr;
-    if (!source)
+    const auto *unit =
+        packageGraph ? packageGraph->findUnit(instance.sourceUnit) : nullptr;
+    if (!unit)
       return std::nullopt;
-    for (const auto &entries : source->packageEntries) {
+    for (const auto &entries : unit->packageEntries) {
       if (!packageKeys)
         packageKeys =
             std::make_unique<PackageInstanceKeys>(*baseModel, output.program);
@@ -3194,6 +3225,7 @@ private:
       if (name.empty() || !entries->symbols.contains(name))
         continue;
       HirPackageEntry entry{entries, {}, {}};
+      entry.relations = relationsRow(*entries, name);
       if (const auto retention = entries->retentions.find(name);
           retention != entries->retentions.end())
         entry.retention = retention->second;
@@ -3206,10 +3238,10 @@ private:
   // defines it, as processFunction does for a function.
   bool bindPackageConstructor(std::size_t index) {
     auto &instance = output.program.constructors[index];
-    auto entry = packageLifecycle(instance.sourceUnit,
-                                  [&](auto &keys, const std::string &scope) {
-                                    return keys.constructor(scope, instance.id);
-                                  });
+    auto entry =
+        packageLifecycle(instance, [&](auto &keys, const std::string &scope) {
+          return keys.constructor(scope, instance.id);
+        });
     if (!entry || !lowerSignatureOnly(instance, instance.source->parameters()))
       return false;
     instance.bodyOmitted = true;
@@ -3219,10 +3251,10 @@ private:
 
   bool bindPackageDestructor(std::size_t index) {
     auto &instance = output.program.destructors[index];
-    auto entry = packageLifecycle(instance.sourceUnit,
-                                  [&](auto &keys, const std::string &scope) {
-                                    return keys.destructor(scope, instance.id);
-                                  });
+    auto entry =
+        packageLifecycle(instance, [&](auto &keys, const std::string &scope) {
+          return keys.destructor(scope, instance.id);
+        });
     if (!entry)
       return false;
     instance.bodyOmitted = true;
@@ -3303,6 +3335,7 @@ private:
                   : keys().symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
+          auto relations = relationsRow(*entries, symbol);
           if (entries->application && snapshot.source &&
               editedSince(*entries, *snapshot.source))
             break;
@@ -3327,6 +3360,7 @@ private:
               break;
           }
           HirPackageEntry entry{entries, {}, {}};
+          entry.relations = std::move(relations);
           if (const auto retention = entries->retentions.find(symbol);
               retention != entries->retentions.end())
             entry.retention = retention->second;
@@ -4424,6 +4458,7 @@ private:
       body.sourceDebug.tables = std::make_unique<HirSourceDebugTables>();
       body.sourceDebug.tables->domain = body.placeDomain;
     };
+    // A body that another object defines has no source facts here, either.
     const auto generated = [&](HirBody &body, bool sourceBody) {
       ensurePlaceDomain(body);
       if (collected && !sourceBody && !body.sourceDebug.tables)
@@ -4437,14 +4472,15 @@ private:
       region(instance.staticFieldInitializers);
     }
     for (auto &function : output.program.functions)
-      generated(function.body, function.source && function.source->body());
+      generated(function.body, !function.bodyOmitted && function.source &&
+                                   function.source->body());
     for (auto &constructor : output.program.constructors)
-      generated(constructor.body, !constructor.generatedDefault &&
-                                      constructor.source &&
-                                      constructor.source->body());
+      generated(constructor.body,
+                !constructor.bodyOmitted && !constructor.generatedDefault &&
+                    constructor.source && constructor.source->body());
     for (auto &destructor : output.program.destructors)
-      generated(destructor.body,
-                destructor.source && destructor.source->body());
+      generated(destructor.body, !destructor.bodyOmitted && destructor.source &&
+                                     destructor.source->body());
   }
 
   void ensurePlaceDomain(HirBody &body) {
@@ -9548,6 +9584,8 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
+  bool uncalledConstructors = false;
+  bool retainMadeSyntax = false;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

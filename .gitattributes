@@ -1,1 +1,4 @@
 *.gti linguist-language=C++
+
+# Written by a reviewer and kept byte for byte.
+scripts/debug/borrow_reports/reviewer/*.gti -whitespace

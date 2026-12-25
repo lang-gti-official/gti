@@ -95,6 +95,12 @@ def main() -> None:
         # Calls buildPreamble directly to prove cancellation returns no partial
         # state; the Frontend facade can cancel before entering that builder.
         "tests/module_preamble_tests.cpp",
+        # Lifetime schemes are built on demand by the live analyzer, so an
+        # ordinary build does no work; a finished Frontend result cannot be
+        # asked for them.
+        "tests/runner/execute.cpp",
+        "tests/unit/region_intrinsic_flow_tests.cpp",
+        "tests/unit/region_scheme_tests.cpp",
     }
     actual: set[str] = set()
     for directory in ("include", "src", "tests"):

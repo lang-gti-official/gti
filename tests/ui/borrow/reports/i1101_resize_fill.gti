@@ -1,0 +1,15 @@
+// #1101: The same with resize and a fill value.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+enum class Pay { none, text(std::string_view value) };
+bool good(Pay& pay) { switch (pay) { case Pay::text(auto& value): return value == "text"; default: return false; } }
+int main() {
+  mut std::vector<Pay> items{};
+  {
+    std::string owner{"text"};
+    items.resize(1u64, Pay::text(owner.view()));
+  }
+  return good(items[0u64]) ? 0 : 1;  //~ ERROR GTI-S2017
+}

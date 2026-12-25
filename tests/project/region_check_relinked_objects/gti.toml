@@ -1,0 +1,9 @@
+manifest-version = 1
+[package]
+name = "region-check-relinked-objects"
+version = "1.0.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"
+[package.native]
+c-sources = ["answer.c"]

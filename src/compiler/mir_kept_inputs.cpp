@@ -5,6 +5,8 @@
 #include "mir_verification_support.h"
 
 #include <algorithm>
+#include <ranges>
+#include <string_view>
 
 namespace lang::mir_detail {
 namespace {
@@ -262,6 +264,47 @@ KeptInputs::overrides(const MirFunctionInstance &method) {
   return found->second;
 }
 
+namespace {
+// In a package's record: every store of the function is one the record names.
+constexpr std::string_view everyStoreNamed = "n";
+
+bool namesEveryStore(std::string_view record) {
+  return std::ranges::any_of(
+      record | std::views::split(' '), [](const auto &entry) {
+        return std::ranges::equal(entry, everyStoreNamed);
+      });
+}
+} // namespace
+
+std::optional<std::string>
+KeptInputs::packageRecord(const MirFunctionInstance &function,
+                          const MirRetainingStoreEffects &effects) {
+  auto record = packageRetention(program, function, effects);
+  if (!record || !effects.complete)
+    return record;
+  // As for an input that is lent. `lent` only adds views of the input's own
+  // storage to what counts, and `direct` only leaves out calls that are given
+  // nothing but this body's locals. So a no here is a no for a direct call too.
+  const auto kept = [&](std::size_t input, const SemanticType &type) {
+    return (mirTypeMayCarryTextOrReference(program, type) || lendsText(type)) &&
+           ask({MirBodyKind::Function,
+                function.id,
+                input,
+                {.lent = true, .direct = false, .routes = everywhere}});
+  };
+  const auto *owner = function.owner && !function.staticMember
+                          ? program.findClassInstance(*function.owner)
+                          : nullptr;
+  if (owner && kept(receiver, owner->type))
+    return std::nullopt;
+  for (std::size_t index = 0; index < function.parameterTypes.size(); ++index)
+    if (kept(index, function.parameterTypes[index]))
+      return std::nullopt;
+  if (!effects.effects.empty())
+    record->append(" ").append(everyStoreNamed);
+  return record;
+}
+
 std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
   if (query.kind == MirBodyKind::Function) {
     const auto *function = program.findFunctionInstance(query.callee);
@@ -284,6 +327,11 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
                      mirTypeMayCarryTextOrReference(program, type);
             });
       const auto retained = analysis.retainingStores(query.callee);
+      // The producer asked the body. What the named stores keep is known at
+      // the call.
+      if (retained.complete &&
+          namesEveryStore(program.checkedPackageRetention(query.callee)))
+        return false;
       // A producer supplies the body of a function whose stores it does not
       // know unless no input could name a place for text (packageRetention).
       const auto *owner = function->owner && !function->staticMember

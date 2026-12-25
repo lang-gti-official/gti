@@ -8790,6 +8790,13 @@ auto SemanticVisitor::Impl::resolveRequirements(
                "GTI-S2049");
       continue;
     }
+    if (const Token *lifetime =
+            restated ? nullptr
+                     : surplusConceptLifetime(application, conceptInfo)) {
+      report(*lifetime, surplusConceptLifetimeMessage(*lifetime, conceptInfo),
+             "GTI-S2049");
+      continue;
+    }
 
     AppliedConceptRequirement requirement{.conceptId = *resolved,
                                           .syntax = &application,
@@ -9025,18 +9032,33 @@ void SemanticVisitor::Impl::finishInstanceResult(
   if (!lateDemandResultClean || lateDemandFailed || !result.valid())
     return;
   for (const auto &[declaration, info] : result.model.lambdas) {
-    if (info.specialization || semanticModel.findLambda(info.id) ||
+    const bool specialized = info.specialization != nullptr;
+    if ((specialized ? !recordsLambdaSchemes
+                     : semanticModel.findLambda(info.id) != nullptr) ||
         !info.type.hasLambdaShape() || containsOpenTypeParameter(info.type))
       continue;
     // A dependent constexpr branch can first introduce its lambda in this
     // instance. Export only the call contract, never AST pointers, capture
     // bindings or a body. The complete type distinguishes enclosing arguments.
-    auto &calls = requestSession.instanceLambdaCalls;
+    auto &calls = specialized ? requestSession.specializedLambdaCalls
+                              : requestSession.instanceLambdaCalls;
     if (!calls)
       calls = std::make_shared<RequestSessionContext::InstanceLambdaCalls>();
     else if (calls.use_count() != 1)
       calls =
           std::make_shared<RequestSessionContext::InstanceLambdaCalls>(*calls);
+    std::vector<LambdaCaptureMode> captureModes;
+    if (recordsLambdaSchemes)
+      for (const LambdaCaptureInfo &capture : info.captures)
+        captureModes.push_back(capture.mode);
+    // Without the declaration a written lifetime cannot be described later.
+    const bool writtenLifetimes =
+        !recordsLambdaSchemes || info.declaration == nullptr ||
+        writesLifetimes(info.declaration->returnType()) ||
+        std::ranges::any_of(info.declaration->parameters(),
+                            [](const Parameter &parameter) {
+                              return writesLifetimes(parameter.type);
+                            });
     calls->insert_or_assign(
         info.type,
         LambdaInfo{.id = info.id,
@@ -9051,7 +9073,9 @@ void SemanticVisitor::Impl::finishInstanceResult(
                    .returnBorrowAccess = info.returnBorrowAccess,
                    .async = info.async,
                    .returnBorrowParameters = info.returnBorrowParameters,
-                   .capturedTextResult = info.capturedTextResult});
+                   .capturedTextResult = info.capturedTextResult,
+                   .captureModes = std::move(captureModes),
+                   .writesLifetimes = writtenLifetimes});
   }
 }
 

@@ -27,6 +27,7 @@
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
 #include "gti/module_name.h"
+#include "gti/region_check.h"
 #include "gti/source_prefetch.h"
 #include "gti/support.h"
 #include "gti/target.h"
@@ -3054,6 +3055,12 @@ int runDirect(const Options &options, const char *driver) {
             : lang::driver::compileToCpp(request, progress.observer());
     progress.suspend();
     if (!compilation.succeeded()) {
+      // For compiler developers: the program the RFC 0021 check judged.
+      if (options.emitMir && !lang::checkedMirText().empty() &&
+          !lang::driver::findLoadedSourceCollision(options.output,
+                                                   compilation.sources) &&
+          !writeFile(options.output, lang::checkedMirText()))
+        return exitCode(ExitStatus::Io);
       return reportCompilationFailure(compilation, options.verbose);
     }
     reportDiagnostics(compilation.diagnostics, compilation.sources);
@@ -3344,6 +3351,38 @@ projectBuildCompilation(const lang::driver::ProjectBuildPlan &plan,
       .withCompileLimits(plan.compileLimits());
 }
 
+void reportUncompiledBuildScripts(const lang::driver::ProjectBuildPlan &plan) {
+  for (const lang::driver::BuildScriptPlan &script : plan.buildScripts())
+    if (script.source)
+      lang::printUncompiledBuildScript(*script.source);
+}
+
+// Reports the targets a stopped build never analysed, unless it starts again
+// from source.
+class UnreachedTargets {
+public:
+  UnreachedTargets(const lang::driver::ProjectBuildPlan &plan,
+                   const std::filesystem::path *startsAgain)
+      : plan(plan), startsAgain(startsAgain) {}
+  UnreachedTargets(const UnreachedTargets &) = delete;
+  UnreachedTargets &operator=(const UnreachedTargets &) = delete;
+  ~UnreachedTargets() {
+    if (reached || (startsAgain && !startsAgain->empty()))
+      return;
+    const auto &dependencies = plan.compiledBuildDependencies();
+    for (std::size_t i = started; i < dependencies.size(); ++i)
+      lang::printUnreachedTarget(dependencies[i].targetName());
+    lang::printUnreachedTarget(plan.targetName());
+  }
+
+  std::size_t started = 0; // Of the plan's dependencies.
+  bool reached = false;    // The plan's own target.
+
+private:
+  const lang::driver::ProjectBuildPlan &plan;
+  const std::filesystem::path *startsAgain;
+};
+
 int buildProjectPlan(
     const lang::driver::ProjectBuildPlan &plan, const ProjectOptions &options,
     const lang::driver::ToolchainLayout &toolchain,
@@ -3414,6 +3453,9 @@ int buildProjectPlan(
       std::min(8u, std::max(1u, std::thread::hardware_concurrency())));
   const bool runsScripts =
       !plan.buildScripts().empty() && !plan.compiledLibrary();
+  // The plan that a library is built for has its scripts, too.
+  if (!runsScripts && !capturedLibrary)
+    reportUncompiledBuildScripts(plan);
   const auto startScripts = [&] {
     const std::string hostCppCompiler =
         lang::driver::targetTriple(plan.target()) ==
@@ -3433,7 +3475,9 @@ int buildProjectPlan(
   std::future<lang::driver::BuildScriptExecutionResult> buildScripts;
   if (runsScripts && !plan.compiledBuildDependencies().empty())
     buildScripts = startScripts();
+  UnreachedTargets unreached(plan, unsupportedLibrary);
   for (const auto &dependency : plan.compiledBuildDependencies()) {
+    ++unreached.started;
     lang::driver::ProjectLibrarySnapshot artifact;
     const bool optional = std::any_of(
         plan.compiledImports().begin(), plan.compiledImports().end(),
@@ -3547,6 +3591,7 @@ int buildProjectPlan(
   auto library = plan.compiledLibrary();
   if (library && capturedLibrary && unsupportedLibrary)
     library->automatic = true;
+  unreached.reached = true;
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
@@ -4098,6 +4143,7 @@ int runProjectAttempt(
         plan.profileName() + ", " + lang::driver::targetTriple(plan.target()),
         lang::cli::optimizationNumber(plan.optimization()), options.verbose,
         true, lang::cli::ProgressOperation::Check);
+    reportUncompiledBuildScripts(plan);
     const lang::driver::CheckResult result =
         plan.compiledLibrary() || !plan.compiledImports().empty()
             ? lang::driver::checkCompiledScalarProject(plan, toolchain,
@@ -5416,6 +5462,10 @@ int main(int argc, char *argv[]) {
     return *status;
   lang::cli::startCompilerHeap();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
+  if (const auto wrong = lang::settleRegionCheckSetting()) {
+    std::cerr << "gti: " << *wrong << '\n';
+    return exitCode(ExitStatus::Usage);
+  }
   // Permit presentation options before a subcommand, without scanning through
   // operands (e.g. an output file literally named --progress=never).
   int first = 1;

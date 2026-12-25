@@ -1,0 +1,14 @@
+// #1351: The owner outlives the cell.
+//@ check-pass
+import std.ref_cell;
+import std.string;
+import std.vector;
+using Names = std::vector<std::string_view>;
+void put(std::ref_cell<Names>& cell, std::string_view text) { cell.borrow_mut()->push_back(text); }
+int main() {
+  std::string owner{"text"};
+  std::ref_cell<Names> cell{Names()};
+  put(cell, owner.view());
+  auto names = cell.borrow();
+  return (*names)[0u64] == "text" ? 0 : 1;
+}

@@ -43,6 +43,8 @@ namespace std {
 
     class forward_list_iterator<T, lifetime owner> {
       std::unique_ptr<forward_list_node<T>>&<owner> root;
+      // Read-only so that `T` stays covariant (LC-4): no method may cast the
+      // const away and store through it.
       mut const forward_list_node<T>* current = nullptr;
 
     public:

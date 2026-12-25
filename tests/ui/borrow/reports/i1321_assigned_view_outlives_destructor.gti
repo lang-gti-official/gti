@@ -1,0 +1,24 @@
+// #1321: The view is assigned to an object of the caller.
+//@ check-fail
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+void first<lifetime a>(Growing<a> growing, mut View<a>& out) { out = View<_>(growing.values[0u64]); }  //~ ERROR GTI-S2017
+int main() {  //~ ERROR GTI-S2017
+  mut std::vector<int> values{};
+  values.push_back(0);
+  int other = 1;
+  mut View<_> out{other};
+  first(Growing<_>(values), out);
+  return out.get();
+}

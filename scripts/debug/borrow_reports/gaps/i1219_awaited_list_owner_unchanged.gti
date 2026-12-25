@@ -1,0 +1,21 @@
+// #1219: The string is unchanged while the list is used.
+//@ execution-profile: concurrent
+import std.async;
+import std.string;
+import std.vector;
+class Guard<lifetime a> {
+  std::string_view<a> value;
+public:
+  Guard(std::string_view<a> value) : value(value) {}
+  bool good() { return this.value == "text"; }
+};
+async std::vector<Guard<a>> collect<lifetime a>(std::string_view<a> x) {
+  mut std::vector<Guard<a>> items{};
+  items.push_back(Guard<a>(x));
+  return items;
+}
+async int main() {
+  std::string owner{"text"};
+  std::vector<Guard<_>> items = await collect(owner.view());
+  return items[0u64].good() ? 0 : 1;
+}

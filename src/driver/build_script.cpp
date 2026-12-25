@@ -7,6 +7,7 @@
 #include "gti/driver/build.h"
 #include "gti/driver/process.h"
 #include "gti/driver/project_records.h"
+#include "gti/region_check.h"
 #include "gti/target.h"
 
 #define TOML_EXCEPTIONS 0
@@ -617,7 +618,8 @@ std::optional<std::vector<std::string>> buildScriptCommand(
     const BuildInputs::Unnoted unnoted;
     return readFile(inputsFile);
   }();
-  if (last && last->size() > inputsHeader.size() &&
+  // A program from an earlier build was not judged in this one.
+  if (!regionCheckRequested() && last && last->size() > inputsHeader.size() &&
       last->starts_with(inputsHeader) &&
       BuildInputs::unchanged(
           std::string_view(*last).substr(inputsHeader.size()))) {
@@ -735,7 +737,8 @@ struct PreparedScript {
 // together with the exact executable that produced it.
 bool reusableState(const ProjectBuildPlan &plan,
                    const BuildScriptPlan &script) {
-  return !script.source || plan.backend() == BackendKind::Cpp;
+  return !script.source ||
+         (plan.backend() == BackendKind::Cpp && !regionCheckRequested());
 }
 
 // Nothing if a script cannot be prepared, as `result` then explains.

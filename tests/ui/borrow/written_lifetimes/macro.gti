@@ -1,0 +1,6 @@
+// A macro expands before anything has a lifetime, so it cannot take one.
+#macro T doubled<T>(T value) { return value + value; }
+int main() {
+  int k = 1;
+  return doubled<int, static>!(k);  //~ ERROR GTI-P0001 A macro takes no lifetime
+}

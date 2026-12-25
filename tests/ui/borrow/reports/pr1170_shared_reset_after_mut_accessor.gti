@@ -1,0 +1,19 @@
+// PR #1170: A shared method frees what a mut method's result still refers to.
+//@ check-fail
+import std.ref_cell;
+import std.utility;
+import std.vector;
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+int main() {
+  mut Store store{};
+  store.cell.get_mut().push_back(0);
+  auto& items = store.items();
+  int& first = items[0u64];
+  store.reset();  //~ ERROR GTI-S2017
+  return first;
+}

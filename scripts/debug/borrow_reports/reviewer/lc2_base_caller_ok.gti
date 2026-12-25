@@ -1,0 +1,30 @@
+// RULE: LC-2
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+class Shelf<T> : public Box<T> {
+public:
+  Shelf(T v) : Box<T>(v) {}
+  void put(T v) mut { this.set(v); }
+};
+int main() {
+  int outer = 0;
+  int inner = 7;
+  mut Shelf<View<_>> s = Shelf<View<_>>(View<_>(outer));
+  s.put(View<_>(inner));
+  return s.get().get() - 7;
+}

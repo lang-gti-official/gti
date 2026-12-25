@@ -1,0 +1,70 @@
+// A list made from a moved list and a view passed by reference borrows what both
+// refer to, not the view variable. A view variable may be replaced before and
+// after a list is made from it.
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+std::vector<View<a>> with<lifetime a>(mut std::vector<View<a>> views,
+                                      View<a>& extra) {
+  views.push_back(extra);
+  return views;
+}
+
+std::vector<View<a>> only<lifetime a>(View<a> view) {
+  mut std::vector<View<a>> views{};
+  views.push_back(view);
+  return views;
+}
+
+int extended() {
+  mut int first = 1;  //~ WARN GTI-S2096
+  mut int second = 2;  //~ WARN GTI-S2096
+  mut View<_> hint = View<_>(second);
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(first));
+  std::vector<View<_>> result = with(std::move(views), hint);
+  hint = View<_>(first);
+  return result[0u64].value + result[1u64].value;
+}
+
+int assigned() {
+  mut int first = 1;  //~ WARN GTI-S2096
+  mut int second = 2;  //~ WARN GTI-S2096
+  View<_> hint = View<_>(second);
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(first));
+  mut std::vector<View<_>> result{};
+  result = with(std::move(views), hint);
+  return result[0u64].value + result[1u64].value;
+}
+
+int replacedAfter() {
+  mut int first = 1;  //~ WARN GTI-S2096
+  mut int second = 2;
+  mut View<_> hint = View<_>(first);
+  std::vector<View<_>> result = only(hint);
+  hint = View<_>(second);
+  second = 3;
+  return result[0u64].value;
+}
+
+int replacedBefore() {
+  mut int first = 1;
+  mut int second = 2;  //~ WARN GTI-S2096
+  mut View<_> hint = View<_>(first);
+  hint = View<_>(second);
+  first = 5;
+  std::vector<View<_>> result = only(hint);
+  return result[0u64].value;
+}
+
+int main() {
+  return extended() + assigned() + replacedAfter() + replacedBefore() - 9;
+}

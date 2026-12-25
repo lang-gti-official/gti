@@ -1,0 +1,326 @@
+// Whether the RFC 0021 check accounts for every body that is linked. The check
+// has an analysis of its own, so the two programs are compared by the names
+// that stay the same across analyses, and not by instance number.
+#include "gti/hir.h"
+#include "gti/instance_identities.h"
+#include "gti/region_check.h"
+#include "gti/semantic_model.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <sstream>
+
+namespace lang {
+namespace {
+
+bool hasCode(const MirBody &body) {
+  return std::ranges::any_of(body.blocks, [](const MirBlock &block) {
+    return block.terminator.value.has_value() ||
+           std::ranges::any_of(block.instructions,
+                               [](const auto &one) { return !one.tombstone; });
+  });
+}
+
+// Whether another object, or another analysis, supplies the body.
+bool omitted(const HirProgram &hir, MirBodyAddress address) {
+  const auto is = [](const auto *row) { return row && row->bodyOmitted; };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return is(hir.findFunctionInstance(address.owner));
+  case MirBodyKind::Constructor:
+    return is(hir.findConstructorInstance(address.owner));
+  case MirBodyKind::Destructor:
+    return is(hir.findDestructorInstance(address.owner));
+  default:
+    return false;
+  }
+}
+
+std::string at(const Token &token) {
+  return std::string(token.lexeme) + " (" + std::string(token.source.text()) +
+         ":" + std::to_string(token.position) + ")";
+}
+
+// One of several bodies that share a name. Which is which is not known, only
+// how many there are.
+std::string numbered(const std::string &name, std::size_t index) {
+  return name + " #" + std::to_string(index);
+}
+
+class BodyNames {
+public:
+  explicit BodyNames(const FrontendResult &result)
+      : hir(result.hir),
+        identities(persistentInstanceIdentities(result.semantics, hir)) {}
+
+  // What the body is written as; several bodies can share it.
+  std::string declaration(MirBodyAddress address) const {
+    const auto owner = address.owner;
+    switch (address.kind) {
+    case MirBodyKind::Module:
+      return "the module's initializers";
+    case MirBodyKind::FieldInitializers:
+      return "fields of " + named(classOf(owner));
+    case MirBodyKind::StaticFieldInitializers:
+      return "static fields of " + named(classOf(owner));
+    case MirBodyKind::Function:
+      return named(hir.findFunctionInstance(owner));
+    case MirBodyKind::Constructor:
+      return "constructor " + named(hir.findConstructorInstance(owner));
+    case MirBodyKind::Destructor:
+      return "destructor " + named(hir.findDestructorInstance(owner));
+    case MirBodyKind::Lambda:
+      if (const auto *lambda = hir.findLambda(owner); lambda && lambda->source)
+        return "closure " + at(lambda->source->bracket());
+      return "closure";
+    case MirBodyKind::ThreadLocalInitializer:
+      for (const auto &storage : hir.threadLocalStorage())
+        if (storage.symbol == owner && storage.source)
+          return "thread_local " + at(storage.source->name());
+      return "thread_local";
+    case MirBodyKind::HostedStartup:
+      return "startup";
+    }
+    return "body";
+  }
+
+  // Whether the source has the body. The compiler's own members do not, and
+  // nothing tells one of them from another.
+  bool written(MirBodyAddress address) const {
+    return !declaration(address).ends_with(generated);
+  }
+
+  // The one instance, or empty if its identity is not known.
+  std::string instance(MirBodyAddress address) const {
+    const auto pick = [&](const std::vector<std::string> &rows) {
+      return address.owner && address.owner <= rows.size() &&
+                     !rows[address.owner - 1].empty()
+                 ? std::to_string(static_cast<int>(address.kind)) + ":" +
+                       rows[address.owner - 1]
+                 : std::string();
+    };
+    switch (address.kind) {
+    case MirBodyKind::Module:
+    case MirBodyKind::ThreadLocalInitializer:
+      return declaration(address); // There is one.
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers:
+      return pick(identities.classes);
+    case MirBodyKind::Function:
+      return pick(identities.functions);
+    case MirBodyKind::Constructor:
+      return pick(identities.constructors);
+    case MirBodyKind::Destructor:
+      return pick(identities.destructors);
+    case MirBodyKind::Lambda:
+      return pick(identities.lambdas);
+    case MirBodyKind::HostedStartup:
+      break;
+    }
+    return {};
+  }
+
+private:
+  static constexpr std::string_view generated = "a generated member";
+  const HirProgram &hir;
+  PersistentInstanceIdentities identities;
+
+  const HirClassInstance *classOf(std::size_t id) const {
+    const auto &rows = hir.classInstances();
+    return id && id <= rows.size() ? &rows[id - 1] : nullptr;
+  }
+  template <class Row> static std::string named(const Row *row) {
+    if constexpr (requires { row->source->name(); }) {
+      if (row && row->source)
+        return at(row->source->name());
+    } else {
+      if (row && row->declaration)
+        return at(row->declaration->name());
+    }
+    return std::string(generated);
+  }
+};
+
+} // namespace
+
+bool ConstantBodies::Row::sameBody(const Row &other) const {
+  return kind == other.kind && source == other.source && types == other.types &&
+         values == other.values;
+}
+
+std::vector<ConstantBodies::Row>
+ConstantBodies::rows(const HirProgram &program) {
+  std::vector<Row> found;
+  const auto add = [&](MirBodyKind kind, const auto &row, HirClassInstanceId of,
+                       std::string name) {
+    if (row.bodyOmitted || !row.source || !row.source->body())
+      return;
+    Row one{kind, row.source, {}, {}, std::move(name)};
+    const auto take = [&](const auto &arguments) {
+      one.types.insert(one.types.end(), arguments.typeArguments.begin(),
+                       arguments.typeArguments.end());
+      one.values.insert(one.values.end(), arguments.valueArguments.begin(),
+                        arguments.valueArguments.end());
+    };
+    if (of && of <= program.classInstances().size())
+      take(program.classInstances()[of - 1]);
+    if constexpr (requires { row.typeArguments; })
+      take(row);
+    found.push_back(std::move(one));
+  };
+  for (const auto &row : program.functionInstances())
+    if (row.source)
+      add(MirBodyKind::Function, row, row.owner.value_or(0),
+          at(row.source->name()));
+  for (const auto &row : program.constructorInstances())
+    if (row.source)
+      add(MirBodyKind::Constructor, row, row.owner,
+          "constructor " + at(row.source->name()));
+  for (const auto &row : program.destructorInstances())
+    if (row.source)
+      add(MirBodyKind::Destructor, row, row.owner,
+          "destructor " + at(row.source->name()));
+  // A closure in two instances of a generic function counts as one if its own
+  // types are the same. The function around it has a row of its own.
+  for (const auto &row : program.lambdaInstances())
+    if (row.source)
+      found.push_back({MirBodyKind::Lambda,
+                       row.source,
+                       row.parameterTypes,
+                       {},
+                       "closure " + at(row.source->bracket())});
+  return found;
+}
+
+void ConstantBodies::note(const HirProgram &constant,
+                          const FunctionDecl *entry) {
+  for (Row &row : rows(constant))
+    if (row.source != entry &&
+        std::ranges::none_of(
+            noted, [&](const Row &known) { return known.sameBody(row); }))
+      noted.push_back(std::move(row));
+}
+
+std::vector<std::string>
+ConstantBodies::notIn(const HirProgram &program) const {
+  const auto present = rows(program);
+  std::vector<std::string> names;
+  for (const Row &row : noted)
+    if (std::ranges::none_of(present,
+                             [&](const Row &one) { return one.sameBody(row); }))
+      names.push_back(row.name);
+  std::ranges::sort(names);
+  return names;
+}
+
+void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        RegionCheckReport &report) {
+  std::set<std::pair<MirBodyKind, std::size_t>> judged;
+  for (const RegionBodyReport &body : report.bodies)
+    judged.emplace(body.address.kind, body.address.owner);
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(mir)) {
+    if (judged.contains({address.kind, address.owner}))
+      continue;
+    const MirBody *body = findMirBody(mir, address);
+    (body && !hasCode(*body) && !omitted(hir, address) ? report.settled
+                                                       : report.unjudged)
+        .push_back(address);
+  }
+}
+
+std::set<std::string> accountedRegionBodies(const FrontendResult &result,
+                                            const RegionCheckReport *report) {
+  std::set<std::string> found;
+  if (!report || !result.hirValid)
+    return found;
+  const BodyNames names(result);
+  // Bodies that share a name are accounted for only together.
+  std::map<std::string, std::pair<std::size_t, bool>> shared;
+  const auto add = [&](MirBodyAddress address, bool accounted) {
+    if (auto one = names.instance(address); !one.empty()) {
+      if (accounted)
+        found.insert(std::move(one));
+    } else if (names.written(address)) {
+      auto &[count, all] =
+          shared.try_emplace(names.declaration(address), 0, true).first->second;
+      ++count;
+      all = all && accounted;
+    }
+  };
+  for (const RegionBodyReport &body : report->bodies)
+    add(body.address, true);
+  for (const MirBodyAddress address : report->settled)
+    add(address, true);
+  for (const MirBodyAddress address : report->unjudged)
+    add(address, false);
+  for (const auto &[name, bodies] : shared)
+    for (std::size_t i = 1; bodies.second && i <= bodies.first; ++i)
+      found.insert(numbered(name, i));
+  return found;
+}
+
+std::string formatLinkedBodies(const FrontendResult &built,
+                               const std::set<std::string> &accounted) {
+  const BodyNames names(built);
+  std::size_t bodies = 0, byDeclaration = 0;
+  std::vector<std::string> missing;
+  std::map<std::string, std::size_t> shared;
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(built.mir)) {
+    const MirBody *body = findMirBody(built.mir, address);
+    // The compiler writes the startup, which only calls `main`.
+    if (address.kind == MirBodyKind::HostedStartup || !body ||
+        (!hasCode(*body) && !omitted(built.hir, address)))
+      continue;
+    ++bodies;
+    std::string name = names.instance(address);
+    if (name.empty() && names.written(address)) {
+      ++byDeclaration;
+      name = names.declaration(address);
+      name = numbered(name, ++shared[name]);
+    }
+    if (!accounted.contains(name))
+      missing.push_back(names.declaration(address));
+  }
+  std::ostringstream out;
+  out << "region-check linked: bodies=" << bodies
+      << " by-declaration=" << byDeclaration
+      << " unaccounted=" << missing.size() << '\n';
+  for (const std::string &name : missing)
+    out << "region-check NOT JUDGED: " << name << '\n';
+  return out.str();
+}
+
+std::optional<std::string> settleRegionCheckSetting() {
+  const char *const set = std::getenv("GTI_REGION_CHECK");
+  if (!set)
+    return std::nullopt;
+  const std::string_view value = set;
+  static constexpr std::string_view on[] = {"1",
+                                            "all",
+                                            "beside-errors",
+                                            "all,beside-errors",
+                                            "past-refusals",
+                                            "all,past-refusals"};
+  if (std::ranges::find(on, value) != std::end(on))
+    return std::nullopt;
+  if (value.empty() || value == "0" || value == "off") {
+    ::unsetenv("GTI_REGION_CHECK");
+    return std::nullopt;
+  }
+  std::string message =
+      "unknown value '" + std::string(value) + "' of GTI_REGION_CHECK; use ";
+  for (const std::string_view one : on)
+    message += std::string(one) + ", ";
+  return message + "or 0 or off for no check";
+}
+
+void printUncompiledBuildScript(const std::filesystem::path &script) {
+  if (regionCheckRequested())
+    std::cerr << "region-check NOT JUDGED: this command does not compile the "
+                 "build script "
+              << script.string() << '\n';
+}
+
+} // namespace lang

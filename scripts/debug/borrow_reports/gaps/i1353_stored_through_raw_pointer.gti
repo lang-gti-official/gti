@@ -1,0 +1,13 @@
+// #1353: A callee stores text through a pointer to the caller's local; the owner then
+// ends.
+import std.string;
+struct Slot { mut std::string_view label; Slot(std::string_view label) : label(label) {} };
+void keep(mut Slot* target, std::string_view text) { unsafe { *target = Slot(text); } }
+int main() {
+  mut Slot slot{"none"};
+  {
+    std::string owner{"text"};
+    keep(&slot, owner.view());
+  }
+  return slot.label == "text" ? 0 : 1;
+}

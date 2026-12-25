@@ -1,0 +1,3 @@
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+V<a> longer<lifetime a, lifetime b>(V<a> x, V<b> y) { return y; }
+int main() { return 0; }

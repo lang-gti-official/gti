@@ -1,0 +1,11 @@
+// #935: A callee stores text through a pointer to a global; the owner then ends.
+import std.string;
+mut std::string_view kept = "none";
+void keep(mut std::string_view* target, std::string_view text) { unsafe { *target = text; } }
+int main() {
+  {
+    std::string owner{"text"};
+    keep(&kept, owner.view());
+  }
+  return kept == "text" ? 0 : 1;
+}
