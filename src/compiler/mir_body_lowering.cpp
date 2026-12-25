@@ -5851,11 +5851,22 @@ private:
                                      : placeForValue(argument.value);
         if (owner == 0)
           return std::nullopt;
+        // Read through a shared accessor result, the payload borrows that
+        // result's owner, as a class built from it does.
+        const bool rootedAtOwner =
+            type.referenceAccess == AccessMode::ReadOnly &&
+            mirPlainSharedCallResult(output, through);
         result.push_back({.source = owner,
-                          .parent = argumentLoan,
+                          .parent = rootedAtOwner ? 0 : argumentLoan,
                           .designatedFields = {symbol},
                           .access = type.referenceAccess,
                           .conditions = {guard}});
+        if (rootedAtOwner)
+          for (const auto &other : through->additionalDependencies)
+            result.push_back({.source = other.source,
+                              .designatedFields = {symbol},
+                              .access = AccessMode::ReadOnly,
+                              .conditions = {guard}});
         continue;
       }
       if (!resolvedTraits(type).containsBorrowedState ||
@@ -11072,10 +11083,10 @@ private:
     }();
     if (value.info.type.kind == SemanticType::StringView ||
         value.info.type.kind == SemanticType::CString ||
-        // A payload enum holding a reference is a carrier with a shell too.
-        (value.info.type.kind == SemanticType::Enum &&
-         value.info.traits.containsBorrowedState) ||
+        // A payload enum holding a reference or text is a carrier with a shell
+        // too.
         ((value.info.type.kind == SemanticType::Class ||
+          value.info.type.kind == SemanticType::Enum ||
           value.info.type.kind == SemanticType::Lambda) &&
          (value.info.traits.containsBorrowedState ||
           (!byValueArgumentOrigin &&
@@ -20280,6 +20291,11 @@ private:
         output.loans[loan - 1].conditions = primary.conditions;
         output.loans[loan - 1].additionalDependencies.assign(
             complete->begin() + 1, complete->end());
+        // A reference read from a borrowing object's field needs what that
+        // object borrows, as a class built from it does.
+        if (output.loans[loan - 1].parent != 0)
+          output.loans[loan - 1].storedDependency =
+              output.loans[output.loans[loan - 1].parent - 1].storedDependency;
         instruction.loan = loan;
         valueLoans.insert_or_assign(value->id, loan);
         if (!scopes.empty())

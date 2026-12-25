@@ -1,0 +1,60 @@
+// A reference to a list element, or to a member, whose enum holds text borrows
+// the element and keeps the text's owner (#1307).
+//@ run-pass
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.vector;
+
+enum class Slot { none, text(std::string_view view) };
+enum class Owned { none, both(std::unique_ptr<int> number, std::string_view view) };
+
+int size(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::text(auto& view): return int(view.size());
+  }
+}
+int size_owned(Owned& slot) {
+  switch (slot) {
+    case Owned::none: return 0;
+    case Owned::both(auto& number, auto& view): return *number + int(view.size());
+  }
+}
+Slot& first(std::vector<Slot>& slots) { return slots[0u64]; }
+Slot& same(Slot& slot) { return slot; }
+Slot copy(Slot& slot) { return slot; }
+
+class Holder {
+public:
+  mut Slot slot;
+  Holder(Slot slot) : slot(slot) {}
+  Slot& get() { return this.slot; }
+};
+
+int main() {
+  std::string owner = std::string("abc");
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::text(owner.view()));
+
+  Slot& element = slots[0u64];
+  if (size(element) != 3) { return 1; }
+  auto& deduced = slots[0u64];
+  if (size(deduced) != 3) { return 2; }
+  if (size(first(slots)) != 3) { return 3; }
+  if (size(same(slots[0u64])) != 3) { return 4; }
+  if (size(slots.front()) != 3) { return 5; }
+  Slot copied = copy(slots[0u64]);
+  if (size(copied) != 3) { return 6; }
+
+  Holder holder{Slot::text(owner.view())};
+  if (size(holder.get()) != 3) { return 7; }
+  std::optional<Slot> optional{Slot::text(owner.view())};
+  if (size(optional.value()) != 3) { return 8; }
+
+  mut std::vector<Owned> owned{};
+  owned.push_back(Owned::both(std::make_unique<int>(4), owner.view()));
+  Owned& move_only = owned[0u64];
+  return size_owned(move_only) == 7 ? 0 : 9;
+}

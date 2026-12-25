@@ -1,0 +1,80 @@
+// The unsafe twins of stored.gti: the accessor's owner changes or ends while
+// the enum still holds the reference.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+class Holder<lifetime a> {
+public:
+  mut Slot<a> slot;
+  Holder(mut Slot<a> slot) : slot(std::move(slot)) {}
+};
+int& same(int& value) { return value; }
+int&<a> pick<lifetime a>(int&<a> left, int&<a> right, bool first) {
+  if (first) { return left; }
+  return right;
+}
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::some(auto& value): return value;
+  }
+}
+
+int cleared(bool flag) {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  mut std::vector<Slot<_>> out{};
+  if (flag) {
+    mut Slot<_> slot = Slot<_>::some(list[0u64]);  //~ WARN GTI-S2096
+    out.push_back(std::move(slot));
+  }
+  list.clear();  //~ ERROR GTI-S2017
+  return read(out[0u64]);
+}
+int grown_in_loop() {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  mut std::vector<Slot<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    list.push_back(i);  //~ ERROR GTI-S2017
+    out.push_back(Slot<_>::some(same(list[0u64])));
+  }
+  return read(out[0u64]);
+}
+int first_owner_changed(bool flag) {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  mut int other = 5;
+  mut std::vector<Slot<_>> out{};
+  if (flag) { out.push_back(Slot<_>::some(pick(other, list[0u64], true))); }
+  other = 6;  //~ ERROR GTI-S2017
+  return read(out[0u64]);
+}
+int second_owner_changed(bool flag) {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  int other = 5;
+  mut std::vector<Slot<_>> out{};
+  if (flag) { out.push_back(Slot<_>::some(pick(other, list[0u64], true))); }
+  list.clear();  //~ ERROR GTI-S2017
+  return read(out[0u64]);
+}
+int owner_ends(bool flag) {
+  mut std::vector<Slot<_>> out{};
+  if (flag) {
+    mut std::vector<int> list{};
+    list.push_back(3);
+    out.push_back(Slot<_>::some(list[0u64]));
+  }
+  return read(out[0u64]);  //~ ERROR GTI-S2017
+}
+int held_by_member() {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  mut Holder<_> holder{Slot<_>::some(list[0u64])};  //~ WARN GTI-S2096
+  list.clear();  //~ ERROR GTI-S2017
+  return read(holder.slot);
+}
+int main() { return 0; }

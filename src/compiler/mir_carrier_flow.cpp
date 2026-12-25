@@ -86,6 +86,35 @@ bool mirTypeMayHoldDependencies(const SemanticType &type,
          type.kind == SemanticType::Array || type.kind == SemanticType::Lambda;
 }
 
+bool mirPlainSharedCallResult(const MirBody &body, const MirLoan *loan) {
+  const auto plain = [](const MirLoan *result) {
+    return result && result->kind == MirLoanKind::CallResult &&
+           result->access == AccessMode::ReadOnly && !result->entry &&
+           !result->escapes && !result->storedDependency &&
+           result->designatedFields.empty() && result->conditions.empty() &&
+           std::all_of(result->additionalDependencies.begin(),
+                       result->additionalDependencies.end(),
+                       [](const auto &dependency) {
+                         return dependency.source != 0 &&
+                                dependency.parent == 0 &&
+                                dependency.access == AccessMode::ReadOnly &&
+                                dependency.designatedFields.empty() &&
+                                dependency.conditions.empty();
+                       });
+  };
+  // A parent is always an earlier loan, so the walk ends.
+  for (; plain(loan); loan = body.findLoan(loan->parent)) {
+    if (loan->parent == 0)
+      return true;
+    const MirLoan *parent = body.findLoan(loan->parent);
+    if (!parent || parent->id >= loan->id || parent->source != loan->source ||
+        !parent->additionalDependencies.empty() ||
+        !loan->additionalDependencies.empty())
+      return false;
+  }
+  return false;
+}
+
 bool mirPlainStoredDependency(const MirLoan *loan, bool allowLifecycleBound) {
   return loan && loan->kind == MirLoanKind::Stored && !loan->entry &&
          !loan->escapes && !loan->parent && !loan->storedDependency &&

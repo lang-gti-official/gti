@@ -1,0 +1,53 @@
+// A reference payload read through an accessor borrows the accessor's owner,
+// as a class field does, so the enum can outlive the accessor's temporary
+// result (#1396, #1397).
+//@ run-pass
+import std.utility;
+import std.vector;
+
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+enum class Pair<lifetime a> { none, both(int&<a> left, int&<a> right) };
+class Holder<lifetime a> {
+public:
+  mut Slot<a> slot;
+  Holder(mut Slot<a> slot) : slot(std::move(slot)) {}
+};
+int& same(int& value) { return value; }
+int&<a> pick<lifetime a>(int&<a> left, int&<a> right, bool first) {
+  if (first) { return left; }
+  return right;
+}
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::some(auto& value): return value;
+  }
+}
+
+int main() {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  int other = 5;
+  mut std::vector<Slot<_>> out{};
+  if (list.size() == 1u64) {
+    mut Slot<_> slot = Slot<_>::some(list[0u64]);  //~ WARN GTI-S2096
+    out.push_back(std::move(slot));
+  }
+  if (list.size() == 1u64) { out.push_back(Slot<_>::some(same(list[0u64]))); }
+  if (list.size() == 1u64) { out.push_back(Slot<_>::some(pick(other, list[0u64], true))); }
+  if (read(out[0u64]) != 3) { return 1; }
+  if (read(out[1u64]) != 3) { return 2; }
+  if (read(out[2u64]) != 5) { return 3; }
+
+  mut Holder<_> holder{Slot<_>::some(list[0u64])};  //~ WARN GTI-S2096
+  if (read(holder.slot) != 3) { return 4; }
+
+  Pair<_> pair = Pair<_>::both(other, list[0u64]);
+  switch (pair) {
+    case Pair::none: return 5;
+    case Pair::both(auto& left, auto& right):
+      if (left + right != 8) { return 6; }
+      break;
+  }
+  return 0;
+}

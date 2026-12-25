@@ -19911,6 +19911,19 @@ projectCompleteBorrowPayloadSet(const MirProgram &program,
             return std::nullopt;
           dependency.parent = primary ? group->parent : held->parent;
         }
+      // A reference read through a shared accessor result borrows the owner
+      // that result names, not the temporary result.
+      if (type.kind == SemanticType::Reference &&
+          type.referenceAccess == AccessMode::ReadOnly)
+        if (const MirLoan *through = body.findLoan(dependency.parent);
+            mirPlainSharedCallResult(body, through) &&
+            (through->source == dependency.source ||
+             std::any_of(through->additionalDependencies.begin(),
+                         through->additionalDependencies.end(),
+                         [&](const auto &other) {
+                           return other.source == dependency.source;
+                         })))
+          dependency.parent = 0;
       dependency.designatedFields.insert(dependency.designatedFields.begin(),
                                          field);
       for (auto &condition : dependency.conditions)
