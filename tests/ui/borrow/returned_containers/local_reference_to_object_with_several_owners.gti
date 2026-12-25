@@ -1,0 +1,57 @@
+// An object keeps a list it refers to and views it owns. A local reference to
+// the object leaves both owners borrowed by the object itself.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int &<a> value;
+
+public:
+  View(int &<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Shared<lifetime a> {
+public:
+  int &<a> limit;
+  mut std::vector<View<a>> held;
+  Shared(int &<a> limit, std::vector<View<a>> held)
+      : limit(limit), held(std::move(held)) {}
+  int count() { return int(this.held.size()); }
+};
+class Writes<lifetime a> {
+public:
+  mut std::vector<int> &<a> out;
+  mut std::vector<View<a>> held;
+  Writes(mut std::vector<int> &<a> out, std::vector<View<a>> held)
+      : out(out), held(std::move(held)) {}
+  int count() mut {
+    this.out.push_back(1);
+    return int(this.held.size());
+  }
+};
+
+int shared() {
+  int x = 41;
+  int limit = 3;
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Shared<_> object{limit, std::move(held)};
+  Shared<_> &alias = object;
+  return alias.count() + alias.held[0u64].get() + object.held[0u64].get();
+}
+int writes() {
+  int x = 41;
+  mut std::vector<int> out{};
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  mut int count = 0;
+  {
+    mut Writes<_> object{out, std::move(held)};
+    mut Writes<_> &alias = object;
+    count = alias.count() + alias.held[0u64].get();
+  }
+  return count + int(out.size());
+}
+
+int main() { return shared() + writes() == 126 ? 0 : 1; }

@@ -4039,34 +4039,11 @@ from functions and moved into other storage.
   result, so the call is rejected with GTI-S2017 until results can hold several
   origins.
 - Unknown stores: a call that takes such a container, can write to storage and
-  has stores its summary cannot state is rejected. Stores that are unknown only
-  because the callee calls a virtual method are not (`unresolvedOnlyByDispatch`):
-  no override may keep what its base does not declare.
-- Override calls: a virtual call with no declared stores and no argument that
-  may hold a borrow, as `sink.poll()`, can store only what its receiver holds,
-  and only in storage a reference in the receiver names (`overrideCall`).
-  Concrete carrier flow writes the receiver's contents there
-  (`mirCallerReach`), so a view an override stores through the receiver's
-  `mut` reference cannot outlive its owner. A receiver that reaches no storage
-  able to hold a borrow gives it nowhere to store one, and a shared receiver
-  writes only storage that allows writes through shared access. A receiver
-  that is a local object, or a field or element of any object, has exactly its
-  static type; when that type, its bases included, holds no borrow, it gives
-  the override nothing to store (`exactObjectHoldsNoBorrow`). A callee whose
-  only stores in its caller are such calls names `overrideReach`, and its
-  caller stores what its inputs' referents hold where that reaches, never the
-  borrows the inputs themselves are, so `adjust(held.meter)` stores nothing.
-  Lowering and the declared-store checks read that target as
-  `mirCallerReach`. Its result, when it names no input and the call has no
-  argument, holds what the receiver holds, in lowering and carrier flow alike,
-  as a static callee's does (`overrideRelay`). A receiver named through a
-  local reference, as `s` in `Src<_>& s = i; s.all()`, is the local that
-  reference was bound to: lowering gives the result what that local holds,
-  never the reference's own loan, as carrier flow reads the receiver's storage
-  (`referencedReceiverContents`). A summary cannot name what a formal reaches,
-  so it leaves such a call unresolved. A by-value container moved into a
-  callee whose only unresolved stores are such calls on other inputs is not
-  kept by them (`overridesCannotTake`).
+  has stores its summary cannot state is rejected, unless neither the callee nor
+  an override it may run keeps the container anywhere (`KeptInputs`).
+- Override calls: a virtual or erased call has the same unresolved stores here
+  as for every other value. A result read from storage such a call may have
+  written has unknown owners and is rejected with GTI-S2017.
 - Transfer into storage: a value holding opaque borrows that is moved into a
   container (`push_back`, `insert`, `emplace_back`, assignment to an element,
   moving or swapping whole containers, any nesting depth) moves its groups into
@@ -4134,10 +4111,11 @@ from functions and moved into other storage.
   selected behind each reference, and a group holding one owner per field, as
   `Pair<a, b>` does, names the owner of the selected field. Its parent may be
   the selected argument's own loan, as `Keep b{m}` reborrows `m` with
-  `mut std::vector<T>& m = c.r.items`. A `mut View&` to a
-  local that received a later borrow is accepted only when no borrow is copied
-  or made through it (`handsOnBorrow`), because such a borrow would name one
-  group of several.
+  `mut std::vector<T>& m = c.r.items`. A reference to a
+  local that holds several groups, such as an object with a reference field and
+  a list of views, is accepted only when no borrow is copied or made through it
+  (`handsOnBorrow`), because such a borrow would name one group of several. The
+  local itself keeps every group alive.
 - Fail closed: `verifyUnknownOpaqueStores` rejects a static call whose stores
   are unknown (incomplete summary, unknown targets) when an argument holds
   opaque borrows, the arguments are not known to hold nothing, and the call can

@@ -1,0 +1,19 @@
+interface Slot { int kind(); };
+struct Plain : public Slot {
+  Plain() = default;
+  int kind() override { return 1; }
+};
+struct Mine : public Slot {
+  Mine() = default;
+  int kind() override { return 7; }
+};
+int use(Slot& slot) { return slot.kind(); }
+int keep(int value) {
+  Plain plain{};
+  return use(plain) + value;
+}
+int pick(int value) {
+  Mine mine{};
+  return use(mine) + value;
+}
+int main() { return keep(1) + pick(1); }

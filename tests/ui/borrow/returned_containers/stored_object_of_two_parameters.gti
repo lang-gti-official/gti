@@ -1,0 +1,56 @@
+// A stored object can refer to several parameters when the signature ties each
+// one to the place that keeps it.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+struct Two<lifetime a, lifetime b> {
+  int&<a> left;
+  int&<b> right;
+  Two(int&<a> left, int&<b> right) : left(left), right(right) {}
+};
+
+struct Same<lifetime a> {
+  int&<a> left;
+  int&<a> right;
+  Same(int&<a> left, int&<a> right) : left(left), right(right) {}
+};
+
+void separate<lifetime a, lifetime b>(
+    mut std::vector<std::vector<Two<a, b>>>& out, int&<a> x, int&<b> y) {
+  mut std::vector<Two<a, b>> row{};
+  row.push_back(Two<_, _>(x, y));
+  out.push_back(std::move(row));
+}
+
+void shared<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
+                        int&<a> x, int&<a> y) {
+  mut std::vector<Same<a>> row{};
+  row.push_back(Same<_>(x, y));
+  out.push_back(std::move(row));
+}
+
+void flat<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& out, int&<a> x,
+                                  int&<b> y) {
+  out.push_back(Two<_, _>(x, y));
+}
+
+int main() {
+  mut int x = 30;
+  mut int y = 12;
+  mut int sum = 0;
+  {
+    mut std::vector<std::vector<Two<_, _>>> nested{};
+    separate(nested, x, y);
+    mut std::vector<std::vector<Same<_>>> same{};
+    shared(same, x, y);
+    mut std::vector<Two<_, _>> list{};
+    flat(list, x, y);
+    sum = nested[0u64][0u64].left + nested[0u64][0u64].right +
+          same[0u64][0u64].left + same[0u64][0u64].right + list[0u64].left +
+          list[0u64].right;
+  }
+  x = 0;
+  y = 0;
+  return sum == 126 ? 0 : 1;
+}

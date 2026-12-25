@@ -1,5 +1,4 @@
-// Stable demand graphs retain repeated signature demands and separate
-// diagnostic roots.
+// Stable demand graphs retain signature demands and separate diagnostic roots.
 #include "gti/application_functions.h"
 #include "gti/frontend.h"
 #include "gti/instance_identities.h"
@@ -7,6 +6,7 @@
 #include "unit_test.h"
 
 #include <iostream>
+#include <string>
 #include <string_view>
 
 GTI_UNIT_TEST(hir_demand_trace) {
@@ -99,10 +99,9 @@ int main() {
       count({Kind::Function, first}, {Kind::Class, shared}, Phase::Executable);
   const auto secondCount =
       count({Kind::Function, second}, {Kind::Class, shared}, Phase::Executable);
-  // Both parameter binding and its signature can demand the layout. The
-  // second parameter must retain the same incoming edges as the first.
-  if (secondCount == 0 || firstCount != 2 * secondCount ||
-      !fromDiagnosticRoot ||
+  // Two parameters of one type are one demand, however often lowering meets
+  // it.
+  if (firstCount != 1 || secondCount != 1 || !fromDiagnosticRoot ||
       count({Kind::Function, main}, {Kind::Function, nativeTarget},
             Phase::Executable) == 0 ||
       count({Kind::Function, diagnostic}, {Kind::Class, diagnosticType},
@@ -158,7 +157,7 @@ int main() {
   };
   if (stableCount != firstCount || !rootedDiagnostic(*stableDiagnostic) ||
       !stableTag || !rootedDiagnostic(*stableTag)) {
-    std::cerr << "Stable mapping lost a repeated edge or a diagnostic root.\n";
+    std::cerr << "Stable mapping lost an edge or a diagnostic root.\n";
     return 1;
   }
 
@@ -650,6 +649,131 @@ int main() {
       std::cerr << "A source-backed pure virtual contract was unresolved.\n";
       return 1;
     }
+  }
+  return 0;
+}
+
+// One signature can demand a type hundreds of times. The trace grows with
+// distinct demands, so a large program keeps it, and a dropped one is reported.
+GTI_UNIT_TEST(hir_demand_trace_size) {
+  using namespace lang;
+  FrontendOptions options;
+  options.stopAfter = FrontendPhase::Parsing;
+  constexpr std::size_t depth = 7, functions = 300;
+  std::string type = "Leaf";
+  for (std::size_t i = 0; i < depth; ++i)
+    type = "Pair<" + type + ", " + type + ">";
+  std::string text = "struct Leaf { int value; };\n"
+                     "struct Pair<L, R> { int value; };\n"
+                     "using Deep = " +
+                     type + ";\n";
+  for (std::size_t i = 0; i < functions; ++i)
+    text += "int f" + std::to_string(i) + "(Deep* a, Deep* b) { return 1; }\n";
+  text += "int main() { return f0(nullptr, nullptr); }\n";
+  // Each function's two parameters alone name this many types.
+  static_assert(functions * 2 * ((std::size_t{2} << depth) - 1) > 150'000);
+  const auto source = Frontend(options).analyze("demand_size.gti", text);
+  SemanticVisitor semantic(TargetInfo::host(), &source.sourceGraph, false,
+                           nullptr, &source.sources);
+  if (!source.sourceValid || !source.syntaxValid ||
+      !semantic.check(source.program)) {
+    std::cerr << "The large demand fixture did not type-check.\n";
+    return 1;
+  }
+  const auto lower = [&](std::size_t limit) {
+    return HirLowerer(TargetInfo::host(), {.reachablePrefix = true,
+                                           .executableRootsOnly = true,
+                                           .recordDemands = true,
+                                           .demandRowLimit = limit})
+        .lower(source.program, semantic.model(), semantic);
+  };
+  const auto complete = lower(50 * functions);
+  if (!complete.valid() || !complete.demands || !complete.demands->complete ||
+      complete.demandsTooLarge) {
+    std::cerr << "Repeated signature demands dropped the trace.\n";
+    return 1;
+  }
+  const auto graph = applicationDemandGraph(semantic.model(), complete.program,
+                                            *complete.demands);
+  if (!graph || !validApplicationDemandGraph(*graph)) {
+    std::cerr << "The large trace has no stable graph.\n";
+    return 1;
+  }
+  const auto limited = lower(functions);
+  if (!limited.valid() || limited.demands || !limited.demandsTooLarge) {
+    std::cerr << "A trace over its limit was not reported.\n";
+    return 1;
+  }
+  return 0;
+}
+
+// An edited function may keep calling a body that no edit can change, but only
+// one that was already executable, and the program must reach the same ones.
+GTI_UNIT_TEST(application_demand_fixed_body) {
+  using namespace lang;
+  using Graph = ApplicationDemandGraph;
+  using Kind = Graph::Kind;
+  using Phase = Graph::Phase;
+  using Root = HirDemandTrace::Root;
+  constexpr Phase exec = Phase::Executable;
+  constexpr Phase diag = Phase::Diagnostic;
+  const std::set<std::pair<std::string, std::size_t>> edited{{"fixed.gti", 15}};
+  const auto fixed = [](std::string identity) {
+    return Graph::Node{.kind = Kind::Function,
+                       .identity = std::move(identity),
+                       .unresolvedOwner = true,
+                       .fixedBody = true};
+  };
+  const Graph producer{
+      .roots = {{Root::Kind::Program, {}, exec},
+                {Root::Kind::ModuleStorage, {}, exec},
+                {Root::Kind::Declaration, SourceSpan{"fixed.gti", 40, 60},
+                 diag}},
+      .nodes = {{.kind = Kind::Function, .identity = "main"},
+                fixed("package"),
+                {.kind = Kind::Class, .identity = "Shared", .shape = "shape"},
+                fixed("diagnostic")},
+      .edges = {{0, 3, exec}, {3, 4, exec}, {4, 5, exec}, {2, 6, diag}},
+      .complete = true};
+  Graph observed{
+      .roots = {{Root::Kind::Program, {}, exec},
+                {Root::Kind::EditedDeclaration, SourceSpan{"fixed.gti", 10, 30},
+                 exec},
+                {Root::Kind::ModuleStorage, {}, exec}},
+      .nodes = {{.kind = Kind::Function, .identity = "main"},
+                fixed("package"),
+                {.kind = Kind::Class, .identity = "Shared", .shape = "shape"}},
+      .edges = {{0, 3, exec}, {1, 3, exec}, {3, 4, exec}, {4, 5, exec}}};
+  const auto matches = [&](const Graph &current) {
+    return validApplicationDemandGraph(producer) &&
+           validApplicationDemandGraph(current) &&
+           applicationDemandClosureMatches(producer, current, edited);
+  };
+  if (!matches(observed)) {
+    std::cerr << "A retained dependency body was refused.\n";
+    return 1;
+  }
+  auto unknown = observed;
+  unknown.nodes[1].identity = "other";
+  auto diagnostic = observed;
+  diagnostic.nodes[1].identity = "diagnostic";
+  diagnostic.edges.pop_back();
+  auto unexplained = observed;
+  unexplained.nodes[1].fixedBody = false;
+  // The type is still demanded, but by the edited function itself.
+  auto removed = observed;
+  removed.nodes.erase(removed.nodes.begin() + 1);
+  removed.edges = {{0, 3, exec}, {1, 3, exec}, {3, 4, exec}};
+  if (matches(unknown) || matches(diagnostic) || matches(unexplained) ||
+      !validApplicationDemandGraph(removed) || matches(removed)) {
+    std::cerr << "Another set of dependency bodies was admitted.\n";
+    return 1;
+  }
+  auto invalid = observed;
+  invalid.nodes[2].fixedBody = true;
+  if (validApplicationDemandGraph(invalid)) {
+    std::cerr << "A class was accepted as a fixed body.\n";
+    return 1;
   }
   return 0;
 }
