@@ -196,6 +196,8 @@ class Verdict:
     beside_error: str = ""
     # The same for a program that today's checker refuses before the new one runs.
     behind_refusal: str = ""
+    # The functions with an error in that MIR, if one of the two is a rejection.
+    behind_functions: list[str] = field(default_factory=list)
     # The functions with the errors of rustc or the new checker, as `Class::name` or `name`.
     # Older records do not have them, or without the class.
     functions: list[str] = field(default_factory=list)
@@ -251,14 +253,35 @@ class Result:
 
     @property
     def agreed_place(self) -> dict | None:
-        return next((one for one in agreed_places() if self.other_place and fnmatchcase(self.key, one["match"])
-                     and self.new.functions == [one["gti"]] and self.rust.functions == [one["rust"]]), None)
+        return self.agreed(self.new.functions) if self.other_place else None
+
+    def agreed(self, ours: list[str]) -> dict | None:
+        return next((one for one in agreed_places() if fnmatchcase(self.key, one["match"])
+                     and ours == [one["gti"]] and self.rust.functions == [one["rust"]]), None)
 
     @property
     def other_place(self) -> bool:
         return bool(self.new and self.new.kind == self.rust.kind == REJECT and self.new.functions
-                    and self.rust.functions and not any(same_function(ours, theirs) for ours in self.new.functions
-                                                        for theirs in self.rust.functions))
+                    and self.rust.functions and not self.meets(self.new.functions))
+
+    def meets(self, ours: list[str]) -> bool:
+        return any(same_function(one, theirs) for one in ours for theirs in self.rust.functions)
+
+    @property
+    def behind_place(self) -> str:
+        """Where a wrong program is rejected behind what stops it, or "" if it is not rejected there."""
+        if not self.new or self.rust.kind != REJECT or REJECT not in (self.new.beside_error, self.new.behind_refusal):
+            return ""
+        ours = self.new.behind_functions
+        if not ours or not self.rust.functions:
+            return NO_PLACE
+        return AT_FAULT if self.meets(ours) else AGREED if self.agreed(ours) else IN_ANOTHER
+
+    @property
+    def not_compared(self) -> bool:
+        """Both reject it, and one of them does not say where."""
+        return bool(self.new and self.new.kind == self.rust.kind == REJECT
+                    and not (self.new.functions and self.rust.functions))
 
     @property
     def misbehaves(self) -> bool:
@@ -268,6 +291,8 @@ class Result:
         return (self.gti, self.outcome) if checker == CURRENT else (self.new, self.new_outcome)
 
 
+AT_FAULT, AGREED, IN_ANOTHER, NO_PLACE = ("in the function that rustc blames", "at an agreed place",
+                                          "in another function, which proves nothing", "without a place to compare")
 ACCEPTED, AMBIGUOUS, NO_BODY, UNJUDGED = "accepted", "ambiguous", "without a body", "unjudged"
 
 
@@ -354,8 +379,7 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     if not report.reached:
         return Verdict(NOT_REACHED), report
     if report.counts["rejected"]:
-        return Verdict(REJECT, sorted({r.kind for r in report.rejections}), functions=sorted(
-            {rust_name(name) for name, verdict in report.bodies.values() if verdict == "rejected"})), report
+        return Verdict(REJECT, sorted({r.kind for r in report.rejections}), functions=rejected_functions(report)), report
     if report.taken_back:
         return Verdict(TAKEN_BACK, message=report.reasons[0]), report
     kind, message = ACCEPT, ""
@@ -379,6 +403,10 @@ def rust_name(body: str) -> str:
     """What the Rust programs call the function of a body, with its class."""
     *classes, name = body.split("::")
     return "::".join([*classes[-1:], RUST_NAMES.get(name, name)])
+
+
+def rejected_functions(report: region_check.Report) -> list[str]:
+    return sorted({rust_name(name) for name, verdict in report.bodies.values() if verdict == "rejected"})
 
 
 def functions_by_verdict(report: region_check.Report) -> tuple[list[str], list[str]]:
@@ -449,29 +477,28 @@ def marked_lines(output: str, mark: str) -> list[str]:
                                 mark + "NO MIR", mark + "taken"))]
 
 
-def judge_beside_error(output: str, mark: str = "beside-error ") -> tuple[str, list[str], list[str]]:
-    """The new checker on MIR that an internal error left behind, or "" without one.
+def judge_beside_error(output: str, mark: str = "beside-error ") -> Verdict:
+    """The new checker on MIR that an internal error left behind, with the kind "" without one.
 
     With the mark `past-refusal ` it is the MIR of a program that today's checker refuses.
-
-    The lists are those of `functions_by_verdict`.
     """
     marked = marked_lines(output, mark)
     if not marked:
-        return "", [], []
+        return Verdict("")
     if marked == ["NO MIR"]:
-        return "no MIR", [], []
+        return Verdict("no MIR")
     try:
         report = region_check.read("\n".join(f"region-check {line}" for line in marked))
     except region_check.NotJudged:
-        return NOT_JUDGED, [], []
+        return Verdict(NOT_JUDGED)
     if not report.reached:
-        return NOT_REACHED, [], []
+        return Verdict(NOT_REACHED)
     if report.counts["rejected"]:
-        return REJECT, [], []
+        return Verdict(REJECT, functions=rejected_functions(report))
     if report.counts["unsupported"]:
-        return UNSUPPORTED, *functions_by_verdict(report)
-    return ACCEPT, [], []
+        accepted, unjudged = functions_by_verdict(report)
+        return Verdict(UNSUPPORTED, accepted=accepted, unjudged=unjudged)
+    return Verdict(ACCEPT)
 
 
 def outcome(gti: Verdict, rust: Verdict) -> str:
@@ -618,14 +645,22 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
                                tools.work))
     if not tools.new:
         return gti, None
-    status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors",
-                             tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
+    def ask(words: str) -> tuple[int, str]:
+        return invoke(["/usr/bin/env", region_check.ENVIRONMENT + words, tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
+
+    # `past-refusals` makes the check an analysis of its own. The verdict is that of the build's.
+    status, output = ask(",beside-errors")
     new, _ = judge_new(status, output, source,
                        mir.read_text(encoding="utf-8") if mir.exists() else None)
-    new.behind_refusal, _, _ = judge_beside_error(output, "past-refusal ")
-    new.beside_error, accepted, unjudged = judge_beside_error(output)
-    if new.beside_error:
-        new.accepted, new.unjudged = accepted, unjudged
+    refused, broken = Verdict(""), judge_beside_error(output)
+    if new.kind in (NOT_REACHED, TAKEN_BACK) or new.kind == ICE and broken.kind in ("", "no MIR"):
+        _, output = ask(",past-refusals,beside-errors")
+        refused = judge_beside_error(output, "past-refusal ")
+        broken = judge_beside_error(output) if new.kind != ICE or not broken.kind else broken
+    new.behind_refusal, new.beside_error = refused.kind, broken.kind
+    new.behind_functions = broken.functions or refused.functions
+    if broken.kind:
+        new.accepted, new.unjudged = broken.accepted, broken.unjudged
     mir.unlink(missing_ok=True)
     return gti, new
 
@@ -713,13 +748,15 @@ def load_reviewed(path: Path) -> list[Entry]:
 
 
 def judged_by_shape(results: list[Result]) -> dict[str, list[int]]:
-    """By shape: wrong pairs that the new checker rejects, of how many; right ones that it accepts, of how many."""
+    """By shape: wrong pairs that the new checker rejects, of how many; right ones that it accepts, of how many.
+
+    A rejection in another function than rustc's is none."""
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
     for result in results:
         if result.rust.kind in (REJECT, ACCEPT):
             at = 0 if result.rust.kind == REJECT else 2
             row = counts[shape_of(parse_key(result.key))]
-            row[at] += bool(result.new) and result.new.kind == result.rust.kind
+            row[at] += bool(result.new) and result.new.kind == result.rust.kind and not result.rejected_elsewhere
             row[at + 1] += 1
     return dict(counts)
 
@@ -807,6 +844,65 @@ def opened(listed: dict, compiler: str, work: Path) -> list[str]:
             found.append(f"no pair contains {entry['form']}, and GTI "
                          + (f"refuses it for another reason now ({' '.join(codes) or 'no error'})" if status else "takes it now"))
     return found
+
+
+def analyses(results: list[Result]) -> str:
+    own = sum(r.new.kind not in BROKEN and r.new.kind != NOT_REACHED for r in results if r.new)
+    beside = sum(bool(r.new.beside_error) and not r.new.behind_refusal for r in results if r.new)
+    second = sum(bool(r.new.behind_refusal) for r in results if r.new)
+    return (f"  {own} of {len(results)} pairs have their verdict from the build's own analysis. No verdicts: {beside} are read beside "
+            f"an internal error, {second} in a second analysis without today's borrow errors")
+
+
+def left_out(results: list[Result], checkers: list[str]) -> list[str]:
+    """What a check leaves out or a list excuses, with the number of pairs. Nothing is left out silently."""
+    lines: list[str] = []
+
+    def count(what: str, found: list[Result], why: str = "") -> None:
+        if found:
+            lines.append(f"  {len(found):>5}  {what}" + (f": {why}" if why else "") + f"\n         {found[0].key}")
+
+    routes = {r.key: find_route(parse_key(r.key).route) for r in results}
+    wrong_ones = [r for r in results if r.rust.kind == REJECT]
+    called = [r for r in results if parse_key(r.key).use == CALLED]
+    count("not asked whether both kinds are there: the same program as another one", called)
+    count("not asked whether both kinds are there: a route that is wrong for any caller",
+          [r for r in results if routes[r.key].unrelated and parse_key(r.key).use != CALLED])
+    single = {r.key for r in wrong_ones if len(r.rust.blamed) <= 1 and len(r.rust.codes) <= 1}
+    quiet = {r.key for r in wrong_ones if parse_key(r.key).event == "none"}
+    count("not asked whether the error is there without the event: the pair has no event",
+          [r for r in wrong_ones if r.key in single & quiet])
+    count("not asked whether the error is there without the event: the route is wrong without one",
+          [r for r in wrong_ones if r.key in single - quiet and (
+              routes[r.key].inner or routes[r.key].never or routes[r.key].unrelated)])
+    count("the Rust program lacks a relation, as the route wants", [r for r in wrong_ones if r.rust.relation and routes[r.key].unrelated])
+    count("the Rust program lacks a relation, as the shape wants",
+          [r for r in wrong_ones if r.rust.relation and not routes[r.key].unrelated and shape_of(parse_key(r.key)) in LACKS_RELATION])
+    count("an internal error in only one of the two forms, with an issue",
+          [r for r in results if any((checker, r.key) in CRASHES_IN_ONE_FORM for checker in checkers)])
+    count(f"{CURRENT} accepts it, and it did not run, because it did not build", [r for r in results if r.outcome == UNSOUND and not r.runs])
+    if NEW not in checkers:
+        return lines
+    recorded = json.loads(JUDGED.read_text(encoding="utf-8"))
+    for name, what, found in (
+            ("too_strict", "right, and rejected", [r for r in results if r.new_outcome == STRICT]),
+            ("accepted_behind", "wrong, and accepted behind a stop",
+             [r for r in wrong_ones if ACCEPT in (r.new.beside_error, r.new.behind_refusal)]),
+            ("rejected_behind", "right, and rejected behind a stop",
+             [r for r in results if r.rust.kind == ACCEPT and REJECT in (r.new.beside_error, r.new.behind_refusal)])):
+        for entry in recorded[name]:
+            count(f"on the list, {what}, {entry['match']}", [r for r in found if fnmatchcase(r.key, entry["match"])], entry["reason"])
+    count("wrong, and both reject it, but one of them does not say where", [r for r in results if r.not_compared])
+    count("wrong, and also rejected in a function that rustc does not blame", [
+        r for r in wrong_ones if r.new.kind == REJECT and not r.other_place
+        and not all(any(same_function(ours, theirs) for theirs in r.rust.functions) for ours in r.new.functions)])
+    for place in (AT_FAULT, AGREED, IN_ANOTHER, NO_PLACE):
+        count(f"wrong, and rejected behind a stop {place}", [r for r in results if r.behind_place == place])
+    unknown = [r for r in results if r.new.kind not in (ACCEPT, REJECT) and not r.new.kind.startswith(UNSUPPORTED)
+               and r.new.beside_error in ("", "no MIR") and r.new.behind_refusal in ("", "no MIR")]
+    for kind in (REJECT, ACCEPT):
+        count(f"rustc says {kind}, and nothing shows what {NEW} would say", [r for r in unknown if r.rust.kind == kind])
+    return lines
 
 
 def print_not_generated(listed: dict) -> None:
@@ -1322,6 +1418,7 @@ def run(args: argparse.Namespace) -> int:
     known = Counter((r.outcome, e.issue, e.reason) for r in differences
                     if (e := explained[id(r)]) is not None)
     if args.new:
+        print(analyses(results))
         print(f"\nwhy {NEW} did not judge:")
         print("\n".join(unjudged(results)))
         beside = Counter((r.rust.kind, r.new.beside_error) for r in results if r.new.beside_error)
@@ -1362,13 +1459,17 @@ def run(args: argparse.Namespace) -> int:
         reasons = Counter((r.gti.message if r.gti.kind == OTHER else "rust: " + r.rust.message)[:100]
                           for r in results if r.outcome == INVALID)
         print("\nnot compared:")
-        for reason, count in reasons.most_common(12):
+        for reason, count in reasons.most_common():
             example = next(r.key for r in results if r.outcome == INVALID and reason in
                           (r.gti.message[:100], ("rust: " + r.rust.message)[:100]))
             print(f"  {count:>5}  {reason}\n         {example}")
     if args.json:
         Path(args.json).write_text(
-            json.dumps([asdict(r) for r in results], indent=1) + "\n", encoding="utf-8")
+            json.dumps([asdict(r) | {"elsewhere": r.rejected_elsewhere, "accepted_wrong": r.accepted_wrong}
+                        for r in results], indent=1) + "\n", encoding="utf-8")
+    if omitted := left_out(results, checkers):
+        print("\nleft out of a check, or excused by a list:")
+        print("\n".join(omitted))
     for how, meaning in ((AMBIGUOUS, f"{NEW} accepts a function of that name in another class"),
                          (NO_BODY, "no function of the GTI program has that name, so nothing compares it")):
         if unknown := [r for r in results if r.blamed_as(how)]:
@@ -1430,6 +1531,8 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated
               and shape_of(parse_key(r.key)) not in LACKS_RELATION]
+    if getattr(args, "problems", None):
+        Path(args.problems).write_text(json.dumps(kinds) + "\n", encoding="utf-8")
     if kinds:
         print("\n".join(kinds))
     if args.check is None:
@@ -1477,6 +1580,7 @@ def main() -> int:
     runner.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     runner.add_argument("--keep", help="write the programs to this directory")
     runner.add_argument("--json", help="write every result to this file")
+    runner.add_argument("--problems", metavar="FILE", help="write what fails the run to this file")
     runner.add_argument("--all", action="store_true", help="also list explained differences")
     runner.add_argument("--check", choices=("unsound", "all"),
                         help="fail on an unexplained difference of this kind, or a stale entry")

@@ -369,6 +369,8 @@ class Measured:
     # What the new checker says about a program that something else stopped first. No verdict:
     # such a program counts as not judged. But a wrong one that it would accept has to be seen.
     behind: str = ""
+    # The new checker accepts it, and it did not run, because today's compiler does not build it.
+    unbuilt: bool = False
 
 
 def behind_stop(entry: Entry, output: str) -> str:
@@ -397,7 +399,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     if options.proof and not options.proof.search(output):
         raise ValueError(f"{entry.name}: the output lacks /{options.proof.pattern}/, so nothing "
                          "shows that the selected checker ran")
-    verdict, exit_status = classify_gti(status, output), None
+    verdict, exit_status, unbuilt = classify_gti(status, output), None, False
     if options.new:
         verdict = shadow_verdict(
             entry, status, output, source,
@@ -411,8 +413,8 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
             binary.unlink()
         elif not options.new:
             verdict = classify_gti(status, output)
-        # Otherwise today's checker refuses to build it, which says nothing about the
-        # new one.
+        else:  # that says nothing about the new checker
+            unbuilt = True
     todays = options.new and verdict.kind in BROKEN and classify_gti(*invoke(
         [part for part in command if part != region_check.ENVIRONMENT]
         + ["--emit-mir", "-o", os.devnull], work)).kind in BROKEN
@@ -421,7 +423,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
         behind = behind_stop(entry, invoke([
             region_check.ENVIRONMENT + ",past-refusals,beside-errors" if part == region_check.ENVIRONMENT else part
             for part in command] + ["--emit-mir", "-o", os.devnull], work)[1])
-    return Measured(result(entry, verdict, exit_status), verdict, todays, behind)
+    return Measured(result(entry, verdict, exit_status), verdict, todays, behind, unbuilt)
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
@@ -440,6 +442,8 @@ def run(args: argparse.Namespace) -> int:
     if new:
         if pointless := sorted(e.name for e in load(args.reviewer) if e.only_today and e.name in known):
             raise ValueError(f"the new checker does not judge these gaps: {', '.join(pointless)}")
+        if left := [entry for entry in entries if entry.only_today]:
+            print(f"{len(left)} programs only for today's checker:" + "".join(f"\n  {e.name}: {e.only_today}" for e in left))
         entries = [entry for entry in entries if not entry.only_today]
         # A rejection is judged together with its valid pair.
         chosen = {entry.name for entry in entries}
@@ -497,6 +501,9 @@ def run(args: argparse.Namespace) -> int:
         findings += [Finding(e, measured[e.name].behind, "no longer accepted behind a stop: remove `behind`")
                      for e in entries if e.name in listed - hidden]
         todays = sum(measure.todays for measure in measured.values())
+        unbuilt = [name for name, measure in measured.items() if measure.unbuilt]
+        print(f"  {len(unbuilt)} accepted programs did not run, because today's compiler does not build them"
+              + "".join(f"\n    {name}" for name in unbuilt))
         print(f"  {todays} of the internal errors happen without the new checker too")
         unfinished = sum(m.verdict.message == INCOMPLETE for m in measured.values())
         print(f"  {unfinished} programs have {INCOMPLETE}")

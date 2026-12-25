@@ -81,6 +81,8 @@ class Found:
     places: list[tuple[str, int | None]] = field(default_factory=list)
     why: str = ""
     causes: tuple[str, ...] = ()    # of an outcome that is not `accept`, without names of the program
+    accepted: tuple[str, ...] = ()  # functions of which every body is accepted
+    second: bool = False            # judged in an analysis of its own, without today's borrow errors
     default: str = ""               # what is wrong with the compiler's answer when the checker is the default
 
 
@@ -111,7 +113,7 @@ def judge(status: int, output: str) -> Found:
     kind = ("reject" if report.counts["rejected"] else "unsupported" if report.counts["unsupported"] else "accept")
     causes = {r.kind for r in report.rejections} if kind == "reject" else set(report.reasons)
     return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
-                 tuple(sorted(causes)))
+                 tuple(sorted(causes)), tuple(sorted({name for name, _ in report.bodies.values() if region_check.accepts(report, name)})))
 
 
 def source_reasons(folder: Path) -> dict[str, str]:
@@ -144,6 +146,10 @@ def outcome(expected: dict, shared: list[str], found: Found) -> str:
     if found.kind not in ("accept", "reject", "unsupported"):
         return found.kind
     if found.kind == "unsupported":
+        # Another body gets no verdict, and the one with the fault is accepted.
+        blamed = expected.get("in", []) if expected["expect"] == "reject" else []
+        if blamed and (any if expected.get("every") else all)(function in found.accepted for function in blamed):
+            return ACCEPTED
         return UNSUPPORTED
     if expected["expect"] == "accept":
         return RIGHT if found.kind == "accept" else FALSE
@@ -181,12 +187,19 @@ class Gate:
     def check(self, source: Path, mode: str) -> Found:
         # A program that needs the concurrent profile says so itself, or the compiler does.
         chosen = profile(source.read_text(encoding="utf-8"))
+        def ask(words: str) -> tuple[int, str]:
+            return invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
+                           *arguments, "--emit-mir", "-o", os.devnull], source.parent)
+
         for arguments in (chosen, ["--execution-profile", "concurrent"]):
-            status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={mode}", self.compiler, source.name,
-                                     *arguments, "--emit-mir", "-o", os.devnull], source.parent)
+            status, output = ask("all")
             if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", output):
                 break
         found = judge(status, output)
+        # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
+        if mode != "all" and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
+            found = judge(*ask(mode))
+            found.second = True
         if self.args.default_setting is not None:
             found.default = as_default(found, *self.compile(source, arguments, self.args.default_setting))
             if found.default:
@@ -301,7 +314,13 @@ class Gate:
             self.report(name, {p: listed[p]["expect"] for p in there}, {
                 p: (outcome(listed[p], one.get("shared", []), f),
                     " ".join(f"{function}:{line}" for function, line in f.places) or f.why) for p, f in found.items()})
+            second = [p for p, f in found.items() if f.second]
+            print(f"  judged in the build's own analysis: {len(found) - len(second)}"
+                  + (f"; in one of its own, since today's checker stops them: {len(second)}" if second else ""))
             self.split({p: f for p, f in found.items() if listed[p]["expect"] == "accept"})
+            if unplaced := [p for p, e in listed.items() if e["expect"] == "reject" and not e.get("in") and not e.get("lines")]:
+                print(f"  no place to compare for {len(unplaced)} wrong programs, so any rejection "
+                      f"{'outside the shared functions ' if one.get('shared') else ''}counts: {', '.join(unplaced[:3])}, ...")
             if different := {p: e["differs"] for p, e in listed.items() if "differs" in e}:
                 print("".join(f"  rustc refuses {p}: {why}\n" for p, why in different.items()), end="")
 
@@ -310,8 +329,11 @@ class Gate:
             return
         root = ROOT / "examples"
         projects = {f.parent for f in root.rglob("gti.toml")}
-        files = {str(f.relative_to(root).with_suffix("")): f for f in sorted(root.rglob("*.gti"))
-                 if not projects & set(f.parents) and re.search(r"^(async )?int main\(", f.read_text(encoding="utf-8"), re.M)}
+        alone = [f for f in sorted(root.rglob("*.gti")) if not projects & set(f.parents)]
+        files = {str(f.relative_to(root).with_suffix("")): f for f in alone
+                 if re.search(r"^(async )?int main\(", f.read_text(encoding="utf-8"), re.M)}
+        if left := [str(f.relative_to(root)) for f in alone if f not in files.values()]:
+            print(f"examples: {len(left)} files without `main` are judged only where another program imports them: {', '.join(left)}")
         with ThreadPoolExecutor(self.args.jobs) as pool:
             found = dict(zip(files, pool.map(lambda f: self.check(f, "all"), files.values())))
         self.report("examples", dict.fromkeys(files, "accept"), {
@@ -390,12 +412,15 @@ class Gate:
                 self.problems.append(f"{name}: needs --rust-verdicts, made by `rust_borrow_comparison.py rustc`")
                 continue
             with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
-                file = Path(folder) / "results.json"
+                file, failed = Path(folder) / "results.json", Path(folder) / "problems.json"
                 run = subprocess.run(
                     [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", self.compiler,
                      "--new", self.compiler, "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
-                     "--jobs", str(self.args.jobs), "--json", file, "--only", one["match"]], capture_output=True, text=True)
+                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed, "--only", one["match"]], capture_output=True, text=True)
                 results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
+                # What the comparison itself finds wrong with these pairs.
+                self.problems += [f"{name}: {found}" for found in (json.loads(failed.read_text(encoding="utf-8")) if failed.exists()
+                                                                   else ["the comparison did not end"])]
             if self.args.default_setting is not None:
                 self.pairs_as_default(name, results)
             if len(results) != one["pairs"]:
@@ -426,7 +451,7 @@ class Gate:
         text = run.stdout + run.stderr
         if self.args.output:
             (self.args.output / "past_bugs.txt").write_text(text, encoding="utf-8")
-        print("past bugs: " + "\n".join(re.findall(r"^\d+ programs, .*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
+        print("past bugs: " + "\n".join(re.findall(r"^\d+ programs\b.*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
         self.problems += [f"past bugs: {line}" for line in re.findall(r"^FAIL (.*)", text, re.M)]
         if not re.search(r"^  0 of the [1-9]\d* judged programs that must be rejected are accepted", text, re.M):
             self.problems.append(f"past bugs: no line says that no wrong one is accepted: {text[-300:]}")
@@ -467,6 +492,8 @@ BODY = {"relation-missing", "not-static"}
 def pair_outcome(result: dict, caller_blamed: bool) -> str:
     """The outcome of a generated pair. LC-7 puts some errors at the call, where rustc has them in the body."""
     said, new = result["rust"]["kind"], result["new"]
+    if result["accepted_wrong"]:
+        return ACCEPTED
     if new["kind"] in ("crash", "unsupported"):
         return CRASH if new["kind"] == "crash" else UNSUPPORTED
     if new["kind"].startswith("accept"):
@@ -475,6 +502,8 @@ def pair_outcome(result: dict, caller_blamed: bool) -> str:
         return NOT_JUDGED
     if said == "accept":
         return FALSE
+    if result["elsewhere"]:
+        return ELSEWHERE
     if caller_blamed and "lifetime-too-short" in new["codes"]:
         return RIGHT
     # A false rejection may come beside the right one.

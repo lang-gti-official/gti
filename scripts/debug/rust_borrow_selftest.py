@@ -376,8 +376,8 @@ class VerdictTest(unittest.TestCase):
 
     def test_an_accepted_function_beside_an_internal_error_is_found(self) -> None:
         text = report((("put", "accepted"), ("main", "unsupported"))).replace("region-check ", "beside-error ")
-        self.assertEqual(comparison.judge_beside_error(text), ("unsupported", ["put"], ["main"]))
-        self.assertEqual(comparison.judge_beside_error("beside-error NO MIR"), ("no MIR", [], []))
+        self.assertEqual(comparison.judge_beside_error(text), Verdict("unsupported", accepted=["put"], unjudged=["main"]))
+        self.assertEqual(comparison.judge_beside_error("beside-error NO MIR"), Verdict("no MIR"))
         new = Verdict(comparison.ICE, beside_error="unsupported", accepted=["put"], unjudged=["main"])
         self.assertEqual(comparison.Result("k", "", new, Verdict(REJECT, functions=["put"]), new=new).accepted_wrong, ["put"])
 
@@ -409,6 +409,32 @@ class VerdictTest(unittest.TestCase):
             self.assertEqual((shape in found[REJECT], shape in found["accept"]), (wrong, right))
         self.assertTrue(any(shape in line for line in comparison.check_proof([pair(REJECT, REJECT, "g")])))
         self.assertTrue(any("stale" in line for line in comparison.check_proof([])))
+        self.assertEqual([comparison.judged_by_shape([pair(REJECT, REJECT, name)])[shape] for name in "fg"], [[1, 1, 0, 0], [0, 1, 0, 0]])
+
+    def test_a_rejection_behind_a_stop_has_a_place_too(self) -> None:
+        def behind(*functions: str, rust: tuple[str, ...] = ("f",)) -> str:
+            text = report([(name, "rejected") for name in functions]).replace("region-check ", "past-refusal ")
+            said = comparison.judge_beside_error(text, "past-refusal ")
+            self.assertEqual((said.kind, said.functions), (REJECT, sorted(functions)))
+            return comparison.Result("k", "", Verdict(REJECT), Verdict(REJECT, functions=list(rust)), new=Verdict(
+                comparison.NOT_REACHED, behind_refusal=said.kind, behind_functions=said.functions)).behind_place
+        self.assertEqual([behind("f"), behind("f", "g"), behind("g"), behind("f", rust=())],
+                         [comparison.AT_FAULT, comparison.AT_FAULT, comparison.IN_ANOTHER, comparison.NO_PLACE])
+
+    def test_what_is_left_out_is_printed(self) -> None:
+        def pair(key: str, rust: str, new: str, **more) -> comparison.Result:
+            kinds = {(REJECT, REJECT): "agree", ("accept", REJECT): comparison.STRICT}
+            return comparison.Result(key, "agree", Verdict(rust), Verdict(rust, functions=["main"]), runs={}, new=Verdict(new, **more),
+                                     new_outcome=kinds.get((rust, new), ""))
+        late, plain = "int/class/late_reader.local/once/none/value", "int/class/push/once/none/value"
+        def said(*results: comparison.Result) -> str:
+            return "\n".join(comparison.left_out(list(results), [comparison.CURRENT, comparison.NEW]))
+        self.assertIn("on the list, right, and rejected, */late_reader.*: By LC-5", said(pair(late, "accept", REJECT)))
+        self.assertIn("rejected behind a stop in another function", said(pair(
+            plain, REJECT, comparison.NOT_REACHED, behind_refusal=REJECT, behind_functions=["g"])))
+        self.assertIn("nothing shows what", said(pair(plain, REJECT, comparison.NOT_REACHED)))
+        self.assertIn("one of them does not say where", said(pair(plain, REJECT, REJECT)))
+        self.assertNotIn("does not say where", said(pair(plain, REJECT, REJECT, functions=["main"])))
 
 
 class MemoryCheckTest(unittest.TestCase):

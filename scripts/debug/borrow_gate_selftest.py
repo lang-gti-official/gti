@@ -91,6 +91,10 @@ class Judge(unittest.TestCase):
                 ({"expect": "reject"}, at(("help", 7), ("f", 1)), RIGHT),
                 ({"expect": "reject"}, Found("accept"), ACCEPTED), ({"expect": "accept"}, Found("accept"), RIGHT),
                 ({"expect": "accept"}, at(("f", 7)), FALSE), ({"expect": "reject"}, Found("unsupported"), UNSUPPORTED),
+                ({"expect": "reject", "in": ["f"]}, Found("unsupported", accepted=("f",)), ACCEPTED),
+                ({"expect": "reject", "in": ["f", "g"]}, Found("unsupported", accepted=("f",)), UNSUPPORTED),
+                ({"expect": "reject", "in": ["f", "g"], "every": True}, Found("unsupported", accepted=("f",)), ACCEPTED),
+                ({"expect": "accept", "in": ["f"]}, Found("unsupported", accepted=("f",)), UNSUPPORTED),
                 ({"expect": "accept"}, Found(CRASH), CRASH)):
             with self.subTest(expected=expected, found=found):
                 self.assertEqual(gate.outcome(expected, ["help"], found), said)
@@ -105,7 +109,8 @@ class Judge(unittest.TestCase):
 
     def test_a_pair(self) -> None:
         def result(rust: str, new: str, relation: bool = False, codes: tuple[str, ...] = ()) -> dict:
-            return {"rust": {"kind": rust, "relation": relation}, "new": {"kind": new, "codes": list(codes)}}
+            return {"rust": {"kind": rust, "relation": relation}, "new": {"kind": new, "codes": list(codes)},
+                    "elsewhere": False, "accepted_wrong": []}
         for given, blamed, said in (
                 (result("reject", "accept"), False, ACCEPTED), (result("accept", "accept"), False, RIGHT),
                 (result("reject", "accepted, bodies not confirmed"), False, ACCEPTED),
@@ -115,7 +120,10 @@ class Judge(unittest.TestCase):
                 (result("reject", "reject", True, ("lifetime-too-short",)), False, ELSEWHERE),
                 (result("reject", "reject", False, ("relation-missing",)), False, ELSEWHERE),
                 (result("reject", "reject", False, ("relation-missing", "written-while-borrowed")), False, RIGHT),
-                (result("reject", "reject", True, ("lifetime-too-short",)), True, RIGHT)):
+                (result("reject", "reject", True, ("lifetime-too-short",)), True, RIGHT),
+                (result("reject", "reject", False, ("written-while-borrowed",)) | {"elsewhere": True}, False, ELSEWHERE),
+                (result("reject", "reject", True, ("lifetime-too-short",)) | {"elsewhere": True}, True, ELSEWHERE),
+                (result("reject", "unsupported") | {"accepted_wrong": ["f"]}, False, ACCEPTED)):
             with self.subTest(given=given, blamed=blamed):
                 self.assertEqual(gate.pair_outcome(given, blamed), said)
 

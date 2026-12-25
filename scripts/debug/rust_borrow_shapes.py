@@ -5128,12 +5128,12 @@ def statement_ends() -> tuple[Route, ...]:
                     body = f"{before} {inside} {step.replace('$V', '#').replace('$N', '%').replace('$', value).replace('#', '$V')}"
                     give = (f"expected<int, int> run(int& k, bool c) {{ {body} return {read}; }}\n",
                             f"fn run(k: &i32, c: bool) -> Result<i32, i32> {{ {body} Ok({read}) }}\n")[at]
-                    if waits:
-                        give = AWAITING[at] + (f"async int run(int& k, bool c) {{ {body} return {read}; }}\n",
-                                               f"async fn run(k: &i32, c: bool) -> i32 {{ {body} {read} }}\n")[at]
+                    if waits:  # not `run`: a report could not tell it from `std::async::run`
+                        give = AWAITING[at] + (f"async int waits(int& k, bool c) {{ {body} return {read}; }}\n",
+                                               f"async fn waits(k: &i32, c: bool) -> i32 {{ {body} {read} }}\n")[at]
                 texts.append((STATEMENT[at] + give).replace("$V", kind).replace("$N", near[at]))
             routes.append(declared(f"{name}_{side}", tuple(texts), main,
-                                   ("int m = std::async::run(run(k, true));", "let m = run_task(run(&k, true));") if waits else
+                                   ("int m = std::async::run(waits(k, true));", "let m = run_task(waits(&k, true));") if waits else
                                    ("int m = run(k, true).value();", "let m = run(&k, true).unwrap();"),
                                    side == "wrong", f"{name}_right", "statement_end"))
 

@@ -107,9 +107,7 @@
   {"match": "*/late_reader.*", "reason": "By LC-5 a call borrows a plain receiver after its arguments, so GTI accepts these pairs. The new checker still borrows it before them. The repair is planned."},
   {"match": "*/late_receiver.*", "reason": "By LC-5 a call borrows a plain receiver after its arguments, so GTI accepts these pairs. The new checker still borrows it before them. The repair is planned."}
  ],
- "accepted_behind": [
-  {"match": "*/constructor_lifetime.*_named_own_*_wrong/*", "reason": "#1187: a constructor of a class with a named lifetime stores a parameter that has a lifetime of its own. The need goes into the contract, and callers are judged with it. Rust rejects the constructor."}
- ],
+ "accepted_behind": [],
  "rejected_behind": [
   {"match": "string/enum/stored_function.local/once/read/value", "reason": "`std::function` has one lifetime for everything that its target holds, but converting the closure asks for `static`. Part D of the library repairs it."},
   {"match": "*/declared_operator.read_call_element_self/*", "reason": "A read-only call of a list's element takes the changing `operator[]`. #1507"}
