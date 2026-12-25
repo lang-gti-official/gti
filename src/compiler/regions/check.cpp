@@ -114,6 +114,9 @@ private:
     std::vector<SuggestionNeed> sources;
   };
   std::map<Key, ResultFacts> resultFacts;
+  // All that a body with such an error puts into the slots of its result, also
+  // where the signature allows it: a new name must not lose that.
+  std::map<Key, std::vector<SuggestionNeed>> resultNeeds;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
@@ -599,8 +602,9 @@ private:
       infer(key, generated, missing, report);
     // What the callers provide can also prove what only `return` needs, such
     // as a parameter kept in the receiver and returned with it.
-    const std::set<std::pair<Region, Region>> proven =
-        closure(generated, report.inferred);
+    std::set<Relation> proven;
+    if (!report.inferred.empty())
+      proven = closure(generated, report.inferred);
     // What the callers might also provide if the callees without a body need
     // all they could.
     const bool lacksCallee =
@@ -678,6 +682,8 @@ private:
                const std::vector<std::optional<Relation>> &about) {
     auto &needs = errorNeeds[key];
     needs.clear();
+    auto &whole = resultNeeds[key];
+    whole.clear();
     // The slots of a type argument have no place in the written signature.
     if (!generated.signature || generated.signature->names.size() !=
                                     generated.signature->unwritten.size())
@@ -704,6 +710,44 @@ private:
       const auto shorter = end(relation->second);
       if (longer && shorter)
         needs.back() = {*longer, *shorter};
+    }
+    // The slot of the result that a need is about.
+    const auto slotOf =
+        [](const SuggestionNeed &need) -> std::optional<std::size_t> {
+      for (const SuggestionEnd &one : {need.longer, need.shorter})
+        if (one.kind == SuggestionEnd::Kind::Result)
+          return one.index;
+      return std::nullopt;
+    };
+    std::set<std::size_t> renamed;
+    for (const auto &need : needs)
+      if (const auto slot = need ? slotOf(*need) : std::nullopt)
+        renamed.insert(*slot);
+    if (renamed.empty())
+      return;
+    Problem unwritten = generated.problem;
+    std::erase_if(unwritten.known, [&](const Relation &known) {
+      return generated.resultSlots.contains(known.first) ||
+             generated.resultSlots.contains(known.second);
+    });
+    const std::vector<MissingRelation> held = solve(unwritten).missing;
+    const std::set<Relation> known = closure(generated, {});
+    for (const MissingRelation &missing : held) {
+      const auto longer = end(missing.longer);
+      const auto shorter = end(missing.shorter);
+      if (!longer || !shorter || longer->kind == shorter->kind)
+        continue;
+      const SuggestionNeed need{*longer, *shorter};
+      const auto slot = slotOf(need);
+      // What outlives another lifetime in the slot needs no name there.
+      const bool implied =
+          std::ranges::any_of(held, [&](const MissingRelation &other) {
+            return other.shorter == missing.shorter &&
+                   known.contains({missing.longer, other.longer}) &&
+                   !known.contains({other.longer, missing.longer});
+          });
+      if (slot && renamed.contains(*slot) && !implied)
+        whole.push_back(need);
     }
   }
 
@@ -992,6 +1036,8 @@ private:
         for (const auto &[other, relations] : inferred)
           if (const auto member = suggestionBody(other))
             reliances.push_back({*member, &relations});
+      const auto &whole = resultNeeds[key];
+      needs.insert(needs.end(), whole.begin(), whole.end());
       if (body && complete)
         completeResult(key, *body, needs);
       if (body && promises && (overrides || (!needs.empty() && complete)))
@@ -1059,8 +1105,6 @@ private:
   static std::set<std::pair<Region, Region>>
   closure(const GeneratedBody &generated, const InferredRelations &inferred) {
     std::set<std::pair<Region, Region>> proven;
-    if (inferred.empty())
-      return proven;
     std::map<std::size_t, Region> regionAt{{staticSlotPosition, staticRegion}};
     for (const auto &[region, position] : generated.positionOf)
       regionAt.emplace(position, region);

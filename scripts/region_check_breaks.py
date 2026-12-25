@@ -192,6 +192,11 @@ brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.sou
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
 brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
 
+# --- what a suggested name must keep
+brk('suggestion: a new name forgets what the result held', CHECK, '    if (renamed.empty())', '    if (BROKEN || renamed.empty())')
+brk('suggestion: a longer lifetime counts too', CHECK, 'renamed.contains(*slot) && !implied)', 'renamed.contains(*slot) && (BROKEN || !implied))')
+brk("suggestion: the result's own slots count", CHECK, ' || longer->kind == shorter->kind)', ' || (!BROKEN && longer->kind == shorter->kind))')
+
 
 # --- the signature of a function that a caller's error comes from
 brk('suggestion: a written promise is changed', CHECK, '        writesLifetimes(body->function->returnType()) ||', '        (!BROKEN && writesLifetimes(body->function->returnType())) ||')
