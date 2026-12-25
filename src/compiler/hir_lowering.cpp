@@ -4330,6 +4330,8 @@ private:
   // there. This is a list of what is allowed: anything else may run code that
   // makes a value from the storage of an input, as a call, a compile-time
   // branch, a closure or a destructor can. `std::move` is not on it.
+  // A copy of a T is not a call here. Once copy constructors with a body are
+  // supported (#1498), such a copy has to end the trust.
   [[nodiscard]] static bool onlyPassesValues(const HirBody &body) {
     return body.contextualConstructions.empty() &&
            body.emptyReturnConstructions.empty() &&
