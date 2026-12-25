@@ -3730,6 +3730,22 @@ GETTERS = (
      "  fn get<'s>(&'s self) -> T where T: Made<'s> { self.raw() }\n"
      "  fn raw<'s>(&'s self) -> T where T: Made<'s> { T::make(&self.own) }\n"),
     ("stored", "  T get() { return this.held; }\n", False, "  fn get(&self) -> T { self.held }\n"))
+# The getter fills a local list, which builds the `T` from an object that borrows. No branch is needed.
+FILLED = ("struct Held<lifetime a> {\n  Num<a> number;\n  Held(Num<a> number) : number(number) {}\n};\n"
+          "void fill<std::vector_element T, U>(mut std::vector<T>& list, U value) { list.emplace_back(value); }\n"
+          "class Keeper<std::vector_element T> {\n  mut std::vector<T> list{};\npublic:\n  Keeper() = default;\n"
+          "  void add<U>(U value) mut { this.list.emplace_back(value); }\n  T& first() { return this.list[0u64]; }\n};\n",
+          "#[derive(Clone, Copy)]\nstruct Held<'a> { number: Num<'a> }\n"
+          "impl<'a> Made<'a> for Held<'a> { fn make(from: &'a i32) -> Self { Held { number: Num { value: from } } } }\n"
+          "fn fill<T>(list: &mut Vec<T>, value: T) { list.push(value); }\nstruct Keeper<T> { list: Vec<T> }\n"
+          "impl<T> Keeper<T> {\n  fn add(&mut self, value: T) { self.list.push(value); }\n"
+          "  fn first(&self) -> &T { &self.list[0] }\n}\n")
+NEW_LIST = "mut std::vector<T> list{}; ", "let mut list = vec![]; "
+FILLERS = (
+    ("filled", NEW_LIST[0] + "list.emplace_back($); T kept = list[0u64]; return kept;", NEW_LIST[1] + "list.push(%); list[0]"),
+    ("filled_by_function", NEW_LIST[0] + "fill(list, $); T kept = list[0u64]; return kept;", NEW_LIST[1] + "fill(&mut list, %); list[0]"),
+    ("filled_by_object", "mut Keeper<T> keeper{}; keeper.add($); T kept = keeper.first(); return kept;",
+     "let mut keeper = Keeper { list: vec![] }; keeper.add(%); *keeper.first()"))
 
 
 def generic_getter() -> tuple[Route, ...]:
@@ -3747,6 +3763,26 @@ def generic_getter() -> tuple[Route, ...]:
         if name == "stored":  # the result borrows `number`, so the change is right too
             pair = pair[0], replace(pair[1], never=False, twin="")
         routes += pair
+    for name, gti, rust in FILLERS:
+        for suffix, value, rust_value in (("", "Num(this.own)", "T::make(&self.own)"), ("_stored", "this.held", "self.held")):
+            own = not suffix
+            needs = " where T: Made<'s>" if own else ""
+            functions = [text.replace("$NEEDS", need).replace("$METHODS", get) for text, need, get in zip(
+                GETTER, ("", " + Made<'s>" if own else ""),
+                (f"  T get() {{ {gti.replace('$', value)} }}\n",
+                 f"  fn get<'s>(&'s self) -> T{needs} {{ {rust.replace('%', rust_value)} }}\n"))]
+            functions = (functions[0].replace("class Cell<T>", FILLED[0] + "class Cell<T>")
+                         .replace("class Source<T>", "class Source<std::vector_element T>")
+                         .replace("void mix<T>", "void mix<std::vector_element T>"),
+                         functions[1].replace("struct Cell<T>", FILLED[1] + "struct Cell<T>"))
+            made = ("int number = 4;\n  mut Cell<Held<_>> to = Cell<Held<_>>(Held<_>(Num<_>(number)));\n"
+                    "  mut Source<Held<_>> from = Source<Held<_>>(Held<_>(Num<_>(number)));\n  mix(to, from);",
+                    "let number = 4;\n  let held = Held { number: Num { value: &number } };\n"
+                    "  let mut to = Cell { item: held };\n  let mut from = Source { own: 7, held };\n  mix(&mut to, &from);")
+            pair = scene("generic_getter", name + suffix, functions, made,
+                         ("int n = to.peek().number.value;", "let n = *to.peek().number.value;"),
+                         ("from.add();", "from.add();"), ("std.meta", "std.vector"))
+            routes += pair if own else (pair[0], replace(pair[1], never=False, twin=""))
     return tuple(routes)
 
 
