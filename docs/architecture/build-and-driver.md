@@ -63,9 +63,10 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
-`GTI_REGION_CHECK` turns the check on. A body that the run doesn't judge has to
-be named, so **with the check on, nothing saved is used**, whatever the
-variable's value. A new cache or shortcut asks `regionCheckRequested()` before it
+`GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+An empty value, `0` and `off` turn it off, and an unknown value is an error. A
+body that the run doesn't judge has to be named, so **with the check on, nothing
+saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
 takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.

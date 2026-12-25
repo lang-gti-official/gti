@@ -7,6 +7,8 @@
 #include "gti/semantic_model.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include <map>
 #include <sstream>
 
@@ -288,6 +290,30 @@ std::string formatLinkedBodies(const FrontendResult &built,
   for (const std::string &name : missing)
     out << "region-check NOT JUDGED: " << name << '\n';
   return out.str();
+}
+
+std::optional<std::string> settleRegionCheckSetting() {
+  const char *const set = std::getenv("GTI_REGION_CHECK");
+  if (!set)
+    return std::nullopt;
+  const std::string_view value = set;
+  static constexpr std::string_view on[] = {"1",
+                                            "all",
+                                            "beside-errors",
+                                            "all,beside-errors",
+                                            "past-refusals",
+                                            "all,past-refusals"};
+  if (std::ranges::find(on, value) != std::end(on))
+    return std::nullopt;
+  if (value.empty() || value == "0" || value == "off") {
+    ::unsetenv("GTI_REGION_CHECK");
+    return std::nullopt;
+  }
+  std::string message =
+      "unknown value '" + std::string(value) + "' of GTI_REGION_CHECK; use ";
+  for (const std::string_view one : on)
+    message += std::string(one) + ", ";
+  return message + "or 0 or off for no check";
 }
 
 } // namespace lang

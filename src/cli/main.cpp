@@ -5452,6 +5452,10 @@ int main(int argc, char *argv[]) {
     return *status;
   lang::cli::startCompilerHeap();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
+  if (const auto wrong = lang::settleRegionCheckSetting()) {
+    std::cerr << "gti: " << *wrong << '\n';
+    return exitCode(ExitStatus::Usage);
+  }
   // Permit presentation options before a subcommand, without scanning through
   // operands (e.g. an output file literally named --progress=never).
   int first = 1;

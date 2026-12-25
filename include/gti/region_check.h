@@ -186,6 +186,13 @@ accountedRegionBodies(const FrontendResult &result,
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
+// An empty value, `0` and `off` mean no check and remove the variable, so that
+// from then on it is set exactly when the check is on, here and in the
+// processes this one starts. Returns what is wrong with any other value that
+// `printRegionCheck` doesn't know.
+[[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
+
 // Whether GTI_REGION_CHECK is set. A build then analyses every target: the
 // cache does not say whether this check judged what it holds.
 [[nodiscard]] bool regionCheckRequested();
