@@ -865,15 +865,18 @@ private:
       return existing(Root::Symbol, place.symbol, [&] {
         if (place.capture != 0)
           unsupported("a captured variable");
+        const RegionScheme *scheme =
+            place.capture == 0
+                ? types.scheme(SchemeOwner::Kind::Variable, place.symbol)
+                : nullptr;
+        if (scheme && scheme->variable)
+          types.checkSignatures(*scheme->variable);
         for (const MirPlace &other : body.places)
           if (other.root == MirPlaceRootKind::Symbol &&
               other.symbol == place.symbol && other.projections.empty())
             return other.type;
-        if (const RegionScheme *scheme =
-                types.scheme(SchemeOwner::Kind::Variable, place.symbol);
-            scheme && scheme->variable)
-          return scheme->variable->erased;
-        return SemanticType(Kind::Unknown);
+        return scheme && scheme->variable ? scheme->variable->erased
+                                          : SemanticType(Kind::Unknown);
       });
     case MirPlaceRootKind::This: {
       const auto found = storageIndex.find({Root::This, 0});

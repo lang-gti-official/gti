@@ -23,6 +23,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lang::regions {
@@ -133,6 +134,14 @@ public:
   [[nodiscard]] std::size_t slots(const SemanticType &type) {
     return layout(type).count;
   }
+
+  // The slots leave out what a callable's signature names. That loses nothing
+  // where the signature binds it, as if nothing were written: such a lifetime
+  // is new at each call. A caller's or class's own lifetime, a `static` one or
+  // a written relation would be lost without a word, so it is reported
+  // (LC-10). `fresh` are the lifetimes that an enclosing signature binds.
+  void checkSignatures(const RegionType &type,
+                       const std::unordered_set<Region> &fresh = {});
 
   // LC-4: what a value of one type requires when it enters a place of a type
   // with the same slots. False when they differ.
@@ -270,8 +279,9 @@ private:
   declarationShape(const RegionScheme &declared, const IntrinsicUse &use);
   // The regions of `type` in slot order.
   void flatten(const RegionType &type, std::vector<Region> &regions) const;
-  [[nodiscard]] std::optional<Typed> concrete(const RegionType &type,
-                                              const SemanticType &actual);
+  [[nodiscard]] std::optional<Typed>
+  concrete(const RegionType &type, const SemanticType &actual,
+           const std::unordered_set<Region> &fresh);
   // Marks what destroying one value observes. A type can own another value of
   // itself; what that one observes is in the marks already if it was met with
   // the same lifetimes, so the marks end as the least set that covers all.

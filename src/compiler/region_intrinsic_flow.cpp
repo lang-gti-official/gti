@@ -226,10 +226,22 @@ std::optional<RegionType> regionTypeOfBase(RegionSchemeProvider &schemes,
   for (const SchemeMember &member : open.members) {
     if (member.kind != SchemeMember::Kind::Base)
       continue;
-    const RegionTypes direct = schemes.substituteRegionTypes(
-        {member.type}, substitution, {}, [] { return staticSchemeRegion; });
+    // Only what a signature binds may be new here. A slot of the base that no
+    // lifetime of the object names is not known to be `static`.
+    std::vector<SchemeRegion> unnamed;
+    const RegionTypes direct =
+        schemes.substituteRegionTypes({member.type}, substitution, {}, [&] {
+          // Above every number in use, and below the schemes' private ones.
+          unnamed.push_back(0x7fffffffu -
+                            static_cast<SchemeRegion>(unnamed.size()));
+          return unnamed.back();
+        });
     if (direct.incomplete || direct.types.size() != 1)
       return std::nullopt;
+    for (const SchemeOutlives::Term &term : freeTerms(direct.types.front()))
+      if (const auto *region = std::get_if<SchemeRegion>(&term);
+          region && std::ranges::find(unnamed, *region) != unnamed.end())
+        return std::nullopt;
     if (auto found = regionTypeOfBase(schemes, direct.types.front(), base))
       return found;
   }

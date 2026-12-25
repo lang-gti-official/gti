@@ -119,10 +119,15 @@ formatRegionReport(const RegionCheckReport &report, bool everyBody,
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the
-// check, and after an internal error its verdicts say nothing.
+// check, and after an internal error its verdicts count for nothing. The reason
+// starts with "refused today: " or "internal error: " when an error is the
+// reason. `besideErrors` adds what the check says about the MIR that an
+// internal error left, each line starting with "beside-error" in place of
+// "region-check", or "beside-error NO MIR".
 [[nodiscard]] std::string formatRegionCheck(const FrontendResult &result,
                                             const RegionCheckReport *report,
-                                            bool everyBody);
+                                            bool everyBody,
+                                            bool besideErrors = false);
 
 // Fills in the bodies without a verdict: `settled` and `unjudged`.
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
@@ -156,9 +161,10 @@ void printUnreachedTarget(std::string_view target);
 
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the
-// report to standard error. `all` lists accepted bodies too. Nothing is shared
-// with the caller's analysis, so its result cannot change. Returns the bodies
-// it accounts for. Without the variable this does nothing.
+// report to standard error. `all` lists accepted bodies too; `beside-errors`
+// and `all,beside-errors` also show what formatRegionCheck adds for them.
+// Nothing is shared with the caller's analysis, so its result cannot change.
+// Returns the bodies it accounts for. Without the variable this does nothing.
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze);

@@ -46,6 +46,18 @@ GTI_UNIT_TEST(region_check_not_judged) {
   error.phase = DiagnosticPhase::Backend;
   result.diagnostics.push_back(error);
   expect(&report, false, "an internal error after the check");
+  const auto beside = [&](const RegionCheckReport *checked,
+                          std::string_view wanted, std::string_view what) {
+    const std::string text = formatRegionCheck(result, checked, false, true);
+    if (!text.contains("NOT JUDGED: internal error: ") ||
+        !text.contains(wanted) || text.contains("region-check total") ||
+        text.contains("region-check summary")) {
+      std::cerr << what << ": " << text;
+      ++failures;
+    }
+  };
+  beside(&report, "beside-error total: ", "a report beside an internal error");
+  beside(nullptr, "beside-error NO MIR", "an internal error before the check");
   return failures;
 }
 

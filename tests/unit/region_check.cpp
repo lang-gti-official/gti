@@ -3229,6 +3229,114 @@ int main() { return 0; }
                 {"quiet", accepted}});
 }
 
+// A callable's slots leave out what its signature names. That is right for a
+// lifetime that the signature binds, and would lose any other one (LC-10).
+GTI_UNIT_TEST(region_check_signature_lifetimes) {
+  constexpr std::string_view outside = "names a lifetime from outside";
+  return check("signature lifetimes", R"(
+import std.functional;
+import std.meta;
+import std.string_view;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+std::function_ref<V<a>()>&<c> result<lifetime a, lifetime b, lifetime c>(
+    std::function_ref<V<b>()>&<c> x) { return x; }
+void takes<lifetime b>(std::function_ref<void(V<b>)> f, V<b> x) {
+  int n = x.n;
+}
+void passes<lifetime a, lifetime b>(std::function_ref<void(V<a>)> f, V<b> x) {
+  takes(f, x);
+}
+int owning<lifetime a>(std::function<void(V<a>)>& f) { return 1; }
+int moveOnly<lifetime a>(std::move_only_function<V<a>()>& f) { return 1; }
+int typeArgument<lifetime a>(std::vector<std::function<void(V<a>)>>& f) {
+  return 1;
+}
+int nested<lifetime a>(std::function<void(std::function<void(V<a>)>&)>& f) {
+  return 1;
+}
+using Alias<lifetime a> = std::function<void(V<a>)>;
+int alias<lifetime a>(Alias<a>& f) { return 1; }
+int always(std::function<void(V<static>)>& f) { return 1; }
+int related(std::function<for<lifetime a> void(V<a>, V<a>)>& f) { return 1; }
+int generic<T>(std::function<void(T)>& f, T x) { return 1; }
+int usesGeneric<lifetime a>(std::function<void(V<_>)>& f, V<a> x) {
+  return generic(f, x);
+}
+class Box<lifetime a> {
+  std::function_ref<void(V<a>)> f;
+public:
+  int n = 1;
+  Box(std::function_ref<void(V<a>)> f) : f(f) {}
+  int count() { return this.n; }
+};
+enum class Choice<lifetime a> { call(std::function_ref<void(V<a>)> f), none };
+int payload<lifetime a>(Choice<a>& choice) {
+  switch (choice) {
+  case Choice::call(auto& f): return 1;
+  case Choice::none: return 0;
+  }
+}
+int functionPointer<lifetime a>(std::function_ptr<V<a>()> f) { return 1; }
+int pointerParameter<lifetime a>(std::function_ptr<void(V<a>)> f) { return 1; }
+int functionResult<lifetime a>(std::function<V<a>()>& f) { return 1; }
+int pointers<lifetime a>(std::vector<std::function_ptr<V<a>()>>& f) {
+  return 1;
+}
+struct G<T> { T item; G(T item) : item(std::move(item)) {} };
+int inGeneric<lifetime a>(G<std::function_ptr<V<a>()>>& f) { return 1; }
+int pointerOfPointer<lifetime a>(
+    std::function_ptr<std::function_ptr<V<a>()>()> f) { return 1; }
+class Result<F> {
+public:
+  std::meta::callable_return_type<F> item;
+  Result(std::meta::callable_return_type<F> item) : item(std::move(item)) {}
+};
+int computedMember<lifetime a>(Result<V<a>()>& r) { return r.item.n; }
+int computed<lifetime a>(std::meta::callable_return_type<V<a>()> r) {
+  return r.n;
+}
+int computedPlain(std::meta::callable_return_type<V<_>()> r) { return r.n; }
+int plain(std::function<void(V<_>)>& f) { return 1; }
+int quantified(std::function<for<lifetime a> void(V<a>)>& f) { return 1; }
+int several(std::function<V<_>(V<_>, V<_>)>& f) { return 1; }
+int text(std::function<std::string_view()>& f) { return 1; }
+int scalars(std::function<int(int)>& f) { return 1; }
+int main() {
+  return 0;
+}
+)",
+               {{"result", unsupported, outside},
+                {"takes", unsupported, outside},
+                {"passes", unsupported, outside},
+                {"owning", unsupported, outside},
+                {"moveOnly", unsupported, outside},
+                {"typeArgument", unsupported, outside},
+                {"nested", unsupported, outside},
+                {"alias", unsupported, outside},
+                {"always", unsupported, outside},
+                {"related", unsupported, outside},
+                {"generic", unsupported, outside},
+                {"usesGeneric", unsupported},
+                {"Box::constructor", unsupported, outside},
+                {"Box::count", unsupported, outside},
+                {"payload", unsupported, outside},
+                {"functionPointer", unsupported, outside},
+                {"pointerParameter", unsupported, outside},
+                {"functionResult", unsupported, outside},
+                {"pointers", unsupported, outside},
+                {"inGeneric", unsupported, outside},
+                {"pointerOfPointer", unsupported, outside},
+                {"computedMember", unsupported, outside},
+                {"computed", unsupported, "input names a lifetime"},
+                {"computedPlain", accepted},
+                {"plain", accepted},
+                {"quantified", accepted},
+                {"several", accepted},
+                {"text", accepted},
+                {"scalars", accepted}});
+}
+
 // A field that keeps an unwritten lifetime takes what `add` gives it, so the
 // caller has to keep that alive. Today's checker refuses `add` itself.
 GTI_UNIT_TEST(region_check_stored_argument) {

@@ -580,6 +580,29 @@ private:
 
 // ---- Written types --------------------------------------------------------
 
+namespace {
+
+// Whether `type` names a lifetime that no signature in it binds.
+bool namesLifetime(const TypeRef &type, std::set<std::string> bound) {
+  if (type.lifetimeBinder)
+    for (const auto &parameter : type.lifetimeBinder->parameters)
+      bound.insert(parameter.name.lexeme);
+  const auto outside = [&](const std::string &name) {
+    return name != "_" && !bound.contains(name);
+  };
+  return (type.referenceLifetime &&
+          outside(type.referenceLifetime->name.lexeme)) ||
+         std::ranges::any_of(type.lifetimeArguments,
+                             [&](const TypeRef &lifetime) {
+                               return outside(lifetime.name.last().lexeme);
+                             }) ||
+         std::ranges::any_of(type.arguments, [&](const TypeRef &argument) {
+           return namesLifetime(argument, bound);
+         });
+}
+
+} // namespace
+
 auto SemanticVisitor::Impl::RegionSchemes::named(const std::string &name,
                                                  Frame &frame) -> SchemeRegion {
   if (name == "_")
@@ -951,6 +974,12 @@ auto SemanticVisitor::Impl::RegionSchemes::describeNominal(Kind kind,
       impl.baseTypeOf(type, impl.currentNamespace));
   if (result.erased == SemanticType::Unknown)
     throw Incomplete{"type '" + nameOf({kind, id}) + "' is unresolved"};
+  // Its result does not say which part comes from which lifetime of the input.
+  if (isClass && isComputed(id) &&
+      std::ranges::any_of(type.arguments, [](const TypeRef &argument) {
+        return namesLifetime(argument, {});
+      }))
+    throw Incomplete{"a computed type's input names a lifetime"};
   // A computed type, such as a reflected member's, is replaced by its result.
   if (result.erased.kind != SemanticType::Class &&
       result.erased.kind != SemanticType::Enum)
