@@ -6,7 +6,7 @@ import std.vector;
 extern "C" { void free(void* p); }
 using List = std::vector<std::string_view>;
 int main() {
-  mut std::function<int(mut List&, mut List&)> first{[](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }};
+  std::function<int(mut List&, mut List&)> first{[](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }};
   mut std::move_only_function<int(mut List&, mut List&) mut> call{[first = std::move(first)](mut List& a, mut List& b) -> int { return first(a, b); }};
   mut List out{};
   {
