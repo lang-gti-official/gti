@@ -151,6 +151,8 @@ BROKEN = (ICE, CRASHED, OVER_LIMIT)
 # Shapes whose wrong pairs are about a relation that a signature leaves out. They have right
 # pairs with the same words, so `unrelated`, which takes a route out of the count, is not for them.
 LACKS_RELATION = ("own_storage_given", "callable_owns_list", "lost_need", "constructor_lifetime")
+# The decided differences in which GTI refuses what rustc accepts in the same words.
+STRICTER_THAN_RUST = ("a task borrows its closure, also when the closure only holds references",)
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
 # The new checker's reason for a body that lowering did not finish.
@@ -951,8 +953,8 @@ def named_differences(results: list[Result]) -> tuple[list[str], list[str]]:
     """Lines that count the decided differences between the languages, and failures.
 
     A program differs when rustc accepts what the rule means and rejects the same words. Were
-    it the other way round, the Rust text would not mean what the rule says, unless the route
-    is wrong in itself: there GTI's rule is the stricter one.
+    it the other way round, the Rust text would not mean what the rule says, unless GTI's rule
+    is the stricter one.
     """
     routes: dict[tuple[str, str], list[Result]] = {}
     for result in results:
@@ -961,7 +963,7 @@ def named_differences(results: list[Result]) -> tuple[list[str], list[str]]:
             routes.setdefault((route.difference, parse_key(result.key).route), []).append(result)
     lines, failures = [], []
     for (name, route), group in routes.items():
-        stricter = find_route(route).never
+        stricter = name in STRICTER_THAN_RUST
         differ = [r for r in group if (r.rust.kind, r.direct.kind) == ((REJECT, ACCEPT) if stricter else (ACCEPT, REJECT))]
         codes = sorted({code for r in differ for code in r.direct.codes})
         counts = ", ".join(f"{checker} accepts {sum(r.judged(checker)[0].kind == ACCEPT for r in differ)}"

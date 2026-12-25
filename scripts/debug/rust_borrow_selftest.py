@@ -272,6 +272,10 @@ class VerdictTest(unittest.TestCase):
         # A route that is wrong in itself has a rule stricter than Rust's.
         stricter = "int/class/task_borrow.typed_reads_outside_moved_wrong/once/none/value"
         self.assertEqual(differences("reject", "accept", stricter)[1], [])
+        # One that both languages refuse shows no difference, and is no fault either.
+        both = "int/class/elided_result.function_text_unwritten/once/none/value"
+        self.assertEqual(differences("reject", "reject", both)[1], [])
+        self.assertEqual(len(differences("reject", "accept", both)[1]), 1)
         for verdicts in (("reject", "reject"), ("accept", "accept"), ("accept", "reject")):
             self.assertGreater(len(differences(*verdicts, stricter)[1]), 0)
         for case in model.shape_cases():

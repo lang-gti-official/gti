@@ -1273,7 +1273,7 @@
   {
    "name": "i1202_kept_in_nested_list_owner_dies",
    "got": "ice",
-   "report": "#1202"
+   "report": "#1394"
   },
   {
    "name": "i1202_kept_two_lifetimes",
@@ -2416,7 +2416,7 @@
   {
    "name": "i1202_kept_in_nested_list_owner_dies",
    "got": "ice",
-   "report": "#1202"
+   "report": "#1394"
   },
   {
    "name": "raw_pointer_reference_returned",

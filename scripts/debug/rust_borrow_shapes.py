@@ -5528,7 +5528,8 @@ def constructor_lifetimes() -> tuple[Route, ...]:
 
 CONSTRUCTOR_LIFETIMES = Group(
     "A constructor's need belongs to its contract only where GTI infers it. A written lifetime that the signature does "
-    "not relate to the object's is an error in the constructor, called or not. Rust writes the base class as a field.",
+    "not relate to the object's is an error in the constructor, called or not. Rust has no unwritten relation: it needs the "
+    "lifetime that GTI infers (LC-7), so the Rust program writes it. Rust writes the base class as a field.",
     (Shape("constructor_lifetime", constructor_lifetimes()),))
 
 
