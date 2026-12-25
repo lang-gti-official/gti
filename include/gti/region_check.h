@@ -102,12 +102,15 @@ struct RegionCheckReport {
 //
 //   region-check total: program=N bodies=N accepted=N rejected=N ...
 //       skipped-empty=N skipped-startup=N skipped-omitted=N unaccounted=N
+//       incomplete=N
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
 //
 // each on one line. `unaccounted` is 0 unless a body was neither judged nor
-// skipped for a named reason. A line or column that is not known is 0. KIND is
-// moved-while-borrowed, destroyed-while-borrowed, written-while-borrowed,
+// skipped for a named reason. `incomplete` counts the unsupported bodies that
+// lowering stopped in, most of them after an error of today's checker. A line
+// or column that is not known is 0. KIND is moved-while-borrowed,
+// destroyed-while-borrowed, written-while-borrowed,
 // borrowed-while-mutably-borrowed, mutably-borrowed-while-borrowed,
 // lifetime-too-short, not-static or relation-missing.
 [[nodiscard]] std::string

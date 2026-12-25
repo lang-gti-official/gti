@@ -2385,7 +2385,7 @@ int main() {
         "line=15 column=3 borrow-line=14 borrow-column=15 file=",
         "region-check reject: kind=destroyed-while-borrowed function=ended "
         "line=24 column=5 borrow-line=24 borrow-column=17 file=",
-        " unaccounted=0 "})
+        " unaccounted=0 incomplete=0 "})
     if (text.find(line) == std::string::npos) {
       std::cerr << "missing: " << line << '\n';
       ++failures;
@@ -2464,6 +2464,11 @@ GTI_UNIT_TEST(region_check_summary) {
   report.bodies[1].errors.resize(2);
   report.bodies[2].verdict = RegionVerdict::Unsupported;
   report.bodies[2].errors.resize(1);
+  report.bodies[2].unsupported["a body that was not lowered completely"] = 1;
+  if (!formatRegionReport(report, false).contains(" incomplete=1 ")) {
+    std::cerr << "an incomplete body is not counted\n";
+    return 1;
+  }
   const std::string line = formatRegionSummary(report);
   if (line != "region-check summary: mir=yes checked=3 accepted=1 rejected=1 "
               "unsupported=1 errors=2 time-us=12\n" ||
@@ -2983,4 +2988,214 @@ int early(mut gti_internal::unique_owner<int> owner,
 }
 }
 )");
+}
+
+// The two views exchange what they borrow.
+GTI_UNIT_TEST(region_check_swapped_texts) {
+  return check("swapped texts", R"(
+import std.string;
+import std.string_view;
+import std.utility;
+int leaves() {
+  std::string outer = "a text that is long enough";
+  mut std::string_view kept = outer.view();
+  {
+    std::string local = "another text that is long enough";
+    mut std::string_view inner = local.view();
+    std::swap(kept, inner);
+  }
+  return int(kept.size());
+}
+int stays() {
+  std::string outer = "a text that is long enough";
+  std::string other = "another text that is long enough";
+  mut std::string_view kept = outer.view();
+  {
+    mut std::string_view inner = other.view();
+    std::swap(kept, inner);
+  }
+  return int(kept.size());
+}
+int main() { return leaves() + stays(); }
+)",
+               {{"leaves", rejected, "conflicts with a borrow"},
+                {"swap", accepted},
+                {"stays", accepted}});
+}
+
+// Programs of an independent review that looked for borrows this check loses.
+GTI_UNIT_TEST(region_check_reviewed_programs) {
+  return check("loops", R"(import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int loopLocal() { int outer = 1; mut View<_> v{outer}; for (mut int i = 0; i < 2; ++i) { int local = i; v = View<_>(local); } return v.get(); }
+int movedThenViewed() { mut std::string s = long_text(); std::string t = std::move(s); s = other_text(); std::string_view v = s.view(); return int(v.size()) - 68 + int(t.size()) - 36; }
+int assignedInLoop() { mut std::string s = long_text(); std::string_view v = s.view(); mut int n = 0; for (mut int i = 0; i < 2; ++i) { n = n + int(v.size()); s = other_text(); } return n; }
+int reassignedOnSecond() { mut std::string s = long_text(); mut std::string_view v = s.view(); mut int i = 0; while (i < 2) { if (i == 1) { s = other_text(); } i = i + int(v.size()); } return i; }
+int doWhileLocal() { int outer = 1; mut View<_> v{outer}; mut int i = 0; do { int local = i; if (i == 0) { v = View<_>(local); } i = i + 1; } while (i < 2); return v.get(); }
+int breakCarries() { int outer = 1; mut View<_> v{outer}; while (yes()) { int local = 5; v = View<_>(local); break; } return v.get(); }
+int continueCarries() { int outer = 1; mut View<_> v{outer}; for (mut int i = 0; i < 3; ++i) { int local = i; if (i == 1) { v = View<_>(local); continue; } } return v.get(); }
+int grownWhileRead() { mut std::vector<int> items{}; items.push_back(1); mut int n = 0; for (int& e : items) { items.push_back(2); n = n + e; } return n; }
+int main() { return 0; }
+)",
+               {{"loopLocal", rejected},
+                {"movedThenViewed", accepted},
+                {"assignedInLoop", rejected},
+                {"reassignedOnSecond", rejected},
+                {"doWhileLocal", rejected},
+                {"breakCarries", rejected},
+                {"continueCarries", rejected},
+                {"grownWhileRead", rejected}}) +
+         check("values", R"(import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+class Plain { public: mut int n = 3; Plain() = default; View look() { return View<_>(this.n); } int&<this> at() { return this.n; } };
+class Loud { public: mut int n = 3; Loud() = default; ~Loud() { this.n = 0; } View look() { return View<_>(this.n); } int&<this> at() { return this.n; } };
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+bool keep(mut std::string_view& into, std::string_view from) { into = from; return true; }
+enum Maybe<lifetime a> { some(int&<a> r), none };
+enum Word { text(std::string_view t), none };
+int read(Maybe<_> m) { switch (m) { case Maybe::some(auto& r): return r; case Maybe::none: return 0; } return 0; }
+int size(Word w) { switch (w) { case Word::text(auto& t): return int(t.size()); case Word::none: return 0; } return 0; }
+int readInExpression() { int n = int((yes() ? long_text() : other_text()).view().size()); return n - 36; }
+int shortCircuit() { std::string base = long_text(); mut std::string_view v = base.view(); bool b = yes() && keep(v, long_text().view()); return int(v.size()) - 36 + (b ? 0 : 1); }
+int switchArm() { std::string keep = long_text(); mut std::string_view v = keep.view(); switch (1) { case 1: v = long_text().view(); break; default: break; } return int(v.size()) - 36; }
+int condition() { std::string keep = long_text(); mut std::string_view v = keep.view(); if ((v = long_text().view()).size() > 0u64) { return int(v.size()) - 36; } return 1; }
+int comma() { int outer = 1; mut View<_> v{outer}; { int local = 5; int z = (v = View<_>(local), 0); } return v.get(); }
+int payloadOfLocal() { mut Word w = Word::none; { std::string local = long_text(); w = Word::text(local.view()); } return size(w) - 36; }
+int payloadOwner() { mut std::string s = long_text(); mut Word w = Word::none; w = Word::text(s.view()); s = other_text(); return size(w) - 36; }
+int arrayOfViews() { int outer = 1; mut View<_>[2] all = {View<_>(outer), View<_>(outer)}; { int local = 2; all[1] = View<_>(local); } return all[1].get() - 2; }
+int main() { return 0; }
+)",
+               {{"readInExpression", accepted},
+                {"shortCircuit", rejected},
+                {"switchArm", rejected},
+                {"condition", rejected},
+                {"comma", rejected},
+                {"payloadOfLocal", rejected},
+                {"payloadOwner", rejected},
+                {"arrayOfViews", rejected}}) +
+         check("guards in arms", R"(import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+class Reads<lifetime a> { public: int&<a> owner; Reads(int&<a> v) : owner(v) {} ~Reads() { int n = this.owner; } };
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<a>> list{}; list.push_back(View<a>(x)); return list; }
+std::vector<View<a>> wrap<lifetime a>(std::vector<View<a>> l) { return l; }
+bool keep<lifetime a>(mut std::vector<View<a>>& into, int&<a> x) { into.push_back(View<a>(x)); return true; }
+std::vector<View<a>> nestedArms<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? (yes() ? list_of(Guard<a>(x).owner) : list_of(y)) : list_of(y); }
+std::vector<View<a>> throughCall<lifetime a>(mut int&<a> x, int&<a> y) { return wrap(yes() ? list_of(Guard<a>(x).owner) : list_of(y)); }
+std::vector<View<a>> readsArms<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? list_of(Reads<a>(y).owner) : wrap(list_of(Reads<a>(y).owner)); }
+std::vector<View<a>> inCondition<lifetime a>(mut int&<a> x, int&<a> y) { return Guard<a>(x).owner == 7 ? list_of(y) : list_of(y); }
+std::vector<View<a>> intoList<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<a>> l = list_of(y); bool b = yes() && keep(l, Guard<a>(x).owner); return l; }
+std::vector<View<a>> switchArms<lifetime a>(mut int&<a> x, int&<a> y) { switch (y) { case 2: return list_of(Guard<a>(x).owner); default: return list_of(y); } return list_of(y); }
+std::vector<View<a>> inLoop<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<a>> l = list_of(y); for (mut int i = 0; i < 2; ++i) { l = i == 0 ? list_of(y) : list_of(Guard<a>(x).owner); } return l; }
+int main() { return 0; }
+)",
+               {{"nestedArms", rejected},
+                {"throughCall", rejected},
+                {"readsArms", accepted},
+                {"inCondition", accepted},
+                {"intoList", rejected},
+                {"switchArms", rejected},
+                {"inLoop", rejected}}) +
+         check("guards", R"(import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+class Quiet<lifetime a> { public: mut int&<a> owner; Quiet(mut int&<a> v) : owner(v) {} };
+class Empty<lifetime a> { public: mut int&<a> owner; Empty(mut int&<a> v) : owner(v) {} ~Empty() {} };
+class Box<lifetime a> { public: mut Guard<a> g; Box(mut int&<a> v) : g(Guard<a>(v)) {} mut int&<a> take() mut { return this.g.owner; } };
+class In<lifetime a> { public: mut Guard<a> g; In(mut int&<a> v) : g(Guard<a>(v)) {} };
+class Out<lifetime a> { public: mut In<a> i; Out(mut int&<a> v) : i(In<a>(v)) {} };
+class Hold2<lifetime a> { public: mut int&<a> first; mut int&<a> other; Hold2(mut int&<a> v, mut int&<a> w) : first(v), other(w) {} ~Hold2() { this.other = 0; } };
+mut int&<a> quietFromGuard<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<a> v = Guard<a>(s); mut Quiet<a> q = Quiet<a>(v.owner); return q.owner; }
+mut int&<a> loopReturn<lifetime a>(mut int&<a> s, mut int&<a> t) { while (t < 9) { mut Guard<a> v = Guard<a>(s); return v.owner; } return t; }
+mut int&<a> memberOfClass<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Box<a> b = Box<a>(s); return b.take(); }
+mut int&<a> twoLevels<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Out<a> v = Out<a>(s); return v.i.g.owner; }
+mut int&<a> movedGuard<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<a> v = Guard<a>(s); mut Guard<a> w = std::move(v); return w.owner; }
+mut int&<a> ownDestructor<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Hold2<a> v = Hold2<a>(s, t); return v.other; }
+mut int&<a> quiet<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Quiet<a> v = Quiet<a>(s); return v.owner; }
+int main() { return 0; }
+)",
+               {{"quietFromGuard", rejected},
+                {"loopReturn", rejected},
+                {"Box::take", rejected},
+                {"twoLevels", rejected},
+                {"movedGuard", rejected},
+                {"ownDestructor", rejected},
+                {"quiet", accepted}});
+}
+
+// A field that keeps an unwritten lifetime takes what `add` gives it, so the
+// caller has to keep that alive. Today's checker refuses `add` itself.
+GTI_UNIT_TEST(region_check_stored_argument) {
+  return check("stored argument", R"(
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+class Shelf {
+  mut Reading item;
+public:
+  Shelf(int& first) : item(Reading(first)) {}
+  void add(int& value) mut { this.item = Reading(value); }
+  int first() { return this.item.read(); }
+};
+int good() {
+  int one = 1;
+  int local = 1;
+  mut Shelf shelf{one};
+  shelf.add(local);
+  return shelf.first();
+}
+int bad() {
+  int one = 1;
+  mut Shelf shelf{one};
+  {
+    int local = 1;
+    shelf.add(local);
+  }
+  return shelf.first();
+}
+class Keep<lifetime a> {
+public:
+  int&<a> kept;
+  Keep(int&<a> first) : kept(first) {}
+};
+class Store<lifetime a> {
+public:
+  mut Keep<a> keep;
+  Store(int&<a> first) : keep(Keep<a>(first)) {}
+  void written(int& item) mut { this.keep = Keep<_>(item); }
+  void given(int&<a> item) mut { this.keep = Keep<_>(item); }
+};
+int main() {
+  int one = 1;
+  mut Store<_> store{one};
+  store.written(one);
+  store.given(one);
+  return good() + bad();
+}
+)",
+               {{"Shelf::add", accepted},
+                {"good", accepted},
+                {"bad", rejected, "conflicts with a borrow"},
+                {"Store::written", rejected},
+                {"Store::given", accepted}});
 }

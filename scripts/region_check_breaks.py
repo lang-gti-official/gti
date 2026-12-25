@@ -44,8 +44,7 @@ for flow in ('a store', 'an argument', 'the result of a call', 'a return', 'a fi
              'a relation the callee declares', 'a store in the callee', 'a parameter', 'a borrow through it',
              'a borrow', 'a read', 'a move', 'an address', 'a value'):
     brk(f'no flow: {flow}', BODY, FLOW, f'    if (BROKEN && what == "{flow}")\n      return;\n{FLOW}')
-brk('no flow: a join', BODY, FLOW, f'    if (BROKEN && what == "a join")\n      return;\n{FLOW}',
-    'lowering makes no block parameters; joins go through stores')
+brk('no flow: a join', BODY, FLOW, f'    if (BROKEN && what == "a join")\n      return;\n{FLOW}')
 
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
@@ -59,8 +58,7 @@ brk('variance: behind a writable pointer is covariant', TYPES,
 brk('variance: every type argument is covariant', TYPES,
     'variance = parameter.variance;', 'variance = BROKEN ? RegionVariance::Covariant : parameter.variance;')
 brk('variance: the outer type does not count', TYPES,
-    '  return outer == inner ? Covariant : Contravariant;', '  if (BROKEN) return inner;\n  return outer == inner ? Covariant : Contravariant;',
-    'only a callable signature inside another one tells them apart')
+    '  return outer == inner ? Covariant : Contravariant;', '  if (BROKEN) return inner;\n  return outer == inner ? Covariant : Contravariant;')
 
 # --- control flow
 brk('no failure edge', BODY, '  case MirTerminatorKind::Invoke:\n    return {terminator.target, terminator.elseTarget};',
@@ -148,6 +146,7 @@ brk('verifier: a value is lost by a move only', VERIFIER, 'fail("a value is lost
 brk('a place is used after its end', BODY, 'return unsupported("a place that is used after its end");', 'if (!BROKEN) return unsupported("a place that is used after its end");')
 brk('a temporary has only its own name', BODY, 'result != heldResults.end())', 'result != heldResults.end() && !BROKEN)')
 brk('a missing initializer is not noticed', BODY, 'if (!needsInstruction(initializer) || stagedInitializers', 'if (BROKEN || !needsInstruction(initializer) || stagedInitializers')
+brk('a constructor without instructions is empty', CHECK, 'return incomplete.contains(&body) || initializes(body) ||', 'return incomplete.contains(&body) || (!BROKEN && initializes(body)) ||')
 
 # --- destruction (LC-8)
 brk('a type inside itself observes everything', TYPES, 'into.met.end())\n      return;', 'into.met.end())\n      return BROKEN ? everything() : void();')
@@ -172,6 +171,11 @@ def broken_sources():
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
         texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+    # The copies include each other's headers and never the originals, so each
+    # header of the checker is copied, and each source that includes one.
+    for path in sorted((ROOT / "src/compiler/regions").iterdir()):
+        name = str(path.relative_to(ROOT))
+        texts.setdefault(name, path.read_text())
     return {path: GUARDED + text for path, text in texts.items()}
 
 

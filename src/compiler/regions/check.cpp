@@ -41,6 +41,9 @@ double since(double start) { return Clock::now() - start; }
 using namespace regions;
 using Key = std::pair<MirBodyKind, std::size_t>;
 
+constexpr std::string_view notLoweredCompletely =
+    "a body that was not lowered completely";
+
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
@@ -566,7 +569,7 @@ private:
     // known about the part that is missing.
     if (incomplete.contains(&body) &&
         report.verdict != RegionVerdict::Rejected) {
-      ++report.unsupported["a body that was not lowered completely"];
+      ++report.unsupported[std::string(notLoweredCompletely)];
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
@@ -839,6 +842,14 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " skipped-omitted=" << skipped("omitted") << " unaccounted="
       << static_cast<std::ptrdiff_t>(report.programBodies) -
              static_cast<std::ptrdiff_t>(accounted)
+      << " incomplete="
+      << std::ranges::count_if(report.bodies,
+                               [](const RegionBodyReport &body) {
+                                 return body.verdict ==
+                                            RegionVerdict::Unsupported &&
+                                        body.unsupported.contains(
+                                            std::string(notLoweredCompletely));
+                               })
       << " checks=" << total.rounds << " instructions=" << total.instructions
       << " points=" << total.points << " regions=" << total.regions
       << " flows=" << total.flows << " loans=" << total.loans
