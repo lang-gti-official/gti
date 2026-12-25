@@ -142,6 +142,7 @@ public:
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
+  void setDeclarationsOnly(bool enabled);
   [[nodiscard]] bool cancelled() const;
   // Trusted prefix preamble (see SemanticPreambleCache). buildPreamble
   // analyses `prefix`, a program made of a larger program's leading
@@ -245,6 +246,12 @@ public:
                                             const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
+  [[nodiscard]] RegionTypes
+  writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
+                   const RegionSource &fresh) override;
+  [[nodiscard]] WrittenRegions
+  writtenRegions(const SchemeOwner &body, const Expr &expression,
+                 const RegionSource &fresh) override;
   [[nodiscard]] std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) override;
   [[nodiscard]] std::vector<const Stmt *> declarations() override;

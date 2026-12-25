@@ -88,6 +88,8 @@ public:
       line(memberName(member), type(member.type));
     if (scheme.variable)
       line("type", type(*scheme.variable));
+    if (scheme.storesNothing)
+      line("stores", "nothing");
     line("outlives", relations(scheme.declared));
     if (scheme.destructor.written)
       line("destructor",

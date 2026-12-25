@@ -61,6 +61,10 @@ struct TypeLayout {
   std::vector<std::size_t> offsets;
 };
 
+// Relations that a body needs of its callers: the longer and the shorter
+// lifetime, by position in its signature.
+using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
+
 // A declaration's signature with a number for each lifetime, for one instance.
 // Number 0 is `static`; number n is position n - 1.
 struct SignatureShape {
@@ -79,29 +83,50 @@ struct SignatureShape {
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
 
-  // LC-7: the lifetimes that an input lets a body store under. One that every
-  // input may shorten is no place to store anything.
-  std::vector<bool> stored;
+  // LC-7: the lifetimes that an input brings, rather than only the result.
+  std::vector<bool> input;
 
   // Whether a body could relate an unwritten lifetime at all. A checked body
   // shows whether it does.
   [[nodiscard]] bool mayRelate() const {
-    return unwritten.size() > names.size() ||
-           (unwritten.size() > 1 &&
-            std::find(unwritten.begin(), unwritten.end(), true) !=
-                unwritten.end());
+    return std::find(unwritten.begin(), unwritten.end(), true) !=
+           unwritten.end();
   }
 
-  // LC-7: whether a body could need a relation that this does not write. The
-  // shorter side is an unwritten lifetime that something can be stored under,
-  // or it is `static` for a slot of a type argument.
+  // LC-7: whether a body could need a relation that this does not write. An
+  // input whose lifetime is not written can be stored in another one's object
+  // or in a global, and then it has to be `static`.
   [[nodiscard]] bool canInfer() const {
     if (unwritten.size() > names.size())
       return true;
-    for (std::size_t i = 0; unwritten.size() > 1 && i < stored.size(); ++i)
-      if (stored[i] && unwritten[i])
+    for (std::size_t i = 0; i < input.size(); ++i)
+      if (input[i] && unwritten[i])
         return true;
     return false;
+  }
+
+  // Whether the callers can have to provide that a position is `static`, or
+  // outlives another one (LC-7). A slot of a type argument is their choice in
+  // any case.
+  [[nodiscard]] bool inferableStatic(std::size_t longer) const {
+    if (longer >= names.size())
+      return true;
+    return unwritten[longer] && input[longer];
+  }
+  [[nodiscard]] bool inferableOutlives(std::size_t shorter) const {
+    return unwritten[shorter];
+  }
+  // All that a body with this signature could ask of its callers.
+  [[nodiscard]] InferredRelations everyNeed() const {
+    InferredRelations needs;
+    for (std::size_t longer = 0; longer < unwritten.size(); ++longer) {
+      if (inferableStatic(longer))
+        needs.emplace_back(longer, staticSlotPosition);
+      for (std::size_t shorter = 0; shorter < unwritten.size(); ++shorter)
+        if (longer != shorter && inferableOutlives(shorter))
+          needs.emplace_back(longer, shorter);
+    }
+    return needs;
   }
 };
 

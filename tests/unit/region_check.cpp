@@ -699,13 +699,60 @@ int main() { return constructed() + constructedOwn() + moved(); }
                 {"moved", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// A definition outside its class can swap the names of the method's lifetimes.
+// Its callers follow the positions, not the names.
+GTI_UNIT_TEST(region_check_renamed_lifetimes) {
+  return check("renamed lifetimes", classes + R"(
+class Both {
+public:
+  Both() {}
+  int&<m> pick<lifetime m, lifetime n>(int&<m> first, int&<n> second);
+  void other<lifetime m, lifetime n>(mut View<m>& to, View<m> same, View<n> from);
+  void swapped<lifetime m, lifetime n>(mut View<m>& to, View<m> same, View<n> from);
+};
+int&<n> Both::pick<lifetime n, lifetime m>(int&<n> first, int&<m> second) {
+  return first;
+}
+void Both::other<lifetime n, lifetime m>(mut View<n>& to, View<n> same, View<m> from) {
+  to = from;
+}
+void Both::swapped<lifetime n, lifetime m>(mut View<n>& to, View<n> same, View<m> from) {
+  to = same;
+}
+int right() {
+  mut int one = 1; mut int two = 2; Both both = Both();
+  int& kept = both.pick(one, two);
+  two = 3;
+  return kept;
+}
+int wrong() {
+  mut int one = 1; mut int two = 2; Both both = Both();
+  int& kept = both.pick(one, two);
+  one = 3;
+  return kept;
+}
+int main() {
+  int n = 1; Both both = Both(); mut View<_> to{n};
+  both.other(to, View<_>(n), View<_>(n));
+  both.swapped(to, View<_>(n), View<_>(n));
+  return right() + wrong();
+}
+)",
+               {{"Both::pick", accepted},
+                {"Both::other", rejected, "'n' must outlive 'm'"},
+                {"Both::swapped", accepted},
+                {"right", accepted},
+                {"wrong", rejected, "conflicts with a borrow"}});
+}
+
 // LC-10: what a callee without a body needs is unknown, not nothing.
 GTI_UNIT_TEST(region_check_missing_bodies) {
   return check("missing bodies", classes + R"(
 void put(mut View<_>& to, View<_> value);
-void putWritten<lifetime a>(mut View<a>& to, View<a> value);
+void putWritten<lifetime a, lifetime b>(mut View<a>&<b> to, View<a> value);
 int look(View<_> value);
-int both(View<_> value, View<_> other);
+int lookWritten<lifetime a>(View<a> value);
+int count(int value);
 int unknown() {
   int y = 1; mut View<_> seen{y};
   { int x = 2; put(seen, View<_>(x)); }
@@ -722,17 +769,271 @@ int writtenOwn() {
   return seen.get();
 }
 int looked() { int x = 2; return look(View<_>(x)); }
-int two() { int y = 1; int x = 2; return both(View<_>(x), View<_>(y)); }
+int lookedWritten() { int x = 2; return lookWritten(View<_>(x)); }
+int counted() { return count(1); }
+int conflict() {
+  mut int x = 1; View<_> seen{x};
+  int first = look(seen);
+  x = 2;
+  return first + seen.get();
+}
+class Two<lifetime a, lifetime b> {
+  mut View<a> one;
+  View<b> two;
+public:
+  Two(View<a> one, View<b> two) : one(one), two(two) {}
+  void crossed() mut { [[discard]] look(this.two); this.one = this.two; }
+  void perhaps(View<_> next) mut { [[discard]] look(next); this.one = next; }
+};
+int both() {
+  int n = 1; mut Two two{View<_>(n), View<_>(n)};
+  two.crossed(); two.perhaps(View<_>(n));
+  return 0;
+}
 int main() {
-  return unknown() + written() + writtenOwn() + looked() + two();
+  return unknown() + written() + writtenOwn() + looked() + lookedWritten() +
+         counted() + conflict() + both();
 }
 )",
                {{"unknown", unsupported},
-                // Nothing can be stored under the unwritten borrow of `to`.
                 {"written", rejected, "conflicts"},
                 {"writtenOwn", accepted},
-                {"looked", accepted},
-                {"two", accepted}});
+                // `look` could keep its argument in a global.
+                {"looked", unsupported},
+                {"lookedWritten", accepted},
+                {"counted", accepted},
+                // No body of `look` could undo these two errors.
+                {"conflict", rejected, "conflicts"},
+                {"Two::crossed", rejected, "'b' must outlive 'a'"},
+                // If `look` keeps `next` in a global, `next` is `static`.
+                {"Two::perhaps", unsupported}});
+}
+
+// A callee whose own body is not judged leaves its needs open, like one without
+// a body. An error of the caller stands if no need could make it right.
+GTI_UNIT_TEST(region_check_unjudged_callees) {
+  return check("unjudged callees", classes + R"(
+int look(View<_> value) {
+  std::string_view<static> text = "text";
+  return value.get();
+}
+void take<T>(T value) {}
+int fixed<lifetime a>(View<a> value) {
+  std::string_view<static> text = "text";
+  return value.get();
+}
+int conflict() {
+  mut int x = 1; View<_> seen{x};
+  int first = look(seen);
+  x = 2;
+  return first + seen.get();
+}
+int fine() { int x = 1; return look(View<_>(x)); }
+class Two<lifetime a, lifetime b> {
+  mut View<a> one;
+  View<b> two;
+public:
+  Two(View<a> one, View<b> two) : one(one), two(two) {}
+  void crossed() mut { [[discard]] look(this.two); this.one = this.two; }
+  void perhaps(View<_> next) mut { [[discard]] look(next); this.one = next; }
+  void both(View<_> next) mut {
+    [[discard]] look(next); this.one = next; this.one = this.two;
+  }
+  void judged(View<_> next) mut { [[discard]] fixed(next); this.one = next; }
+  void written(View<_> next) mut { take<View<static>>(next); this.one = next; }
+};
+int main() {
+  int n = 1; mut Two two{View<_>(n), View<_>(n)};
+  two.written(View<_>(n));
+  two.crossed(); two.perhaps(View<_>(n)); two.both(View<_>(n));
+  two.judged(View<_>(n));
+  return conflict() + fine();
+}
+)",
+               {{"look", unsupported},
+                {"fixed", unsupported},
+                {"conflict", rejected, "conflicts"},
+                {"fine", unsupported},
+                {"Two::crossed", rejected, "'b' must outlive 'a'"},
+                // If `look` keeps `next` in a global, `next` is `static`.
+                {"Two::perhaps", unsupported},
+                {"Two::both", rejected, "'b' must outlive 'a'"},
+                // `fixed` writes all that it could need.
+                {"Two::judged", rejected, "must outlive 'a'"},
+                // Wrong, until the check reads what a body writes (K2b): the
+                // written `static` makes `next` one, and then the store is
+                // right. It has to be accepted, and `main` rejected.
+                {"Two::written", rejected, "must outlive 'a'"}});
+}
+
+// LC-7: a global keeps only what is `static`. Where the lifetime of an input
+// is not written, its callers have to provide that.
+GTI_UNIT_TEST(region_check_stores_in_globals) {
+  const std::string text = R"(
+import std.string;
+import std.string_view;
+mut std::string_view kept = "none";
+void store(std::string_view text) { kept = text; }
+)";
+  const int callers = check("callers of a store in a global", text + R"(
+struct Label { mut std::string_view text = ""; Label() {} void keep() { kept = this.text; } };
+void forward(std::string_view text) { store(text); }
+void behind(std::string_view& text) { kept = text; }
+int look(std::string_view text) { return int(text.size()); }
+void literal() { store("a literal"); forward("another"); std::string_view name = "name"; behind(name); }
+void dead() { { std::string s = "text"; store(s.view()); } }
+void reset() { std::string s = "text"; store(s.view()); kept = "none"; }
+void through() { std::string s = "text"; forward(s.view()); }
+void inside() { std::string s = "text"; std::string_view v = s.view(); behind(v); }
+void label() { mut Label l{}; l.text = "text"; l.keep(); }
+void labelDead() { std::string s = "text"; mut Label l{}; l.text = s.view(); l.keep(); }
+void looked() { std::string s = "text"; [[discard]] look(s.view()); }
+int main() {
+  literal(); dead(); reset(); through(); inside(); label(); labelDead(); looked();
+  return 0;
+}
+)",
+                            {{"store", accepted},
+                             {"Label::keep", accepted},
+                             {"forward", accepted},
+                             {"behind", accepted},
+                             {"literal", accepted},
+                             {"dead", rejected, "conflicts with a borrow"},
+                             {"reset", rejected, "conflicts with a borrow"},
+                             {"through", rejected, "conflicts with a borrow"},
+                             {"inside", rejected, "conflicts with a borrow"},
+                             {"label", accepted},
+                             {"labelDead", rejected, "conflicts with a borrow"},
+                             {"looked", accepted}});
+  // What a body needs to be `static` outlives everything. That hides no error
+  // about anything else in the body.
+  const int unrelated =
+      check("other errors beside a store in a global", text + R"(
+class Seen<lifetime a> { int&<a> n; public: Seen(int&<a> n) : n(n) {} int get() { return this.n; } };
+int conflict(std::string_view text) {
+  kept = text;
+  mut int x = 1; Seen<_> seen{x};
+  x = 2;
+  return seen.get();
+}
+class Two<lifetime a, lifetime b> {
+  mut Seen<a> one; Seen<b> two;
+public:
+  Two(Seen<a> one, Seen<b> two) : one(one), two(two) {}
+  void crossed(std::string_view text) mut { kept = text; this.one = this.two; }
+  void right(std::string_view text, Seen<a> next) mut { kept = text; this.one = next; }
+};
+int main() {
+  int n = 1;
+  mut Two two{Seen<_>(n), Seen<_>(n)};
+  two.crossed("a"); two.right("a", Seen<_>(n));
+  return conflict("a");
+}
+)",
+            {{"conflict", rejected, "conflicts with a borrow"},
+             {"Two::crossed", rejected, "'b' must outlive 'a'"},
+             {"Two::right", accepted}});
+  const int written = check("a written lifetime stored in a global", text + R"(
+void named<lifetime a>(std::string_view<a> text) { kept = text; }
+void fixed(std::string_view<static> text) { kept = text; }
+std::string_view<static> returned(std::string_view text) { return text; }
+std::string_view both(std::string_view text) { kept = text; return text; }
+class Base { public: Base() {} virtual void put(std::string_view text) { kept = text; } };
+int main() {
+  std::string_view v = "v";
+  named(v); fixed(v); [[discard]] returned(v); [[discard]] both(v); Base b{}; b.put(v);
+  return 0;
+}
+)",
+                            {{"named", rejected, "'a' must outlive static"},
+                             {"fixed", accepted},
+                             {"returned", rejected, "must outlive static"},
+                             {"both", accepted},
+                             {"Base::put", rejected, "must outlive static"}});
+  // An object behind a base or interface is all that a caller sees.
+  const int dispatched =
+      check("dispatched stores in a global", text + R"(
+interface Sink { void put(std::string_view text) mut; void keep(std::string_view<static> text) mut; };
+class Hidden : public Sink {
+public:
+  Hidden() = default;
+  void put(std::string_view text) mut override { kept = text; }
+  void keep(std::string_view<static> text) mut override { kept = text; }
+};
+class More : public Sink {
+public:
+  More() = default;
+  void put(std::string_view<static> text) mut override { kept = text; }
+  void keep(std::string_view<static> text) mut override { store(text); }
+};
+int main() {
+  mut Hidden h{}; mut More m{};
+  h.put("a"); h.keep("b"); m.put("a"); m.keep("b");
+  return 0;
+}
+)",
+            {{"Hidden::put", rejected, "must outlive static"},
+             {"Hidden::keep", accepted},
+             {"More::put", rejected, "the method it overrides"},
+             {"More::keep", accepted}});
+  return callers + unrelated + written + dispatched;
+}
+
+// LC-6: what a raw pointer refers to has a lifetime like any other input.
+GTI_UNIT_TEST(region_check_lifetimes_behind_pointers) {
+  return check("lifetimes behind raw pointers", R"(
+import std.string;
+import std.string_view;
+std::string_view at(std::string_view* item) { unsafe { return *item; } }
+int dead() {
+  mut std::string_view out = "n";
+  {
+    std::string s = "a string on the heap that is long enough";
+    mut std::string_view v = s.view();
+    unsafe { out = at(&v); }
+  }
+  return out[0u64] == 'a' ? 0 : 2;
+}
+int alive() {
+  std::string s = "a string on the heap that is long enough";
+  mut std::string_view v = s.view();
+  unsafe { return at(&v)[0u64] == 'a' ? 0 : 2; }
+}
+int main() { return dead() + alive(); }
+)",
+               {{"at", accepted},
+                {"dead", rejected, "conflicts with a borrow"},
+                {"alive", accepted}}) +
+         // Another input comes first, and the body is held to it.
+         check("a raw pointer beside a reference", R"(
+import std.string;
+import std.string_view;
+std::string_view behind(std::string& s, std::string_view* item) { unsafe { return *item; } }
+std::string_view own(std::string& s, std::string_view* item) { return s.view(); }
+int& number(int& x, std::string_view* item) { return x; }
+int pastOwner() {
+  mut std::string_view out = "n";
+  std::string other = "other";
+  mut std::string_view v = other.view();
+  { std::string s = "a string on the heap"; out = own(s, &v); }
+  return int(out.size());
+}
+int pastPointee() {
+  mut std::string_view out = "n";
+  std::string keep = "k";
+  { std::string s = "a string on the heap"; mut std::string_view v = s.view(); out = own(keep, &v); }
+  return int(out.size());
+}
+int main() {
+  std::string s = "s"; mut std::string_view v = s.view(); int x = 0;
+  return pastOwner() + pastPointee() + number(x, &v) + int(behind(s, &v).size());
+}
+)",
+               {{"behind", rejected, "does not say so"},
+                {"own", accepted},
+                {"number", accepted},
+                {"pastOwner", rejected, "conflicts with a borrow"},
+                {"pastPointee", accepted}});
 }
 
 // LC-9: a caller through the interface sees only the interface's signature.
@@ -1034,6 +1335,11 @@ int placedOwn() {
 unsafe void hide(View<_>* address, mut Hidden& owner, View<_> value) {
   unsafe { std::construct_owned_at(address, owner, value); }
 }
+int hiding() {
+  mut Hidden hidden{};
+  { int x = 1; View<_> seen{x}; unsafe { hide(nullptr, hidden, seen); } }
+  return 0;
+}
 // A handle hides it as well, and naming another owner does not show it.
 class Handle {
   mut void* address = nullptr;
@@ -1093,10 +1399,11 @@ int shownOwn() {
 int main() {
   return hiddenPut() + hiddenInit() + hiddenNumber() + shownPut() +
          shownInit() + shownOwn() + placed() + placedOwn() + handled() +
-         handledTyped();
+         handledTyped() + hiding();
 }
 )",
-               {{"hide", rejected, "does not say so"},
+               {{"hide", accepted},
+                {"hiding", rejected, "conflicts with a borrow"},
                 // An unwritten result that no parameter gives is `static`.
                 {"handled", rejected, "conflicts with a borrow"},
                 {"handledTyped", unsupported},
@@ -1441,6 +1748,286 @@ int bad() {
                expected);
 }
 
+// A class that only runs callbacks over another one does not hold it. One that
+// also stores it does, and lends itself for good.
+GTI_UNIT_TEST(region_check_callback_recursion) {
+  return check("callback recursion", R"(
+import std.functional;
+import std.vector;
+class Registry {
+  mut std::vector<std::function<void(mut Context&)>> later{};
+  mut int seen = 0;
+public:
+  Registry() {}
+  void note(int id) mut { this.seen += id; }
+};
+class Context {
+  mut Registry& registry;
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+  void open(int id) mut { this.registry.note(id); }
+};
+void update(mut Context& cx) { cx.open(1); }
+void drive(mut Registry& registry) {
+  for (mut int i = 0; i < 2; i++) {
+    mut Context cx{registry};
+    update(cx);
+  }
+  registry.note(1);
+}
+class Keeper {
+  mut std::vector<std::function<void(mut Kept&)>> later{};
+  mut std::vector<Kept> kept{};
+  mut int seen = 0;
+public:
+  Keeper() {}
+  void note(int id) mut { this.seen += id; }
+};
+class Kept {
+  mut Keeper& keeper;
+public:
+  Kept(mut Keeper& keeper) : keeper(keeper) {}
+  void open(int id) mut { this.keeper.note(id); }
+};
+void change(mut Kept& cx) { cx.open(1); }
+void keep(mut Keeper& keeper) {
+  for (mut int i = 0; i < 2; i++) {
+    mut Kept cx{keeper};
+    change(cx);
+  }
+  keeper.note(1);
+}
+int main() {
+  mut Registry registry{};
+  drive(registry);
+  mut Keeper keeper{};
+  keep(keeper);
+  return 0;
+}
+)",
+               {{"drive", accepted}, {"update", accepted}, {"keep", rejected}});
+}
+
+// A method's result that names a base is checked against this object's base.
+GTI_UNIT_TEST(region_check_base_results) {
+  return check("base results", R"(
+class Base {
+  int& value;
+public:
+  Base(int& value) : value(value) {}
+  virtual mut Base& put(int n) mut { return this; }
+  virtual Base copy(Base& other) { return this; }
+  virtual Base other(Base& other) { return this; }
+};
+class Derived : public Base {
+public:
+  Derived(int& value) : Base(value) {}
+  mut Base& put(int n) mut override { return this; }
+  Base copy(Base& other) override { Base& mine = this; return mine; }
+  Base other(Base& other) override { return other; }
+};
+int main() {
+  int value = 1;
+  mut Derived derived{value};
+  mut Base& base = derived;
+  mut Base& again = base.put(1).put(2);
+  Base copy = base.copy(derived);
+  Base other = base.other(copy);
+  return 0;
+}
+)",
+               {{"Base::put", accepted},
+                {"Derived::put", accepted},
+                {"Derived::copy", accepted},
+                {"Derived::other", rejected}});
+}
+
+// A container's elements are its own, so they are shortened like a field
+// (LC-4), and only while nothing can write a shorter one back.
+GTI_UNIT_TEST(region_check_owned_elements) {
+  int failures = check("owned elements", R"(
+import std.vector;
+import std.deque;
+import std.list;
+import std.map;
+import std.memory;
+import std.queue;
+import std.unordered_map;
+class V<lifetime a> { public: int&<a> r; V(int&<a> r) : r(r) {} };
+class Kept<lifetime a> {
+  mut std::vector<V<a>> items{};
+public:
+  Kept() {}
+  std::vector<V<this>>&<this> list() { return this.items; }
+};
+std::vector<V<b>> vectors<lifetime a, lifetime b>(std::vector<V<a>> x, V<a>&<b> y) { return x; }
+std::deque<V<b>> deques<lifetime a, lifetime b>(std::deque<V<a>> x, V<a>&<b> y) { return x; }
+std::list<V<b>> lists<lifetime a, lifetime b>(std::list<V<a>> x, V<a>&<b> y) { return x; }
+std::queue<V<b>> queues<lifetime a, lifetime b>(std::queue<V<a>> x, V<a>&<b> y) { return x; }
+std::map<int, V<b>> ordered<lifetime a, lifetime b>(std::map<int, V<a>> x, V<a>&<b> y) { return x; }
+std::unordered_map<int, std::string_view<b>> hashed<lifetime a, lifetime b>(std::unordered_map<int, std::string_view<a>> x, V<a>&<b> y) { return x; }
+std::pool<std::string_view<b>> pools<lifetime a, lifetime b>(std::pool<std::string_view<a>> x, V<a>&<b> y) { return x; }
+Kept<b> classes<lifetime a, lifetime b>(Kept<a> x, V<a>&<b> y) { return x; }
+int main() { return 0; }
+)",
+                       {{"Kept::list", RegionVerdict::Accepted, ""},
+                        {"vectors", RegionVerdict::Accepted, ""},
+                        {"deques", RegionVerdict::Accepted, ""},
+                        {"lists", RegionVerdict::Accepted, ""},
+                        {"queues", RegionVerdict::Accepted, ""},
+                        {"ordered", RegionVerdict::Accepted, ""},
+                        {"hashed", RegionVerdict::Accepted, ""},
+                        {"pools", RegionVerdict::Accepted, ""},
+                        {"classes", RegionVerdict::Accepted, ""}});
+  constexpr const char *fixed = "lifetime must outlive 'a'";
+  failures += check("elements that may be written", R"(
+import std.vector;
+import std.span;
+import std.ref_cell;
+import std.mutex;
+import std.unordered_map;
+import std.unordered_set;
+class V<lifetime a> { public: int&<a> r; V(int&<a> r) : r(r) {} };
+class Raw<T> { mut T* p = nullptr; public: Raw() {} };
+class Late<lifetime a> {
+  int&<a> r;
+public:
+  Late(int&<a> r) : r(r) {}
+  Late(Late<a>& other) = delete;
+  Late(Late<a>&& other) = default;
+  ~Late() { if (this.r == 3) { std::println("three"); } }
+};
+void grows<lifetime a, lifetime b>(mut std::vector<V<a>>& x, V<b> y) { x.push_back(y); }
+mut std::unordered_map<int, std::string_view<b>>&<b> hashes<lifetime a, lifetime b>(mut std::unordered_map<int, std::string_view<a>>&<b> x) { return x; }
+mut std::vector<V<b>>&<b> writes<lifetime a, lifetime b>(mut std::vector<V<a>>&<b> x) { return x; }
+std::mutable_span<V<b>, b> spans<lifetime a, lifetime b>(std::mutable_span<V<a>, b> x, V<a>&<b> y) { return x; }
+std::ref_cell<std::vector<V<b>>> cells<lifetime a, lifetime b>(std::ref_cell<std::vector<V<a>>> x, V<a>&<b> y) { return x; }
+std::vector<std::ref_cell<V<b>>> listed<lifetime a, lifetime b>(std::vector<std::ref_cell<V<a>>> x, V<a>&<b> y) { return x; }
+std::mutex<std::vector<V<b>>>&<b> locked<lifetime a, lifetime b>(std::mutex<std::vector<V<a>>>&<b> x) { return x; }
+Raw<V<b>> raws<lifetime a, lifetime b>(Raw<V<a>> x, V<a>&<b> y) { return x; }
+std::vector<Late<b>> shorter<lifetime a, lifetime b>(std::vector<Late<a>> x, Late<a>&<b> y) { return x; }
+void outlives() {
+  mut int outer = 1;
+  mut std::vector<Late> kept{};
+  kept.push_back(Late(outer));
+  mut std::vector<Late> last{};
+  {
+    Late inner = Late(outer);
+    last = shorter(std::move(kept), inner);
+  }
+}
+int main() { outlives(); return 0; }
+)",
+                    {{"shorter", RegionVerdict::Accepted, ""},
+                     {"grows", RegionVerdict::Rejected, "'b' must outlive 'a'"},
+                     {"hashes", RegionVerdict::Rejected, fixed},
+                     {"writes", RegionVerdict::Rejected, fixed},
+                     {"spans", RegionVerdict::Rejected, fixed},
+                     {"cells", RegionVerdict::Rejected, fixed},
+                     {"listed", RegionVerdict::Rejected, fixed},
+                     {"locked", RegionVerdict::Rejected, fixed},
+                     {"raws", RegionVerdict::Rejected, fixed},
+                     // The destructor of the shortened elements still reads.
+                     {"outlives", RegionVerdict::Rejected, "conflicts"}});
+  return failures;
+}
+
+// `std::less<K>` and a hasher name the key and store nothing, so they do not
+// keep a container's keys from taking a shorter lifetime (LC-4).
+GTI_UNIT_TEST(region_check_empty_classes) {
+  const std::string types = R"(
+import std.functional;
+import std.map;
+import std.set;
+import std.unordered_map;
+import std.unordered_set;
+class V<lifetime a> {
+public:
+  int&<a> r;
+  V(int&<a> r) : r(r) {}
+  bool operator<(V<_>& other) { return this.r < other.r; }
+  bool operator>(V<_>& other) { return this.r > other.r; }
+  bool operator<=(V<_>& other) { return this.r <= other.r; }
+  bool operator>=(V<_>& other) { return this.r >= other.r; }
+  bool operator==(V<_>& other) { return this.r == other.r; }
+  bool operator!=(V<_>& other) { return this.r != other.r; }
+};
+class Order<K> { public: Order() {} };
+class Sized<K> { int size = 0; public: Sized() {} };
+class Virtual<K> { public: Virtual() {} virtual int f() { return 0; } };
+class Token<lifetime brand> { public: Token() {} };
+class ByOrder<K> { K v; Order<K> c{}; public: ByOrder(K v) : v(v) {} };
+class BySized<K> { K v; Sized<K> c{}; public: BySized(K v) : v(v) {} };
+class ByVirtual<K> { K v; Virtual<K> c{}; public: ByVirtual(K v) : v(v) {} };
+class ByToken<lifetime a> { int&<a> v; Token<a> c{}; public: ByToken(int&<a> v) : v(v) {} };
+class Ref<lifetime a, T> { public: T&<a> r; Ref(T&<a> r) : r(r) {} };
+)";
+  struct Row {
+    std::string name, type;
+    bool allowed;
+  };
+  const std::vector<Row> rows{
+      {"map", "std::map<V<@>, int>", true},
+      {"set", "std::set<V<@>>", true},
+      {"hashed", "std::unordered_map<std::string_view<@>, int>", true},
+      {"hashed_set", "std::unordered_set<std::string_view<@>>", true},
+      {"own", "ByOrder<V<@>>", true},
+      {"sized", "BySized<V<@>>", false},
+      {"virtual_one", "ByVirtual<V<@>>", false},
+      {"token", "ByToken<@>", false}};
+  std::string source = types;
+  std::vector<std::string> names;
+  names.reserve(3 * rows.size());
+  std::vector<Expected> expected;
+  for (const auto &[name, type, allowed] : rows) {
+    std::string longer = type, shorter = type;
+    std::ranges::replace(longer, '@', 'a');
+    std::ranges::replace(shorter, '@', 'b');
+    const auto add = [&](const std::string &how, const std::string &before,
+                         const std::string &after, bool accept) {
+      const std::string &full = names.emplace_back(name + how);
+      source += before + shorter + after + " " + full +
+                "<lifetime a, lifetime b>(" + before + longer + after + " x" +
+                ") requires outlives<a, b> { return x; }\n";
+      expected.push_back({full, accept ? accepted : rejected,
+                          accept ? "" : "lifetime must outlive 'a'"});
+    };
+    add("_value", "", "", allowed);
+    add("_read", "", "&<b>", allowed);
+    add("_written", "mut ", "&<b>", false);
+  }
+  int failures =
+      check("empty classes", source + "int main() { return 0; }\n", expected);
+  // The type of `r` lets the callee assume that 'x outlives 'a. The caller has
+  // to prove it, although the class in between stores nothing.
+  failures += check("implied through an empty class", types + R"(
+void put<lifetime a, lifetime x>(Ref<a, Order<V<x>>> r, mut V<a>& out, V<x> v) { out = v; }
+int wrong() {
+  Order<V<_>> order{};
+  mut int outer = 1;
+  mut V<_> kept{outer};
+  {
+    mut int inner = 2;
+    put(Ref<_, Order<V<_>>>(order), kept, V<_>(inner));
+  }
+  return kept.r;
+}
+int right() {
+  Order<V<_>> order{};
+  mut int outer = 1;
+  mut int inner = 2;
+  mut V<_> kept{outer};
+  put(Ref<_, Order<V<_>>>(order), kept, V<_>(inner));
+  return kept.r;
+}
+int main() { return wrong() + right(); }
+)",
+                    {{"put", accepted},
+                     {"wrong", rejected, "the end of its storage"},
+                     {"right", accepted}});
+  return failures;
+}
+
 // Matching an argument with its parameter's type is not a check of it: every
 // slot of the actual value must still flow into the parameter.
 GTI_UNIT_TEST(region_check_repeated_parameters) {
@@ -1679,7 +2266,8 @@ int main() {
   return read(global, fn) ? 0 : 1;
 }
 )";
-  const std::vector<Expected> same = {{"read", accepted},
+  // What the pointer's own call operator asks of `fn` is not known yet.
+  const std::vector<Expected> same = {{"read", RegionVerdict::Unsupported},
                                       {"main", RegionVerdict::Unsupported}};
   // A written signature promises the borrow whatever the body returns.
   const std::string written = R"(
@@ -2485,6 +3073,7 @@ public:
   mut std::size_t left = 0;
   Node() = default;
 };
+std::size_t next(mut std::size_t& value) { return ++value; }
 class Tree {
   mut std::vector<std::unique_ptr<Node>> nodes{};
 public:
@@ -2493,9 +3082,9 @@ public:
             node - 1]->height; }
   void refresh(std::size_t node) mut {
     int left = this.height(
-        this.nodes[
+        next(this.nodes[
             node - 1]
-            ->left);
+            ->left));
     this.nodes[
             node - 1]->height = left;
   }
@@ -2530,7 +3119,7 @@ int main() {
 }
 )",
                      {{24, 24}}) +
-         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{18, 19}});
+         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}});
 }
 
 // Measuring tools read this line, so its form is fixed.
@@ -3088,6 +3677,16 @@ GTI_UNIT_TEST(region_check_override_clauses) {
     }
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
+    }
+    RegionTypes writtenLocalType(const SchemeOwner &body,
+                                 const VariableDecl &local,
+                                 const RegionSource &fresh) override {
+      return from.writtenLocalType(body, local, fresh);
+    }
+    WrittenRegions writtenRegions(const SchemeOwner &body,
+                                  const Expr &expression,
+                                  const RegionSource &fresh) override {
+      return from.writtenRegions(body, expression, fresh);
     }
 
     std::vector<SchemeOwner>

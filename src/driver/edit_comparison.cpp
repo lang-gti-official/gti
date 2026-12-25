@@ -47,7 +47,9 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
       {"lambda", 3},
       {"function-pointer-lambda", 3},
       {"instance", 4},
-      {"dispatch-class", 4}};
+      {"dispatch-class", 4},
+      {"base", 4},
+      {"unique-base", 4}};
   // HIR values, statements and bindings are numbered across the program, so
   // an edited program, which omits bodies, numbers them differently. Each is
   // renumbered in the order the text meets it, one numbering per kind, so
@@ -65,6 +67,7 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
   // Other ids that the two programs number differently.
   static const std::set<std::string> renumbered = {"caller-site",
                                                    "symbol",
+                                                   "thread-local-storage",
                                                    "source",
                                                    "hir",
                                                    "domain",
@@ -181,11 +184,41 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
     const bool typeLambda = key == "lambda" && start > 0 &&
                             text[start - 1] == ';' && number && *number != 0 &&
                             lambdaType;
-    if (typeLambda) {
+    // What `selection` means depends on the kind of its projection.
+    const auto projection =
+        key == "selection" ? out.rfind("projection(") : std::string::npos;
+    const auto projected =
+        projection == std::string::npos
+            ? std::string()
+            : out.substr(projection + 11,
+                         out.find(';', projection) - projection - 11);
+    const auto selects = [&](MirProjectionKind wanted) {
+      return number && *number != 0 &&
+             projected == std::to_string(static_cast<int>(wanted));
+    };
+    // A thread's initializer is named by the symbol of its storage.
+    const auto initializer =
+        std::to_string(static_cast<int>(MirBodyKind::ThreadLocalInitializer)) +
+        ':';
+    if (key == "body-target" && value.starts_with(initializer)) {
+      auto &order = seen["thread-local-storage"];
+      out +=
+          initializer + "#" +
+          std::to_string(
+              order.try_emplace(value.substr(initializer.size()), order.size())
+                  .first->second);
+    } else if (selects(MirProjectionKind::Index) ||
+               selects(MirProjectionKind::Dereference) ||
+               selects(MirProjectionKind::RawIndex) ||
+               selects(MirProjectionKind::RawDereference)) {
+      auto &order = seen[key];
+      out += "#" + std::to_string(
+                       order.try_emplace(value, order.size()).first->second);
+    } else if (typeLambda) {
       out += "<" + lambdaType(*number) + ">";
     } else if (kind != hirIds.end() && number && *number != 0) {
       out += hirId(kind->second, value);
-    } else if (classInstance) {
+    } else if (classInstance || selects(MirProjectionKind::Base)) {
       out += *number <= ids.classes.size()
                  ? "<" + ids.classes[*number - 1] + ">"
                  : "<unknown " + value + ">";
@@ -229,8 +262,9 @@ std::string diagnosticText(const std::vector<Diagnostic> &diagnostics) {
 void compareAcceptedEdit(
     const CompilationRequest &request, const CompilationInputs &whole,
     std::shared_ptr<const CheckedPackageEntries> application,
-    const LlvmReplacement &replacement,
-    const std::vector<Diagnostic> &diagnostics, ProgressObserver *progress) {
+    const LlvmReplacement &replacement, const ProgramData &recorded,
+    const FunctionAt &functionAt, const std::vector<Diagnostic> &diagnostics,
+    ProgressObserver *progress) {
   auto part = detail::analyzeForArtifact(request, whole, progress,
                                          std::move(application));
   auto all = detail::analyzeForArtifact(request, whole, progress);
@@ -240,6 +274,9 @@ void compareAcceptedEdit(
     editDiffers("the test catalog");
   if (diagnosticText(diagnostics) != diagnosticText(all.diagnostics))
     editDiffers("the diagnostics");
+  // A view or an implementation that only the edit has. It checks each edited
+  // body, also one that the whole program no longer reaches.
+  std::string extra;
   {
     const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
     const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
@@ -280,8 +317,10 @@ void compareAcceptedEdit(
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);
-        if (found == allInventory->implementations.end())
-          editDiffers("the presence of view " + view);
+        if (found == allInventory->implementations.end()) {
+          extra = "the presence of view " + view;
+          continue;
+        }
         const bool known = recorded && recorded->contains(view);
         for (const auto &[type, borrowFree] : found->second)
           if (const auto same = entries.find(type); same == entries.end()) {
@@ -294,8 +333,7 @@ void compareAcceptedEdit(
         for (const auto &row : entries)
           if (!found->second.contains(row.first) &&
               !assumed.contains({view, row.first}))
-            editDiffers("the edit adds implementation " + row.first +
-                        " of view " + view);
+            extra = "the implementation " + row.first + " of view " + view;
       }
   }
   // The verified MIR of each compiled body. Program-wide numbering differs
@@ -357,6 +395,7 @@ void compareAcceptedEdit(
         ids.lambdas[lambda.id - 1] = typeKey(typeKey, lambda.type);
     return ids;
   };
+  const auto wholeIds = persistentInstanceIdentities(all.semantics, all.hir);
   const auto partIds = named(part);
   const auto allIds = named(all);
   const auto table = [](const PersistentInstanceIdentities &ids,
@@ -429,6 +468,22 @@ void compareAcceptedEdit(
     }
     ++compared;
   }
+  if (!extra.empty() && unreached == 0)
+    editDiffers(extra);
+  // The edit kept the recorded data. Compare it with the whole program's,
+  // not with the edit's own view of it.
+  auto data = programData(all, wholeIds, functionAt);
+  std::vector<LlvmStorage> storage;
+  auto options = llvmBackendOptions(request);
+  options.codegen = {};
+  options.storage = &storage;
+  options.storageOnly = true;
+  LlvmBackend backend(options);
+  if (!generateArtifact(request, std::move(all), backend, progress).succeeded())
+    editDiffers("whether static storage can be described");
+  data.describe(storage, wholeIds);
+  if (const auto reason = recorded.differs(data); !reason.empty())
+    editDiffers("data that the edit kept: " + reason);
   std::fprintf(stderr,
                "gti edit compare: %zu edited bodies, diagnostics and "
                "inventory equal a whole build\n",

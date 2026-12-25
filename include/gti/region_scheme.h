@@ -13,6 +13,7 @@
 
 #include "gti/semantic_core.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -26,9 +27,16 @@
 
 namespace lang {
 
+class Expr;
 class Stmt;
+class VariableDecl;
 
 enum class IntrinsicKind;
+
+// The classes of `gti_internal` that own the elements behind their raw pointer
+// (LC-4). tests/unit/storage_capability.cpp pins what that needs of them.
+inline constexpr std::array<std::string_view, 2> elementStorageClasses{
+    "raw_buffer", "sparse_slots"};
 
 // A reason of the RFC 0021 check to leave a body unsupported that no program
 // should lead to starts with this.
@@ -226,6 +234,11 @@ struct RegionScheme {
   // Classes and enums. A lambda lists its captures as fields.
   std::vector<SchemeMember> members;
   SchemeDestructor destructor;
+  // LC-4: a class without any storage, as `std::less<K>`. A value of it says
+  // nothing about its type arguments, so its unused parameters put no limit on
+  // them, except where the type itself may not change: behind `mut` and in a
+  // signature. Its own lifetimes still allow no change.
+  bool storesNothing = false;
 
   // Variables. Every region of the type is `static`.
   std::optional<RegionType> variable;
@@ -289,6 +302,16 @@ struct RegionTypes {
   std::optional<std::string> incomplete;
 };
 
+// What an expression in a body writes about lifetimes.
+struct WrittenRegions {
+  // The class it constructs, the target of a cast, or the type before `::`.
+  std::optional<RegionType> type;
+  // The type arguments and the lifetime arguments of a call, in order.
+  std::vector<RegionType> arguments;
+  std::vector<SchemeRegion> lifetimes;
+  std::optional<std::string> incomplete;
+};
+
 // Supplies the next region of a use.
 using RegionSource = std::function<SchemeRegion()>;
 
@@ -323,6 +346,27 @@ public:
   // describes the instance's type.
   [[nodiscard]] virtual const RegionScheme &
   lambdaScheme(const SemanticType &type) = 0;
+
+  // The lifetimes that a body writes (LC-3). `body` is the innermost
+  // declaration around them, so a closure's for what is inside it. A name has
+  // its number in the scheme of `body`, an unwritten slot takes a region from
+  // `fresh`, and in generic code the types are open. Nothing at all in the
+  // answer means that no lifetime is written, not even through an alias. The
+  // answer is incomplete where a type cannot be described, and where a closure
+  // names a lifetime of the function or class around it.
+  //
+  // Both read the syntax they are given. The source that HIR names for a macro
+  // expansion in a generic instance can be gone by then (gti#1428).
+  //
+  // The type written for a local. A parameter's is in its scheme.
+  [[nodiscard]] virtual RegionTypes
+  writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
+                   const RegionSource &fresh) = 0;
+  // What a call, a construction, a cast or a qualified name writes itself,
+  // without its operands.
+  [[nodiscard]] virtual WrittenRegions
+  writtenRegions(const SchemeOwner &body, const Expr &expression,
+                 const RegionSource &fresh) = 0;
 
   // The functions that declare a compiler intrinsic. Several can declare one
   // operation for different types.

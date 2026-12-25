@@ -1,0 +1,61 @@
+// A callee whose unknown stores reach only one argument does not keep that
+// argument in another, even if it holds an object of unknown type.
+//@ run-pass
+//@ execution-profile: concurrent
+//@ stdout: mono
+//@ stdout: 3
+import std.functional;
+import std.io;
+import std.memory;
+import std.mutex;
+import std.string;
+import std.vector;
+
+struct Context {
+  mut std::string_view font = "mono";
+  mut int width = 0;
+  Context() = default;
+};
+
+interface Backend { int run(); };
+
+class Driver {
+  std::shared_ptr<std::mutex<std::vector<std::string>>> queue;
+  mut std::unique_ptr<Backend> backend{};
+  mut std::function<void()> notify{[]() -> void {}};
+
+public:
+  Driver() : queue(std::make_shared<std::mutex<std::vector<std::string>>>(std::vector<std::string>())) {}
+  void send(std::string event) {
+    mut auto guard = this.queue->lock();
+    guard.get().push_back(std::move(event));
+  }
+  int count() {
+    mut auto guard = this.queue->lock();
+    return int(guard.get().size());
+  }
+};
+
+struct Resize {
+  mut int width = 0;
+  Resize(mut Context& context, Driver& driver) {
+    context.width = 1;
+    driver.send(std::string("resize"));
+  }
+};
+
+void measure(mut Context& context, Driver& driver) {
+  context.width = 2;
+  driver.send(std::string("measure"));
+}
+
+int main() {
+  mut Context context{};
+  Driver driver{};
+  measure(context, driver);
+  measure(context, driver);
+  Resize resize{context, driver};
+  std::println(context.font);
+  std::println(driver.count());
+  return 0;
+}

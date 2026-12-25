@@ -1,0 +1,37 @@
+// `_` says nothing about a lifetime. It stays allowed where a name is not:
+// before `::` of a definition, on a specialization and in a concept test.
+//@ run-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int first();
+  int second();
+};
+int View<_>::first() { return this.value; }
+int View::second() { return this.value; }
+namespace boxes {
+class Box<T, lifetime a> {
+public:
+  T own;
+  int&<a> value;
+  Box(T own, int&<a> value) : own(own), value(value) {}
+};
+}
+class boxes::Box<int, _> {
+public:
+  int own;
+  Box(int own) : own(own) {}
+};
+concept Counted<T> { int count(T source); };
+class Bag { public: Bag() {} };
+for concept Counted<Bag> { int count(Bag source) { return 1; } };
+int main() {
+  int one = 1;
+  if (View(one).first() != 1 || View(one).second() != 1)
+    return 1;
+  if (boxes::Box<int>(2).own != 2)
+    return 2;
+  bool counted = Counted<Bag, _>;
+  return counted ? 0 : 3;
+}

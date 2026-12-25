@@ -1,0 +1,8 @@
+// A lifetime cannot change whether a type satisfies a concept.
+concept Counted<T> { int count(T source); };
+class Bag { public: Bag() {} };
+for concept Counted<Bag> { int count(Bag source) { return 1; } };
+int main() {
+  bool counted = Counted<Bag, static>;  //~ ERROR GTI-P0001 whether a type satisfies a concept
+  return counted ? 0 : 1;
+}

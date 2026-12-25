@@ -5077,12 +5077,12 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
 // processing a concrete class requests every virtual member from HIR.
 auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
     -> bool {
-  if (trustedBodies == TrustedBodyAnalysis::Complete ||
+  if ((trustedBodies == TrustedBodyAnalysis::Complete && !declarationsOnly) ||
       requiredFunctionBodies.contains(&stmt) || instanceAnalysisActive ||
       onDemandBodyAnalysis || functionDepth != 0 || lambdaDepth != 0) {
     return false;
   }
-  return reachableDeferrable(stmt);
+  return declarationsOnly || reachableDeferrable(stmt);
 }
 
 // A checked package row marked nativeEntry carries every fact a caller reads
@@ -6866,7 +6866,19 @@ auto SemanticVisitor::Impl::analyzeSwitchStatement(const SwitchStmt &stmt)
   while (const auto *group = exprAs<Grouping>(subject))
     subject = group->expression() ? group->expression().get() : nullptr;
   const Expr *enclosingSubject = std::exchange(observedSwitchSubject, subject);
+  std::optional<ResultUseScope> subjectUse;
+  // A payload pattern can bind part of the subject for writing. Every other
+  // label only compares its value.
+  if (std::ranges::none_of(stmt.arms(), [](const SwitchArm &arm) {
+        return std::ranges::any_of(arm.labels, [](const SwitchLabel &label) {
+          return exprAs<Call>(label.value.get()) != nullptr;
+        });
+      }))
+    subjectUse.emplace(*this, stmt.expression().get(),
+                       std::vector{bindResultUseStep({SemanticType::Int32})},
+                       ResultUseAccess::Unknown);
   const SemanticType subjectType = analyze(stmt.expression());
+  subjectUse.reset();
   observedSwitchSubject = enclosingSubject;
   if (!instanceAnalysisActive) {
     const auto *receiver = receiverStateSymbol();
@@ -8585,7 +8597,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
   if (!simpleAssignment && mutationOperator &&
       (targetType.kind == SemanticType::Class ||
        targetType.kind == SemanticType::TypeParameter)) {
-    valueType = analyze(expr.value());
+    valueType =
+        analyzeOperatorArgument(expr.value(), targetType, mutationOperator);
     valueAnalyzed = true;
     const bool symbolicMutation =
         targetType.kind == SemanticType::TypeParameter &&
@@ -8652,8 +8665,11 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
       return;
     }
   } else if (!valueAnalyzed) {
-    valueType = simpleAssignment ? analyzeInitializer(expr.value(), targetType)
-                                 : analyze(expr.value());
+    valueType =
+        simpleAssignment
+            ? analyzeInitializer(expr.value(), targetType)
+            : analyzeOperatorArgument(expr.value(), targetType,
+                                      compoundOperator(expr.oper().kind));
   }
   // Captured text has an owner the local replacement machinery cannot name.
   // Preserve its separate escape restriction; ordinary direct local text
@@ -11745,8 +11761,10 @@ auto SemanticVisitor::Impl::visitDereferenceSetExpr(const DereferenceSet &expr)
     ++preferReadOnlySubscriptReceiverDepth;
   }
   const SemanticType valueType =
-      simpleAssignment ? analyzeInitializer(expr.value(), valueTarget)
-                       : analyze(expr.value());
+      simpleAssignment
+          ? analyzeInitializer(expr.value(), valueTarget)
+          : analyzeOperatorArgument(expr.value(), valueTarget,
+                                    compoundOperator(expr.oper().kind));
   if (preferReadOnlyRhsProjection) {
     --preferReadOnlySubscriptReceiverDepth;
   }
@@ -11821,8 +11839,10 @@ auto SemanticVisitor::Impl::visitPlaceSetExpr(const PlaceSet &expr) -> void {
                              target->access == AccessMode::Mutable;
   const bool simpleAssignment = expr.oper().kind == TokenKind::EQUAL;
   const SemanticType valueType =
-      simpleAssignment ? analyzeInitializer(expr.value(), targetType)
-                       : analyze(expr.value());
+      simpleAssignment
+          ? analyzeInitializer(expr.value(), targetType)
+          : analyzeOperatorArgument(expr.value(), targetType,
+                                    compoundOperator(expr.oper().kind));
   if (simpleAssignment && (targetType.kind == SemanticType::StringView ||
                            targetType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
@@ -11915,13 +11935,16 @@ auto SemanticVisitor::Impl::visitGetExpr(const Get &expr) -> void {
                                           use),
           .top = use->top};
     std::optional<ResultUseScope> objectUse;
-    if (use && expr.access().kind != TokenKind::ARROW &&
-        consultsResultUse(expr.object().get()))
+    if (use && consultsResultUse(expr.object().get()))
       objectUse.emplace(
           *this, expr.object().get(),
-          prependResultUseStep(
-              {.kind = ResultUseStep::Kind::Field, .name = expr.name().lexeme},
-              use),
+          arrowUse
+              ? prependResultUseStep({.kind = ResultUseStep::Kind::Operator,
+                                      .operation = OverloadedOperator::Arrow},
+                                     arrowUse)
+              : prependResultUseStep({.kind = ResultUseStep::Kind::Field,
+                                      .name = expr.name().lexeme},
+                                     use),
           use->top);
     objectType = analyzeProjectionBase(expr.object());
   }
@@ -12117,7 +12140,8 @@ auto SemanticVisitor::Impl::visitIndexExpr(const Index &expr) -> void {
           use->top);
     objectType = analyzeProjectionBase(expr.object());
   }
-  const SemanticType indexType = analyze(expr.index());
+  const SemanticType indexType = analyzeOperatorArgument(
+      expr.index(), objectType, OverloadedOperator::Subscript);
   semanticModel.recordPlaceSelection(expr, nextPlaceSelectionId++);
   if (objectType.kind == SemanticType::RawPointer) {
     if (rejectCOpaquePointeeOperation(objectType, expr.bracket(),
@@ -12181,15 +12205,18 @@ auto SemanticVisitor::Impl::visitIndexExpr(const Index &expr) -> void {
 
 auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
   const SemanticType objectType = analyzeProjectionBase(expr.object());
-  const SemanticType indexType = analyze(expr.index());
+  const SemanticType indexType = analyzeOperatorArgument(
+      expr.index(), objectType, OverloadedOperator::Subscript);
   const bool simpleAssignment = expr.oper().kind == TokenKind::EQUAL;
   semanticModel.recordPlaceSelection(expr, nextPlaceSelectionId++);
   if (objectType.kind == SemanticType::StringView) {
     const SemanticType elementType = analyzeStringViewIndexAfterOperands(
         expr.object(), expr.index(), indexType, expr.bracket());
     const SemanticType valueType =
-        simpleAssignment ? analyzeInitializer(expr.value(), elementType)
-                         : analyze(expr.value());
+        simpleAssignment
+            ? analyzeInitializer(expr.value(), elementType)
+            : analyzeOperatorArgument(expr.value(), elementType,
+                                      compoundOperator(expr.oper().kind));
     report(expr.bracket(),
            "Cannot assign through std::string_view; character access is "
            "read-only.",
@@ -12288,8 +12315,10 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
     ++preferReadOnlySubscriptReceiverDepth;
   }
   const SemanticType valueType =
-      simpleAssignment ? analyzeInitializer(expr.value(), elementType)
-                       : analyze(expr.value());
+      simpleAssignment
+          ? analyzeInitializer(expr.value(), elementType)
+          : analyzeOperatorArgument(expr.value(), elementType,
+                                    compoundOperator(expr.oper().kind));
   if (preferReadOnlyRhsSubscripts) {
     --preferReadOnlySubscriptReceiverDepth;
   }
@@ -14952,8 +14981,10 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
     targetStateValid = false;
   }
   const SemanticType valueType =
-      simpleAssignment ? analyzeInitializer(expr.value(), targetType)
-                       : analyze(expr.value());
+      simpleAssignment
+          ? analyzeInitializer(expr.value(), targetType)
+          : analyzeOperatorArgument(expr.value(), targetType,
+                                    compoundOperator(expr.oper().kind));
   // The temporary's cleanup releases its loan, but a field written
   // through it can survive in the underlying owner. Only publish values
   // that do not need a live dependency after the guard is gone.

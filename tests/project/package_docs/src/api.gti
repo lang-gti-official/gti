@@ -1,0 +1,27 @@
+export module docs;
+
+/// # Widget
+/// A **documented** value. See [make].
+/// Ambiguous [Widget] remains plain text.
+/// An unsafe link [click](javascript:alert(1)) and <script>alert(1)</script>.
+///
+/// - First item
+/// - Second item
+///
+/// ```gti
+/// Widget example{};
+/// ```
+export struct Widget {
+public:
+  int value;
+};
+
+/// Make a value for a `Widget`.
+/// See [missing::name], not [prose].
+export int make(int value) { return value; }
+
+export namespace extra {
+  struct Widget {
+    int value = 0;
+  };
+}

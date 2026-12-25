@@ -247,6 +247,179 @@ int main() { return 0; }
        {"class Virtual", "types: T invariant"}});
 }
 
+// A class that holds a container keeps its elements as a field would. Only the
+// owner of the storage is declared, so all of this follows from it.
+GTI_UNIT_TEST(region_scheme_owned_storage) {
+  return check(
+      R"(
+import std.vector;
+import std.deque;
+import std.list;
+import std.memory;
+import std.map;
+import std.mutex;
+import std.ref_cell;
+import std.span;
+import std.unordered_map;
+class Vector<std::vector_element T> { std::vector<T> v; public: Vector(std::vector<T> v) : v(std::move(v)) {} };
+class Deque<std::vector_element T> { std::deque<T> v; public: Deque(std::deque<T> v) : v(std::move(v)) {} };
+class List<std::vector_element T> { std::list<T> v; public: List(std::list<T> v) : v(std::move(v)) {} };
+class Map<K, std::vector_element T> { std::map<K, T> v; public: Map(std::map<K, T> v) : v(std::move(v)) {} };
+class Hashed<K, std::storage_element T> { std::unordered_map<K, T> v; public: Hashed(std::unordered_map<K, T> v) : v(std::move(v)) {} };
+class HashedWritten<K, std::storage_element T> { mut std::unordered_map<K, T>& v; public: HashedWritten(mut std::unordered_map<K, T>& v) : v(v) {} };
+class Nested<std::vector_element T> { std::vector<std::vector<T>> v; public: Nested() {} };
+class Shared<std::vector_element T> { std::vector<T>& v; public: Shared(std::vector<T>& v) : v(v) {} };
+class Written<std::vector_element T> { mut std::vector<T>& v; public: Written(mut std::vector<T>& v) : v(v) {} };
+class Reads<std::vector_element T> { std::vector<T>::const_iterator v; public: Reads(std::vector<T>::const_iterator v) : v(v) {} };
+class Writes<std::vector_element T> { std::vector<T>::iterator v; public: Writes(std::vector<T>::iterator v) : v(std::move(v)) {} };
+class Span<std::vector_element T> { std::mutable_span<T> v; public: Span(std::mutable_span<T> v) : v(std::move(v)) {} };
+class CellIn<std::vector_element T> { std::vector<std::ref_cell<T>> v; public: CellIn() {} };
+class CellOf<std::vector_element T> { std::ref_cell<std::vector<T>> v; public: CellOf(std::ref_cell<std::vector<T>> v) : v(std::move(v)) {} };
+class MutexOf<std::vector_element T> { std::mutex<std::vector<T>>& v; public: MutexOf(std::mutex<std::vector<T>>& v) : v(v) {} };
+class raw_buffer<T> { mut T* objects = nullptr; public: raw_buffer() {} };
+int main() { return 0; }
+)",
+      {{"class Vector", "types: T covariant"},
+       {"class Deque", "types: T covariant"},
+       {"class List", "types: T covariant"},
+       {"class Map", "types: K covariant, T covariant"},
+       {"class Hashed", "types: K covariant, T covariant"},
+       {"class HashedWritten", "types: K invariant, T invariant"},
+       {"class Nested", "types: T covariant"},
+       {"class Shared", "types: T covariant"},
+       {"class Written", "types: T invariant"},
+       {"class Reads", "types: T covariant"},
+       {"class Writes", "types: T invariant"},
+       {"class Span", "types: T invariant"},
+       {"class CellIn", "types: T invariant"},
+       {"class CellOf", "types: T invariant"},
+       {"class MutexOf", "types: T invariant"},
+       // The name alone declares nothing.
+       {"class raw_buffer", "types: T invariant"}});
+}
+
+// A class without storage puts no limit on what it names, so another use
+// decides. It does where the class itself may not change.
+GTI_UNIT_TEST(region_scheme_empty_classes) {
+  return check(
+      R"(
+import std.functional;
+import std.map;
+import std.memory;
+import std.meta;
+import std.ref_cell;
+import std.set;
+import std.unordered_map;
+import std.unordered_set;
+class Own<T> { public: Own() {} bool operator()(T& a, T& b) { return true; } };
+class Sized<T> { int size = 0; public: Sized() {} };
+class Virtual<T> { public: Virtual() {} virtual int f() { return 0; } };
+class Derived<T> : public Own<T> { public: Derived() : Own<T>() {} };
+class Token<lifetime brand> { public: Token() {} };
+class Mixed<T, lifetime brand> { public: Mixed() {} };
+namespace demo { class Special<T> { public: Special() {} }; }
+class demo::Special<int> { public: int v = 0; Special() {} };
+class ByLess<std::totally_ordered T> { T v; std::less<T> c{}; public: ByLess(T v) : v(v) {} };
+class ByOwn<T> { T v; Own<T> c{}; public: ByOwn(T v) : v(v) {} };
+class ByNested<T> { T v; Own<Own<T>> c{}; public: ByNested(T v) : v(v) {} };
+class BySized<T> { T v; Sized<T> c{}; public: BySized(T v) : v(v) {} };
+class ByVirtual<T> { T v; Virtual<T> c{}; public: ByVirtual(T v) : v(v) {} };
+class ByDerived<T> { T v; Derived<T> c{}; public: ByDerived(T v) : v(v) {} };
+class BySpecial<T> { T v; demo::Special<T> c{}; public: BySpecial(T v) : v(v) {} };
+class ByToken<lifetime a> { int&<a> v; Token<a> c{}; public: ByToken(int&<a> v) : v(v) {} };
+class Names<T> { public: using key = T; Names() {} };
+class ByAlias<T> { Names<T>::key v; public: ByAlias(T v) : v(v) {} };
+class ByField<T> { std::meta::field_type<T, 0> v; public: ByField(std::meta::field_type<T, 0> v) : v(v) {} };
+class ByFieldToo<T> { T k; Own<T> c{}; std::meta::field_type<T, 0> v; public: ByFieldToo(T k, std::meta::field_type<T, 0> v) : k(k), v(v) {} };
+class Alone<std::totally_ordered T> { std::less<T> c{}; public: Alone() {} };
+class Read<std::totally_ordered T> { T v; std::less<T>& c; public: Read(T v, std::less<T>& c) : v(v), c(c) {} };
+class Written<std::totally_ordered T> { T v; mut std::less<T>& c; public: Written(T v, mut std::less<T>& c) : v(v), c(c) {} };
+class Cell<T> { T v; std::ref_cell<Own<T>> c; public: Cell(T v, std::ref_cell<Own<T>> c) : v(v), c(std::move(c)) {} };
+class Returns<std::totally_ordered T> { T v; std::function<std::less<T>()> c; public: Returns(T v, std::function<std::less<T>()> c) : v(v), c(std::move(c)) {} };
+class Takes<std::totally_ordered T> { T v; std::function<void(std::less<T>)> c; public: Takes(T v, std::function<void(std::less<T>)> c) : v(v), c(std::move(c)) {} };
+class RefReturns<std::totally_ordered T> { T v; std::function_ref<std::less<T>()> c; public: RefReturns(T v, std::function_ref<std::less<T>()> c) : v(v), c(c) {} };
+class RefTakes<std::totally_ordered T> { T v; std::function_ref<void(std::less<T>)> c; public: RefTakes(T v, std::function_ref<void(std::less<T>)> c) : v(v), c(c) {} };
+class Set<std::totally_ordered T> { std::set<T> v; public: Set(std::set<T> v) : v(std::move(v)) {} };
+class HashedSet<std::hashable T> { std::unordered_set<T> v; public: HashedSet(std::unordered_set<T> v) : v(std::move(v)) {} };
+class SharedMap<std::totally_ordered K, T> { std::map<K, T>& v; public: SharedMap(std::map<K, T>& v) : v(v) {} };
+class WrittenMap<std::totally_ordered K, T> { mut std::map<K, T>& v; public: WrittenMap(mut std::map<K, T>& v) : v(v) {} };
+int main() { return 0; }
+)",
+      {{"class Own", "stores: nothing"},
+       {"class Token", "stores: nothing"},
+       {"class ByLess", "types: T covariant"},
+       {"class ByOwn", "types: T covariant"},
+       {"class ByNested", "types: T covariant"},
+       {"class BySized", "types: T invariant"},
+       {"class ByVirtual", "types: T invariant"},
+       {"class ByDerived", "types: T invariant"},
+       {"class BySpecial", "types: T invariant"},
+       {"class ByToken", "regions: 'a invariant"},
+       {"class ByAlias", "types: T covariant"},
+       {"class ByField", "types: T invariant"},
+       {"class ByFieldToo", "types: T invariant"},
+       {"class Alone", "types: T unused not held"},
+       {"class Read", "types: T covariant"},
+       {"class Written", "types: T invariant"},
+       {"class Cell", "types: T invariant"},
+       {"class Returns", "types: T invariant"},
+       {"class Takes", "types: T invariant"},
+       {"class RefReturns", "types: T invariant"},
+       {"class RefTakes", "types: T invariant"},
+       {"class Set", "types: T covariant"},
+       {"class HashedSet", "types: T covariant"},
+       {"class SharedMap", "types: K covariant, T covariant"},
+       {"class WrittenMap", "types: K invariant, T invariant"}});
+}
+
+// Storage without a field: a virtual table, what the compiler keeps, and a type
+// that the compiler replaces by another one.
+GTI_UNIT_TEST(region_scheme_storage_without_fields) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.async;
+import std.functional;
+import std.memory;
+import std.meta;
+import std.ref_cell;
+import std.thread;
+class Virtual<T> { public: Virtual() {} virtual int f() { return 0; } };
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        std::size_t virtuals = 0, owned = 0, computed = 0;
+        for (const SourceUnit &unit : program.sourceGraph.sourceUnits())
+          for (const SchemeOwner &owner :
+               semantics.regionSchemeOwners(unit.id)) {
+            if (owner.kind != SchemeOwner::Kind::Class)
+              continue;
+            const ClassTypeInfo &info =
+                *semantics.model().findClassType(owner.id);
+            const bool replaced =
+                info.qualifiedName == "std::meta::field_type" ||
+                info.qualifiedName == "std::meta::callable_return_type";
+            const bool compiler =
+                info.compilerCapability != CompilerCapabilityTypeKind::None;
+            virtuals += info.polymorphic;
+            owned += compiler;
+            computed += replaced;
+            if ((info.polymorphic || compiler || replaced) &&
+                semantics.regionScheme(owner).storesNothing) {
+              ++failures;
+              std::cerr << info.qualifiedName
+                        << " counts as a class without storage\n";
+            }
+          }
+        if (virtuals == 0 || owned == 0 || computed == 0) {
+          ++failures;
+          std::cerr << "nothing to look at: " << virtuals << ' ' << owned << ' '
+                    << computed << '\n';
+        }
+      });
+  return failures;
+}
+
 // A parameter that fields use in opposite directions allows no change, in
 // whatever order the fields come and however deep the uses are.
 GTI_UNIT_TEST(region_scheme_joined_variance) {
@@ -435,6 +608,163 @@ int main() { return 0; }
        {"class Right", "self: Right<T, '1>"},
        {"class RightMutable", "types: T invariant"},
        {"class Unused", "types: T invariant not held"}});
+}
+
+// Classes that hold each other share their unwritten slots. A callable's
+// parameter holds nothing: a class named there has lifetimes of the call.
+GTI_UNIT_TEST(region_scheme_callback_recursion) {
+  return check(
+      R"(
+import std.functional;
+import std.memory;
+import std.vector;
+class Registry {
+  mut std::vector<std::function<void(mut Context&)>> later{};
+public:
+  Registry() {}
+};
+class Context {
+  mut Registry& registry;
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+};
+class Keeper {
+  mut std::vector<std::function<void(mut Kept&)>> later{};
+  mut std::vector<Kept> kept{};
+public:
+  Keeper() {}
+};
+class Kept {
+  mut Keeper& keeper;
+public:
+  Kept(mut Keeper& keeper) : keeper(keeper) {}
+};
+class Giver {
+  mut std::vector<std::function<Given()>> give{};
+public:
+  Giver() {}
+};
+class Given {
+  mut Giver& giver;
+public:
+  Given(mut Giver& giver) : giver(giver) {}
+};
+using Callback = std::function<void(mut Deep&)>;
+class Nested {
+  mut std::vector<std::function<void(std::function<void(mut Deep&)>)>> takes{};
+  mut std::vector<std::function<void(std::function<Deep()>)>> returns{};
+  mut std::vector<Callback> named{};
+  mut std::vector<std::function<void(Callback)>> inner{};
+public:
+  Nested() {}
+};
+class Deep {
+  mut Nested& nested;
+public:
+  Deep(mut Nested& nested) : nested(nested) {}
+};
+interface Handler { void run(mut Handled& handled) mut; };
+class Handles {
+  mut std::unique_ptr<Handler> handler;
+public:
+  Handles(std::unique_ptr<Handler> handler) : handler(std::move(handler)) {}
+};
+class Handled {
+  mut Handles& handles;
+public:
+  Handled(mut Handles& handles) : handles(handles) {}
+};
+class Node {
+  mut std::vector<std::function<void(Node)>> visit{};
+  int& own;
+public:
+  Node(int& own) : own(own) {}
+};
+enum Event { quiet, call(std::function<void(mut Source&)> action) };
+class Source {
+  Event& event;
+public:
+  Source(Event& event) : event(event) {}
+};
+class Counted {
+  mut std::vector<std::function<void(mut Counts&)>> later{};
+  mut std::vector<std::function<for<lifetime x, lifetime y> void(Counts<x, y>)>> named{};
+  int& own;
+public:
+  Counted(int& own) : own(own) {}
+};
+class Counts {
+  mut Counted& counted;
+public:
+  Counts(mut Counted& counted) : counted(counted) {}
+};
+class Written<lifetime a> {
+  mut std::vector<std::function<void(Writes<a, _>)>> later{};
+public:
+  Written() {}
+};
+class Writes<lifetime a, lifetime r> {
+  mut Written<a>&<r> written;
+public:
+  Writes(mut Written<a>&<r> written) : written(written) {}
+};
+int main() { return 0; }
+)",
+      // Only calls name `Context`, so a registry holds no lifetime of it.
+      {{"class Registry", "self: Registry"},
+       {"class Registry",
+        "field later: std::vector<std::function<for<'1, '2> void(mut "
+        "Context<'2>&<'1>)>>"},
+       {"class Context", "field registry: mut Registry&<'1>"},
+       // Storing the class itself still ties both together, `&'a mut T<'a>`.
+       {"class Keeper", "regions: '1 elided invariant, '2 bound, '3 bound"},
+       {"class Keeper",
+        "field later: std::vector<std::function<for<'2, '3> void(mut "
+        "Kept<'3>&<'2>)>>"},
+       {"class Keeper", "field kept: std::vector<Kept<'1>>"},
+       {"class Kept", "field keeper: mut Keeper<'1>&<'1>"},
+       // A callable may return what it holds.
+       {"class Giver", "field give: std::vector<std::function<Given<'1>()>>"},
+       {"class Given", "field giver: mut Giver<'1>&<'1>"},
+       {"class Nested", "self: Nested"},
+       {"class Nested",
+        "field takes: std::vector<std::function<void(std::function<for<'1, "
+        "'2> void(mut Deep<'2>&<'1>)>)>>"},
+       {"class Nested",
+        "field returns: "
+        "std::vector<std::function<void(std::function<Deep<'static>()>)>>"},
+       {"class Nested",
+        "field named: std::vector<std::function<for<'3, '4> void(mut "
+        "Deep<'4>&<'3>)>>"},
+       {"class Nested",
+        "field inner: std::vector<std::function<void(std::function<for<'5, "
+        "'6> void(mut Deep<'6>&<'5>)>)>>"},
+       {"class Deep", "field nested: mut Nested&<'1>"},
+       // A method's parameter is no member and makes no cycle.
+       {"class Handles", "self: Handles"},
+       {"class Handled", "field handles: mut Handles&<'1>"},
+       {"class Node", "self: Node<'1>"},
+       {"class Node",
+        "field visit: std::vector<std::function<for<'2> void(Node<'2>)>>"},
+       {"enum Event", "payload call.0: std::function<for<'1, '2> void(mut "
+                      "Source<'2>&<'1>)>"},
+       {"class Source", "field event: Event&<'1>"},
+       // The arguments of a callback may name the holder's own lifetime.
+       {"class Written", "self: Written<'a>"},
+       {"class Written",
+        "field later: std::vector<std::function<for<'2> void(Writes<'a, "
+        "'2>)>>"},
+       {"class Writes", "field written: mut Written<'a>&<'r>"},
+       // The holder's own borrow counts wherever the holder is stored.
+       {"class Counted", "self: Counted<'1>"},
+       {"class Counted",
+        "field later: std::vector<std::function<for<'2, '3, '4> void(mut "
+        "Counts<'3, '4>&<'2>)>>"},
+       {"class Counted",
+        "field named: std::vector<std::function<for<'x, 'y> void(Counts<'x, "
+        "'y>)>>"},
+       {"class Counts", "self: Counts<'1, '2>"},
+       {"class Counts", "field counted: mut Counted<'2>&<'1>"}});
 }
 
 GTI_UNIT_TEST(region_scheme_aliases) {
@@ -1552,6 +1882,295 @@ int main() { return 0; }
        {"function Page::hold", "call: (string_view<'a>) -> Hold<'a>"}});
 }
 
+// The class's own name in a method's result means this object's lifetimes, as
+// `Self` does in Rust. With a written lifetime, `_` included, it does not.
+GTI_UNIT_TEST(region_scheme_own_class_results) {
+  return check(
+      R"(
+import std.functional;
+import std.optional;
+import std.utility;
+import std.vector;
+struct Pair<A, B> { A first; B second; };
+class List {
+  int& value;
+public:
+  List(int& value) : value(value) {}
+  std::vector<std::vector<List>> deep() {
+    mut std::vector<std::vector<List>> lists{};
+    return std::move(lists);
+  }
+};
+struct Other { int& value; Other(int& value) : value(value) {} };
+class Out {
+  int& value;
+public:
+  using Same = Out;
+  class Part { public: int& value; Part(int& value) : value(value) {} };
+  Out(int& value) : value(value) {}
+  virtual mut Out& put(int n) mut = 0;
+  virtual Out& peek() = 0;
+  virtual Out copy() = 0;
+  virtual std::optional<Out> maybe() = 0;
+  virtual Pair<Out, Out> both() = 0;
+  virtual Out* address() = 0;
+  virtual std::function<Out(Out)> maker() = 0;
+  virtual std::function<void(Out&)> sink() = 0;
+  virtual std::function<void(std::function<Out()>)> asked() = 0;
+  virtual std::function<void(std::function<Out(Out)>)> mapped() = 0;
+  virtual std::function<std::function<Out(Out)>(Out)> curried() = 0;
+  virtual Same alias() = 0;
+  virtual Outside outside() = 0;
+  virtual std::optional<Out, _> elided() = 0;
+  virtual Out<_> open() = 0;
+  virtual Out<_>& opened() = 0;
+  virtual Part part() = 0;
+  virtual Other other() = 0;
+  virtual int with(Out& before, Out after) = 0;
+};
+using Outside = Out;
+class Box<T, lifetime a> {
+  int&<a> value;
+public:
+  using Same = Box<T>;
+  Box(int&<a> value) : value(value) {}
+  virtual mut Box<T>& set(T held) mut = 0;
+  virtual Box<int> number() = 0;
+  virtual Box<int>::Same through() = 0;
+};
+int main() { return 0; }
+)",
+      {{"function Out::put", "call: (int32_t) -> mut Out<'1>&<'this>"},
+       {"function Out::peek", "call: () -> Out<'1>&<'this>"},
+       {"function Out::copy", "call: () -> Out<'1>"},
+       {"function Out::maybe", "call: () -> std::optional<Out<'1>>"},
+       {"function List::deep",
+        "call: () -> std::vector<std::vector<List<'1>>>"},
+       {"function Out::both", "call: () -> Pair<Out<'1>, Out<'1>>"},
+       {"function Out::address", "call: () -> Out<'1>*"},
+       // A callable's result is this object's as well, its parameters are not.
+       {"function Out::maker",
+        "call: () -> std::function<for<'3> Out<'1>(Out<'3>)>"},
+       {"function Out::sink",
+        "call: () -> std::function<for<'3, '4> void(Out<'4>&<'3>)>"},
+       {"function Out::asked",
+        "call: () -> std::function<void(std::function<Out<'static>()>)>"},
+       {"function Out::mapped",
+        "call: () -> std::function<void(std::function<for<'3> "
+        "Out<'3>(Out<'3>)>)>"},
+       {"function Out::curried",
+        "call: () -> std::function<for<'3> std::function<for<'4> "
+        "Out<'1>(Out<'4>)>(Out<'3>)>"},
+       {"function Out::alias", "call: () -> Out<'1>"},
+       {"function Out::outside", "call: () -> Out<'1>"},
+       {"function Out::elided", "call: () -> std::optional<Out<'this>>"},
+       {"function Out::open", "call: () -> Out<'this>"},
+       {"function Out::opened", "call: () -> Out<'this>&<'this>"},
+       {"function Out::part", "call: () -> Out::Part<'this>"},
+       {"function Out::other", "call: () -> Other<'this>"},
+       {"function Out::with", "call: (Out<'4>&<'3>, Out<'5>) -> int32_t"},
+       {"function Box::set", "call: (T) -> mut Box<T, 'a>&<'this>"},
+       {"function Box::number", "call: () -> Box<int32_t, 'this>"},
+       {"function Box::through", "call: () -> Box<int32_t, 'this>"}});
+}
+
+// Without an object the name keeps the ordinary reading, and each occurrence
+// has its own lifetime. That includes a conformance block's functions.
+GTI_UNIT_TEST(region_scheme_own_class_without_object) {
+  const std::string source = R"(
+struct Pair<A, B> { A first; B second; };
+class Base {
+  int& value;
+public:
+  Base(int& value) : value(value) {}
+  static Base of(int& value) { return Base(value); }
+  static int two(Base& one, Base& other) { return one.value; }
+  virtual Base& same() { return this; }
+};
+class Derived : public Base {
+public:
+  Derived(int& value) : Base(value) {}
+  Base& same() override { return this; }
+};
+concept Copies<T> { T copied(T& item, int other); };
+for concept Copies<Base> {
+  Base copied(Base& item, int other) { return item; }
+};
+int main() { return 0; }
+)";
+  bool copied = false;
+  int failures =
+      analyze(source,
+              [&](SemanticVisitor &semantics, const FrontendResult &program) {
+                // The block's scope has a generated name.
+                for (const SchemeOwner &owner : semantics.regionSchemeOwners(
+                         program.sourceGraph.entryUnit())) {
+                  const std::string text = printRegionScheme(
+                      semantics.regionScheme(owner), semantics.model());
+                  if (text.find("::copied\n") != std::string::npos)
+                    copied =
+                        text.find(
+                            "call: (Base<'2>&<'1>, int32_t) -> Base<'1>\n") !=
+                        std::string::npos;
+                }
+              })
+          ? 0
+          : 1;
+  if (!copied) {
+    ++failures;
+    std::cerr << "a conformance block's function reads its own class\n";
+  }
+  return failures +
+         check(source,
+               {{"function Base::of", "call: (int32_t&<'2>) -> Base<'2>"},
+                {"function Base::two",
+                 "call: (Base<'3>&<'2>, Base<'5>&<'4>) -> int32_t"},
+                {"function Base::same", "call: () -> Base<'1>&<'this>"},
+                {"function Derived::same", "call: () -> Base<'1>&<'this>"}});
+}
+
+// In a derived class's method the bare name of a base means this object's base
+// part. An override then promises what the text it repeats promised.
+GTI_UNIT_TEST(region_scheme_base_class_results) {
+  return check(
+      R"(
+import std.functional;
+import std.vector;
+class Base {
+  int& value;
+public:
+  Base(int& value) : value(value) {}
+  virtual Base& same() { return this; }
+};
+namespace other {
+class Base { public: int& value; Base(int& value) : value(value) {} };
+}
+class Derived : public Base {
+  int& more;
+public:
+  Derived(int& more, int& value) : Base(value), more(more) {}
+  Base& same() override { return this; }
+  virtual Base copy() = 0;
+  virtual std::vector<Base> all() = 0;
+  virtual std::function<Base(Base)> maker() = 0;
+  virtual Base<_> elided() = 0;
+  virtual other::Base another() = 0;
+  static Base of(int& value) { return Base(value); }
+  virtual int with(Base& before) = 0;
+};
+class Last : public Derived {
+public:
+  Last(int& more, int& value) : Derived(more, value) {}
+  Base& same() override { return this; }
+  virtual Derived& derived() = 0;
+};
+class Named<lifetime a> {
+  int&<a> value;
+public:
+  Named(int&<a> value) : value(value) {}
+  virtual Named& same() { return this; }
+};
+class Naming<lifetime a, lifetime b> : public Named<b> {
+  int&<a> more;
+public:
+  Naming(int&<a> more, int&<b> value) : Named<b>(value), more(more) {}
+  Named& same() override { return this; }
+};
+class Box<T, lifetime a> {
+  int&<a> value;
+public:
+  Box(int&<a> value) : value(value) {}
+  virtual Box<T>& same() { return this; }
+};
+class Crate<T, lifetime a> : public Box<T, a> {
+public:
+  Crate(int&<a> value) : Box<T, a>(value) {}
+  Box<T>& same() override { return this; }
+  virtual Box<int>& number() = 0;
+};
+class Case<lifetime a> : public Crate<int, a> {
+public:
+  Case(int&<a> value) : Crate<int, a>(value) {}
+  Box<int>& same() override { return this; }
+};
+interface Shown<lifetime a> { Shown& shown(); };
+class Page<lifetime a, lifetime b> : public Shown<b> {
+  int&<a> value;
+  int&<b> other;
+public:
+  Page(int&<a> value, int&<b> other) : value(value), other(other) {}
+  Shown& shown() override { return this; }
+};
+int main() { return 0; }
+)",
+      {{"function Base::same", "call: () -> Base<'1>&<'this>"},
+       {"function Derived::same", "call: () -> Base<'1>&<'this>"},
+       {"function Derived::copy", "call: () -> Base<'1>"},
+       {"function Derived::all", "call: () -> std::vector<Base<'1>>"},
+       {"function Derived::maker",
+        "call: () -> std::function<for<'4> Base<'1>(Base<'4>)>"},
+       {"function Derived::elided", "call: () -> Base<'this>"},
+       {"function Derived::another", "call: () -> other::Base<'this>"},
+       {"function Derived::of", "call: (int32_t&<'3>) -> Base<'3>"},
+       {"function Derived::with", "call: (Base<'5>&<'4>) -> int32_t"},
+       {"function Last::same", "call: () -> Base<'1>&<'this>"},
+       {"function Last::derived", "call: () -> Derived<'1, '2>&<'this>"},
+       {"function Named::same", "call: () -> Named<'a>&<'this>"},
+       {"function Naming::same", "call: () -> Named<'b>&<'this>"},
+       {"function Box::same", "call: () -> Box<T, 'a>&<'this>"},
+       {"function Crate::same", "call: () -> Box<T, 'a>&<'this>"},
+       {"function Crate::number", "call: () -> Box<int32_t, 'this>&<'this>"},
+       {"function Case::same", "call: () -> Box<int32_t, 'a>&<'this>"},
+       {"function Shown::shown", "call: () -> Shown<'a>&<'this>"},
+       {"function Page::shown", "call: () -> Shown<'b>&<'this>"}});
+}
+
+// A lifetime behind a raw pointer supplies an unwritten result only if nothing
+// else does. The pointer itself has none, and a type parameter behind it is no
+// lifetime.
+GTI_UNIT_TEST(region_scheme_pointer_inputs) {
+  return check(
+      R"(
+import std.functional;
+import std.string_view;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+std::string_view at(std::string_view* item) { unsafe { return *item; } }
+std::string_view inner(std::string_view** item) { unsafe { return **item; } }
+std::string_view number(int* item) { return "text"; }
+std::string_view other(std::string_view* item, std::string_view other) { return other; }
+std::string_view either(std::string_view* item, std::string_view* other) { unsafe { return *item; } }
+int& first(int& value, std::string_view* item) { return value; }
+std::string_view typed<T>(T value, std::string_view* item) { return "text"; }
+std::string_view generic<T>(T* item) { return "text"; }
+std::string_view* moved(std::string_view* item) { return item; }
+void taken(std::function<std::string_view(std::string_view*)> pick);
+class Table {
+public:
+  Table() {}
+  std::string_view own(std::string_view* item) { return "text"; }
+  static std::string_view of(std::string_view* item) { unsafe { return *item; } }
+};
+int main() { return 0; }
+)",
+      {{"function at", "call: (string_view<'1>*) -> string_view<'1>"},
+       {"function inner", "call: (string_view<'1>**) -> string_view<'1>"},
+       {"function number", "call: (int32_t*) -> string_view<'static>"},
+       {"function either",
+        "call: (string_view<'1>*, string_view<'2>*) -> string_view<'3>"},
+       {"function other",
+        "call: (string_view<'1>*, string_view<'2>) -> string_view<'2>"},
+       {"function first",
+        "call: (int32_t&<'1>, string_view<'2>*) -> int32_t&<'1>"},
+       {"function typed", "call: (T, string_view<'1>*) -> string_view<'2>"},
+       {"function generic", "call: (T*) -> string_view<'static>"},
+       {"function moved", "call: (string_view<'1>*) -> string_view<'1>*"},
+       {"function taken", "call: (std::function<for<'1> "
+                          "string_view<'1>(string_view<'1>*)>) -> void"},
+       {"function Table::own",
+        "call: (string_view<'2>*) -> string_view<'this>"},
+       {"function Table::of", "call: (string_view<'1>*) -> string_view<'1>"}});
+}
+
 // A member alias means its class's lifetimes, whatever has the same name where
 // it is used.
 GTI_UNIT_TEST(region_choice_member_aliases) {
@@ -1773,4 +2392,267 @@ int main() { return 0; }
        {"class Kept", "field bytes: std::uninitialized<View<'a>>"},
        // Nothing relates these two until a body or a call does.
        {"function fill", "call: (mut Slot<View<'2>>&<'1>, View<'3>) -> void"}});
+}
+
+// LC-3: what a body writes about lifetimes. A name is its declaration's
+// lifetime, and nothing is said where nothing is written.
+GTI_UNIT_TEST(region_scheme_written_in_bodies) {
+  // Each body's answers: `local name: type` and `name(...): type | arguments |
+  // lifetimes`. An unwritten slot is a number.
+  std::map<std::string, std::string> found;
+  const auto tell = [&](SemanticVisitor &semantics, const SchemeOwner &owner,
+                        const std::string &prefix, const HirBody &body) {
+    RegionScheme names = semantics.regionScheme(owner);
+    const std::size_t declared = names.regions.size();
+    const auto reset = [&] {
+      names.regions.resize(declared);
+      return RegionSource([&names] {
+        names.regions.push_back({});
+        return static_cast<SchemeRegion>(names.regions.size() - 1);
+      });
+    };
+    const auto spell = [&](const RegionType &type) {
+      const std::string text =
+          printRegionScheme({.owner = {SchemeOwner::Kind::Variable, 0},
+                             .regions = names.regions,
+                             .variable = type},
+                            semantics.model());
+      const auto start = text.find("type: ") + 6;
+      return text.substr(start, text.find('\n', start) - start);
+    };
+    for (const HirBinding &binding : body.bindings) {
+      if (binding.variable == nullptr)
+        continue;
+      const RegionTypes type =
+          semantics.writtenLocalType(owner, *binding.variable, reset());
+      found[prefix + "local " + binding.variable->name().lexeme] =
+          type.incomplete      ? "incomplete: " + *type.incomplete
+          : type.types.empty() ? "nothing"
+                               : spell(type.types.front());
+    }
+    for (const HirValue &value : body.values) {
+      if (value.source == nullptr)
+        continue;
+      std::string name;
+      if (const auto *call = exprAs<Call>(value.source)) {
+        if (const auto *callee = exprAs<Variable>(call->callee().get()))
+          name = callee->name().lexeme;
+        else if (const auto *callee =
+                     exprAs<QualifiedName>(call->callee().get()))
+          name = callee->name().last().lexeme;
+        else if (const auto *callee = exprAs<Get>(call->callee().get()))
+          name = callee->name().lexeme;
+      } else if (const auto *path = exprAs<QualifiedName>(value.source)) {
+        name = path->name().last().lexeme;
+      }
+      if (name.empty())
+        continue;
+      const WrittenRegions written =
+          semantics.writtenRegions(owner, *value.source, reset());
+      std::string text = written.incomplete
+                             ? "incomplete: " + *written.incomplete
+                             : std::string();
+      if (written.type)
+        text += spell(*written.type);
+      for (const RegionType &argument : written.arguments)
+        text += " | " + spell(argument);
+      for (const SchemeRegion region : written.lifetimes)
+        text +=
+            " '" + (region < names.regions.size() ? names.regions[region].name
+                                                  : std::string("?"));
+      found[prefix + "call " + name] = text.empty() ? "nothing" : text;
+    }
+  };
+  int failures = !analyze(
+      R"(
+import std.optional;
+class View<lifetime v> {
+public:
+  int&<v> value;
+  View(int&<v> value) : value(value) {}
+  static View<v> make(int&<v> value) { return View<v>(value); }
+  static int read(int&<v> value) { return value; }
+};
+class Both<lifetime a, lifetime b> {
+public:
+  int&<a> x;
+  int&<b> y;
+  Both(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+class Box<T> { public: T value; Box(T value) : value(value) {} };
+using Fixed = View<static>;
+using Plain = View;
+using Same<lifetime s> = Both<s, s>;
+concept Observed<T> { typename element; int id(T source); };
+class Source { public: Source() {} };
+for concept Observed<Source> {
+  using element = View<static>;
+  int id(Source source) { return 1; }
+};
+void take<T>(T value) {}
+int number = 3;
+View<a> pass<T, lifetime a>(View<a> view) { return view; }
+void names<lifetime a, lifetime b>(View<a> x, int&<b> y) {
+  View<a> named = x;
+  View<_> underscored = x;
+  View plain = x;
+  auto inferred = x;
+  int count = 1;
+  int&<b> reference = y;
+  Both<a, _> half = Both<a, b>(x.value, y);
+  Same linked = Same(y, y);
+  Plain alias = Plain(y);
+}
+void constant() {
+  Fixed fixed = Fixed(number);
+  std::string_view<static> text = "text";
+  take<Observed<Source>::element>(fixed);
+  Observed<Source>::element element = fixed;
+  std::optional<View<static>> nested = fixed;
+}
+void calls<lifetime a>(View<a> x) {
+  [[discard]] pass<int, a>(x);
+}
+void unwritten<lifetime a>(View<a> x) {
+  [[discard]] pass<int>(x);
+  Box<View<a>> made = Box<View<a>>(x);
+}
+int longer<lifetime b>(int&<b> y) { return View<static>::read(y); }
+int shorter<lifetime b>(int&<b> y) { return View<_>::read(y); }
+void owned<T, lifetime a>(View<a> x, T value) {
+  Box<T> open = Box<T>(value);
+  Box<T, a> bounded = Box<T>(value);
+  [[discard]] View<a>::make(x.value);
+}
+enum class Slot<lifetime s> { none, some(View<s> view) };
+enum class Kept<T> { none, some(T value) };
+void fixed_case(View<_> x) { auto held = Slot<static>::some(x); }
+void named_case<lifetime a>(View<a> x) {
+  auto held = Slot<a>::some(x);
+  auto empty = Slot<a>::none;
+}
+void open_case(View<_> x) { auto held = Slot<_>::some(x); }
+void typed_case<lifetime a>(View<a> x) {
+  auto held = Kept<View<a>>::some(x);
+}
+class Holder<lifetime h> {
+  View<h> held;
+public:
+  Holder(View<h> held) : held(held) { View<h> local = held; }
+  int get<lifetime m>(View<m> other) {
+    View<h> own = this.held;
+    View<m> theirs = other;
+    return 1;
+  }
+  int me() { int&<this> mine = this.held.value; return mine; }
+  int outside<lifetime m, lifetime n>(View<m> first, View<n> second);
+};
+int Holder::outside<lifetime n, lifetime k>(View<n> first, View<k> second) {
+  View<n> one = first;
+  View<k> two = second;
+  return 1;
+}
+void closures<lifetime a>(View<a> x) {
+  auto inner = [x]() -> int {
+    View<_> open = x;
+    std::string_view<static> text = "t";
+    View<a> outer = x;
+    return 1;
+  };
+  [[discard]] inner();
+}
+int main() {
+  constant();
+  int n = 1;
+  names(View(n), n);
+  calls(View(n));
+  unwritten(View(n));
+  owned<int>(View(n), 2);
+  [[discard]] longer(n);
+  [[discard]] shorter(n);
+  fixed_case(View(n));
+  named_case(View(n));
+  open_case(View(n));
+  typed_case(View(n));
+  Holder holder{View(n)};
+  [[discard]] holder.get(View(n));
+  [[discard]] holder.me();
+  [[discard]] holder.outside(View(n), View(n));
+  closures(View(n));
+  return 0;
+}
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        for (const HirFunctionInstance &function :
+             program.hir.functionInstances())
+          if (const FunctionInfo *info =
+                  semantics.model().findFunction(function.declaration))
+            tell(semantics, {SchemeOwner::Kind::Function, function.declaration},
+                 info->qualifiedName + " ", function.body);
+        for (const HirConstructorInstance &constructor :
+             program.hir.constructorInstances())
+          tell(semantics,
+               {SchemeOwner::Kind::Constructor, constructor.declaration},
+               "constructor ", constructor.body);
+        for (const HirLambda &lambda : program.hir.lambdaInstances())
+          tell(semantics, {SchemeOwner::Kind::Lambda, lambda.declaration},
+               "closure ", lambda.body);
+      },
+      FrontendPhase::Hir);
+  for (const auto &[what, expected] : std::map<std::string, std::string>{
+           {"names local named", "View<'a>"},
+           {"names local underscored", "nothing"},
+           {"names local plain", "nothing"},
+           {"names local inferred", "nothing"},
+           {"names local count", "nothing"},
+           {"names local reference", "int32_t&<'b>"},
+           {"names local half", "Both<'a, '3>"},
+           {"names call Both", "Both<'a, 'b>"},
+           {"names local linked", "Both<'3, '3>"},
+           {"names call Same", "Both<'3, '3>"},
+           {"names local alias", "nothing"},
+           {"names call Plain", "nothing"},
+           {"constant local fixed", "View<'static>"},
+           {"constant call Fixed", "View<'static>"},
+           {"constant local text", "string_view<'static>"},
+           {"constant call take", " | View<'static>"},
+           {"constant local element", "View<'static>"},
+           {"constant local nested", "std::optional<View<'static>>"},
+           {"calls call pass", " | int32_t 'a"},
+           {"unwritten call pass", "nothing"},
+           {"unwritten local made", "Box<View<'a>>"},
+           {"unwritten call Box", "Box<View<'a>>"},
+           {"owned local open", "nothing"},
+           {"owned call Box", "nothing"},
+           {"owned local bounded",
+            "incomplete: a lifetime in the body bounds a type parameter"},
+           {"owned call make", "View<'a>"},
+           {"longer call read", "View<'static>"},
+           {"shorter call read", "nothing"},
+           {"fixed_case call some", "Slot<'static>"},
+           {"named_case call some", "Slot<'a>"},
+           {"named_case call none", "Slot<'a>"},
+           {"open_case call some", "nothing"},
+           {"typed_case call some", "Kept<View<'a>>"},
+           {"constructor local local", "View<'h>"},
+           {"Holder::get local own", "View<'h>"},
+           {"Holder::get local theirs", "View<'m>"},
+           {"Holder::me local mine", "int32_t&<'this>"},
+           // Its scheme calls the two `m` and `n`.
+           {"Holder::outside local one", "View<'m>"},
+           {"Holder::outside local two", "View<'n>"},
+           {"closure local open", "nothing"},
+           {"closure local outer",
+            "incomplete: lifetime 'a' is not declared here"},
+           {"closure local text", "string_view<'static>"},
+           {"main call View", "nothing"},
+           {"main call owned", "nothing"}}) {
+    const auto at = found.find(what);
+    if (at == found.end() || at->second != expected) {
+      ++failures;
+      std::cerr << what << ": " << (at == found.end() ? "missing" : at->second)
+                << ", expected " << expected << '\n';
+    }
+  }
+  return failures;
 }

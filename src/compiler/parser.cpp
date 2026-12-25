@@ -1702,9 +1702,16 @@ private:
                     "A qualified class declaration must name an exact "
                     "specialization with generic arguments.");
       }
-      std::vector<TypeRef> arguments = typeArgumentList();
+      std::vector<TypeRef> lifetimeArguments;
+      std::vector<TypeRef> arguments = typeArgumentList(lifetimeArguments);
+      for (const TypeRef &lifetime : lifetimeArguments)
+        if (lifetime.name.last().lexeme != "_")
+          throw error(lifetime.name.last(),
+                      "A lifetime cannot select a specialization; write '_' "
+                      "or leave it out.");
       name = target.last();
       exactSpecialization.emplace(std::move(target), std::move(arguments));
+      exactSpecialization->lifetimeArguments = std::move(lifetimeArguments);
     } else if (check(TokenKind::LESS)) {
       if (classSignaturePatternAhead()) {
         classPatternParameterList(genericArgumentPatterns, genericParameters);
@@ -1924,10 +1931,16 @@ private:
       }
       std::vector<Token> owner;
       std::vector<TypeRef> ownerArguments;
+      std::vector<TypeRef> ownerLifetimes;
       while (check(TokenKind::SCOPE) || isGenericOwnerStart()) {
         owner.push_back(name);
         if (check(TokenKind::LESS))
-          ownerArguments = typeArgumentList();
+          ownerArguments = typeArgumentList(ownerLifetimes);
+        for (const TypeRef &lifetime : ownerLifetimes)
+          if (lifetime.name.last().lexeme != "_")
+            throw error(lifetime.name.last(),
+                        "A definition outside its class is for every lifetime "
+                        "of the class; write '_' or leave it out.");
         consume(TokenKind::SCOPE, "Expect '::' after method owner.");
         name = consume(TokenKind::IDENTIFIER,
                        "Expect a method or owner name after '::'.");
@@ -1938,6 +1951,7 @@ private:
       }
       definitionOwner.emplace(NamePath(std::move(owner)),
                               std::move(ownerArguments));
+      definitionOwner->lifetimeArguments = std::move(ownerLifetimes);
     }
     std::vector<GenericParameter> genericParameters;
     // An operator may bind lifetimes (erased signature metadata), never types.
@@ -4700,7 +4714,8 @@ private:
 
     while (true) {
       if (isGenericOwnerStart()) {
-        std::vector<TypeRef> arguments = typeArgumentList();
+        std::vector<TypeRef> lifetimeArguments;
+        std::vector<TypeRef> arguments = typeArgumentList(lifetimeArguments);
         NamePath owner = [&]() {
           if (auto *qualified = exprAs<QualifiedName>(expr.get()))
             return NamePath(qualified->name().segments);
@@ -4714,12 +4729,14 @@ private:
                                "Expect member name after generic owner.");
         NamePath path(owner.segments);
         path.segments.push_back(std::move(member));
-        expr = std::make_unique<QualifiedName>(
-            std::move(path), TypeRef(std::move(owner), std::move(arguments)));
+        TypeRef ownerType(std::move(owner), std::move(arguments));
+        ownerType.lifetimeArguments = std::move(lifetimeArguments);
+        expr = std::make_unique<QualifiedName>(std::move(path),
+                                               std::move(ownerType));
       } else if (isExplicitGenericCallStart()) {
         std::vector<TypeRef> lifetimeArguments;
         std::vector<TypeRef> typeArguments =
-            typeArgumentList(&lifetimeArguments);
+            typeArgumentList(lifetimeArguments);
         const std::optional<Token> bang = match({TokenKind::BANG})
                                               ? std::optional<Token>(previous())
                                               : std::nullopt;
@@ -4735,11 +4752,15 @@ private:
         NamePath name = exprAs<Variable>(expr.get())
                             ? NamePath(exprAs<Variable>(expr.get())->name())
                             : exprAs<QualifiedName>(expr.get())->takeName();
-        std::vector<TypeRef> arguments = typeArgumentList();
-        expr = std::make_unique<ConceptTest>(
-            ConceptApplication{.name = std::move(name),
-                               .arguments = std::move(arguments)},
-            previous());
+        ConceptApplication application{.name = std::move(name)};
+        application.arguments = typeArgumentList(application.lifetimeArguments);
+        for (const TypeRef &lifetime : application.lifetimeArguments)
+          if (lifetime.name.last().lexeme != "_")
+            throw error(lifetime.name.last(),
+                        "A lifetime cannot change whether a type satisfies a "
+                        "concept; write '_' or leave it out.");
+        expr =
+            std::make_unique<ConceptTest>(std::move(application), previous());
       } else if (match({TokenKind::BANG})) {
         if (!exprAs<Variable>(expr.get()) && !exprAs<QualifiedName>(expr.get()))
           throw error(previous(), "A macro invocation requires a "
@@ -4931,8 +4952,8 @@ private:
     return call;
   }
 
-  std::vector<TypeRef>
-  typeArgumentList(std::vector<TypeRef> *lifetimes = nullptr) {
+  // Every caller has to say what becomes of the written lifetimes.
+  std::vector<TypeRef> typeArgumentList(std::vector<TypeRef> &lifetimes) {
     consume(TokenKind::LESS, "Expect '<' before generic arguments.");
     std::vector<TypeRef> arguments;
     if (!check(TokenKind::GREATER)) {
@@ -4941,9 +4962,7 @@ private:
       } while (match({TokenKind::COMMA}));
     }
     consumeGenericClose("Expect '>' after generic arguments.");
-    auto lifetimeArguments = takeLifetimeArguments(arguments);
-    if (lifetimes != nullptr)
-      *lifetimes = std::move(lifetimeArguments);
+    lifetimes = takeLifetimeArguments(arguments);
     return arguments;
   }
 

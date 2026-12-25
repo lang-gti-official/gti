@@ -2058,6 +2058,20 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
   namedLibraryInput.libraries.emplace_back("m");
   const lang::driver::ExecutableBuildResult namedLibraryBuild =
       build(lang::OptimizationLevel::O0, std::move(namedLibraryInput));
+#if defined(__APPLE__)
+  expect(namedLibraryBuild.cache.status !=
+             lang::driver::BuildCacheStatus::Bypassed,
+         "a system library that Apple's linker answers with a text stub should "
+         "participate in cache identity");
+  lang::driver::NativeInputs missingLibraryInput;
+  missingLibraryInput.libraries.emplace_back("gti_no_such_library");
+  const lang::driver::ExecutableBuildResult missingLibraryBuild =
+      build(lang::OptimizationLevel::O0, std::move(missingLibraryInput));
+  expect(!missingLibraryBuild.succeeded() &&
+             missingLibraryBuild.cache.status ==
+                 lang::driver::BuildCacheStatus::Bypassed,
+         "a library that the linker cannot find must bypass");
+#else
   expect(namedLibraryBuild.cache.status ==
                  lang::driver::BuildCacheStatus::Bypassed &&
              namedLibraryBuild.cache.detail &&
@@ -2066,6 +2080,7 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
                  "directories") != std::string::npos,
          "a named library with no declared search directory holding it would "
          "resolve through the linker's implicit directories and must bypass");
+#endif
 
   // A `-l` name that resolves to exactly one content-complete archive inside
   // a declared search directory participates with that file's content.
@@ -2170,7 +2185,7 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
                  lang::driver::BuildCacheStatus::Bypassed &&
              missingFrameworkBuild.cache.detail &&
              missingFrameworkBuild.cache.detail->find(
-                 "framework resolution probe failed") != std::string::npos,
+                 "link name resolution probe failed") != std::string::npos,
          "a framework whose exact linker input cannot be resolved should "
          "bypass rather than trusting its name");
 
@@ -2603,6 +2618,47 @@ void testNativeDependencyDiscoveryPrimitives() {
   expect(classify("shared.dylib", machODylib) ==
              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
          "a Mach-O dynamic library requires transitive dependency discovery");
+  // A universal file: a big-endian header, one row for each part, the parts.
+  const auto universal = [](const std::vector<std::string> &parts) {
+    std::string header, contents;
+    const auto number = [&](std::size_t value) {
+      for (int shift = 24; shift >= 0; shift -= 8)
+        header.push_back(static_cast<char>((value >> shift) & 0xffU));
+    };
+    number(0xcafebabeU);
+    number(parts.size());
+    for (const std::string &part : parts) {
+      number(7);
+      number(3);
+      number(8 + parts.size() * 20 + contents.size());
+      number(part.size());
+      number(0);
+      contents += part;
+    }
+    return header + contents;
+  };
+  const std::string archive = "!<arch>\ncontents that fill the header";
+  expect(classify("universal.a", universal({archive, archive})) ==
+                 lang::driver::NativeLinkInputClass::StaticArchive &&
+             classify("universal.o", universal({machOObject, machOObject})) ==
+                 lang::driver::NativeLinkInputClass::RelocatableObject,
+         "a universal file of complete parts should be content-complete");
+  for (const std::string &part :
+       {std::string("!<thin>\ncontents that fill the header"), machODylib,
+        universal({archive}), std::string("INPUT(other.o) and more text")})
+    expect(
+        classify("mixed.a", universal({archive, part})) ==
+                lang::driver::NativeLinkInputClass::
+                    RequiresDependencyDiscovery &&
+            classify("mixed.a", universal({part, archive})) ==
+                lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
+        "every part of a universal file must be content-complete");
+  expect(
+      classify("empty.a", universal({})) ==
+              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery &&
+          classify("short.a", universal({archive, archive}).substr(0, 70)) ==
+              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
+      "a damaged universal file must not classify as content-complete");
   expect(classify("script.a", "INPUT(other.o)\n") ==
              lang::driver::NativeLinkInputClass::RequiresDependencyDiscovery,
          "a text linker script must never classify as content-complete");

@@ -1085,6 +1085,8 @@ SemanticModel::findArrayExtent(const ArrayExtentExpr &extent) const {
 
 [[nodiscard]] const std::vector<SemanticFullExpression> &
 SemanticModel::fullExpressionsFor(const Stmt &statement) const {
+  if (lentFunction != nullptr && lentFunction->statement == &statement)
+    return lentFunction->fullExpressions;
   const auto found = statementFullExpressions.find(&statement);
   if (found != statementFullExpressions.end()) {
     return found->second;
@@ -1533,15 +1535,28 @@ const FunctionDecl &SemanticModel::canonicalFunctionDeclaration(
 
 [[nodiscard]] const FunctionInfo *
 SemanticModel::findFunction(const FunctionDecl &declaration) const {
+  return lookupFunction(declaration, true);
+}
+
+const FunctionInfo *
+SemanticModel::lookupFunction(const FunctionDecl &declaration,
+                              bool demand) const {
   const auto &canonical = canonicalFunctionDeclaration(declaration);
-  const auto found = functions.find(&canonical);
-  if (found != functions.end()) {
-    if (functionDemandSink != nullptr) {
-      functionDemandSink->insert(found->second.id);
-    }
-    return &found->second;
+  const FunctionInfo *info = nullptr;
+  if (lentFunction != nullptr && lentFunction->info.declaration == &canonical) {
+    info = &lentFunction->info;
+  } else if (const auto found = functions.find(&canonical);
+             found != functions.end()) {
+    info = &found->second;
   }
-  return base == nullptr ? nullptr : base->findFunction(canonical);
+  if (info != nullptr) {
+    if (demand && functionDemandSink != nullptr)
+      functionDemandSink->insert(info->id);
+    return info;
+  }
+  return base == nullptr
+             ? nullptr
+             : base->lookupFunction(canonical, demand && !baseDemandSilenced);
 }
 
 SemanticModel::RegisteredSignatures
@@ -1560,11 +1575,20 @@ SemanticModel::registeredSignatures(SourceUnitId unit) const {
 
 [[nodiscard]] const FunctionInfo *
 SemanticModel::findFunction(FunctionId id) const {
+  return lookupFunction(id, true);
+}
+
+const FunctionInfo *SemanticModel::lookupFunction(FunctionId id,
+                                                  bool demand) const {
+  if (lentFunction != nullptr && lentFunction->info.id == id)
+    return lookupFunction(*lentFunction->info.declaration, demand);
   const auto found = functionsById.find(id);
   if (found != functionsById.end() && found->second != nullptr) {
-    return findFunction(*found->second);
+    return lookupFunction(*found->second, demand);
   }
-  return base == nullptr ? nullptr : base->findFunction(id);
+  return base == nullptr
+             ? nullptr
+             : base->lookupFunction(id, demand && !baseDemandSilenced);
 }
 
 [[nodiscard]] const LambdaInfo *
@@ -2454,6 +2478,8 @@ void SemanticModel::clear() {
   placeSnapshot_ = 0;
   speculativeDelta = false;
   base = nullptr;
+  baseDemandSilenced = false;
+  lentFunction = nullptr;
   reuseJournal.reset();
   frozenBaseLambdas.clear();
   frozenBaseAnchors.clear();
@@ -2910,7 +2936,8 @@ SemanticModel::materializeFunction(const FunctionDecl &declaration) {
   if (local != functions.end() || base == nullptr) {
     return local;
   }
-  const FunctionInfo *inherited = base->findFunction(canonical);
+  const FunctionInfo *inherited =
+      base->lookupFunction(canonical, !baseDemandSilenced);
   if (inherited == nullptr) {
     return functions.end();
   }

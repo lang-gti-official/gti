@@ -110,5 +110,30 @@ GTI_UNIT_TEST(edit_comparison_canonical_mir) {
       return 1;
     }
   }
+  {
+    using driver::detail::canonicalMirText;
+    PersistentInstanceIdentities part, whole;
+    part.classes = {"Base", "Other"};
+    whole.classes = {"Other", "Base"};
+    // A base class is an instance, which each program numbers.
+    const std::string drop = "(field=0;base=1;capture=-) unique-base=1 "
+                             "projection(6;field=0;selection=1)";
+    const std::string moved = "(field=0;base=2;capture=-) unique-base=2 "
+                              "projection(6;field=0;selection=2)";
+    // So is the value that an index selects, but a variant is itself.
+    const std::string index = "projection(1;field=0;selection=";
+    const std::string field = "projection(0;field=0;selection=";
+    if (canonicalMirText(drop, part) != canonicalMirText(moved, whole) ||
+        canonicalMirText(drop, part) == canonicalMirText(drop, whole) ||
+        canonicalMirText(index + "24)", part) !=
+            canonicalMirText(index + "25)", part) ||
+        canonicalMirText(index + "24)" + index + "24)", part) ==
+            canonicalMirText(index + "24)" + index + "25)", part) ||
+        canonicalMirText(field + "1)", part) ==
+            canonicalMirText(field + "2)", part)) {
+      std::cerr << "a class, an index or a variant was not compared\n";
+      return 1;
+    }
+  }
   return 0;
 }

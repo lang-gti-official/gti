@@ -637,7 +637,11 @@ first-match lookup rule. Mutex composition uses the same class and payload
 enum index throughout its recursive walk. It rejects duplicate class rows and
 checks an exact mutex capability against the unique row it already found. Each
 caller supplies its own leaf predicate, including its active pointee path.
-Validation mode compares every indexed answer,
+The walk runs only for a type that can reach mutex storage or a lock token. The
+index settles that once per type (`mayHoldMutex`), in linear time and over
+cycles, along a superset of the walk's edges, so a negative answer is exact.
+Validation mode always runs the walk and checks a negative answer against it. It
+also compares every indexed answer,
 including absence, with the original linear scans and reports an internal
 compiler error naming the query and type on disagreement. Indexing changes
 neither containment-path checks nor coverage ordering or occurrence counts.

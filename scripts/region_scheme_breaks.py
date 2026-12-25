@@ -81,9 +81,9 @@ brk('nominal lifetimes ignored','''    regions.push_back(index < lifetimes.size(
                                                : frame.elide());''','''    regions.push_back(index < lifetimes.size() && !BROKEN ? named(lifetimes[index], frame)
                                                : frame.elide());''')
 brk('recursive nominal lifetimes swapped','''                            : frame.elide());
-    regions.push_back(allSharedRegions);''','''                            : frame.elide());
+    const std::size_t part''','''                            : frame.elide());
     if (BROKEN) std::reverse(regions.begin(), regions.end());
-    regions.push_back(allSharedRegions);''')
+    const std::size_t part''')
 brk('recursive nominal lifetimes ignored','''      regions.push_back(index < lifetimes.size()
                             ? named(''','''      regions.push_back(index < lifetimes.size() && !BROKEN
                             ? named(''')
@@ -113,9 +113,31 @@ brk('associated type family arguments refreshed','substitution.types.emplace(fam
 brk('member alias: names of the use, not of the class','    inner.names = frame.ownerNames;','    inner.names = BROKEN ? frame.names : frame.ownerNames;')
 brk('member alias: owner regions applied twice','    owner.regions.clear();','    if (!BROKEN) owner.regions.clear();')
 brk('text view ignores its written lifetime', 'return withLifetimes(type.lifetimeArguments, frame, [&](Frame &inner) {\n      return describeAlias(', 'return withLifetimes(BROKEN ? std::vector<TypeRef>{} : type.lifetimeArguments, frame, [&](Frame &inner) {\n      return describeAlias(')
+# --- the class's own name in a method's result
+brk("own class: elided", 'if (frame.self != nullptr && isClass', 'if (!BROKEN && frame.self != nullptr && isClass')
+brk("own class: a written lifetime is ignored", 'isClass && !namesLifetimes(type))', 'isClass && (BROKEN || !namesLifetimes(type)))')
+brk("own class: any instance of it", '  if (object.erased == erased)\n', '  if (BROKEN ? object.erased.classId == erased.classId : object.erased == erased)\n')
+brk("base class: elided", '    if (member.kind != SchemeMember::Kind::Base)\n      continue;\n    if (!own)', '    if (member.kind != SchemeMember::Kind::Base || BROKEN)\n      continue;\n    if (!own)')
+brk("base class: only a direct one", 'partOf(apply(member.type, *own), erased))\n      return part;', 'partOf(apply(member.type, *own), erased); part && (!BROKEN || part->erased == member.type.erased))\n      return part;')
+brk("base class: its own lifetimes, not this object's", 'partOf(apply(member.type, *own), erased)', 'partOf(BROKEN ? *scheme({Kind::Class, member.type.erased.classId}).receiver : apply(member.type, *own), erased)')
+brk("own class: lifetimes of the outer type are ignored",'  inner.self = nullptr;\n  std::size_t used = 0;','  if (!BROKEN) inner.self = nullptr;\n  std::size_t used = 0;')
+brk("own class: an alias read through another instance",'    inner.self = nullptr;\n  } else if','    if (!BROKEN) inner.self = nullptr;\n  } else if')
+brk("own class: also in a static method",'  if (scheme.receiver) {\n    self =','  if (scheme.receiver || (BROKEN && function.ownerClass != 0)) {\n    self =')
+brk("own class: also in parameters",'  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);','  const std::optional<RegionType> brokenSelf = scheme.receiver ? this->scheme({Kind::Class, function.ownerClass}).receiver : std::nullopt;\n  if (BROKEN && brokenSelf) frame.self = &*brokenSelf;\n  describeParameters(syntax.parameters(), function.parameterTypes, scheme,\n                     frame);')
+brk("own class: also in a callable's parameters", '  inner.self = nullptr;\n  std::vector<RegionType> parameters;', '  if (!BROKEN) inner.self = nullptr;\n  std::vector<RegionType> parameters;')
+brk("own class: not in a callable's result", '  inner.self = frame.self;', '  if (!BROKEN) inner.self = frame.self;')
+# --- classes that recur through a callable's parameters
+brk('callback: its parameters use the lifetimes of the class that stores it', '    if (!frame.perCall && part == group->describing) {', '    if ((BROKEN || !frame.perCall) && part == group->describing) {')
+brk('callback: a parameter is read as stored', '  inner.elide = [&] { return bind(""); };\n  inner.perCall = true;', '  inner.elide = [&] { return bind(""); };\n  inner.perCall = !BROKEN;')
+brk('callback: its result is read as a parameter', '  inner.perCall = frame.perCall;', '  inner.perCall = frame.perCall || BROKEN;')
+brk('callback: what its result names is not stored', '              perCall || (signature', '              perCall || (BROKEN && signature) || (signature')
+brk('callback: what its parameters name is stored', '(signature && index != 0));', '(signature && index != 0 && !BROKEN));')
+brk('callback: classes that store each other are apart', '      if (reaches[other].contains(key)) {', '      if (BROKEN ? other == key : reaches[other].contains(key)) {')
+brk('callback: classes are counted before those they store', '    return reaches[left].size() < reaches[right].size();', '    return BROKEN ? reaches[left].size() > reaches[right].size() : reaches[left].size() < reaches[right].size();')
+brk('callback: lifetimes are matched before they are counted', '  if (regions.size() > 1 && !counting &&', '  if (regions.size() > 1 && (!counting || BROKEN) &&')
 # --- unwritten
 brk('two unwritten slots share one region','frame.elide = [add = frame.add] { return add({}); };','frame.elide = [add = frame.add, &scheme] { return BROKEN && scheme.regions.size() > 1 && scheme.regions.back().kind == SchemeRegionKind::Elided ? static_cast<SchemeRegion>(scheme.regions.size() - 1) : add({}); };')
-brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.shared++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.shared > 0 ? group.shared - 1 : group.shared++));')
+brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.found[part]++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.found[part] > 0 ? group.found[part] - 1 : group.found[part]++));')
 # --- signatures
 brk('signature result -> static','''  if (suppliers.regions.empty() && suppliers.parameters.empty())
     return staticSchemeRegion;''','''  if ((suppliers.regions.empty() && suppliers.parameters.empty()) || BROKEN)
@@ -150,6 +172,10 @@ brk('elided result: static','''    if (supplied)
     if (supplied)
       return *supplied;
     if (receiverRegion)''')
+brk('elided result: lifetimes behind raw pointers ignored','    freeTerms(*input, all, true);','    freeTerms(*input, all, !BROKEN);')
+brk('elided result: a raw pointer counts beside other inputs','    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;','    if (BROKEN) freeTerms(*input, terms, true);\n    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;')
+brk('elided result: a raw pointer is ignored where a type parameter could supply','  if (weak.regions.empty() && generic.parameters.empty())\n    return pointed;','  if (weak.regions.empty() && (BROKEN || generic.parameters.empty()))\n    return pointed;')
+brk('elided result: a type parameter behind a raw pointer counts', '    all.parameters.clear();', '    if (!BROKEN) all.parameters.clear();')
 brk('elided result: parameters before the receiver','return *(supplied = receiverRegion);','{ std::vector<const RegionType *> in; for (const RegionType &p : scheme.parameters) in.push_back(&p); const Suppliers h = resultSuppliers(in); return *(supplied = BROKEN && !h.regions.empty() ? h.regions.front() : *receiverRegion); }')
 brk('elided result of several inputs: no bounds','''    for (const SchemeRegion longer : suppliers.regions)
       addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const SchemeRegion longer : suppliers.regions)
@@ -192,7 +218,7 @@ brk("closure's signature: parameters unbound",'    if (region < firstCall || reg
 brk('variable: not static','  frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable','  if (!BROKEN) frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable')
 # --- classes
 brk('own type: declared lifetimes swapped','  open.regions.push_back(allSharedRegions);\n  const auto &parameters','  if (BROKEN) std::reverse(open.regions.begin(), open.regions.end());\n  open.regions.push_back(allSharedRegions);\n  const auto &parameters')
-brk('own type: unwritten slots in another order','regions.push_back(firstShared + static_cast<SchemeRegion>(index));','regions.push_back(firstShared + static_cast<SchemeRegion>(BROKEN && &type == &*scheme.receiver ? group.shared - 1 - index : index));')
+brk('own type: unwritten slots in another order','regions.push_back(firstShared + static_cast<SchemeRegion>(index));','regions.push_back(firstShared + static_cast<SchemeRegion>(BROKEN && &type == &*scheme.receiver ? shared - 1 - index : index));')
 brk('own type: exact pattern regions reversed','        exactPatterns[key.second] = std::move(exact);','        if (BROKEN) std::reverse(exact.regions.begin(), exact.regions.end());\n        exactPatterns[key.second] = std::move(exact);')
 # --- application
 brk('apply: a lifetime is not replaced','    return found == substitution.regions.regions.end() ? region : found->second;','    return found == substitution.regions.regions.end() || BROKEN ? region : found->second;')
@@ -232,6 +258,33 @@ brk('variance: untyped storage is covariant', '    return {RegionVariance::Invar
 brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed);', '                    held && (captured || BROKEN), scheme, changed);')
 brk('held: a function pointer keeps what it mentions', '    return {RegionVariance::Covariant, false};', '    return {RegionVariance::Covariant, BROKEN};')
 brk('held: a stored value is not kept', 'parameter.held || (held && variance != RegionVariance::Unused);', 'parameter.held || (held && !BROKEN && variance != RegionVariance::Unused);')
+# --- owned element storage
+brk('storage: no owner is declared','''  if (scheme.owner.kind != Kind::Class)
+    return false;
+  const ClassInfo &info''','''  if (scheme.owner.kind != Kind::Class || BROKEN)
+    return false;
+  const ClassInfo &info''')
+brk('storage: a ref_cell is declared too','  return impl.isStorageLibraryUnit(info.sourceUnit) &&','''  if (BROKEN && info.name.lexeme.starts_with("ref_cell"))
+    return true;
+  return impl.isStorageLibraryUnit(info.sourceUnit) &&''')
+brk('storage: every raw pointer is declared','const bool owns = ownsPointees(*scheme);','const bool owns = BROKEN || ownsPointees(*scheme);')
+for one in ('raw_buffer', 'sparse_slots'):
+    brk(f'storage: {one} is not declared','         std::find(elementStorageClasses.begin(),',f'         !(BROKEN && info.name.lexeme == "{one}") &&\n         std::find(elementStorageClasses.begin(),')
+brk('storage: the name alone declares','''  return impl.isStorageLibraryUnit(info.sourceUnit) &&
+         info.namespaceScope == std::vector<std::string>{"gti_internal"} &&''','''  return (BROKEN || impl.isStorageLibraryUnit(info.sourceUnit)) &&
+         (BROKEN ||
+          info.namespaceScope == std::vector<std::string>{"gti_internal"}) &&''')
+brk('storage: its elements are not held','                        RegionVariance::Covariant, true, *scheme, changed);','                        RegionVariance::Covariant, !(BROKEN && owns), *scheme, changed);')
+# --- classes without storage
+brk('empty: none is recognized','    scheme.storesNothing = storesNothing(key.second);','    scheme.storesNothing = !BROKEN && storesNothing(key.second);')
+brk('empty: a class with a field counts','info.fields.empty() &&','(BROKEN || info.fields.empty()) &&')
+brk('empty: a class with a base counts','info.bases.empty() &&','(BROKEN || info.bases.empty()) &&')
+brk('empty: a virtual class counts','!info.polymorphic &&','(BROKEN || !info.polymorphic) &&')
+brk('empty: compiler-owned storage counts','  return info.compilerCapability == CompilerCapabilityTypeKind::None &&','  return (BROKEN || info.compilerCapability == CompilerCapabilityTypeKind::None) &&')
+brk('empty: a computed type counts','info.compilerType == CompilerTypeKind::None &&','(BROKEN || info.compilerType == CompilerTypeKind::None) &&')
+brk('empty: a class with a special definition counts','!info.hasExactSpecializations &&','(BROKEN || !info.hasExactSpecializations) &&')
+brk('empty: behind `mut` it puts no limit','variance == RegionVariance::Covariant)))','(BROKEN || variance == RegionVariance::Covariant))))')
+brk('empty: in a signature it puts no limit','(!solving.empty() || (held &&','(!solving.empty() || ((held || BROKEN) &&')
 # --- requirements and destructors
 brk('unborrowed: a declared parameter need not be static', '  for (const std::size_t index : syntax.unborrowedParameters())\n', '  if (!BROKEN) for (const std::size_t index : syntax.unborrowedParameters())\n')
 brk("unborrowed: a thread's task need not be static", 'function.intrinsic == IntrinsicKind::ThreadSpawn)', 'function.intrinsic == IntrinsicKind::ThreadSpawn && !BROKEN)')
@@ -254,6 +307,19 @@ brk('intrinsic: an untyped address is not reported', '        flow.unverified = 
 brk('intrinsic: an unrelated pointer is not reported', '      else if (use.result.arguments.at(0).erased != SemanticType::Void)', '      else if (use.result.arguments.at(0).erased != SemanticType::Void && !BROKEN)')
 brk("intrinsic: a pointer's slots flow one way", '        equate(argument(0), use.result, flow.relations);\n      else if', '        BROKEN ? flowInto(argument(0), use.result, flow.relations) : equate(argument(0), use.result, flow.relations);\n      else if')
 brk('intrinsic: a trampoline does not name its erased lifetime', '      found.push_back(parameter.regions.front());', '      if (!BROKEN) found.push_back(parameter.regions.front());')
+
+# --- lifetimes written in a body
+source = PRODUCER
+brk('body: a closure knows the names around it', '  if (body.kind != Kind::Lambda) {\n    const RegionScheme &open', '  if (BROKEN || body.kind != Kind::Lambda) {\n    const RegionScheme &open')
+brk('body: a definition keeps the names of its declaration', '        function->bodyDeclaration() != function->declaration) {', '        !BROKEN && function->bodyDeclaration() != function->declaration) {')
+brk('body: two slots that an alias made one are not told', 'nothing &= fresh.contains(region) && seen.insert(region).second;', 'nothing &= fresh.contains(region) && (seen.insert(region).second || BROKEN);')
+brk('body: a written lifetime is not told', 'nothing &= fresh.contains(region) &&', 'nothing &= (BROKEN || fresh.contains(region)) &&')
+brk('body: lifetime arguments of a call are not told', 'nothing && std::ranges::all_of(lifetimes,', 'nothing && std::ranges::all_of(BROKEN ? std::vector<SchemeRegion>{} : lifetimes,')
+brk('body: a constructor call has no type', '            if (isType(*path)) {', '            if (!BROKEN && isType(*path)) {')
+brk('body: an alias without arguments writes nothing', '              if (writes || impl.resolveTypeAliasPath(*path, space)) {', '              if (writes || (!BROKEN && impl.resolveTypeAliasPath(*path, space))) {')
+brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
+brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
+brk('body: a bound on a type parameter is lost', '  if (!bounds.empty())\n    throw', '  if (!BROKEN && !bounds.empty())\n    throw')
 
 
 def broken_sources():

@@ -2000,10 +2000,12 @@ private:
         Region &region = declaredResult.regions[i];
         // A slot of a type argument is the caller's choice wherever it
         // occurs, so its relations are inferred.
-        if (region == staticRegion ||
+        if (region != staticRegion &&
             output.positionOf.at(region) >= shape->names.size())
           continue;
         const Region copy = callerRegion();
+        if (region == staticRegion)
+          output.staticResults.insert(copy);
         if (layout.variance[i] != RegionVariance::Contravariant)
           output.problem.known.emplace_back(region, copy);
         if (layout.variance[i] != RegionVariance::Covariant)
@@ -2230,10 +2232,12 @@ private:
 
   // LC-10: without the callee's body, a relation that it needs and does not
   // write is unknown, not absent.
-  void needBody(bool source, const MirBody &callee,
-                const SignatureShape &shape) {
-    if ((!source || callee.blocks.empty()) && shape.canInfer())
-      unsupported("a call of a function without a body here");
+  void needBody(bool source, const MirBody &callee, const SignatureShape &shape,
+                std::pair<MirBodyKind, std::size_t> key) {
+    if ((source && !callee.blocks.empty()) || !shape.canInfer())
+      return;
+    unsupported(std::string(missingCalleeBody));
+    output.missingNeeds.insert_or_assign(key, shape.everyNeed());
   }
 
   // Fresh lifetimes for one call, with what the callee requires of them.
@@ -2304,10 +2308,11 @@ private:
       return;
     }
     // Callers of a virtual method have its signature, and each override is
-    // compared with that.
-    if (!callee->virtualMethod && !callee->overrideMethod)
+    // compared with that. An `extern` function's declaration is all there is.
+    if (!callee->virtualMethod && !callee->overrideMethod &&
+        callee->linkage == LanguageLinkage::Gti)
       needBody(callee->definitionKind == MirDefinitionKind::Source,
-               callee->body, *signature);
+               callee->body, *signature, {MirBodyKind::Function, callee->id});
     if (instruction.receiver && !signature->receiver &&
         !values[0].regions.empty() && !callee->staticMember)
       unsupported("a receiver its scheme does not describe");
@@ -2330,7 +2335,7 @@ private:
     const SignatureShape *signature = types.signature(*callee);
     if (!signature)
       return;
-    needBody(true, callee->body, *signature);
+    needBody(true, callee->body, *signature, {MirBodyKind::Lambda, callee->id});
     (void)applyCall(instruction, values, *signature,
                     {MirBodyKind::Lambda, callee->id}, callee->returnType, at);
   }
@@ -2525,7 +2530,7 @@ private:
       return std::nullopt;
     }
     needBody(callee->definitionKind == MirDefinitionKind::Source, callee->body,
-             *signature);
+             *signature, {MirBodyKind::Constructor, callee->id});
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Constructor, callee->id}, at);
     for (std::size_t i = 0; i < values.size(); ++i)
