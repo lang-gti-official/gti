@@ -361,14 +361,29 @@ public:
       scope.add(*owner);
     scope.owner = owner;
     options.target = &names.target;
+    const auto bind = [&](const Token &name) {
+      values.insert(name.lexeme);
+      variables.insert(&name);
+    };
     for (const HirBinding &binding : body.bindings) {
       if (binding.variable)
-        values.insert(binding.variable->name().lexeme);
+        bind(binding.variable->name());
       if (binding.parameter)
-        values.insert(binding.parameter->name.lexeme);
+        bind(binding.parameter->name);
       if (binding.payloadPattern)
-        values.insert(binding.payloadPattern->lexeme);
+        bind(*binding.payloadPattern);
     }
+    // A name that lowering found to be a variable is no type of that name.
+    std::unordered_set<SymbolId> bound;
+    for (const HirBinding &binding : body.bindings)
+      if (binding.info.symbol != 0)
+        bound.insert(binding.info.symbol);
+    for (const HirValue &value : body.values)
+      if (value.source) {
+        if (const auto *name = exprAs<Variable>(value.source);
+            name && bound.contains(value.symbol))
+          variables.insert(&name->name());
+      }
     options.type = [this](const TypeRef &type) {
       if (!this->judged.contains(&type))
         note(this->names.harm(type, scope));
@@ -378,11 +393,22 @@ public:
       if (known && *known == Brings::Unknown &&
           !this->judged.contains(&token) &&
           !scope.parameters.contains(token.lexeme))
-        note("a name in the body that can bring a lifetime: " + token.lexeme);
+        suspects.push_back(&token);
       return token;
     };
     options.expression = [this](const Expr &expression) -> ExprPtr {
       seen.insert(&expression);
+      // Only a variable can be assigned or have a field.
+      const auto used = [&](const ExprPtr &object) {
+        if (const auto *name = exprAs<Variable>(object.get()))
+          variables.insert(&name->name());
+      };
+      if (const auto *assigned = exprAs<Assign>(&expression))
+        variables.insert(&assigned->path().last());
+      if (const auto *field = exprAs<Get>(&expression))
+        used(field->object());
+      if (const auto *field = exprAs<Set>(&expression))
+        used(field->object());
       const auto *name = exprAs<QualifiedName>(&expression);
       if (name && !this->judged.contains(name)) {
         note(this->names.harm(name->name(), scope,
@@ -424,8 +450,13 @@ public:
     const AstCloneResult copy = cloneStmt(statement, 0, options);
     if (!copy.statement)
       note("a body whose written lifetimes are not known");
-    for (const auto &[original, unused] : copy.statements)
+    for (const auto &[original, unused] : copy.statements) {
       seenStatements.insert(original);
+      // The start repeats the first name of the expression, which is judged.
+      if (const auto *run = stmtAs<ExpressionStmt>(original))
+        variables.insert(&run->expressionStart());
+    }
+    noteSuspects();
   }
   void visit(const ExprPtr &expression) {
     if (expression)
@@ -434,6 +465,7 @@ public:
   void visit(const Expr &expression) {
     if (!cloneExpr(expression, 0, options))
       note("a body whose written lifetimes are not known");
+    noteSuspects();
   }
   // What the body runs and its source does not show.
   void visitRest(const HirBody &body, bool statements) {
@@ -449,6 +481,15 @@ public:
   std::optional<std::string> result() const { return found; }
 
 private:
+  // Names that are types with a lifetime somewhere, and may be variables here.
+  std::vector<const Token *> suspects;
+  void noteSuspects() {
+    for (const Token *name : suspects)
+      if (!variables.contains(name))
+        note("a name in the body that can bring a lifetime: " + name->lexeme);
+    suspects.clear();
+  }
+
   void note(std::optional<std::string> reason) {
     if (reason && !found)
       found = std::move(reason);
@@ -458,6 +499,7 @@ private:
   const Judged &judged;
   Scope scope;
   NameSet values;
+  std::unordered_set<const Token *> variables;
   AstCloneOptions options;
   std::unordered_set<const Expr *> seen;
   std::unordered_set<const Stmt *> seenStatements;
