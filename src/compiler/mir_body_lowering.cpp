@@ -10168,7 +10168,8 @@ private:
   }
 
   // RFC 0003 M6: a class that stores a reference and also owns a field or
-  // base holding such borrows, as a vector of views beside a reference field.
+  // base holding such borrows, as a vector of views beside a reference field,
+  // itself or in an object it holds by value.
   [[nodiscard]] bool storedAndOpaqueBorrows(const SemanticType &type) const {
     if (type.kind != SemanticType::Class ||
         !resolvedTraits(type).containsBorrowedState)
@@ -10178,12 +10179,14 @@ private:
       return false;
     return std::any_of(owner->fields.begin(), owner->fields.end(),
                        [&](const auto &field) {
-                         return opaqueBorrowsOnly(field.info.type);
+                         return opaqueBorrowsOnly(field.info.type) ||
+                                storedAndOpaqueBorrows(field.info.type);
                        }) ||
-           std::any_of(owner->bases.begin(), owner->bases.end(),
-                       [&](const auto &base) {
-                         return !base.interface && opaqueBorrowsOnly(base.type);
-                       });
+           std::any_of(
+               owner->bases.begin(), owner->bases.end(), [&](const auto &base) {
+                 return !base.interface && (opaqueBorrowsOnly(base.type) ||
+                                            storedAndOpaqueBorrows(base.type));
+               });
   }
 
   // RFC 0003 M6: the shared group a constructed object's reference field
@@ -10208,11 +10211,59 @@ private:
         !held->second.contains(direct->second) ||
         held->second.groups.size() < 2)
       return 0;
-    for (const auto group : held->second.groups)
-      if (group != direct->second &&
-          !mirPlainSharedDependency(output.findLoan(group), false))
+    for (const auto group : held->second.groups) {
+      const MirLoan *views = output.findLoan(group);
+      // What a by-value formal held on entry is the caller's.
+      const bool formal = views && views->entry && !views->escapes &&
+                          views->kind == MirLoanKind::Stored &&
+                          views->access == AccessMode::ReadOnly &&
+                          !views->lifecycleBound && views->parent == 0 &&
+                          views->storedDependency == 0;
+      if (group != direct->second && !formal &&
+          !mirPlainSharedDependency(views, false))
         return 0;
+    }
     return direct->second;
+  }
+
+  // RFC 0003 M6: the same group for a temporary or a local that holds such an
+  // object, named directly or moved from. The views' groups stay with the
+  // object's value; a consumer that takes the object names the field's group,
+  // and carrier flow hands on the rest.
+  [[nodiscard]] MirLoanId localFieldGroup(HirValueId id) const {
+    if (const MirLoanId loan = loanForValue(id))
+      return loan;
+    const HirValue *value = findValue(id);
+    if (value == nullptr || !storedAndOpaqueBorrows(value->info.type))
+      return 0;
+    if (const MirLoanId temporary = heldBesideViews(id))
+      return temporary;
+    while (value != nullptr &&
+           (value->kind == HirValueKind::Move ||
+            value->kind == HirValueKind::Grouping) &&
+           value->operands.size() == 1)
+      value = findValue(value->operands.front());
+    if (value == nullptr || value->kind != HirValueKind::Variable)
+      return 0;
+    const auto local = localSymbols.find(value->symbol);
+    const auto held = local == localSymbols.end()
+                          ? bindingLoans.end()
+                          : bindingLoans.find(local->second);
+    if (held == bindingLoans.end())
+      return 0;
+    MirLoanId own = 0;
+    for (const auto id : held->second.groups) {
+      const MirLoan *group = output.findLoan(id);
+      if (!mirPlainSharedDependency(group, false))
+        return 0;
+      const HirValue *producer = findValue(group->producedBy);
+      if (producer == nullptr || producer->info.type != value->info.type)
+        continue;
+      if (own != 0)
+        return 0;
+      own = id;
+    }
+    return own;
   }
 
   // A stored group describes external referents, not every field of the
@@ -11519,8 +11570,9 @@ private:
         if (mapping.parameter < arguments.size())
           sourceValue = arguments[mapping.parameter];
       }
-      const auto *loan =
-          sourceValue ? output.findLoan(loanForValue(*sourceValue)) : nullptr;
+      const auto *loan = sourceValue
+                             ? output.findLoan(localFieldGroup(*sourceValue))
+                             : nullptr;
       // The synthesized iterator retains the selected physical range owner.
       // A separate stored dependency keeps that owner's resource alive; it is
       // not the storage containing the range elements.
@@ -11893,6 +11945,15 @@ private:
         // collapsing to its stored group's root loses the selected address.
         const MirPlaceId selectedArgument =
             placeForValue(arguments[value.borrowArgument]);
+        // RFC 0003 M6: an object moved in with a list of views beside its
+        // reference field forwards the referent of that field.
+        if (value.borrowArgument < value.parameterTypes.size() &&
+            storedAndOpaqueBorrows(
+                value.parameterTypes[value.borrowArgument]) &&
+            loanForValue(arguments[value.borrowArgument]) == 0)
+          if (const auto *group = output.findLoan(
+                  localFieldGroup(arguments[value.borrowArgument])))
+            return canonicalBorrowSource(group->source);
         // RFC 0003 M6: `.second` of a temporary holding one owner per field
         // lends that field's owner, never the group's first.
         if (const MirPlace *selected = output.findPlace(selectedArgument);
@@ -13129,6 +13190,10 @@ private:
           originLoan = found->second.exact();
         }
       }
+      if (originLoan == 0 &&
+          value.borrowArgument < value.parameterTypes.size() &&
+          storedAndOpaqueBorrows(value.parameterTypes[value.borrowArgument]))
+        originLoan = localFieldGroup(arguments[value.borrowArgument]);
     }
     // An expanded pack lane is no separate HIR argument. A carrier lane's own
     // shell entry retains its derived stored dependency.
@@ -14233,7 +14298,12 @@ private:
           ((output.loans[originLoan - 1].lifecycleBound &&
             isLifecycleBoundBorrowCarrier(value.info.type)) ||
            exactCarrierRelay) &&
-          movedBorrowCarrierBinding(arguments[value.borrowArgument]) != 0) {
+          (movedBorrowCarrierBinding(arguments[value.borrowArgument]) != 0 ||
+           // RFC 0003 M6: a temporary with a list of views beside its field
+           // hands over the field's group and the views' groups alike.
+           (storedAndOpaqueBorrows(
+                value.parameterTypes[value.borrowArgument]) &&
+            mirPlainSharedDependency(output.findLoan(originLoan), false)))) {
         parent = output.loans[originLoan - 1].parent;
       }
       // A consuming call's reference result in its class's region borrows
@@ -15673,6 +15743,13 @@ private:
     if (call.loan && !movedArgumentLoans.empty())
       std::erase_if(movedArgumentLoans, [&](MirLoanId input) {
         return mirLoanRetainsDependency(output, *call.loan, input);
+      });
+    // RFC 0003 M6: neither does the group of an object whose list of views
+    // moves into the result with it: the result's value still carries it.
+    if (const auto contents = copiedValueContents.find(value.id);
+        contents != copiedValueContents.end() && !movedArgumentLoans.empty())
+      std::erase_if(movedArgumentLoans, [&](MirLoanId input) {
+        return contents->second.contains(input);
       });
     auto consumedPreparedLoans = transferredPreparedParameterLoans(call);
     for (const MirLoanId group : childFirstMirLoans(consumedOpaqueGroups))
@@ -20268,7 +20345,7 @@ private:
           valid = false;
           break;
         }
-        const MirLoanId operandLoan = loanForValue(value->operands[index]);
+        const MirLoanId operandLoan = localFieldGroup(value->operands[index]);
         const std::size_t before = dependencies.size();
         if (isBorrowingCapture(capture.mode)) {
           MirPlaceId sourcePlace = instruction.operands[index].place;

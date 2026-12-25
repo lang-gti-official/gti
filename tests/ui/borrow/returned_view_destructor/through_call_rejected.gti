@@ -1,6 +1,7 @@
 // A local object is destroyed as the function returns, and its destructor can
 // change what the object's region reaches. A result a call makes in that
-// region cannot leave the function.
+// region cannot leave the function. Each helper states that its argument lives
+// as long as the result, so only the callers are wrong (rustc: E0515).
 //@ check-fail
 import std.utility;
 import std.vector;
@@ -15,10 +16,12 @@ public:
   }
 };
 
-int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from) {
+int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from)
+  requires outlives<b, a> {
   return from.owner[0u64];
 }
-int &<a> first_mut<lifetime a, lifetime b>(mut Clears<a> &<b> from) {
+int &<a> first_mut<lifetime a, lifetime b>(mut Clears<a> &<b> from)
+  requires outlives<b, a> {
   return from.owner[0u64];
 }
 int &<a> again<lifetime a>(int &<a> value) { return value; }
@@ -51,10 +54,12 @@ class Derived<lifetime a> : public Clears<a> {
 public:
   Derived(mut std::vector<int> &<a> value) : Clears<a>(value) {}
 };
-int &<a> first_of_member<lifetime a, lifetime b>(Member<a> &<b> from) {
+int &<a> first_of_member<lifetime a, lifetime b>(Member<a> &<b> from)
+  requires outlives<b, a> {
   return from.inner.owner[0u64];
 }
-int &<a> first_of_derived<lifetime a, lifetime b>(Derived<a> &<b> from) {
+int &<a> first_of_derived<lifetime a, lifetime b>(Derived<a> &<b> from)
+  requires outlives<b, a> {
   return from.owner[0u64];
 }
 int &<a> member<lifetime a>(mut std::vector<int> &<a> source) {

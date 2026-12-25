@@ -1,5 +1,5 @@
-// A result in the region of an object the caller destroys, or of a local
-// object without a destructor, can leave the function.
+// A result in the region of an object the caller destroys can leave the
+// function. So can a read through a local object without a destructor.
 //@ run-pass
 import std.vector;
 
@@ -18,19 +18,18 @@ public:
   Plain(mut std::vector<int> &<a> value) : owner(value) {}
 };
 
-int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from) {
-  return from.owner[0u64];
-}
-int &<a> first_plain<lifetime a, lifetime b>(Plain<a> &<b> from) {
+int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from)
+  requires outlives<b, a> {
   return from.owner[0u64];
 }
 
-int &<a> relay<lifetime a, lifetime b>(Clears<a> &<b> from) {
+int &<a> relay<lifetime a, lifetime b>(Clears<a> &<b> from)
+  requires outlives<b, a> {
   return first(from);
 }
 int &<a> plain_local<lifetime a>(mut std::vector<int> &<a> source) {
-  mut Plain<a> local = Plain<a>(source);  //~ WARN GTI-S2096
-  return first_plain(local);
+  Plain<a> local = Plain<a>(source);
+  return local.owner[0u64];
 }
 
 int main() {
@@ -39,7 +38,7 @@ int main() {
   int &plain = plain_local(values);
   if (plain != 7)
     return 1;
-  mut Clears<_> clears{values};  //~ WARN GTI-S2096
+  Clears<_> clears{values};
   int &relayed = relay(clears);
   return relayed == 7 ? 0 : 2;
 }

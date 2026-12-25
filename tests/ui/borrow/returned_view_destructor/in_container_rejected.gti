@@ -1,6 +1,7 @@
 //@ check-fail
 // A view made through a local whose destructor may write the owner cannot leave
-// in a list: the destructor runs as the function returns.
+// in a list: the destructor runs as the function returns. The
+// helpers' signatures are complete; the callers are wrong (rustc: E0515).
 
 import std.utility;
 import std.vector;
@@ -33,8 +34,10 @@ public:
   Record(std::vector<View<a>> items) : items(std::move(items)) {}
 };
 
-int&<a> first<lifetime a, lifetime b>(Guard<a>&<b> g) { return g.owner[0u64]; }
-View<a> view<lifetime a, lifetime b>(Guard<a>&<b> g) {
+int&<a> first<lifetime a, lifetime b>(Guard<a>&<b> g)
+  requires outlives<b, a> { return g.owner[0u64]; }
+View<a> view<lifetime a, lifetime b>(Guard<a>&<b> g)
+  requires outlives<b, a> {
   return View<a>(g.owner[0u64]);
 }
 

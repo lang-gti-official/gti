@@ -1707,7 +1707,7 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
 
 // RFC 0003 M6: a class that stores a reference and also owns a field or base
 // whose borrows no stored-reference path describes, as a vector of views
-// beside a reference field.
+// beside a reference field, itself or in an object it holds by value.
 [[nodiscard]] bool storedAndOpaqueBorrows(const MirProgram &program,
                                           const SemanticType &type) {
   if (type.kind != SemanticType::Class)
@@ -1718,7 +1718,8 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
   const auto parts = mirNominalParts(program, type);
   return std::any_of(parts.owned.begin(), parts.owned.end(),
                      [&](const SemanticType &part) {
-                       return opaqueBorrowResult(program, part);
+                       return opaqueBorrowResult(program, part) ||
+                              storedAndOpaqueBorrows(program, part);
                      });
 }
 
@@ -3971,6 +3972,34 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
             projectedFieldSource(loan.source, dependency.designatedFields);
     return result;
   };
+  // The group a carrier's stored references name. RFC 0003 M6: an object with
+  // a reference field and a list of views carries a group for each. Its own
+  // construction produced the field's group; carrier flow keeps the views'
+  // groups on the object, so only that one stands for the field.
+  const auto fieldGroup =
+      [&](const MirPlace &place,
+          const std::vector<MirLoanId> &groups) -> const MirLoan * {
+    const MirLoan *first = body.findLoan(groups.front());
+    if (groups.size() < 2 || !place.projections.empty() ||
+        !storedAndOpaqueBorrows(program, place.type))
+      return first;
+    const MirLoan *own = nullptr;
+    for (const MirLoanId id : groups) {
+      const MirLoan *group = body.findLoan(id);
+      if (!mirPlainSharedDependency(group, false))
+        return first;
+      if (std::none_of(body.values.begin(), body.values.end(),
+                       [&](const MirValue &made) {
+                         return made.sourceValue == group->producedBy &&
+                                made.info.type == place.type;
+                       }))
+        continue;
+      if (own != nullptr)
+        return first;
+      own = group;
+    }
+    return own != nullptr ? own : first;
+  };
   const auto dependencySources =
       [&](const auto &self, const MirOperand &operand, std::size_t depth = 0,
           bool fields = false,
@@ -4040,7 +4069,7 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
               loan = candidate;
             }
           } else {
-            loan = body.findLoan(found->second.front());
+            loan = fieldGroup(*place, found->second);
           }
         }
         if (loan == nullptr && place->projections.empty()) {
@@ -4681,10 +4710,24 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
               const auto found = place != nullptr
                                      ? bindingLoans.find(place->binding)
                                      : bindingLoans.end();
+              // The object may have been assigned since: only the groups it
+              // holds here count.
+              auto groups = found != bindingLoans.end()
+                                ? found->second
+                                : std::vector<MirLoanId>{};
+              if (groups.size() > 1 &&
+                  storedAndOpaqueBorrows(program, place->type)) {
+                if (!carriedValues)
+                  carriedValues = carrierAnalysis.flow(body);
+                const auto read = carriedValues->reads.find(instruction.id);
+                if (read != carriedValues->reads.end() && read->second)
+                  std::erase_if(groups, [&](MirLoanId id) {
+                    return std::find(read->second->begin(), read->second->end(),
+                                     id) == read->second->end();
+                  });
+              }
               const MirLoan *shell =
-                  found != bindingLoans.end() && !found->second.empty()
-                      ? body.findLoan(found->second.front())
-                      : nullptr;
+                  groups.empty() ? nullptr : fieldGroup(*place, groups);
               if (shell != nullptr && shell->kind != MirLoanKind::Stored &&
                   shell->storedDependency != 0)
                 shell = body.findLoan(shell->storedDependency);
@@ -6336,7 +6379,8 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
         const bool moved =
             copy && copy->kind == MirInstructionKind::Move &&
             input->callInputKind == HirCallInputKind::MoveValue &&
-            opaqueBorrowResult(program, instruction.info.type);
+            (opaqueBorrowResult(program, instruction.info.type) ||
+             storedAndOpaqueBorrows(program, copy->info.type));
         if (!copy || (copy->kind != MirInstructionKind::Load && !moved) ||
             copy->operands.size() != 1 ||
             copy->operands.front().kind !=
@@ -6356,6 +6400,15 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
             expired == carriedValues->unavailableReads.end() ||
             !expired->second || !expired->second->empty())
           return std::nullopt;
+        // An object with a list of views beside its reference field hands on
+        // the referent of that field; the views' groups move with it.
+        if (moved && storedAndOpaqueBorrows(program, place->type) &&
+            read->second->size() > 1) {
+          const MirLoan *group = fieldGroup(*place, *read->second);
+          return group != nullptr && group->producedBy != 0
+                     ? std::optional<MirPlaceId>{group->source}
+                     : std::nullopt;
+        }
         std::optional<MirPlaceId> source;
         bool several = false;
         for (const auto id : *read->second) {
