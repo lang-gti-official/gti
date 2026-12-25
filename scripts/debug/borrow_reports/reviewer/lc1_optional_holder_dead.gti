@@ -1,0 +1,16 @@
+// RULE: LC-1
+// EXPECT: reject
+// PAIR: lc1_optional_holder_ok
+// WHY: an owner of a concrete type has the slots of what it owns; the owner of the borrow ends first
+import std.optional;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+int main() {
+  mut std::optional<View<_>> held{};
+  { int x = 7; held.emplace(View<_>(x)); }
+  return held.value().get();
+}

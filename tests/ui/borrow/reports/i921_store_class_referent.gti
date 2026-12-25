@@ -1,0 +1,15 @@
+// #921: A callee keeps a borrow of one argument in another; the owner then changes.
+//@ check-fail
+import std.vector;
+class Point { public: int y; Point(int y) : y(y) {} };
+class Holder { public: Point& p; Holder(Point& p) : p(p) {} };
+void put(mut Holder& h, Point& s) { h = Holder(s); }  //~ ERROR GTI-S2045
+int main() {
+  mut std::vector<Point> owners{};
+  owners.push_back(Point(0));
+  Point other{1};
+  mut Holder v{other};
+  put(v, owners[0u64]);
+  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Point(7)); }
+  return v.p.y;
+}

@@ -8209,6 +8209,27 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       return std::nullopt;
     };
 
+    // The loans that a value returned at or after a block depends on.
+    const auto returnedAfter = [&](MirBlockId from) {
+      std::set<MirLoanId> loans;
+      std::set<MirBlockId> seen{from};
+      std::vector<MirBlockId> pending{from};
+      while (!pending.empty()) {
+        const auto *next = body.findBlock(pending.back());
+        pending.pop_back();
+        if (next == nullptr)
+          continue;
+        if (const auto found = carried.returned.find(next->id);
+            found != carried.returned.end() && found->second)
+          for (const auto id : *found->second)
+            if (body.findLoan(id))
+              loans.insert(id);
+        for (const auto successor : successors(next->terminator))
+          if (seen.insert(successor).second)
+            pending.push_back(successor);
+      }
+      return loans;
+    };
     const auto observeBorrowing = [&](MirPlaceObservationSink::Point point,
                                       bool cut = false) {
       if (observations)
@@ -8308,12 +8329,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       // object reach. A loan of such a referent that was made through the
       // object, and that outlives it as a returned borrow does, names no part
       // of the object itself, so the drop's own place check does not see it.
+      // What a returned object depends on outlives the object in the same way,
+      // whichever part of the result holds it and also after its access ended.
       if (cleanup && instruction.destination &&
           mirCleanupObservesContents(program, body, instruction)) {
-        for (const auto id : liveLoanIds()) {
+        const auto returned = returnedAfter(block.id);
+        auto outliving = returned;
+        for (const auto id : liveLoanIds())
+          if (active[id - 1] != MirLoanFlowState::Inactive &&
+              body.loans[id - 1].escapes)
+            outliving.insert(id);
+        for (const auto id : outliving) {
           const auto &loan = body.loans[id - 1];
-          if (active[id - 1] == MirLoanFlowState::Inactive || !loan.escapes ||
-              loan.entry ||
+          if (loan.entry ||
               !objectMayWriteLoan(body, *instruction.destination, loan))
             continue;
           auto rejected =
@@ -8326,6 +8354,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                            .write = true,
                                            .loanAccess = loan.access,
                                            .cleanupWrite = true,
+                                           .returned = returned.contains(id),
                                            .loan = id,
                                            .instruction = instruction.kind};
           return rejected;
@@ -11901,6 +11930,24 @@ void rebuildMirReachability(MirBody &body) {
   for (std::size_t index = 0; index < body.blocks.size(); ++index) {
     body.blocks[index].reachable = reachable[index];
   }
+}
+
+bool mirBlockIsExecutable(const MirBody &body, MirBlockId target) {
+  std::vector<bool> seen(body.blocks.size() + 1, false);
+  std::vector<MirBlockId> pending{body.entry};
+  while (!pending.empty()) {
+    const MirBlockId id = pending.back();
+    pending.pop_back();
+    const MirBlock *block = body.findBlock(id);
+    if (block == nullptr || seen[id])
+      continue;
+    if (id == target)
+      return true;
+    seen[id] = true;
+    for (const MirBlockId next : ownershipSuccessors(body, block->terminator))
+      pending.push_back(next);
+  }
+  return false;
 }
 
 bool rebuildMirValueUses(MirBody &body) {

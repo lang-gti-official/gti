@@ -1,0 +1,12 @@
+// #921: The callee declares that it keeps the argument; the owner then changes.
+//@ check-fail
+class Holder<lifetime a> { public: int&<a> p; Holder(int&<a> p) : p(p) {} };
+void put<lifetime a>(mut Holder<a>& h, int&<a> s) { h = Holder<_>(s); }
+int main() {
+  mut int owner = 0;
+  int other = 1;
+  mut Holder<_> v{other};
+  put(v, owner);
+  owner = 2;  //~ ERROR GTI-S2017
+  return v.p;
+}

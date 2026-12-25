@@ -1,0 +1,17 @@
+// #1385: The caller changes an object while a reference into it is in use. The object also holds a reference.
+import std.string;
+import std.string_view;
+class Own {
+public:
+  mut std::string name = std::string("a name long enough to live on the heap");
+  int& link;
+  Own(int& link) : link(link) {}
+};
+std::string_view name_of(Own& own) { return own.name.view(); }
+int main() {
+  int x = 1;
+  mut Own own{x};
+  std::string_view seen = name_of(own);
+  own.name = std::string("another text, which is longer than the first one was, so it needs new storage");
+  return seen == "a name long enough to live on the heap" ? 0 : 1;
+}

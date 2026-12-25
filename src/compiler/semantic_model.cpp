@@ -316,7 +316,7 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .compiledDeclarations = unit.compiledDeclarations,
          .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(
@@ -1345,6 +1345,37 @@ const Token *SemanticModel::findMacroDefault(const Expr &expression) const {
   return base == nullptr ? nullptr : base->findMacroDefault(expression);
 }
 
+std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
+  std::vector<std::shared_ptr<const void>> all;
+  const auto add = [&](const auto &shared) {
+    if (shared)
+      all.push_back(shared);
+  };
+  for (const auto &[syntax, made] : constexprForExpansions)
+    if (made)
+      for (const ConstexprForIteration &iteration : made->iterations)
+        add(iteration.block);
+  for (const auto &[syntax, made] : reflectedBodies)
+    add(made);
+  for (const auto &[syntax, made] : macroExpansions)
+    add(made);
+  for (const auto &[syntax, made] : macroValueExpansions)
+    add(made);
+  for (const auto &[syntax, made] : expressionAliases)
+    add(made.expression);
+  for (const auto &[syntax, made] : lambdas)
+    add(made.specialization);
+  for (const auto &[syntax, made] : implicitFieldInitializers)
+    add(made);
+  for (const auto &made : designatedConstructors)
+    add(made);
+  for (const auto &made : expansionArena)
+    add(made);
+  for (const auto &made : expressionArena)
+    add(made);
+  return all;
+}
+
 std::shared_ptr<const Stmt>
 SemanticModel::shareMacroExpansion(const Call &call) const {
   if (const auto found = macroValueExpansions.find(&call);
@@ -1739,6 +1770,20 @@ SemanticModel::resolveExactClassSpecialization(SemanticType type) const {
   };
   const ClassId specialization = find(find, this);
   return specialization == 0 ? type : SemanticType::classType(specialization);
+}
+
+std::vector<const Stmt *> SemanticModel::declarations() const {
+  std::vector<const Stmt *> all =
+      base == nullptr ? std::vector<const Stmt *>{} : base->declarations();
+  const auto add = [&](const auto &records) {
+    for (const auto &[declaration, info] : records)
+      all.push_back(declaration);
+  };
+  add(typeAliases);
+  add(classTypes);
+  add(enumTypes);
+  add(functions);
+  return all;
 }
 
 [[nodiscard]] const TypeAliasInfo *

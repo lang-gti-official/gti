@@ -61,6 +61,31 @@ introducing another store or a second set of invalidation rules.
   requires rechecking affected callers. Inlining and constant evaluation can
   depend on the body even when the signature stays the same.
 
+### Reuse and the borrow check of RFC 0021
+
+`GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+An empty value, `0` and `off` turn it off, and an unknown value is an error. A
+body that the run doesn't judge has to be named, so **with the check on, nothing
+saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
+takes an earlier result, and gets a test like
+`tests/project/region_check_relinked_objects`: the second build judges the same
+bodies as the first.
+
+| Earlier result | With the check on |
+| --- | --- |
+| Build cache, also when nothing changed | Not used |
+| Checked results of a library | Not used |
+| Objects of a library with unresolved names | Not used |
+| GTI objects of a build that would only link again | Compiled again |
+| Program of an unchanged build script | Compiled again |
+| Frontend, unit and macro caches | The check comes first and makes its own analysis from the sources, without any cache |
+| Package archive | Bodies are judged from the sources that every archive contains. The relations stored in it aren't read |
+| Target that a stopped build doesn't reach | Named as not reached |
+| Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
+
+A body that runs only while a constant is evaluated gets no verdict. The report
+names it under `constant only`.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache
@@ -4298,6 +4323,14 @@ effects, including private persistent state or an unresolved call, remain
 conservative. Profile 4 supplies no storage proof. Both profiles work with
 native-only library functions, including those marked `[[noinline]]`.
 
+Profile `gti.callable-interface.6` also names, for each function that the
+RFC 0021 check accepted, the numbering of its signature's lifetimes. Such a
+function requires nothing of its callers beyond its signature: the producer
+refuses to export one that does, because this profile has no source body and
+its signature cannot say it. In an older interface, and for a function without
+this field, the requirements are unknown. A producer writes the profile only
+if it could determine at least one function.
+
 Resolved source optimization policy is selected from the verified MIR export,
 then carried in the compiler-owned binding. Export verification requires an exact
 match to the source policy. Import facades remain ordinary bodyless declarations:
@@ -4755,8 +4788,24 @@ them. A caller's borrow checking combines these facts for the functions it
 reaches through any number of calls, so a bound function must answer as its
 body would. A function that returns a reference or other borrow and reads values
 held by one of its inputs' storage has no native entry, because callers also
-inspect that body. An archive of an older
+inspect that body.
+
+Version 10 adds a row for every entry with what its body requires of callers
+beyond its signature (LC-7 of RFC 0021). The row holds pairs of positions in
+the signature's list of lifetimes, the first outliving the second or being
+`static`, and a digest of how those positions are numbered. A row can also say
+that the producer could not determine this. The rows are only a format so far:
+no producer runs the RFC 0021 check, so every row is undetermined, and that
+check reads none. It lowers every body from source, a package's included. A
+call to a body without source cannot be judged yet. A call through a
+`virtual` or `extern "C"` declaration uses the declared signature alone and
+needs no row. An archive of an older
 version binds no entries.
+
+A row also depends on the rows of the functions its body calls, in the same
+package or another. Checking callers again when such a row changes is not done
+yet. An application's records of its last build have a place for the row beside
+each function's other facts.
 
 A native entry can also name globals and thread-local variables of a package.
 MIR computes the transitive read and write set. It is the summary a consumer

@@ -1,0 +1,24 @@
+// An override returns the lifetime that its interface promises (gti#1414).
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+interface Pick {
+  View<a> get<lifetime a, lifetime b>(int&<a> x, int&<b> y);
+};
+class Other : public Pick {
+public:
+  Other() = default;
+  View<b> get<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {  //~ ERROR GTI-S2042
+    return View<b>(y);
+  }
+};
+View<a> use<lifetime a>(Pick& p, int&<a> x, int& y) { return p.get(x, y); }
+int main() {
+  Other o{};
+  int n = 1;
+  mut int m = 1;
+  View<_> v = use(o, n, m);
+  m = 2;
+  return v.value - 1;
+}

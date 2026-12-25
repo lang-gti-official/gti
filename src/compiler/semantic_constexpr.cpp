@@ -892,7 +892,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
     std::vector<Statement> statements;
 
     explicit Locations(const HirBody &body,
-                       std::vector<std::shared_ptr<const Stmt>> &owners) {
+                       std::vector<std::shared_ptr<const void>> &owners) {
       values.reserve(body.values.size());
       for (const auto &v : body.values)
         values.push_back({v.id, v.source});
@@ -907,7 +907,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
     }
   };
 
-  std::vector<std::shared_ptr<const Stmt>> sourceOwners;
+  std::vector<std::shared_ptr<const void>> sourceOwners;
   std::vector<Locations> functions, constructors, destructors;
 
   // A procedural closure keeps no HIR locations: its verified unit maps
@@ -1660,6 +1660,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!requestSession.stagedConstants) {
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+    requestSession.stagedConstants->onProgram = onConstantProgram;
     requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
         proceduralVerificationCache;
@@ -2208,6 +2209,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                              std::move(hir.constantRejection->reason));
       return std::nullopt;
     }
+    if (stagedConstants->onProgram)
+      stagedConstants->onProgram(hir.program,
+                                 expressionEntry ? &*expressionEntry : nullptr);
     // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges

@@ -1,0 +1,12 @@
+// #68: The error is a view the caller passed in, and its owner then changes.
+//@ check-fail
+import std.string;
+expected<int, std::string_view> error_view(std::string_view text) {
+  return unexpected(text);
+}
+int main() {
+  mut std::string owner{"missing"};
+  auto result = error_view(owner.view());
+  owner.clear();  //~ ERROR GTI-S2017
+  return result.error() == "missing" ? 0 : 1;
+}

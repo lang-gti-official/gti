@@ -1,0 +1,20 @@
+// PR #820: An object is moved while a task of its async method still uses it.
+//@ execution-profile: concurrent
+//@ check-fail
+import std.async;
+import std.string;
+import std.utility;
+class Reader<lifetime a> {
+  std::string_view<a> text;
+public:
+  Reader(std::string_view<a> text) : text(text) {}
+  async int read(int& extra) { return this.text == "text" ? extra : 1; }
+};
+async int main() {
+  std::string owner{"text"};
+  int extra = 0;
+  mut Reader<_> reader{owner.view()};  //~ WARN GTI-S2096
+  std::task<int> task = reader.read(extra);
+  Reader<_> moved = std::move(reader);  //~ ERROR GTI-S2017
+  return await task;
+}

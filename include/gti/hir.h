@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -1027,6 +1028,8 @@ struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
   std::string retention;
+  // Empty if the record has no row for the entry.
+  std::optional<RegionRelations> relations = {};
   // The names that the package's object and its users give the storage.
   std::map<SymbolId, std::string> storageNames = {};
 };
@@ -1218,7 +1221,8 @@ public:
 
   // Reached synthetic statement roots whose descendants HIR references.
   // Concrete semantic deltas and the HirLowerer may die before MIR lowering.
-  [[nodiscard]] const std::vector<std::shared_ptr<const Stmt>> &
+  // With HirLoweringScope::retainMadeSyntax, all syntax that those deltas own.
+  [[nodiscard]] const std::vector<std::shared_ptr<const void>> &
   sourceStatementOwners() const {
     return sourceStatementOwners_;
   }
@@ -1226,7 +1230,7 @@ public:
 private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend struct mir_detail::StagedProgramIdentity;
-  std::vector<std::shared_ptr<const Stmt>> sourceStatementOwners_;
+  std::vector<std::shared_ptr<const void>> sourceStatementOwners_;
   friend class HirLowerer;
 
   bool nativeObjectLayout_ = false;
@@ -1422,6 +1426,12 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  // Lower every constructor of a non-generic class for inspection, including
+  // those a package cannot export.
+  bool uncalledConstructors = false;
+  // Keep the syntax that the analysis of an instance makes as long as the
+  // program, for an inspection that reads the sources of values.
+  bool retainMadeSyntax = false;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.

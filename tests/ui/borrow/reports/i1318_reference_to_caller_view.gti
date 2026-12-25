@@ -1,0 +1,17 @@
+// #1318: The object refers to a view the caller keeps.
+//@ check-pass
+import std.string;
+import std.vector;
+struct Slot<lifetime a> {
+  std::string_view&<a> view;
+  Slot(std::string_view&<a> view) : view(view) {}
+};
+void keep<lifetime a>(mut std::vector<Slot<a>>& slots, std::string_view&<a> text) {
+  slots.push_back(Slot<_>(text));
+}
+int main() {
+  std::string_view text = "abc";
+  mut std::vector<Slot<_>> slots{};
+  keep(slots, text);
+  return slots[0u64].view == "abc" ? 0 : 1;
+}

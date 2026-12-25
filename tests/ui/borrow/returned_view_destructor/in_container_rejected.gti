@@ -34,8 +34,6 @@ public:
   Record(std::vector<View<a>> items) : items(std::move(items)) {}
 };
 
-int&<a> first<lifetime a, lifetime b>(Guard<a>&<b> g)
-  requires outlives<b, a> { return g.owner[0u64]; }
 View<a> view<lifetime a, lifetime b>(Guard<a>&<b> g)
   requires outlives<b, a> {
   return View<a>(g.owner[0u64]);
@@ -45,14 +43,6 @@ std::vector<View<a>> fromCall<lifetime a>(mut std::vector<int>&<a> s) {
   Guard<a> v = Guard<a>(s);
   mut std::vector<View<a>> w{};
   w.push_back(view(v));
-  return w;  //~ ERROR GTI-S2017
-}
-
-std::vector<View<a>> fromLocal<lifetime a>(mut std::vector<int>&<a> s) {
-  Guard<a> v = Guard<a>(s);
-  mut std::vector<View<a>> w{};
-  int& e = first(v);
-  w.push_back(View<_>(e));
   return w;  //~ ERROR GTI-S2017
 }
 

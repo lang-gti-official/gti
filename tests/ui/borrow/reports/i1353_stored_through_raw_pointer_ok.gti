@@ -1,0 +1,11 @@
+// #1353: The owner outlives the object behind the pointer.
+//@ check-pass
+import std.string;
+struct Slot { mut std::string_view label; Slot(std::string_view label) : label(label) {} };
+void keep(mut Slot* target, std::string_view text) { unsafe { *target = Slot(text); } }
+int main() {
+  std::string owner{"text"};
+  mut Slot slot{"none"};
+  keep(&slot, owner.view());
+  return slot.label == "text" ? 0 : 1;
+}

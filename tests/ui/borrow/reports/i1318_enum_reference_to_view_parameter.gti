@@ -1,0 +1,13 @@
+// #1318: The same with an enum.
+import std.string;
+import std.vector;
+enum class Slot { none, some(std::string_view& view) };
+bool good(Slot& slot) { switch (slot) { case Slot::some(auto& view): return view == "abc"; default: return false; } }
+void keep(mut std::vector<Slot>& slots, std::string_view text) {
+  slots.push_back(Slot::some(text));  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::vector<Slot> slots{};
+  keep(slots, "abc");
+  return good(slots[0u64]) ? 0 : 1;
+}

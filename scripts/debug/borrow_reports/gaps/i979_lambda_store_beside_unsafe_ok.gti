@@ -1,0 +1,21 @@
+// #979: The owner outlives the holder.
+import std.functional;
+import std.string;
+extern "C" { void free(void* p); }
+struct Holder {
+  mut std::string_view value = "";
+  Holder() = default;
+  void put(std::string_view input) mut { this.value = input; }
+};
+int main() {
+  std::function_ptr<void(mut Holder&, std::string_view)> store{
+    [](mut Holder& target, std::string_view input) -> void {
+      unsafe { free(nullptr); }
+      target.put(input);
+    }
+  };
+  std::string owner{"text"};
+  mut Holder holder{};
+  store(holder, owner.view());
+  return holder.value == "text" ? 0 : 1;
+}

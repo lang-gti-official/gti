@@ -1,0 +1,19 @@
+// A program whose macro calls the compiled syntax library is judged the same
+// when the macro was compiled for it and when a saved one is used. The macro's
+// own functions run only in the compiler, and are named as that.
+env GTI_REGION_CHECK=all
+$ gti build app
+stderr: region-check body pick
+stderr: region-check constant only: selected
+stderr: region-check constant only: select 
+stderr: region-check linked: bodies=
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ gti build app --no-cache
+stderr: region-check body pick
+stderr: region-check constant only: selected
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ gti run app

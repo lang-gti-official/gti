@@ -845,6 +845,9 @@ public:
         } else if (output.returnType.kind == SemanticType::Void) {
           terminate({.kind = MirTerminatorKind::Return});
         } else {
+          // The front end proved that no path gets here.
+          if (!bodylessDefinition())
+            provenDeadEnd = current;
           terminate({.kind = MirTerminatorKind::Unreachable});
         }
       }
@@ -1167,6 +1170,8 @@ public:
   }
 
   [[nodiscard]] bool isValid() const { return valid; }
+  // Whether some of the source is missing from the lowered body.
+  [[nodiscard]] bool isIncomplete() const { return unlowered; }
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
@@ -1193,9 +1198,11 @@ public:
   // body still fail to verify once each group ends with its first carrier,
   // MIR refuses the program at that group's producer, or else at the first
   // container result that borrows, instead of reporting an internal error.
+  // A body that returns such a container of its own is refused at the return.
   bool rejectUnverifiedBorrowingResult() {
-    const auto producer =
-        relocatedCleanupGroup ? relocatedCleanupGroup : firstBorrowingResult;
+    const auto producer = relocatedCleanupGroup  ? relocatedCleanupGroup
+                          : firstBorrowingResult ? firstBorrowingResult
+                                                 : returnedBorrowingOwner;
     if (!producer || firstUserRejection)
       return false;
     rejectSource(*producer, MirBorrowRejectionKind::UnrepresentedRetention);
@@ -1250,6 +1257,7 @@ private:
   // enclosing scope, and the first call whose container result borrows.
   std::optional<HirValueId> relocatedCleanupGroup;
   std::optional<HirValueId> firstBorrowingResult;
+  std::optional<HirValueId> returnedBorrowingOwner;
   // Lowering records every possible retained group of a local. A consumer
   // that needs one physical authority must explicitly request exact(); it
   // cannot accidentally select the first owner of a control-flow join.
@@ -4395,6 +4403,10 @@ private:
     rebuildMirReachability(output);
     valid = rebuildMirValueUses(output) && valid;
     valid = validateSourceProvenance() && valid;
+    // What follows judges the finished body; everything before it built it.
+    unlowered =
+        unlowered || !valid ||
+        (provenDeadEnd != 0 && mirBlockIsExecutable(output, provenDeadEnd));
     finishSourceDebug();
     // A seed body (no retaining snapshot yet) only supplies storage-transfer
     // shapes to the rebuild; it is never executable and its verdict is never
@@ -11601,6 +11613,38 @@ private:
            !argument->info.traits.containsBorrowedState;
   }
 
+  // Whether `value` is a reference that a static call returns into the storage
+  // of the owned local it is given by reference.
+  [[nodiscard]] bool argumentLendsStorage(const HirValue &value) {
+    if (value.info.category != ValueCategory::Place || !value.functionTarget ||
+        value.borrowOrigin != BorrowOriginKind::Argument ||
+        value.borrowArgument >= value.parameterTypes.size() ||
+        value.parameterTypes[value.borrowArgument].kind !=
+            SemanticType::Reference)
+      return false;
+    const auto arguments = callArgumentValues(value);
+    const MirPlace *selected =
+        value.borrowArgument < arguments.size()
+            ? output.findPlace(placeForValue(arguments[value.borrowArgument]))
+            : nullptr;
+    if (selected == nullptr || selected->root != MirPlaceRootKind::Binding ||
+        selected->type.kind == SemanticType::Reference ||
+        std::any_of(selected->projections.begin(), selected->projections.end(),
+                    [](const MirPlaceProjection &part) {
+                      return part.kind == MirProjectionKind::Dereference;
+                    }))
+      return false;
+    const auto *callee = program.findFunctionInstance(*value.functionTarget);
+    return callee != nullptr &&
+           (std::find(callee->storedOnlyResultParameters.begin(),
+                      callee->storedOnlyResultParameters.end(),
+                      value.borrowArgument) ==
+                callee->storedOnlyResultParameters.end() ||
+            carrierTypes.opaqueBorrows(selected->type)) &&
+           output.findLoan(loanForValue(arguments[value.borrowArgument])) !=
+               nullptr;
+  }
+
   [[nodiscard]] MirPlaceId borrowOriginPlace(const HirValue &value,
                                              const MirInstruction &call) {
     if (!value.borrowFields.empty() &&
@@ -12015,52 +12059,17 @@ private:
         }
         if (borrowsOwningArgument(value))
           return canonicalBorrowSource(selectedArgument);
-        // RFC 0003 M6: an elided reference result through a reference formal
-        // given an owned local may lie in that local's storage, as
-        // `pickown(v)` returning `v[0u64].own` does. What the local holds (its
-        // own stored group) borrows other owners and is not the formal's
-        // referent. No region tells here whether the result lies in what
-        // those owners lend instead, so it keeps the local borrowed, as Rust
-        // keeps the borrow of `&v` for an elided result. The callee's
-        // contract names the formal, not which of its regions a written
-        // result region (`int&<a>`, `int&<b>` for `&<b> v`) is, so a
-        // container of carriers, whose elements no stored reference path
-        // reaches, is kept borrowed for that result too. A carrier's
-        // reference field (`View<o>` relaying `int&<o>`) names its referent.
-        if (value.info.category == ValueCategory::Place &&
-            value.functionTarget &&
-            value.borrowArgument < value.parameterTypes.size() &&
-            value.parameterTypes[value.borrowArgument].kind ==
-                SemanticType::Reference)
-          if (
-              const MirPlace *selected = output.findPlace(selectedArgument);
-              selected != nullptr &&
-              selected->root == MirPlaceRootKind::Binding &&
-              selected->type.kind != SemanticType::Reference &&
-              std::none_of(selected->projections.begin(),
-                           selected->projections.end(),
-                           [](const MirPlaceProjection &part) {
-                             return part.kind == MirProjectionKind::Dereference;
-                           }) &&
-              [&] {
-                const auto *callee =
-                    program.findFunctionInstance(*value.functionTarget);
-                return callee && (!callee->explicitReturnBorrowOrigin ||
-                                  carrierTypes.opaqueBorrows(selected->type));
-              }() &&
-              [&] {
-                // What the local holds is a plain shared group, which the
-                // result does not reborrow. A lifecycle-bound guard's group
-                // is the result's parent instead: its result reborrows what
-                // the guard holds.
-                const MirLoan *argument = output.findLoan(
-                    loanForValue(arguments[value.borrowArgument]));
-                return argument != nullptr &&
-                       (argument->kind != MirLoanKind::Stored ||
-                        (!argument->entry &&
-                         mirPlainSharedDependency(argument)));
-              }())
-            return canonicalBorrowSource(selectedArgument);
+        // RFC 0003 M6: a reference result through a reference formal given
+        // an owned local may lie in that local's storage, as `pickown(v)`
+        // returning `v[0u64].own` does, so it keeps the local borrowed, as
+        // Rust keeps the borrow of `&v`. What the local holds (its own stored
+        // group) borrows other owners, however it was made, and is not the
+        // formal's referent. Only a result written in a region that the
+        // formal's type stores (`int&<a>` for `View<a>& v`) names what that
+        // group refers to. A container of carriers, whose elements no stored
+        // reference path reaches, is kept borrowed for that result too.
+        if (argumentLendsStorage(value))
+          return canonicalBorrowSource(selectedArgument);
         // A text view relayed from a reference formal's text field holds the
         // text of that field, which the function's field contract tracks
         // (L-OWN-02), as a receiver's text field's does: keep the field
@@ -14335,8 +14344,14 @@ private:
             held.kind == MirLoanKind::Stored && !held.entry && reborrowed &&
             reborrowed->access == AccessMode::Mutable &&
             held.source == origin && held.additionalDependencies.empty();
+        // A result in the argument's own storage is no reborrow of what the
+        // argument holds.
+        const bool argumentStorage =
+            kind == MirLoanKind::CallResult && argumentLendsStorage(value) &&
+            origin == canonicalBorrowSource(
+                          placeForValue(arguments[value.borrowArgument]));
         if ((derivedCallResult || derivedOriginCarrier) &&
-            !carrierShellOrigin && !ownedReferent &&
+            !carrierShellOrigin && !ownedReferent && !argumentStorage &&
             !(shellReference && !localTextReferent &&
               held.kind == MirLoanKind::Stored && !exclusiveChild)) {
           parent = originLoan;
@@ -14786,13 +14801,13 @@ private:
                  value.borrowArgument < arguments.size() &&
                  canonicalBorrowSource(placeForValue(
                      arguments[value.borrowArgument])) == origin &&
-                 [&] {
+                 (argumentLendsStorage(value) || [&] {
                    const auto *callee = summaryFor(*value.functionTarget);
                    return callee &&
                           std::ranges::find(callee->ownedContents.parameters,
                                             value.borrowArgument) !=
                               callee->ownedContents.parameters.end();
-                 }()) {
+                 }())) {
         // RFC 0003 M6: a reference into the owned local a formal names,
         // from a callee that reads that formal's owned contents, keeps what
         // the local holds there, as a receiver accessor's result does.
@@ -14954,7 +14969,11 @@ private:
           if (const MirLoan *held =
                   output.findLoan(loanForValue(arguments[parameter]));
               held != nullptr && held->kind == MirLoanKind::Stored &&
-              !held->entry && held->source == source && !held->carriers.empty())
+              !held->entry && held->source == source &&
+              !held->carriers.empty() &&
+              // A container result copies what a plain shared group refers to
+              // and does not need the carrier that lent it.
+              !(opaqueBorrowResult(value) && plainSharedDependency(held->id)))
             through = held->id;
         if (source != 0 &&
             (source != origin ||
@@ -18817,6 +18836,8 @@ private:
     }
     markReached(id);
     emitValueImpl(id, discardResult);
+    if (!terminated() && !emittedValues.contains(id))
+      unlowered = true;
     finishTerminalFullExpression(id);
   }
 
@@ -23649,10 +23670,17 @@ private:
                  .target = continueContexts.back().target});
       return;
     case HirStatementKind::Return:
+      if (const HirValue *returned =
+              statement->value ? findValue(*statement->value) : nullptr;
+          returned != nullptr && !returnedBorrowingOwner &&
+          carrierTypes.opaqueBorrows(returned->info.type))
+        returnedBorrowingOwner = returned->id;
       if (!resultRegions.empty() || statement->resultRegion != 0)
         emitRegionReturn(*statement);
       else
         lowerReturn(*statement);
+      if (!terminated())
+        unlowered = true;
       return;
     case HirStatementKind::Empty:
       return;
@@ -26678,6 +26706,10 @@ private:
   std::unordered_map<MirLoanId, HirStatementId>
       enclosingTransferredLoanEndpoints;
   std::unordered_set<HirValueId> emittedValues;
+  // Some of the source is missing from the output.
+  bool unlowered = false;
+  // Where a body with a result ends without a return.
+  MirBlockId provenDeadEnd = 0;
   // Substituted program constants whose evaluation lowering has not entered
   // on a live path yet (see retainReachedProgramConstants).
   std::unordered_set<HirValueId> unreachedProgramConstants;
@@ -26803,8 +26835,10 @@ MirBody MirLowerer::lowerBody(
        lowerer->proof().errors.front().borrow.kind ==
            MirBorrowRejectionKind::None))
     (void)lowerer->rejectUnverifiedBorrowingResult();
-  if (inputs)
+  if (inputs) {
     inputs->owned = std::move(lowerer->ownedContents);
+    inputs->incomplete = lowerer->isIncomplete();
+  }
   if (lowerer->joinedExits()) {
     ++cleanupSharingStatistics_.exitSharingBodies;
   }

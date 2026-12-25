@@ -227,6 +227,16 @@ jobs:
           path: dist/nightly/*
           if-no-files-found: error
           retention-days: 30
+      - name: Break the RFC 0021 check on purpose
+        # Each break has to fail a unit case, or that case has stopped testing
+        # its rule. Last, so that a missed one does not withhold the packages.
+        if: matrix.platform == 'linux-x64'
+        run: |
+          cmake --build build --parallel "${GTI_JOBS}" --target gti_unit_tests
+          for breaks in region_scheme_breaks region_check_breaks; do
+            python3 "scripts/${breaks}.py" --build build \
+              --jobs "${GTI_TEST_JOBS}" --build-jobs "${GTI_JOBS}"
+          done
       - name: Report compiler cache statistics
         if: always()
         run: if command -v ccache >/dev/null 2>&1; then ccache --show-stats; fi

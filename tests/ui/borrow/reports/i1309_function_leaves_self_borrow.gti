@@ -1,0 +1,26 @@
+// #1309: A function does the same.
+//@ check-fail
+class Reading<lifetime a> {
+  int&<a> value;
+public:
+  Reading(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Entry<lifetime a> {
+public:
+  mut Reading<a> reading;
+  mut int number;
+  Entry(Reading<a> reading, int number) : reading(reading), number(number) {}
+};
+void refer(mut Entry& entry) { entry.reading = Reading(entry.number); }  //~ ERROR GTI-S2045
+Entry<a> make<lifetime a>(int&<a> x) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 2);
+  refer(entry);
+  return entry;  //~ ERROR GTI-S2017
+}
+int main() {
+  int a = 0;
+  mut auto entry = make(a);
+  entry.number = 50;
+  return entry.reading.get();
+}

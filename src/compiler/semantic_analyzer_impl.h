@@ -342,6 +342,29 @@ public:
   // fact, diagnostic, or identity counter survives this operation.
   void resetRequestState(const Program *program);
 
+  // Lifetime schemes (semantic_region_schemes.cpp). Null until one is asked
+  // for.
+  class RegionSchemes;
+  std::shared_ptr<RegionSchemes> regionSchemes;
+  [[nodiscard]] RegionSchemes &regionSchemeBuilder();
+  const RegionScheme &regionScheme(const SchemeOwner &owner);
+  RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh);
+  RegionTypes freshRegionType(const SemanticType &type,
+                              const RegionSource &fresh);
+  const RegionScheme &lambdaScheme(const SemanticType &type);
+  RegionTypes writtenLocalType(const SchemeOwner &body,
+                               const VariableDecl &local,
+                               const RegionSource &fresh);
+  WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
+                                const RegionSource &fresh);
+  std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
+  std::vector<const Stmt *> regionDeclarations() const;
+  std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
+
   [[nodiscard]] bool rawAuditEnabled() const {
     return rawPointerAudit != RawPointerAuditMode::Off;
   }
@@ -370,6 +393,10 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  // Whether specializedLambdaCalls is filled.
+  bool recordsLambdaSchemes = false;
+  // Workers share the request's StagedConstantResults, which carries it.
+  SemanticVisitor::ConstantProgramObserver onConstantProgram;
   SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
@@ -2474,6 +2501,7 @@ private:
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
+    SemanticVisitor::ConstantProgramObserver onProgram;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -4918,9 +4946,32 @@ private:
       bool projection);
 
   [[nodiscard]] bool
-  hasExactOperatorCandidate(OverloadedOperator kind,
-                            const SemanticType &receiverType,
-                            const SemanticType &argumentType) const;
+  hasAssignmentOperator(const SemanticType &receiverType,
+                        const SemanticType &argumentType) const;
+
+  // What an assignment finds in its target. A moved-from target, or one with
+  // a moved-from part, holds no object that an operator= could be called on.
+  enum class AssignmentTarget { Object, Empty, Uncertain };
+  [[nodiscard]] AssignmentTarget
+  assignmentTarget(const SemanticPlace &target) const;
+
+  // Whether `target = value` calls an operator= that the target's class
+  // declares. A value of the class itself initializes an empty target.
+  [[nodiscard]] bool assignsWithOperator(const SemanticType &targetType,
+                                         const SemanticType &valueType,
+                                         const SemanticPlace &target) const;
+
+  // Reports a target that holds no object for its operator=, or may not.
+  [[nodiscard]] bool requireAssignmentTarget(const Token &oper,
+                                             const SemanticPlace &target);
+
+  // Resolves a checked `target = value` as a call of the target's operator=.
+  void callAssignmentOperator(const Expr &expr, const Token &oper,
+                              const ExprPtr &receiver,
+                              const SemanticType &targetType,
+                              const SemanticType &valueType,
+                              const ExprPtr &value,
+                              const SemanticPlace &target);
 
   [[nodiscard]] bool
   exactOperatorArgumentMatches(const SemanticType &parameterType,
@@ -5642,6 +5693,8 @@ private:
 
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
+  // Whether a written type names a lifetime anywhere in it.
+  [[nodiscard]] static bool writesLifetimes(const TypeRef &type);
   [[nodiscard]] std::optional<LambdaInfo>
   lambdaInfoFor(const SemanticType &type) const;
 
@@ -5910,6 +5963,15 @@ private:
 
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);
+
+  // The first lifetime name that `application` writes and that no lifetime
+  // parameter of the concept takes; `_` names none.
+  [[nodiscard]] static const Token *
+  surplusConceptLifetime(const ConceptApplication &application,
+                         const RegisteredConcept &conceptInfo);
+  [[nodiscard]] static std::string
+  surplusConceptLifetimeMessage(const Token &lifetime,
+                                const RegisteredConcept &conceptInfo);
 
   void resolveTypeAliasDependencies(const TypeRef &type,
                                     const std::vector<std::string> &scope);
@@ -6488,6 +6550,11 @@ private:
   // Whether a provisional summary grew in the current evaluation.
   bool provisionalTextBorrowGrew = false;
 
+  // Reports an override that writes `this` on its text result although the
+  // text of its root, which writes no lifetime, does not borrow the receiver.
+  void validateWrittenTextOverride(const FunctionDecl &stmt,
+                                   const FunctionInfo &function);
+
   // Whether `function`'s summary is still being computed: a call to it is
   // recursive and reads its current approximation.
   [[nodiscard]] bool textBorrowSummaryInProgress(const FunctionInfo &function);
@@ -6866,6 +6933,7 @@ private:
   [[nodiscard]] bool isMutexLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool isMemoryLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isStorageLibraryUnit(SourceUnitId sourceUnit) const;
   struct TextViewOverload {
     const CallableCandidate *candidate;
     std::vector<std::size_t> ephemeralBorrowArguments;
@@ -8907,6 +8975,9 @@ private:
     using InstanceLambdaCalls =
         std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
     std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
+    // The same for a generic lambda's checked bodies in an instance. Only
+    // lifetime schemes read these.
+    std::shared_ptr<InstanceLambdaCalls> specializedLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;

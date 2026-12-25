@@ -1,0 +1,15 @@
+// #1338: The scalar is declared first.
+//@ check-pass
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> value;
+public:
+  Peek(int&<a> value) : value(value) {}
+  ~Peek() { int seen = this.value; }
+};
+int main() {
+  int x = 1;
+  mut std::vector<Peek<_>> list{};
+  list.push_back(Peek<_>(x));
+  return 0;
+}

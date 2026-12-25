@@ -1,0 +1,12 @@
+// #934: The global list receives static text.
+//@ check-pass
+import std.string;
+import std.utility;
+import std.vector;
+mut std::vector<std::string_view> kept{};
+int main() {
+  mut std::vector<std::string_view> list{};
+  list.push_back("text");
+  kept = std::move(list);
+  return kept[0u64] == "text" ? 0 : 1;
+}

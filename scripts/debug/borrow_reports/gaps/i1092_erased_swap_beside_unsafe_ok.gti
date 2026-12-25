@@ -1,0 +1,18 @@
+// #1092: The owner outlives both lists.
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}

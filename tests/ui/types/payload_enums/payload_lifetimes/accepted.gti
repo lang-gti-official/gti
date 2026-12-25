@@ -22,6 +22,27 @@ Swapped<a, b> swapped<lifetime a, lifetime b>(int&<a> left, int&<b> right) { ret
 Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
 Outer<a> nested<lifetime a>(int&<a> value) { return Outer<_>::some(Slot<_>::some(value)); }
 
+// The valid twins of the swapped object in rejected.gti (#1303).
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+enum class Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> pair_of<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Pair<a, b>(x, y); }
+Choice<a, b> direct<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Choice<a, b>::some(pair_of(x, y)); }
+Choice<a, b> named<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  auto pair = pair_of(x, y);
+  return Choice<a, b>::some(std::move(pair));
+}
+int second_of(Choice<_, _>& choice) {
+  switch (choice) {
+    case Choice::some(auto& pair): return pair.second;
+    case Choice::none: return -1;
+  }
+}
+
 int read(Slot<_>& slot) {
   switch (slot) {
     case Slot::some(auto& value): return value;
@@ -39,6 +60,9 @@ int main() {
     case Both::some(auto& first, auto& second): if (first != 3 || second != 4) { return 2; } break;
     case Both::none: return 3;
   }
+  auto first_choice = direct(n, m);
+  auto second_choice = named(n, m);
+  if (second_of(first_choice) != 4 || second_of(second_choice) != 4) { return 6; }
   auto turned = swapped(n, m);
   switch (turned) {
     case Both::some(auto& first, auto& second): if (first != 4 || second != 3) { return 4; } break;

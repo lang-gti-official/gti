@@ -40,7 +40,7 @@ std::string compiledInterfaceTypeSource(std::string_view,
 std::string compiledInterfaceSource(std::span<const CompiledScalarSignature>);
 void appendCompiledInterfaceSource(std::string &source,
                                    std::span<const CompiledScalarSignature>,
-                                   std::vector<std::size_t> &noAmbientStorage);
+                                   CompiledDeclarationFacts &);
 std::string
 compiledInterfaceNamespaceSource(std::string_view qualifiedName,
                                  std::string declaration,

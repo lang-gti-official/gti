@@ -36,8 +36,8 @@ public:
 class Doubled : public Factory {
 public:
   Doubled() = default;
-  Pair<b, b>  //~ ERROR GTI-S2042
-  make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {
+  Pair<b, b>
+  make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {  //~ ERROR GTI-S2042
     return Pair<b, b>(y, y);
   }
 };
@@ -45,16 +45,16 @@ public:
 class Moved : public Wider {
 public:
   Moved() = default;
-  Pair<a, b>  //~ ERROR GTI-S2042
-  make<lifetime a, lifetime b>(int&<a> x, int& y, int&<b> z) override {
+  Pair<a, b>
+  make<lifetime a, lifetime b>(int&<a> x, int& y, int&<b> z) override {  //~ ERROR GTI-S2042
     return Pair<a, b>(x, z);
   }
 };
 class MovedSingle : public Single {
 public:
   MovedSingle() = default;
-  Plain<a>  //~ ERROR GTI-S2042
-  get<lifetime a>(int& x, int&<a> z) override {
+  Plain<a>
+  get<lifetime a>(int& x, int&<a> z) override {  //~ ERROR GTI-S2042
     return Plain<a>(z);
   }
 };

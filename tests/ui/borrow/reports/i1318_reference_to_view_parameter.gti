@@ -1,0 +1,15 @@
+// #1318: An object in the caller's list refers to a by-value view parameter.
+import std.string;
+import std.vector;
+struct Slot {
+  std::string_view& view;
+  Slot(std::string_view& view) : view(view) {}
+};
+void keep(mut std::vector<Slot>& slots, std::string_view text) {
+  slots.push_back(Slot(text));  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::vector<Slot> slots{};
+  keep(slots, "abc");
+  return slots[0u64].view == "abc" ? 0 : 1;
+}

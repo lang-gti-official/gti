@@ -1,0 +1,87 @@
+// A generic function makes its other calls before it stores the result of a getter by value.
+// Changing or clearing the owner first is refused.
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Num {
+public:
+  mut int n;
+  Num(int n) : n(n) {}
+  int check() {
+    return this.n;
+  }
+};
+
+class Sink<T> {
+public:
+  mut T item;
+  mut int calls = 0;
+  Sink(T item) : item(item) {}
+  void set(T item) mut {
+    this.item = item;
+  }
+  void count() mut {
+    this.calls += 1;
+  }
+  T get() {
+    return this.item;
+  }
+};
+
+void mix<T>(mut Sink<T>& to, mut Sink<T>& from) {
+  from.count();
+  to.set(from.get());
+}
+
+int local_owner() {
+  mut int owner = 4;
+  int far = 3;
+  mut Sink<View<_>> to{View<_>(far)};
+  {
+    mut Sink<View<_>> from{View<_>(owner)};
+    mix<View<_>>(to, from);
+  }
+  owner = 9;  //~ ERROR GTI-S2017
+  return to.item.value - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  int far = 3;
+  mut Sink<View<_>> to{View<_>(far)};
+  {
+    mut Sink<View<_>> from{View<_>(owner[0u64])};
+    mix<View<_>>(to, from);
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return to.item.value - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};
+  int far = 3;
+  mut Sink<View<_>> to{View<_>(far)};
+  {
+    mut Sink<View<_>> from{View<_>(owner.value)};
+    mix<View<_>>(to, from);
+  }
+  owner.value = 9;  //~ ERROR GTI-S2017
+  return to.item.value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

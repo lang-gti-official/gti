@@ -1,6 +1,7 @@
 #include "mir_staged_program_codec.h"
 #include "gti/compiled_template_body.h"
 #include "gti/macro_inputs.h"
+#include "gti/region_relations.h"
 #include "gti/source_graph.h"
 #include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,7 +24,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-7\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-8\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -139,6 +141,29 @@ public:
         throw BadArchive{};
       number(found == locals->numbers.end() ? 2 * value
                                             : 2 * found->second + 1);
+    }
+  }
+  // A row comes from the interface of a compiled scalar library, whose
+  // functions a macro can call. It is checked against the caller's numbering
+  // of lifetimes wherever it is used (regionRelationsForCall).
+  template <class Rows> void relations(Rows &rows) {
+    if constexpr (Read) {
+      for (auto count = number(); count != 0; --count) {
+        typename Rows::key_type body;
+        std::string text;
+        fields(body.first, body.second, text);
+        if (!rows.empty() && !(rows.rbegin()->first < body))
+          throw BadArchive{};
+        try {
+          rows.emplace_hint(rows.end(), body, decodeRegionRelations(text));
+        } catch (const std::invalid_argument &) {
+          throw BadArchive{};
+        }
+      }
+    } else {
+      number(rows.size());
+      for (const auto &[body, row] : rows)
+        fields(body.first, body.second, encodeRegionRelations(row));
     }
   }
   void charge(std::size_t count, std::size_t width) {
@@ -496,18 +521,20 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   // table. Every remaining interpreter or verification input is in the wire
   // schema; adding a MIR field breaks this structured binding.
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-         sourceDebugProfile, target, executionProfile, programKind,
-         failureMetadata, embeddingPlan, programInitialization,
+         incompleteBodies, sourceDebugProfile, target, executionProfile,
+         programKind, failureMetadata, embeddingPlan, programInitialization,
          textStaticSymbols, pendingImmutableData, hostedStartupPlan,
          hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
          integralEnums, classes, classesByType, noAmbientStorageImports,
          checkedPackageDefinitions, omitsApplicationDefinitions,
          hiddenImplementations, assumedPointerTargets, packageRetentions,
-         packageConstructors, packageDestructors, functions, nativeCallbacks,
-         threadTasks, constructors, destructors, lambdas] = program;
+         packageConstructors, regionRelations, packageDestructors, functions,
+         nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
+      program;
   static_cast<void>(classesByType);
-  // Provisional HIR facts are never part of a staged program.
-  if (!pendingImmutableData.empty())
+  // Neither provisional HIR facts nor a body that lacks a part of its source
+  // is part of a staged program.
+  if (!pendingImmutableData.empty() || !incompleteBodies.empty())
     throw BadArchive{};
   // A staged payload must never confer checked package provenance or
   // stand for a partial application.
@@ -523,6 +550,7 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  payloadEnums, integralEnums, classes, noAmbientStorageImports,
                  functions, nativeCallbacks, threadTasks, constructors,
                  destructors, lambdas);
+  archive.relations(regionRelations);
 }
 
 namespace {
@@ -780,7 +808,11 @@ std::string StagedProgramCodec::producerInputs(
                u.prelude, u.standardLibraryName, u.compiledScalarInterface,
                u.verifiedPackageBodies, u.recordedBodies, u.declarationStart,
                u.declarationCount);
-      a.fields(u.noAmbientStorageDeclarations, u.embeddedFiles.size());
+      const CompiledDeclarationFacts &facts = u.compiledDeclarations;
+      a.fields(facts.noAmbientStorage, facts.relationPositions.size());
+      for (const auto &[at, positions] : facts.relationPositions)
+        a.fields(at, positions);
+      a.fields(u.embeddedFiles.size());
       for (const auto &file : u.embeddedFiles) {
         if (!file.bytes)
           return {};
