@@ -10676,6 +10676,11 @@ crossesSharedStoredReference(const MirProgram &program, SemanticType type,
             mir_detail::mayHoldText(program,
                                     instance.parameterTypes[*parameter]));
   };
+  const auto cleanupMayWriteThrough = [](const MirLoan *held) {
+    return held != nullptr && !held->entry && held->lifecycleBound &&
+           held->kind == MirLoanKind::Stored &&
+           held->access == AccessMode::Mutable;
+  };
   const MirCarrierFlow carried = deriveMirCarrierFlow(body, &program);
   std::unordered_map<MirLoanId, MirInstructionId> takes;
   for (const MirBlock &block : body.blocks)
@@ -10776,6 +10781,12 @@ crossesSharedStoredReference(const MirProgram &program, SemanticType type,
           return reject(MirBorrowRejectionKind::Escape, id);
         }
       }
+      // A borrow taken through a mutable group that a local's cleanup may still
+      // use ends with that local: the cleanup runs as the body returns and may
+      // write what the borrow reaches.
+      if (cleanupMayWriteThrough(body.findLoan(loan->parent)) ||
+          cleanupMayWriteThrough(body.findLoan(loan->storedDependency)))
+        return reject(MirBorrowRejectionKind::Escape, id);
       pending.push_back(loan->parent);
       pending.push_back(loan->storedDependency);
     }
