@@ -728,15 +728,18 @@ def not_counted(results: list[Result]) -> list[str]:
              for r in results if r.rust.kind == OTHER]
     found += [f"the report of {NEW} contradicts itself or the program: {r.key}: {r.new.message[:110]}"
               for r in results if r.new and NOT_JUDGED in (r.new.kind, r.new.beside_error)]
-    # No verdict of the checker on the program, but the same mistake as an accepted one.
-    known = json.loads(JUDGED.read_text(encoding="utf-8"))["accepted_behind"]
-    hidden = [r.key for r in results if r.new and r.rust.kind == REJECT
-              and ACCEPT in (r.new.beside_error, r.new.behind_refusal)]
-    found += [f"{NEW} accepts the MIR of a wrong program that today's compiler stops: {key}" for key in hidden
-              if not any(fnmatchcase(key, one["match"]) for one in known)]
-    found += [f"{NEW} accepts nothing of `{one['match']}` any more: remove it from {JUDGED.name}" for one in known
-              if any(fnmatchcase(r.key, one["match"]) for r in results if r.new and r.rust.kind == REJECT)
-              and not any(fnmatchcase(key, one["match"]) for key in hidden)]
+    # No verdict of the checker on the program, but the same mistake as one.
+    recorded = json.loads(JUDGED.read_text(encoding="utf-8"))
+    for listed, rust, new, what in (("accepted_behind", REJECT, ACCEPT, "accepts the MIR of a wrong program"),
+                                    ("rejected_behind", ACCEPT, REJECT, "rejects the MIR of a right program")):
+        with_new = [r for r in results if r.new and r.rust.kind == rust]
+        hidden = [r.key for r in with_new if new in (r.new.beside_error, r.new.behind_refusal)
+                  and not find_route(parse_key(r.key).route).difference]
+        found += [f"{NEW} {what} that today's compiler stops: {key}" for key in hidden
+                  if not any(fnmatchcase(key, one["match"]) for one in recorded[listed])]
+        found += [f"stale entry in {listed} of {JUDGED.name}: {one['match']}" for one in recorded[listed]
+                  if any(fnmatchcase(r.key, one["match"]) for r in with_new)
+                  and not any(fnmatchcase(key, one["match"]) for key in hidden)]
     # A right program that misbehaves is compiled wrongly, or both checkers and rustc's twin miss its fault.
     return found + [f"rustc accepts it, and the program misbehaves: {r.key}" for r in results
                     if r.rust.kind == ACCEPT and r.misbehaves]

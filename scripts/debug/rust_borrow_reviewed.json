@@ -296,5 +296,7 @@
     "outcome": "UNSOUND?",
     "issue": 1519,
     "reason": "The callable's body needs an argument that lives longer. A std::function_ref or a generic function calls it without that."
-  }
+  },
+ {"match": "*/statement_end.receiver_*_wrong/*", "outcome": "UNSOUND?", "issue": 1526, "reason": "The receiver of the call that gives the view is a temporary from `?:`, or from an expression with `?`, and the view is kept."},
+ {"match": "*/declared_operator.read_call_element_self/*", "outcome": "too strict", "issue": 1507, "reason": "A read-only call of a list's element takes the changing `operator[]`."}
 ]
