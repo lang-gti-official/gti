@@ -477,6 +477,11 @@ Unsupported bodies, crashes and rejections at another place do not count and are
 A break that no program catches is a missing shape, a rule with a second one behind it, or a
 rule that makes no difference; `--unit` marks those that a unit case catches.
 
+`scripts/debug/borrow_library.py --compiler GTI --library stdlib` asks the same of the
+library's own code, which the checker judges like any other. It gives each owner of the
+library a function with a mistake that its author could make, in a private copy, and the same
+function without the mistake. The break tool runs these programs too.
+
 ## Ways to build a program
 
 `scripts/debug/borrow_routes.py --compiler GTI` asks whether the check of RFC 0021 reaches a
