@@ -1,0 +1,23 @@
+# Programs that compile today and that the borrow check of RFC 0021 rejects for a
+# rule, beyond the results listed in region_result_repairs.tsv.
+# `through-mut`: a method with an ordinary receiver returns, for the lifetime of a
+# stored `mut` reference, what it borrowed through that reference. Two calls could
+# then hold the same object, so the result may only last as long as `this`.
+# `one-lifetime`: the body needs two unwritten lifetimes of the class to be one, and
+# an override cannot state that for its callers.
+# `override-shorter`: the override's unwritten result promises less than its base's.
+# file	line	reason	repair
+tests/ui/borrow/carrier_references/carrier_own_field_shared_relay.gti	12	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_own_field_shared_relay_o3.gti	14	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_reference_region_relay.gti	18	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_reference_region_relay_o3.gti	20	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/exclusive_results/relayed_results_accepted.gti	41	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/exclusive_results/relayed_shared_methods_run.gti	20	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/local_alias_relays/relays.gti	79	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	17	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	18	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_results/referent_relays.gti	50	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_union/get_or.gti	39	through-mut	write `&<this>` and keep the object while the result is used
+tests/ui/ownership/text_provenance/stored/override_valid.gti	36	one-lifetime	class Forwards<lifetime a> with std::vector<std::string_view<a>> in both fields
+tests/ui/ownership/text_provenance/virtual_root_instances.gti	19	override-shorter	no repair today: gti#1439
+tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_1.gti	13	override-shorter	no repair today: gti#1439
