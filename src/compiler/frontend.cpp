@@ -4475,11 +4475,7 @@ verifyEditedBody(const SemanticModel &model, SemanticInstanceProvider &provider,
   };
   if (cancelled())
     return std::nullopt;
-  HirLoweringScope scope;
-  for (const SourceUnit &unit : graph.sourceUnits())
-    if (graph.isCompilerTrusted(unit.id))
-      scope.trustedSources.push_back(unit.path.string());
-  auto hir = HirLowerer(model.analysisSeal().target, std::move(scope))
+  auto hir = HirLowerer(model.analysisSeal().target)
                  .lowerEditedFunction(model, provider, root, body);
   if (!hir.valid() || !hir.diagnostics.empty() || cancelled())
     return std::nullopt;

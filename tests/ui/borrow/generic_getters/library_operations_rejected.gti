@@ -1,7 +1,6 @@
-// The compiler does not look into a library function that returns a T. User code
-// that such a function runs may not make the T from storage: an operator may not
-// lend its object, a class has no copy constructor of its own, and a closure may
-// not return a borrow.
+// User code that a library function runs may not make a T from storage: an
+// operator may not lend its object, a class has no copy constructor of its own,
+// and a closure may not return a borrow.
 //@ check-fail
 import std.numeric;
 

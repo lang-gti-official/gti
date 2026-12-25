@@ -1,0 +1,58 @@
+// The result of a getter may be a borrow of its object as soon as the body does
+// more than pass values on: when it assigns an object, which ends an old value,
+// or has an unsafe block or a pattern. These four getters only lend what the
+// object holds. That they are refused is a known price (#1486).
+//@ check-fail
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+enum class Choice {
+  some(int number),
+  none,
+};
+class Cell<T> {
+  mut T item;
+  Choice choice = Choice::none;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T& peek() { return this.item; }
+  T assigns_local() {
+    mut T kept = this.item;
+    kept = this.item;
+    return kept;
+  }
+  T assigns_field() mut {
+    T kept = this.item;
+    this.item = kept;
+    return this.item;
+  }
+  T has_unsafe_block() {
+    unsafe { return this.item; }
+  }
+  T has_pattern() {
+    if (case Choice::some(number) = this.choice) {
+      return this.item;
+    }
+    return this.item;
+  }
+};
+void local<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.assigns_local()); }  //~ ERROR GTI-S2045
+void field<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.assigns_field()); }  //~ ERROR GTI-S2045
+void block<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.has_unsafe_block()); }  //~ ERROR GTI-S2045
+void pattern<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.has_pattern()); }  //~ ERROR GTI-S2045
+
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    mut Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
+    local(to, from);
+    field(to, from);
+    block(to, from);
+    pattern(to, from);
+  }
+  return to.peek().value - 4;
+}

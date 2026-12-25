@@ -719,55 +719,11 @@ auto SemanticVisitor::Impl::resultBorrowsContentsOnly(
   if (function.isAsync || function.parameterPack ||
       !borrowsOnlyThroughTypeParameters(function.returnType))
     return false;
+  // Whether a library body is lowered depends on the build, so none is asked.
   const auto *unit =
       sourceGraph ? sourceGraph->findUnit(function.sourceUnit) : nullptr;
-  if (unit == nullptr ||
-      (unit->role != SourceUnitRole::StandardLibrary && !unit->prelude))
-    return true;
-  // Lowering does not look into the library's bodies, so the signature has to
-  // rule out user code that makes a T from an input's storage. This holds for
-  // the library as it is; nothing enforces it for a new function there:
-  // - A callable is a type parameter the result does not mention, or a function
-  //   type. Neither passes the test below.
-  // - An operation that a requires-expression finds, such as the `clone()` or
-  //   `operator-` of T, must have an owned result.
-  // - A protocol concept whose result can hold a borrow takes its input by
-  //   value. Only the library implements `awaitable`.
-  // - T has no copy constructor of its own.
-  // - A call that builds a T in an object, such as `emplace_back`, changes that
-  //   object, which lowering does look for in user code.
-  // In tests/ui/borrow/generic_getters, library_*.gti and
-  // filled_objects_rejected.gti fail if one of these changes.
-  const auto mentions = [](const auto &self, const SemanticType &type,
-                           const SemanticType &parameter) -> bool {
-    return type == parameter ||
-           std::any_of(type.arguments.begin(), type.arguments.end(),
-                       [&](const SemanticType &argument) {
-                         return self(self, argument, parameter);
-                       });
-  };
-  const auto known = [&](const auto &self, const SemanticType &type) -> bool {
-    switch (type.kind) {
-    case SemanticType::TypeParameter:
-      return mentions(mentions, function.returnType, type);
-    case SemanticType::Function:
-    case SemanticType::FunctionItem:
-    case SemanticType::NativeFunction:
-    case SemanticType::FunctionSignature:
-    case SemanticType::Lambda:
-    case SemanticType::TypePack:
-      return false;
-    default:
-      return std::all_of(
-          type.arguments.begin(), type.arguments.end(),
-          [&](const SemanticType &argument) { return self(self, argument); });
-    }
-  };
-  return std::all_of(
-             function.parameterTypes.begin(), function.parameterTypes.end(),
-             [&](const SemanticType &type) { return known(known, type); }) &&
-         (function.ownerClass == 0 || function.staticMember ||
-          known(known, openClassType(function.ownerClass)));
+  return unit == nullptr ||
+         (unit->role != SourceUnitRole::StandardLibrary && !unit->prelude);
 }
 
 auto SemanticVisitor::Impl::resultBorrowsOnlyStoredRegions(

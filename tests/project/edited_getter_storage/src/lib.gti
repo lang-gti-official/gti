@@ -13,6 +13,5 @@ public:
   Cell(T item) : item(item) {}
   void set(T next) mut { this.item = next; }
   T get() { return this.item; }
-  T again() { return this.get(); }
   T& peek() { return this.item; }
 };

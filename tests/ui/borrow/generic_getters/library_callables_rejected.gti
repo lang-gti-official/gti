@@ -1,5 +1,5 @@
 // An erased callable of the library may not return a borrow by value, so a
-// library function that calls one cannot make a T from a reference it passes.
+// getter that calls one cannot make its T from a reference it passes.
 //@ check-fail
 import std.functional;
 
