@@ -1355,8 +1355,8 @@ std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
     if (made)
       for (const ConstexprForIteration &iteration : made->iterations)
         add(iteration.block);
-  for (const auto &[syntax, made] : reflectedBodies)
-    add(made);
+  // HIR keeps a reflected body itself when it lowers one. Most are never
+  // lowered, and all of them together are large.
   for (const auto &[syntax, made] : macroExpansions)
     add(made);
   for (const auto &[syntax, made] : macroValueExpansions)
