@@ -3271,6 +3271,15 @@ def written_in_body() -> tuple[Route, ...]:
                 WRITTEN[0] + NAMED[0] + f"void write<lifetime a, lifetime b>(Look<{source}> y) {{\n  {gti}\n}}",
                 WRITTEN[1] + NAMED[1] + f"fn write<'a, 'b>(y: Look<'{source}>) {{\n  {rust}\n}}"),
                 ("std.utility", "std.vector"), f"written_in_body.{name}" if wrong else "", owners=("int",)))
+    # Alone in its class, an alias stands for the lifetime of the object.
+    for wrong in (False, True):
+        source = "b" if wrong else "a"
+        routes.append(uncalled("own_alias_called" + ("_unrelated" if wrong else ""), T(
+            WRITTEN[0] + "class Own<lifetime a> {\npublic:\n  using Same = Look<a>;\n  int&<a> held;\n"
+            f"  Own(int&<a> held) : held(held) {{}}\n  void write<lifetime b>(Look<{source}> y) {{ int n = Same(y.n).n; }}\n}};",
+            WRITTEN[1] + "struct Own<'a> { held: &'a i32 }\nimpl<'a> Own<'a> {\n"
+            f"    fn write<'b>(&self, y: Look<'{source}>) {{ let n = *(Look::<'a> {{ n: y.n }}).n; }}\n}}"),
+            ("std.utility", "std.vector"), "written_in_body.own_alias_called" if wrong else "", owners=("int",)))
     # The value with the wrong name leaves the function.
     for name, result, rust_result, gti, rust in (
             ("element_returned", LIST.format("a"), "Vec<Look<'a>>",
