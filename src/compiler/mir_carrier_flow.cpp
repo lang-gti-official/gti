@@ -325,14 +325,6 @@ constexpr MirLoanId callerContents = std::numeric_limits<MirLoanId>::max();
 // The part of a fact that names this body's own loans. The caller's contents
 // alone name none, which must not read as ownerless.
 constexpr Root callerReach = mirCallerReach;
-// RFC 0003 M6: beside callerReach, says that a virtual call stores there. What
-// it keeps is assumed from its inputs' types, not read from a body.
-constexpr Root overrideReach{MirPlaceRootKind::This, 2};
-// RFC 0003 M6: a callee whose only stores in its caller are those of virtual
-// calls modelled input by input, each input one of its formals or its
-// receiver, names this target. A caller maps it input by input as well: each
-// argument keeps what it holds within its own reach.
-constexpr Root inputReach = mirInputReach;
 Fact ownLoans(const Fact &fact) {
   if (!fact || fact->empty() || fact->back() != callerContents)
     return fact;
@@ -2258,36 +2250,6 @@ bool reachesCaller(const MirBody &body, const Root &root) {
 }
 
 const SemanticType &withoutReference(const SemanticType &type);
-// RFC 0003 M6: the declaration a virtual call names when any override may
-// run, it declares no stores, and no argument may hold a borrow. Its own
-// checks reject every store an override makes of a borrow of its own, so it
-// can store only what its receiver holds, where its receiver reaches.
-const MirFunctionInstance *overrideCall(AnalysisContext &context,
-                                        const MirBody &body,
-                                        const MirInstruction &instruction) {
-  const auto *program = context.program;
-  if (!program || instruction.kind != MirInstructionKind::Call ||
-      instruction.dispatch != CallDispatch::Virtual ||
-      !instruction.functionTarget || !instruction.receiver)
-    return nullptr;
-  const auto *declared =
-      program->findFunctionInstance(*instruction.functionTarget);
-  if (!declared || !declared->declaredStores.empty() ||
-      std::any_of(instruction.operands.begin(), instruction.operands.end(),
-                  [&](const MirOperand &operand) {
-                    const auto *place = body.findPlace(operand.place);
-                    return mayStoreBorrow(
-                        context,
-                        withoutReference(
-                            operand.type.kind == SemanticType::Unknown && place
-                                ? place->type
-                                : operand.type),
-                        true);
-                  }))
-    return nullptr;
-  return declared;
-}
-
 // RFC 0003 M6: whether an object of `type` may hold a `mut` reference, in a
 // field, a by-value member's field, a base or a type argument, through which
 // a borrow can be stored. A store "into the object" through such a reference
@@ -2332,46 +2294,13 @@ OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
       deriveFlow(body, context, false, {}, nullptr, FlowEffects::Complete);
   if (!flow.effectsComplete)
     return std::nullopt;
-  const auto among = [](const auto &sites, MirInstructionId site) {
-    return std::find(sites.begin(), sites.end(), site) != sites.end();
-  };
   std::vector<Root> targets;
   for (const auto &[site, writes] : flow.storeInputsByTarget)
-    for (const auto &[root, held] : writes) {
-      if ((held && held->empty()) || !reachesCaller(body, root))
-        continue;
-      // A site can be listed as both: later facts showed that it is not
-      // within its inputs' own reach.
-      const bool assumed =
-          root == callerReach && among(flow.overrideReachSites, site);
-      const bool within =
-          root == callerReach && !assumed && among(flow.ownReachSites, site);
-      targets.push_back(within ? inputReach : root);
-      if (assumed)
-        targets.push_back(overrideReach);
-    }
+    for (const auto &[root, held] : writes)
+      if ((!held || !held->empty()) && reachesCaller(body, root))
+        targets.push_back(root);
   std::sort(targets.begin(), targets.end());
   targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-  // Another store anywhere in the caller's reach pools what each input keeps
-  // within its own.
-  if (std::find(targets.begin(), targets.end(), callerReach) != targets.end() &&
-      std::find(targets.begin(), targets.end(), inputReach) != targets.end()) {
-    std::replace(targets.begin(), targets.end(), inputReach, callerReach);
-    targets.push_back(overrideReach);
-    std::sort(targets.begin(), targets.end());
-    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-  }
-  return targets;
-}
-// Without the marks for virtual calls, whose reach is the caller's.
-OuterTargets callerTargets(OuterTargets targets, bool withInputReach = false) {
-  if (!targets)
-    return targets;
-  std::replace(targets->begin(), targets->end(), overrideReach, callerReach);
-  if (!withInputReach)
-    std::replace(targets->begin(), targets->end(), inputReach, callerReach);
-  std::sort(targets->begin(), targets->end());
-  targets->erase(std::unique(targets->begin(), targets->end()), targets->end());
   return targets;
 }
 template <class Callable>
@@ -2790,35 +2719,6 @@ const SemanticType &withoutReference(const SemanticType &type) {
              : type;
 }
 
-// RFC 0003 M6: whether an object of exactly `type` holds no borrow. Its
-// bases are subobjects of that same object, so an interface adds no storage
-// and a base class adds only its own fields.
-bool exactObjectHoldsNoBorrow(AnalysisContext &context,
-                              const SemanticType &type, int depth = 0) {
-  if (type.kind != SemanticType::Class)
-    return !mayStoreBorrow(context, type, true, true);
-  const auto *record =
-      findMirClassByType(*context.program, type, MirClassTypeMatch::First);
-  if (depth > 16 || record == nullptr || record->cOpaqueHandle ||
-      record->unionLayout || record->lifecycleBoundBorrowCarrier ||
-      record->mutexGuardBorrowCarrier ||
-      record->compilerCapability != CompilerCapabilityTypeKind::None)
-    return false;
-  for (const auto &argument : type.arguments)
-    if (mayStoreBorrow(context, argument, true))
-      return false;
-  for (const auto &field : record->declaredFields)
-    if (!field.staticText && mayStoreBorrow(context, field.type, true))
-      return false;
-  for (const auto &base : record->bases) {
-    const auto *parent = context.program->findClassInstance(base.instance);
-    if (parent == nullptr ||
-        !exactObjectHoldsNoBorrow(context, parent->type, depth + 1))
-      return false;
-  }
-  return true;
-}
-
 } // namespace
 const MirInstruction *mirClosureOf(const MirBody &body, const MirLoan &loan) {
   for (const auto &block : body.blocks)
@@ -2855,8 +2755,7 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
     const std::vector<Root> &targets, const std::vector<MirOperand> &inputs,
     const std::function<const MirOperand *(Root)> &actual,
     const std::set<std::size_t> *closureCaptures = nullptr,
-    const std::vector<std::size_t> &unkept = {}, bool passesClosure = false,
-    bool contentsOnly = false, bool writable = true) {
+    const std::vector<std::size_t> &unkept = {}, bool passesClosure = false) {
   const MirProgram &program = *context.program;
   std::vector<AssumedWrite> writes;
   if (targets.empty())
@@ -2887,55 +2786,6 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
         return &withoutReference(place.type);
     return nullptr;
   };
-  // RFC 0003 M6: with `contentsOnly`, the callee may store what each input
-  // refers to holds, never a borrow of that referent itself, as an override
-  // does with its receiver.
-  const auto receiverContents = [&](const MirOperand &input) {
-    const auto storage = operandStorage(body, state, input);
-    if (!storage || storage->roots.empty())
-      return false;
-    for (const auto &root : storage->roots) {
-      const auto contents = state.roots.find(root);
-      const auto invalid = state.expiredRoots.find(root);
-      if (contents == state.roots.end() ||
-          invalid == state.expiredRoots.end() ||
-          !take(contents->second, invalid->second))
-        return false;
-    }
-    return true;
-  };
-  // RFC 0003 M6: a local object, or a field or element of any object, has
-  // exactly its static type. One whose type holds no borrow gives a callee
-  // nothing to take and nowhere to store.
-  const auto holdsNothing = [&](const MirPlace &place) {
-    if (place.type.kind == SemanticType::Reference)
-      return false;
-    if (place.projections.empty()
-            ? place.root != MirPlaceRootKind::Binding &&
-                  place.root != MirPlaceRootKind::Temporary
-            : place.projections.back().kind != MirProjectionKind::Field &&
-                  place.projections.back().kind != MirProjectionKind::Index)
-      return false;
-    return exactObjectHoldsNoBorrow(context, place.type);
-  };
-  // So does an input naming one, as a receiver does: the override it selects
-  // finds there only what that type holds.
-  const auto namesNothing = [&](const MirOperand &input) {
-    const MirOperand *operand = &input;
-    for (int depth = 0;
-         depth < 4 && !operand->place && operand->kind == MirOperandKind::Value;
-         ++depth) {
-      const auto *producer = mir_detail::definitionFor(body, operand->value);
-      if (producer == nullptr || producer->operands.size() != 1 ||
-          (producer->kind != MirInstructionKind::Load &&
-           producer->kind != MirInstructionKind::CallInput))
-        return false;
-      operand = &producer->operands.front();
-    }
-    const auto *place =
-        operand->place ? body.findPlace(operand->place) : nullptr;
-    return place != nullptr && holdsNothing(*place);
-  };
   const auto kept = [&](const MirOperand &input) {
     return std::find(unkept.begin(), unkept.end(),
                      static_cast<std::size_t>(&input - inputs.data())) ==
@@ -2950,23 +2800,12 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
     const auto &type = withoutReference(
         input.type.kind == SemanticType::Unknown && place ? place->type
                                                           : input.type);
-    if (!mayStoreBorrow(context, type, true) ||
-        (contentsOnly && namesNothing(input)))
-      continue;
-    // RFC 0003 M6: an input modelled on its own keeps what it holds within
-    // its own reach. Its own storage already holds that. One whose
-    // references reach no storage able to hold a borrow (`int& style_`,
-    // `mut std::vector<int>& commands_`) gives the callee nowhere else to
-    // put it. Pooled inputs share one reach, so this holds only alone.
-    if (contentsOnly && inputs.size() == 1 &&
-        !mayStoreBorrow(context, type, false))
+    if (!mayStoreBorrow(context, type, true))
       continue;
     // Text is a borrow like any other: what it holds may be stored.
     if (type.kind == SemanticType::StringView ||
         type.kind == SemanticType::CString)
       text = true;
-    if (contentsOnly && receiverContents(input))
-      continue;
     if (!take(operandFact(body, state, input),
               operandFact(body, state, input, true)))
       return std::nullopt;
@@ -2982,40 +2821,6 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
         held.push_back(id);
       else
         fromCaller = true;
-      // RFC 0003 M6: with `contentsOnly` the callee keeps what an input holds
-      // within that input's reach. A caller-owned referent that can hold no
-      // borrow through this loan's access (`mut std::vector<int>&`) gives it
-      // nowhere there to store one, as a local of that type does below. An
-      // entry naming a stored reference path refers to that reference's
-      // referent, not to the object holding the reference.
-      if (contentsOnly && loan && loan->additionalDependencies.empty())
-        if (const auto *source = body.findPlace(loan->source)) {
-          SemanticType referent = withoutReference(source->type);
-          bool mutableAccess = loan->access == AccessMode::Mutable;
-          bool resolved = true;
-          for (const SymbolId field : loan->designatedFields) {
-            const auto *record =
-                findMirClassByType(program, referent, MirClassTypeMatch::First);
-            const auto found =
-                record ? std::find_if(record->declaredFields.begin(),
-                                      record->declaredFields.end(),
-                                      [&](const auto &declared) {
-                                        return declared.symbol == field;
-                                      })
-                       : decltype(record->declaredFields.end()){};
-            if (!record || found == record->declaredFields.end()) {
-              resolved = false;
-              break;
-            }
-            referent = found->type;
-            if (referent.kind == SemanticType::Reference) {
-              mutableAccess = referent.referenceAccess == AccessMode::Mutable;
-              referent = withoutReference(referent);
-            }
-          }
-          if (resolved && !mayStoreBorrow(context, referent, mutableAccess))
-            continue;
-        }
       reached.insert(callerReach);
       continue;
     }
@@ -3036,8 +2841,7 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
       const auto *place = body.findPlace(source);
       if (!place)
         return std::nullopt;
-      if (!mayStoreBorrow(context, withoutReference(place->type), true) ||
-          holdsNothing(*place))
+      if (!mayStoreBorrow(context, withoutReference(place->type), true))
         continue;
       const auto storage = lang::storage(body, state, place, 0);
       if (!storage)
@@ -3060,11 +2864,6 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
     // object may be an input, or one that the callee made from a reference
     // it was passed.
     if (target == callerReach) {
-      // RFC 0003 M6: an override stores only into what its receiver reaches.
-      if (contentsOnly) {
-        destinations.insert(reached.begin(), reached.end());
-        continue;
-      }
       for (const auto &input : inputs) {
         if (input.type.kind == SemanticType::Reference
                 ? input.type.referenceAccess != AccessMode::Mutable
@@ -3111,7 +2910,7 @@ std::optional<std::vector<AssumedWrite>> assumedWrites(
   }
   for (const auto &root : destinations) {
     const auto *type = rootType(root);
-    if (type && !mayStoreBorrow(context, *type, writable))
+    if (type && !mayStoreBorrow(context, *type, true))
       continue;
     std::vector<const SemanticType *> references;
     const auto parts =
@@ -4352,9 +4151,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                              self) != targets->end()))
           return false;
         std::erase(*targets, self);
-        const auto assumed =
-            assumedWrites(context, body, state, *callerTargets(targets),
-                          instruction.operands, actual);
+        const auto assumed = assumedWrites(context, body, state, *targets,
+                                           instruction.operands, actual);
         if (assumed)
           applyAssumed(*assumed);
         return assumed.has_value();
@@ -4894,9 +4692,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       if (noStoreDestination && instruction.kind == MirInstructionKind::Call)
         checkedCallEffects = true;
       bool assumedEffects = false;
-      // RFC 0003 M6: any override may run, as `sink.poll()` selects one.
-      const MirFunctionInstance *overridden =
-          overrideCall(context, body, instruction);
       // A symbolic summary models a closure call's stores too: they are
       // the enclosing function's own (L-OWN-02 phase 4).
       if (program &&
@@ -4908,8 +4703,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           !noStoreDestination && instruction.intrinsic == IntrinsicKind::None &&
           !instruction.rawMemoryAccess) {
         OuterTargets targets;
-        // Writes already resolved input by input.
-        std::optional<std::vector<AssumedWrite>> objectWrites;
         std::vector<MirOperand> inputs;
         std::function<const MirOperand *(Root)> actual;
         std::set<std::size_t> closureCaptures;
@@ -4951,145 +4744,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             return std::nullopt;
           return std::vector<Root>{callerReach};
         };
-        // RFC 0003 M6: each input keeps its own contents within its own
-        // reach, as a virtual call given objects by `mut` reference does.
-        // Nullopt when some input's writes cannot be placed. `ownReach`
-        // tells whether every input that writes names one of this body's
-        // formals or its receiver, so that a caller can map each such write
-        // onto the matching argument.
-        const auto operandType = [&](const MirOperand &operand) {
-          const auto *place = body.findPlace(operand.place);
-          return operand.type.kind == SemanticType::Unknown && place
-                     ? place->type
-                     : operand.type;
-        };
-        const auto sharedOperand = [](const SemanticType &type) {
-          return type.kind == SemanticType::Reference &&
-                 type.referenceAccess != AccessMode::Mutable;
-        };
-        // Whether an input is one of this body's formals, its receiver, or
-        // storage reached from exactly one of them (`*this.target`,
-        // `c.commands_`): what it holds and reaches then lies within what
-        // that formal holds and reaches.
-        const auto formalInput = [&](const MirOperand &input) {
-          const MirOperand *operand = &input;
-          const MirPlace *place = nullptr;
-          for (int depth = 0; depth < 12; ++depth) {
-            if (operand != nullptr) {
-              if (operand->place) {
-                place = body.findPlace(operand->place);
-                operand = nullptr;
-                continue;
-              }
-              // A reference argument passed on (`args...`) names the loan
-              // that borrows it.
-              if (operand->kind == MirOperandKind::Loan && operand->loan) {
-                const auto *loan = body.findLoan(operand->loan);
-                if (loan == nullptr || !loan->additionalDependencies.empty())
-                  return false;
-                place = body.findPlace(loan->source);
-                operand = nullptr;
-                continue;
-              }
-              if (operand->kind != MirOperandKind::Value)
-                return false;
-              const auto *producer =
-                  mir_detail::definitionFor(body, operand->value);
-              if (producer == nullptr)
-                return false;
-              // A method given nothing but its receiver (`this.target->`)
-              // returns a reference within that receiver's reach.
-              if (producer->kind == MirInstructionKind::Call &&
-                  producer->receiver && producer->operands.empty())
-                operand = &*producer->receiver;
-              else if (producer->operands.size() == 1 &&
-                       (producer->kind == MirInstructionKind::Load ||
-                        producer->kind == MirInstructionKind::CallInput))
-                operand = &producer->operands.front();
-              else
-                return false;
-              continue;
-            }
-            if (place == nullptr)
-              return false;
-            switch (place->root) {
-            case MirPlaceRootKind::This:
-              return true;
-            case MirPlaceRootKind::Binding:
-              return std::any_of(body.places.begin(), body.places.end(),
-                                 [&](const MirPlace &other) {
-                                   return other.root ==
-                                              MirPlaceRootKind::Binding &&
-                                          other.binding == place->binding &&
-                                          other.projections.empty() &&
-                                          other.initiallyAvailable;
-                                 });
-            case MirPlaceRootKind::Loan: {
-              const auto *loan = body.findLoan(place->loan);
-              if (loan == nullptr || !loan->additionalDependencies.empty())
-                return false;
-              place = body.findPlace(loan->source);
-              continue;
-            }
-            case MirPlaceRootKind::Value: {
-              const auto *producer =
-                  mir_detail::definitionFor(body, place->value);
-              if (producer == nullptr)
-                return false;
-              if (producer->kind == MirInstructionKind::Call &&
-                  producer->receiver && producer->operands.empty())
-                operand = &*producer->receiver;
-              else if (producer->operands.size() == 1 &&
-                       (producer->kind == MirInstructionKind::Load ||
-                        producer->kind == MirInstructionKind::CallInput))
-                operand = &producer->operands.front();
-              else
-                return false;
-              continue;
-            }
-            default:
-              return false;
-            }
-          }
-          return false;
-        };
-        bool ownReach = true;
-        const auto perInputWrites = [&](bool receiverMutable)
-            -> std::optional<std::vector<AssumedWrite>> {
-          std::vector<AssumedWrite> each;
-          ownReach = true;
-          for (const auto &input : inputs) {
-            const bool receiver =
-                instruction.receiver && &input == &inputs.back();
-            const bool writable =
-                receiver ? receiverMutable : !sharedOperand(operandType(input));
-            const auto found =
-                assumedWrites(context, body, state, {callerReach}, {input},
-                              actual, nullptr, {}, false, true, writable);
-            if (!found)
-              return std::nullopt;
-            if (!found->empty() && !formalInput(input))
-              ownReach = false;
-            each.insert(each.end(), found->begin(), found->end());
-          }
-          return each;
-        };
-        // RFC 0003 M6: a callee that stores in its caller through calls
-        // modelled input by input keeps each argument's contents within that
-        // argument's reach.
-        const auto takeInputReach = [&](bool receiverMutable) {
-          if (!targets)
-            return;
-          const auto found =
-              std::find(targets->begin(), targets->end(), inputReach);
-          if (found == targets->end())
-            return;
-          objectWrites = perInputWrites(receiverMutable);
-          if (objectWrites)
-            targets->erase(found);
-          else
-            *found = callerReach;
-        };
         if (instruction.kind == MirInstructionKind::Call &&
             instruction.dispatch == CallDispatch::Static &&
             instruction.functionTarget) {
@@ -5105,56 +4759,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             if (!targets && context.activeStores.contains(id))
               targets = unknownStores(
                   *callee, receiverAllowsMutation(callee->receiverMutability));
-          }
-          if (targets)
-            takeInputReach(receiverAllowsMutation(callee->receiverMutability));
-        } else if (overridden && call(overridden)) {
-          // Storage a reference in the receiver names. What the receiver
-          // keeps in itself it already held. A summary leaves the call
-          // unresolved: it cannot name what the receiver reaches.
-          objectWrites = perInputWrites(
-              receiverAllowsMutation(overridden->receiverMutability));
-          unmappedWrites = unmappedWrites || !objectWrites;
-        } else if (const auto *declared =
-                       instruction.kind == MirInstructionKind::Call &&
-                               instruction.dispatch == CallDispatch::Virtual &&
-                               instruction.functionTarget &&
-                               !instruction.lambdaTarget
-                           ? program->findFunctionInstance(
-                                 *instruction.functionTarget)
-                           : nullptr;
-                   declared && declared->declaredStores.empty() &&
-                   call(declared)) {
-          // RFC 0003 M6: any override may run, and one given an object by
-          // `mut` reference (`int poll(mut Bin& b)`) can call that object's
-          // own methods. Those keep what the object holds where it reaches,
-          // as an override call on it would. The override's own checks
-          // reject any other store, since its base declares none, so each
-          // input keeps its own contents within its own reach.
-          // The model covers a result that can hold no borrow, whatever it
-          // owns (`std::string`, `std::vector<int>`, a plain struct). One
-          // that can hold a borrow, which could relay what an input holds,
-          // leaves the call's writes unknown, as does an input whose writes
-          // this model cannot place.
-          const bool plainResult =
-              !instruction.result ||
-              instruction.info.type.kind == SemanticType::Void ||
-              holdsNoBorrow(context, instruction.info.type);
-          if (std::any_of(
-                  instruction.operands.begin(), instruction.operands.end(),
-                  [&](const MirOperand &operand) {
-                    const auto type = operandType(operand);
-                    return type.kind == SemanticType::Reference &&
-                           !sharedOperand(type) && type.arguments.size() == 1 &&
-                           type.arguments.front().kind == SemanticType::Class;
-                  })) {
-            auto each = perInputWrites(
-                receiverAllowsMutation(declared->receiverMutability));
-            if (each && plainResult) {
-              objectWrites = std::move(each);
-            } else {
-              unmappedWrites = true;
-            }
           }
         } else if (instruction.kind == MirInstructionKind::Call &&
                    instruction.lambdaTarget) {
@@ -5180,13 +4784,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                 holdsMutableBorrowReach(
                                     context, withoutReference(place.type)));
                       }));
-            takeInputReach(true);
-            // What a virtual call may keep is no known store of this body: a
-            // summary leaves it unresolved, as it does its own virtual calls.
-            if (symbolicSummary && targets &&
-                std::find(targets->begin(), targets->end(), overrideReach) !=
-                    targets->end())
-              targets.reset();
             for (const auto &place : callee->body.places)
               if (place.capture && place.root == MirPlaceRootKind::Symbol &&
                   place.symbol != 0)
@@ -5215,10 +4812,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             targets->insert(targets->end(), found->begin(), found->end());
           }
         }
-        const bool virtualStores =
-            targets && std::find(targets->begin(), targets->end(),
-                                 overrideReach) != targets->end();
-        targets = callerTargets(std::move(targets));
         std::vector<std::size_t> unkept;
         if (targets && instruction.functionTarget &&
             instruction.kind == MirInstructionKind::Call &&
@@ -5227,90 +4820,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           unkept = unkeptParameters(
               *program->findFunctionInstance(*instruction.functionTarget),
               context);
-        // RFC 0003 M6: an override's result that names no input, as
-        // `std::vector<View<a>> take() mut` in `Take<lifetime a>` does,
-        // holds what the receiver holds there, as a static callee's result
-        // relays its receiver (`receiverRelay`).
-        const bool overrideRelay =
-            overridden && !modeledCallReturn && instruction.result &&
-            instruction.receiver && instruction.operands.empty() &&
-            instruction.borrowOrigin == BorrowOriginKind::None &&
-            instruction.info.category == ValueCategory::Value &&
-            instruction.info.type.kind != SemanticType::Reference &&
-            mir_detail::opaqueBorrowResult(*program, instruction.info.type) &&
-            [&] {
-              const auto receiver =
-                  operandStorage(body, state, *instruction.receiver);
-              if (!receiver || receiver->roots.empty())
-                return false;
-              // Lowering relays only independent shared stored groups of
-              // owners that hold no borrow: the receiver then reaches no
-              // storage whose contents the result could hold as well.
-              const auto reachesNothing = [&](const MirLoan &loan) {
-                std::vector<MirPlaceId> sources{loan.source};
-                for (const auto &dependency : loan.additionalDependencies)
-                  sources.push_back(dependency.source);
-                return std::all_of(
-                    sources.begin(), sources.end(), [&](MirPlaceId id) {
-                      const auto *place = body.findPlace(id);
-                      return place && !mirTypeMayHoldDependencies(
-                                          withoutReference(place->type), {});
-                    });
-              };
-              for (const auto &root : receiver->roots) {
-                const auto found = state.roots.find(root);
-                if (found == state.roots.end() || !found->second ||
-                    found->second->empty() ||
-                    std::any_of(found->second->begin(), found->second->end(),
-                                [&](MirLoanId id) {
-                                  const auto *loan = body.findLoan(id);
-                                  return !loan || loan->lifecycleBound ||
-                                         loan->kind != MirLoanKind::Stored ||
-                                         loan->access != AccessMode::ReadOnly ||
-                                         loan->parent != 0 ||
-                                         loan->storedDependency != 0 ||
-                                         !reachesNothing(*loan);
-                                }))
-                  return false;
-              }
-              return true;
-            }();
-        const Fact relayed =
-            overrideRelay ? operandFact(body, state, *instruction.receiver)
-                          : Fact{};
-        const Fact expiredRelayed =
-            overrideRelay
-                ? operandFact(body, state, *instruction.receiver, true)
-                : Fact{};
         auto writes =
             targets ? assumedWrites(context, body, state, *targets, inputs,
                                     actual, &closureCaptures, unkept,
                                     instruction.functionTarget.has_value())
                     : std::nullopt;
-        if (objectWrites && (writes || !targets)) {
-          if (!writes)
-            writes.emplace();
-          ownReach =
-              ownReach && std::none_of(writes->begin(), writes->end(),
-                                       [](const AssumedWrite &write) {
-                                         return write.root == callerReach;
-                                       });
-          writes->insert(writes->end(), objectWrites->begin(),
-                         objectWrites->end());
-        }
-        if (objectWrites && ownReach)
-          result.ownReachSites.push_back(instruction.id);
-        else if (objectWrites || virtualStores)
-          result.overrideReachSites.push_back(instruction.id);
         if (writes) {
           assumedEffects = true;
           if (instruction.kind == MirInstructionKind::Call)
             checkedCallEffects = true;
-          if (overrideRelay && relayed && expiredRelayed) {
-            modeledCallReturn = true;
-            callReturned = relayed;
-            expiredCallReturned = expiredRelayed;
-          }
           applyAssumed(*writes);
         } else if (targets && !targets->empty()) {
           // The callee writes outside itself, but what it writes there is
@@ -7848,9 +7366,6 @@ deriveSourceEffects(const MirBody &input,
     result.returnedOriginsBesideOverrides = result.returnedOrigins;
   if (!result.complete)
     result.returnedOrigins.reset();
-  result.unresolved = flow.incompleteEffectInstructions;
-  result.otherwiseComplete =
-      storesKnown && (flow.effectsComplete || !result.unresolved.empty());
   return result;
 }
 
@@ -8286,22 +7801,9 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     std::sort(next.effects.begin(), next.effects.end());
     next.effects.erase(std::unique(next.effects.begin(), next.effects.end()),
                        next.effects.end());
-    // So do the operations that keep a summary from being complete.
-    if (!current.complete) {
-      next.otherwiseComplete =
-          next.otherwiseComplete && current.otherwiseComplete;
-      next.unresolved.insert(next.unresolved.end(), current.unresolved.begin(),
-                             current.unresolved.end());
-    }
-    std::sort(next.unresolved.begin(), next.unresolved.end());
-    next.unresolved.erase(
-        std::unique(next.unresolved.begin(), next.unresolved.end()),
-        next.unresolved.end());
     if (current.complete == next.complete && current.effects == next.effects &&
         current.writeEffects == next.writeEffects &&
-        current.returnedOrigins == next.returnedOrigins &&
-        current.unresolved == next.unresolved &&
-        current.otherwiseComplete == next.otherwiseComplete)
+        current.returnedOrigins == next.returnedOrigins)
       continue;
     current = std::move(next);
     context.changed(id);
@@ -8878,16 +8380,14 @@ MirCarrierAnalysis::constructedFrom(HirConstructorInstanceId id) {
 }
 
 std::optional<std::vector<MirCarrierRoot>>
-MirCarrierAnalysis::functionTargets(HirFunctionInstanceId id,
-                                    bool withInputReach) {
+MirCarrierAnalysis::functionTargets(HirFunctionInstanceId id) {
   auto &context = implementation->context;
   const auto *function = context.program->findFunctionInstance(id);
   if (!function || context.program->checkedPackageDefinition(id) ||
       function->definitionKind != MirDefinitionKind::Source)
     return std::nullopt;
   solveCallEffects(function->body, context, function);
-  return callerTargets(functionCallTargets(function, id, context),
-                       withInputReach);
+  return functionCallTargets(function, id, context);
 }
 
 std::optional<std::vector<MirCarrierRoot>>
@@ -8897,21 +8397,19 @@ MirCarrierAnalysis::constructorTargets(HirConstructorInstanceId id) {
   if (!constructor)
     return std::nullopt;
   solveCallEffects(constructor->body, context);
-  return callerTargets(cachedTargets(constructor, id,
-                                     context.activeConstructorStores,
-                                     context.constructorTargets, context));
+  return cachedTargets(constructor, id, context.activeConstructorStores,
+                       context.constructorTargets, context);
 }
 
 std::optional<std::vector<MirCarrierRoot>>
-MirCarrierAnalysis::lambdaTargets(HirLambdaId id, bool withInputReach) {
+MirCarrierAnalysis::lambdaTargets(HirLambdaId id) {
   auto &context = implementation->context;
   const auto *lambda = context.program->findLambda(id);
   if (!lambda)
     return std::nullopt;
   solveCallEffects(lambda->body, context);
-  return callerTargets(cachedTargets(lambda, id, context.activeLambdaStores,
-                                     context.lambdaTargets, context),
-                       withInputReach);
+  return cachedTargets(lambda, id, context.activeLambdaStores,
+                       context.lambdaTargets, context);
 }
 
 std::optional<bool> MirCarrierAnalysis::closureRelays(HirLambdaId id) {

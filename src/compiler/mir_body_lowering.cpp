@@ -13840,52 +13840,10 @@ private:
         return std::nullopt;
       return held;
     };
-    const auto receiverHolds = [&](HirValueId receiver) {
-      return referencedReceiverContents(receiver).value_or(
-          loansForValue(receiver));
-    };
-    const auto *overridden =
-        retainingProgram && value.functionTarget &&
-                value.dispatch == CallDispatch::Virtual
-            ? retainingProgram->findFunctionInstance(*value.functionTarget)
-            : nullptr;
-    // Only independent shared groups of owners that hold no borrow, as
-    // carrier flow relays them.
-    const auto reachesNothing = [&](const MirLoan &loan) {
-      std::vector<MirPlaceId> sources{loan.source};
-      for (const auto &dependency : loan.additionalDependencies)
-        sources.push_back(dependency.source);
-      return std::all_of(sources.begin(), sources.end(), [&](MirPlaceId id) {
-        const auto *place = output.findPlace(id);
-        return place && !mirTypeMayHoldDependencies(
-                            place->type.kind == SemanticType::Reference &&
-                                    place->type.arguments.size() == 1
-                                ? place->type.arguments.front()
-                                : place->type,
-                            {});
-      });
-    };
-    const bool overrideRelay =
-        overridden && overridden->declaredStores.empty() && origin == 0 &&
-        value.borrowOrigin == BorrowOriginKind::None && arguments.empty() &&
-        receiverValue(value) && opaqueBorrowResult(value) &&
-        receiverContentsFree() && [&] {
-          const auto held = receiverHolds(*receiverValue(value));
-          return !held.groups.empty() &&
-                 std::all_of(
-                     held.groups.begin(), held.groups.end(), [&](MirLoanId id) {
-                       const auto *loan = output.findLoan(id);
-                       return loan && loan->kind == MirLoanKind::Stored &&
-                              loan->access == AccessMode::ReadOnly &&
-                              !loan->lifecycleBound && loan->parent == 0 &&
-                              loan->storedDependency == 0 &&
-                              reachesNothing(*loan);
-                     });
-        }();
     // RFC 0003 M6: so does an opaque result whose suppliers hold nothing and
     // which therefore borrows no storage of its own.
     if (!copiesReferenceContents && retainingProgram && value.functionTarget &&
-        (value.dispatch == CallDispatch::Static || overrideRelay) &&
+        value.dispatch == CallDispatch::Static &&
         (value.borrowOrigin == BorrowOriginKind::None ||
          (origin == 0 && opaqueBorrowResult(value))) &&
         value.info.category == ValueCategory::Value &&
@@ -13894,12 +13852,7 @@ private:
       const auto *target =
           retainingProgram->findFunctionInstance(*value.functionTarget);
       if (target && target->returnType.kind != SemanticType::Reference) {
-        const mir_detail::CallRetention overrideEffects{
-            .returnedOrigins =
-                std::vector<MirCarrierRoot>{{MirPlaceRootKind::This, 0}},
-            .complete = true};
-        const auto &effects =
-            overrideRelay ? overrideEffects : callRetention(*target);
+        const auto &effects = callRetention(*target);
         // RFC 0003 M6: a method's result that holds borrows only in its
         // elements, names no input and has no other input relays what the
         // receiver holds, as carrier flow takes it, even when the body does
@@ -19178,7 +19131,7 @@ private:
                            const Callable &target, Targets targets) {
     if (!retainingAnalysis)
       return;
-    auto stores = [&]() -> std::optional<std::vector<MirCarrierRoot>> {
+    const auto stores = [&]() -> std::optional<std::vector<MirCarrierRoot>> {
       const auto receiver = receiverValue(value);
       if ((!receiver || loansForValue(*receiver).groups.empty()) &&
           std::all_of(arguments.begin(), arguments.end(), [&](auto argument) {
@@ -19189,37 +19142,19 @@ private:
     }();
     if (!stores)
       return;
-    // RFC 0003 M6: what a callee stores through virtual calls, each input
-    // keeps where that input leads.
-    if (std::erase(*stores, mirInputReach) != 0)
-      for (std::size_t index = 0; index <= arguments.size(); ++index)
-        retainAssumedInput(value, arguments, target, {mirCallerReach}, index);
-    retainAssumedInput(value, arguments, target, *stores, std::nullopt);
-  }
-
-  // The stores of one input, or of all: an index past the arguments is the
-  // receiver.
-  template <class Callable>
-  void retainAssumedInput(const HirValue &value,
-                          const std::vector<HirValueId> &arguments,
-                          const Callable &target,
-                          const std::vector<MirCarrierRoot> &stores,
-                          std::optional<std::size_t> input) {
     // Text that the callee stores nowhere outlives nothing.
     std::vector<std::size_t> unkept;
     if constexpr (std::is_same_v<Callable, MirFunctionInstance>)
-      if (std::find(stores.begin(), stores.end(), mirCallerReach) !=
-          stores.end())
+      if (std::find(stores->begin(), stores->end(), mirCallerReach) !=
+          stores->end())
         unkept = retainingAnalysis->unkeptParameters(target.id);
     BindingLoanSet held;
     for (std::size_t index = 0; index < arguments.size(); ++index)
-      if (input.value_or(index) == index &&
-          (std::find(unkept.begin(), unkept.end(), index) == unkept.end() ||
-           (target.parameterTypes[index].kind != SemanticType::StringView &&
-            target.parameterTypes[index].kind != SemanticType::CString)))
+      if (std::find(unkept.begin(), unkept.end(), index) == unkept.end() ||
+          (target.parameterTypes[index].kind != SemanticType::StringView &&
+           target.parameterTypes[index].kind != SemanticType::CString))
         held.groups.merge(loansForValue(arguments[index]).groups);
-    if (const auto receiver = receiverValue(value);
-        receiver && input.value_or(arguments.size()) == arguments.size())
+    if (const auto receiver = receiverValue(value))
       held.groups.merge(loansForValue(*receiver).groups);
     std::set<HirBindingId> destinations;
     const auto owners = [&](const MirLoan &loan) {
@@ -19234,15 +19169,14 @@ private:
         add(dependency.source);
       return found;
     };
-    for (const auto &root : stores) {
+    for (const auto &root : *stores) {
       if (root == mirCallerReach) {
         for (std::size_t index = 0;
              index < arguments.size() && index < target.parameterTypes.size();
              ++index) {
           const auto &type = target.parameterTypes[index];
           const auto *place =
-              input.value_or(index) == index &&
-                      type.kind == SemanticType::Reference &&
+              type.kind == SemanticType::Reference &&
                       type.referenceAccess == AccessMode::Mutable &&
                       type.arguments.front().kind != SemanticType::Lambda
                   ? output.findPlace(placeForValue(arguments[index]))
@@ -19281,13 +19215,13 @@ private:
               ? std::nullopt
               : mirRetainingParameterIndex(target.body, target.parameterTypes,
                                            target.parameterBindings, root);
-      const auto actual = root.kind == MirPlaceRootKind::This
-                              ? receiverValue(value)
-                          : index && *index < arguments.size()
-                              ? std::optional<HirValueId>{arguments[*index]}
-                              : std::nullopt;
+      const auto input = root.kind == MirPlaceRootKind::This
+                             ? receiverValue(value)
+                         : index && *index < arguments.size()
+                             ? std::optional<HirValueId>{arguments[*index]}
+                             : std::nullopt;
       const auto *place =
-          actual ? output.findPlace(placeForValue(*actual)) : nullptr;
+          input ? output.findPlace(placeForValue(*input)) : nullptr;
       if (place && place->root == MirPlaceRootKind::Binding) {
         const auto stored = storedLocal(*place, StoredPart::Any);
         destinations.insert(stored ? stored->binding : place->binding);
@@ -19403,7 +19337,7 @@ private:
       if (const auto *target =
               retainingProgram->findLambda(*value.lambdaTarget))
         retainAssumedStores(value, arguments, *target, [&] {
-          return retainingAnalysis->lambdaTargets(target->id, true);
+          return retainingAnalysis->lambdaTargets(target->id);
         });
     if (value.constructorTarget)
       retainConstructorStores(value, arguments);
@@ -19455,7 +19389,7 @@ private:
     const auto &effects = callRetention(*target);
     if (!effects.complete)
       retainAssumedStores(value, arguments, *target, [&] {
-        return retainingAnalysis->functionTargets(target->id, true);
+        return retainingAnalysis->functionTargets(target->id);
       });
     // Partial summaries only add obligations. They never grant storage or
     // return permission, but an unrelated unknown effect cannot erase a

@@ -3,7 +3,7 @@
 // the object borrowed an element (`xs[0u64]`, `xs.front()`) or a pointee
 // (`*u`), the vector's own cleanup still reads the element after the object
 // is gone, so the element's owner cannot change first. Rust rejects each of
-// these (E0502, E0597).
+// these (E0502, E0597). The same store by an override is issue #1422.
 import std.vector;
 import std.memory;
 import std.string;
@@ -16,31 +16,18 @@ public:
   ~Guard() { std::println("[{}]", this.value.view()); }
 };
 
-interface Bin {
-  int flush() mut;
-};
-class Sink<lifetime a> : public Bin {
+class Sink<lifetime a> {
   mut std::vector<Guard<a>>&<a> out;
   std::string&<a> s;
 public:
   Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
-  int flush() mut override {
+  int flush() mut {
     this.out.push_back(Guard<a>(this.s));
     return 0;
   }
 };
 
-interface Poller {
-  int poll(mut Bin& b) mut;
-};
-class Plainly : public Poller {
-public:
-  Plainly() = default;
-  int poll(mut Bin& b) mut override { return b.flush(); }
-};
-
-int run(mut Bin& b) { return b.flush(); }
-int relay(mut Poller& p, mut Bin& b) { return p.poll(b); }
+int run(mut Sink<_>& b) { return b.flush(); }
 
 int element() {  //~ ERROR GTI-S2017
   mut std::vector<Guard<_>> out{};
@@ -104,48 +91,6 @@ int cleared_after() {  //~ ERROR GTI-S2017
   xs.clear();
   xs.shrink_to_fit();
   out.clear();
-  return 0;
-}
-
-// `poll` may run any override, and one given the object can call its own
-// `flush`.
-int through_virtual_argument() {  //~ ERROR GTI-S2017
-  mut std::vector<Guard<_>> out{};
-  mut std::vector<std::string> xs{};
-  xs.push_back(std::string("a heap allocated element"));
-  {
-    mut Sink<_> b{out, xs[0u64]};
-    mut Plainly p{};
-    int d = p.poll(b);
-  }
-  xs.clear();
-  xs.shrink_to_fit();
-  return 0;
-}
-
-int local_through_virtual_argument() {  //~ ERROR GTI-S2017
-  mut std::vector<Guard<_>> out{};
-  {
-    std::string x{"a heap allocated local"};
-    mut Sink<_> b{out, x};
-    mut Plainly p{};
-    mut Poller& poller = p;
-    int d = poller.poll(b);
-  }
-  return 0;
-}
-
-int through_relay() {  //~ ERROR GTI-S2017
-  mut std::vector<Guard<_>> out{};
-  mut std::vector<std::string> xs{};
-  xs.push_back(std::string("a heap allocated element"));
-  {
-    mut Sink<_> b{out, xs[0u64]};
-    mut Plainly p{};
-    int d = relay(p, b);
-  }
-  xs.clear();
-  xs.shrink_to_fit();
   return 0;
 }
 

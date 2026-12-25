@@ -41,7 +41,7 @@ int ownerEnds() {
     Source<_>& s = i;
     v = s.all();
   }
-  return v[0u64].get(); //~ ERROR GTI-S2017
+  return v[0u64].get();  //~ ERROR GTI-S2017
 }
 
 int ownerEndsThroughInterface() {
@@ -53,7 +53,7 @@ int ownerEndsThroughInterface() {
     Supply<_>& s = i;
     v = s.all();
   }
-  return v[0u64].get(); //~ ERROR GTI-S2017
+  return v[0u64].get();  //~ ERROR GTI-S2017
 }
 
 int ownerEndsThroughStaticCall() {
@@ -65,7 +65,7 @@ int ownerEndsThroughStaticCall() {
     Items<_>& r = i;
     v = r.copy();
   }
-  return v[0u64].get(); //~ ERROR GTI-S2017
+  return v[0u64].get();  //~ ERROR GTI-S2017
 }
 
 int ownerWritten() {
@@ -74,8 +74,8 @@ int ownerWritten() {
   i.items.push_back(Plain<_>(n));
   Source<_>& s = i;
   std::vector<Plain<_>> v = s.all();
-  n = 2; //~ ERROR GTI-S2017
-  return v[0u64].get();
+  n = 2;
+  return v[0u64].get();  //~ ERROR GTI-S2017
 }
 
 int main() {

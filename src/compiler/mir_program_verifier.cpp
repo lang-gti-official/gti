@@ -7567,10 +7567,11 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
                              [&](MirLoanId id) {
                                const auto *group = body.findLoan(id);
                                // A group made through exclusive access still
-                               // lends its contents for reading.
+                               // lends its contents for reading. The object
+                               // keeps its own exclusive groups as well.
                                return group &&
                                       (group->entry ||
-                                       mirPlainReadOnlyDependency(group));
+                                       mirPlainStoredDependency(group));
                              });
         };
         if ((loan->storedDependency == 0 && !independentText &&
@@ -7589,6 +7590,11 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
           if (!carriedValues)
             carriedValues = carrierAnalysis.flow(body);
           const auto &reads = carriedValues->resultSourceContents;
+          // A call whose stores are unknown may have put a borrow in the
+          // storage, and no owner of it can be shown to be alive.
+          if (!carriedValues->effectsComplete)
+            rejected.errors.back().borrow = {
+                .kind = MirBorrowRejectionKind::ExpiredDependency};
           if (const auto read = reads.find(instruction.id);
               carriedValues->effectsComplete && read != reads.end() &&
               read->second)
@@ -9412,6 +9418,7 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
     if (!dependencySource)
       dependencySource = source;
     MirLoanId expected = 0;
+    bool severalGroups = false;
     // Text reached through a loan holds exactly that loan's stored
     // dependency, which is none when its referent's text is ownerless or the
     // caller's (L-OWN-02).
@@ -9553,11 +9560,14 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
                                                     handsOnBorrow);
                                });
           };
-          if (candidate.id > loan.id && carried &&
-              mirPlainReadOnlyDependency(&candidate) &&
-              (loan.kind == MirLoanKind::Stored ||
-               (loan.kind == MirLoanKind::Local && !lendsHeld())))
+          if (carried &&
+              ((loan.kind == MirLoanKind::Stored && candidate.id > loan.id &&
+                mirPlainReadOnlyDependency(&candidate)) ||
+               (loan.kind == MirLoanKind::Local &&
+                mirPlainStoredDependency(&candidate) && !lendsHeld()))) {
+            severalGroups |= loan.kind == MirLoanKind::Local;
             continue;
+          }
           return verificationFailure(
               body, owner,
               "carrier shell has ambiguous stored-owner authority");
@@ -9602,6 +9612,10 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
     if (expected != 0 && loan.storedDependency == 0 &&
         source->root == MirPlaceRootKind::This && body.findLoan(expected) &&
         body.findLoan(expected)->entry)
+      continue;
+    // An object that holds several groups keeps each of them alive itself. A
+    // reference to it that hands none of them on names no single one.
+    if (severalGroups && loan.storedDependency == 0)
       continue;
     // A plain referent that a carrier's group reaches is a child of that group
     // and keeps the group's own dependency alive.

@@ -1,0 +1,45 @@
+// A result in the region of an object the caller destroys, or of a local
+// object without a destructor, can leave the function.
+//@ run-pass
+import std.vector;
+
+class Clears<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Clears(mut std::vector<int> &<a> value) : owner(value) {}
+  ~Clears() {
+    this.owner.clear();
+    this.owner.shrink_to_fit();
+  }
+};
+class Plain<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Plain(mut std::vector<int> &<a> value) : owner(value) {}
+};
+
+int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from) {
+  return from.owner[0u64];
+}
+int &<a> first_plain<lifetime a, lifetime b>(Plain<a> &<b> from) {
+  return from.owner[0u64];
+}
+
+int &<a> relay<lifetime a, lifetime b>(Clears<a> &<b> from) {
+  return first(from);
+}
+int &<a> plain_local<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Plain<a> local = Plain<a>(source);  //~ WARN GTI-S2096
+  return first_plain(local);
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(7);
+  int &plain = plain_local(values);
+  if (plain != 7)
+    return 1;
+  mut Clears<_> clears{values};  //~ WARN GTI-S2096
+  int &relayed = relay(clears);
+  return relayed == 7 ? 0 : 2;
+}

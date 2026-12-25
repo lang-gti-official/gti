@@ -2497,6 +2497,41 @@ auto SemanticVisitor::Impl::validateRegionFlow(
     }
     return std::nullopt;
   };
+  // Whether this body destroys the object an argument names, and the object's
+  // cleanup may use its borrows: a destructor may still write what the regions
+  // reach, so a result in one of them cannot leave the body. A reference
+  // parameter's object is the caller's to destroy.
+  const auto destroyedHere = [&](const Expr *argument) {
+    const ExpressionInfo *info = semanticModel.findExpression(*argument);
+    if (info == nullptr)
+      return true;
+    const SemanticType &type = info->type.kind == SemanticType::Reference &&
+                                       info->type.arguments.size() == 1
+                                   ? info->type.arguments.front()
+                                   : info->type;
+    if (!lifecycleBoundBorrowCarrierFor(type))
+      return false;
+    while (true) {
+      if (const auto *group = exprAs<Grouping>(argument))
+        argument = group->expression().get();
+      else if (const auto *get = exprAs<Get>(argument))
+        argument = get->object().get();
+      else
+        break;
+    }
+    const auto *variable = exprAs<Variable>(argument);
+    const Symbol *symbol =
+        variable == nullptr ? nullptr : regionExpressionSymbol(*variable);
+    if (symbol == nullptr ||
+        symbol->bindingKind != SemanticBindingKind::Parameter)
+      return true;
+    return std::none_of(syntax.parameters().begin(), syntax.parameters().end(),
+                        [&](const Parameter &parameter) {
+                          return parameter.name.lexeme ==
+                                     variable->name().lexeme &&
+                                 parameter.type.reference;
+                        });
+  };
   const auto typeBoundRegion =
       [&](const Expr *argument, const TypeRef &formal,
           const std::string &region) -> std::optional<std::string> {
@@ -2508,6 +2543,8 @@ auto SemanticVisitor::Impl::validateRegionFlow(
         position = index;
     if (!position || (formal.referenceLifetime &&
                       formal.referenceLifetime->name.lexeme == region))
+      return std::nullopt;
+    if (destroyedHere(argument))
       return std::nullopt;
     const auto written = writtenCarrier(argument);
     if (!written || written->name.segments.empty() ||

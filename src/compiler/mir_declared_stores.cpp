@@ -51,7 +51,6 @@ public:
                                         function.overrideMethod
                                     ? std::vector<HirBindingId>{}
                                     : function.parameterBindings);
-      verifyUnknownObjectStores(function.body, function.id);
       verifyErasedStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
@@ -62,7 +61,6 @@ public:
                               constructor.parameterBindings);
       verifyUnknownOpaqueStores(constructor.body, constructor.id,
                                 constructor.parameterBindings);
-      verifyUnknownObjectStores(constructor.body, constructor.id);
       verifyErasedStores(constructor.body, constructor.id);
     }
     for (const auto &destructor : program.destructorInstances()) {
@@ -72,7 +70,6 @@ public:
       verifyUnknownCallStores(destructor.body, destructor.id, {});
       verifyErasedStores(destructor.body, destructor.id);
       verifyUnknownOpaqueStores(destructor.body, destructor.id, {});
-      verifyUnknownObjectStores(destructor.body, destructor.id);
     }
     for (const auto &lambda : program.lambdaInstances()) {
       verifyReferentStores(lambda.body, lambda.id);
@@ -81,7 +78,6 @@ public:
       verifyUnknownCallStores(lambda.body, lambda.id, lambda.parameterBindings);
       verifyUnknownOpaqueStores(lambda.body, lambda.id,
                                 lambda.parameterBindings);
-      verifyUnknownObjectStores(lambda.body, lambda.id);
       verifyErasedStores(lambda.body, lambda.id);
     }
     for (const auto &instance : program.classInstances()) {
@@ -1060,10 +1056,8 @@ private:
           continue;
         if (target && (retainedBy(*target).complete ||
                        carrierAnalysis.functionTargets(target->id) ||
-                       keepsEveryOpaqueInput(instruction, *target) || [&] {
-                         std::set<HirFunctionInstanceId> visited;
-                         return unresolvedOnlyByDispatch(*target, visited);
-                       }()))
+                       keepsEveryOpaqueInput(instruction, *target) ||
+                       keepsNoOpaqueInput(instruction)))
           continue;
         result.errors.push_back(
             {.bodyKind = body.kind,
@@ -1071,61 +1065,6 @@ private:
              .block = block.id,
              .instruction = instruction.id,
              .message = "unresolved stores may keep a value that borrows",
-             .borrow = {.kind =
-                            MirBorrowRejectionKind::UnrepresentedRetention}});
-        return;
-      }
-  }
-
-  // RFC 0003 M6: an interface method that declares no stores, given an
-  // object by `mut` reference, may run an override that calls the object's
-  // own methods, which keep what the object holds where it reaches. Carrier
-  // flow models that input by input when the call's result can hold no
-  // borrow. Otherwise its stores are unknown, and no summary says where the
-  // override keeps what its inputs hold: unknown is never "stores nothing",
-  // so a call whose inputs hold borrows is rejected.
-  void verifyUnknownObjectStores(const MirBody &body, std::size_t owner) {
-    const auto &flow = carriers(body);
-    if (flow.incompleteEffectInstructions.empty())
-      return;
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone ||
-            instruction.kind != MirInstructionKind::Call ||
-            instruction.dispatch != CallDispatch::Virtual ||
-            !instruction.functionTarget || instruction.lambdaTarget ||
-            std::find(flow.incompleteEffectInstructions.begin(),
-                      flow.incompleteEffectInstructions.end(),
-                      instruction.id) ==
-                flow.incompleteEffectInstructions.end())
-          continue;
-        const auto *target =
-            program.findFunctionInstance(*instruction.functionTarget);
-        if (!target || !target->declaredStores.empty() ||
-            std::none_of(
-                instruction.operands.begin(), instruction.operands.end(),
-                [&](const MirOperand &operand) {
-                  const auto *place = body.findPlace(operand.place);
-                  const SemanticType &type =
-                      operand.type.kind == SemanticType::Unknown && place
-                          ? place->type
-                          : operand.type;
-                  return type.kind == SemanticType::Reference &&
-                         type.referenceAccess == AccessMode::Mutable &&
-                         type.arguments.size() == 1 &&
-                         type.arguments.front().kind == SemanticType::Class;
-                }))
-          continue;
-        // Inputs known to hold nothing give the override nothing to keep.
-        if (const auto read = flow.reads.find(instruction.id);
-            read != flow.reads.end() && read->second && read->second->empty())
-          continue;
-        result.errors.push_back(
-            {.bodyKind = body.kind,
-             .owner = owner,
-             .block = block.id,
-             .instruction = instruction.id,
-             .message = "unresolved stores may keep what an object holds",
              .borrow = {.kind =
                             MirBorrowRejectionKind::UnrepresentedRetention}});
         return;
@@ -1172,41 +1111,16 @@ private:
            });
   }
 
-  // Whether the only calls with unknown stores that `function` reaches are
-  // virtual ones, as in `int feed(mut Sink& s, std::vector<Guard> g)` that
-  // calls `s.put(std::move(g))`. No override may keep what its base does not
-  // declare, so nothing keeps such an argument beyond the known stores.
-  bool unresolvedOnlyByDispatch(const MirFunctionInstance &function,
-                                std::set<HirFunctionInstanceId> &visited) {
-    if (!visited.insert(function.id).second)
-      return true; // A recursive path adds no store of its own.
-    const auto &retained = retainedBy(function);
-    if (retained.complete)
-      return true;
-    if (!retained.otherwiseComplete)
-      return false;
-    // Recursion below may add summaries, so keep this one's list.
-    const auto unresolved = retained.unresolved;
-    std::size_t found = 0;
-    for (const auto &block : function.body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (std::find(unresolved.begin(), unresolved.end(), instruction.id) ==
-            unresolved.end())
-          continue;
-        ++found;
-        const auto *target =
-            instruction.kind == MirInstructionKind::Call &&
-                    instruction.functionTarget
-                ? program.findFunctionInstance(*instruction.functionTarget)
-                : nullptr;
-        if (!target)
-          return false;
-        if (instruction.dispatch == CallDispatch::Virtual
-                ? !target->declaredStores.empty()
-                : !unresolvedOnlyByDispatch(*target, visited))
-          return false;
-      }
-    return found == unresolved.size();
+  // Whether the callee, and every override it may run, passes no opaque
+  // argument on to storage that outlives the call, as in
+  // `int feed(mut Sink& s, std::vector<Guard> g)` that calls
+  // `s.put(std::move(g))` where no `put` keeps it.
+  bool keepsNoOpaqueInput(const MirInstruction &instruction) {
+    for (std::size_t index = 0; index < instruction.operands.size(); ++index)
+      if (opaqueOperand(instruction.operands[index].type) &&
+          keptInputs.calleeKeeps(instruction, index, KeptInputs::everywhere))
+        return false;
+    return true;
   }
 
   // Whether a by-value operand of this type holds borrows no field path of

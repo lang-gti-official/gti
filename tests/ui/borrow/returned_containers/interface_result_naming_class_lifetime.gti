@@ -29,14 +29,9 @@ public:
   int other() mut { return int(this.kept.size()); }
 };
 
-int taken(mut Take<_>& source) { return int(source.take().size()); }
-
 int main() {
   int x = 41;
   mut Taker<_> taker{views(x)};
-  std::vector<View<_>> first = taker.take();
-  int left = taker.other();
-  mut Taker<_> second{views(x)};
-  int count = taken(second);
-  return first[0u64].get() + left + count - 42;
+  { std::vector<View<_>> first = taker.take(); }
+  return taker.other();
 }

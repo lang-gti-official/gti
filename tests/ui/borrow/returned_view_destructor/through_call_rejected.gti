@@ -1,0 +1,79 @@
+// A local object is destroyed as the function returns, and its destructor can
+// change what the object's region reaches. A result a call makes in that
+// region cannot leave the function.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class Clears<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Clears(mut std::vector<int> &<a> value) : owner(value) {}
+  ~Clears() {
+    this.owner.clear();
+    this.owner.shrink_to_fit();
+  }
+};
+
+int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from) {
+  return from.owner[0u64];
+}
+int &<a> first_mut<lifetime a, lifetime b>(mut Clears<a> &<b> from) {
+  return from.owner[0u64];
+}
+int &<a> again<lifetime a>(int &<a> value) { return value; }
+
+int &<a> read_only<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Clears<a> local = Clears<a>(source);
+  return first(local);  //~ ERROR GTI-S2127
+}
+int &<a> writable<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Clears<a> local = Clears<a>(source);
+  return first_mut(local);  //~ ERROR GTI-S2127
+}
+int &<a> nested<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Clears<a> local = Clears<a>(source);
+  return again(first(local));  //~ ERROR GTI-S2127
+}
+int &<a> through_local<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Clears<a> local = Clears<a>(source);
+  int &result = first(local);  //~ ERROR GTI-S2127
+  return result;
+}
+
+// The destructor of a member or of a base counts as well.
+class Member<lifetime a> {
+public:
+  mut Clears<a> inner;
+  Member(mut Clears<a> value) : inner(std::move(value)) {}
+};
+class Derived<lifetime a> : public Clears<a> {
+public:
+  Derived(mut std::vector<int> &<a> value) : Clears<a>(value) {}
+};
+int &<a> first_of_member<lifetime a, lifetime b>(Member<a> &<b> from) {
+  return from.inner.owner[0u64];
+}
+int &<a> first_of_derived<lifetime a, lifetime b>(Derived<a> &<b> from) {
+  return from.owner[0u64];
+}
+int &<a> member<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Member<a> local = Member<a>(Clears<a>(source));
+  return first_of_member(local);  //~ ERROR GTI-S2127
+}
+int &<a> derived<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Derived<a> local = Derived<a>(source);
+  return first_of_derived(local);  //~ ERROR GTI-S2127
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(7);
+  int &a = read_only(values);
+  int &b = writable(values);
+  int &c = nested(values);
+  int &d = through_local(values);
+  int &e = member(values);
+  int &f = derived(values);
+  return a + b + c + d + e + f;
+}
