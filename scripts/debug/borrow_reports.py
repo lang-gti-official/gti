@@ -37,7 +37,8 @@ listed.
 `bodies not confirmed` means that there is no MIR to compare the report with, because
 today's checker refused the program: a method, constructor, lambda or generic instance
 may be missing from the report. It is not right for any program either.
-An internal error of the compiler wins over any report.
+An internal error of the compiler wins over any report. `crash` is a compiler killed by a
+signal; it always fails and cannot be listed. `over limit` passed the limit of time or memory.
 
 The new checker must also reject a program where its rule is broken: `place` names the
 function and the lines that a correct error may give. `wrong place` fails. An error
@@ -73,8 +74,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, INCOMPLETE, NOT_JUDGED, OTHER, REJECT,
-                                          RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
+from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
+                                          REJECT, RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti, classify_rust, invoke, judge_new)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -275,7 +276,7 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict])
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
-        if got in (NOT_JUDGED, UNCHECKED):
+        if got in (NOT_JUDGED, UNCHECKED, CRASHED):
             findings.append(Finding(entry, got, "the new checker did not judge it"))
         elif got == TAKEN_BACK and entry.expect == ACCEPT:
             continue  # the new checker is right, and it cannot say so yet
@@ -369,9 +370,9 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
             verdict = classify_gti(status, output)
         # Otherwise today's checker refuses to build it, which says nothing about the
         # new one.
-    todays = options.new and verdict.kind == ICE and classify_gti(*invoke(
+    todays = options.new and verdict.kind in BROKEN and classify_gti(*invoke(
         [part for part in command if part != region_check.ENVIRONMENT]
-        + ["--emit-mir", "-o", os.devnull], work)).kind == ICE
+        + ["--emit-mir", "-o", os.devnull], work)).kind in BROKEN
     return Measured(result(entry, verdict, exit_status), verdict, todays)
 
 
@@ -450,7 +451,7 @@ def run(args: argparse.Namespace) -> int:
                   f"({where}) {' '.join(verdict.codes)}")
     for finding in findings:
         why = (measured[finding.entry.name].verdict.message
-               if finding.got in (NOT_JUDGED, UNCHECKED, WRONG_PLACE) else finding.entry.why)
+               if finding.got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_PLACE) else finding.entry.why)
         print(f"FAIL {finding.entry.name} ({finding.entry.report}): {finding.problem}\n"
               f"     {why}\n     {finding.entry.program}")
     print(f"{len(wrong)} known gaps, {len(findings)} failures" if not findings

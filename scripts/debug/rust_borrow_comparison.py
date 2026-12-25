@@ -12,6 +12,8 @@ rejection is compared:
     relation?    GTI accepts, and Rust rejects only for that reason
     too strict   GTI rejects, Rust accepts
     ICE          GTI stops with GTI-B0001
+    crash        a signal killed GTI; no list can excuse it
+    over limit   GTI passed the limit of time or memory
     restricted   GTI does not let the type hold a borrow at all (RFC 0021, LC-9)
     no verdict   the new checker did not judge the program
     invalid      either compiler rejects for another reason; not compared
@@ -120,6 +122,9 @@ RESTRICTIONS = re.compile(
     r"|Type '.*' does not satisfy concept 'std::(relocatable|storage_element|movable)<")
 
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
+CRASHED, OVER_LIMIT = "crash", "over limit"
+# The compiler gave no verdict because it did not work.
+BROKEN = (ICE, CRASHED, OVER_LIMIT)
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
 # The new checker's reason for a body that lowering did not finish.
@@ -135,13 +140,14 @@ UNCONFIRMED_ACCEPT = f"accepted, {UNCONFIRMED}"
 AGREE, UNSOUND, STRICT, CRASH, INVALID = "agree", "UNSOUND?", "too strict", "ICE", "invalid"
 NO_VERDICT = "no verdict"
 NO_RELATION, RELATION = "no relation", "relation?"
-OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, RESTRICTED, TAKEN_BACK,
+OUTCOMES = (AGREE, NO_RELATION, UNSOUND, RELATION, STRICT, CRASH, CRASHED, OVER_LIMIT,
+            RESTRICTED, TAKEN_BACK,
             NO_VERDICT, UNCHECKED, INVALID)
 CURRENT, NEW = "today's checker", "the new checker"
-TIMEOUT_SECONDS = 60
+TIMEOUT_SECONDS = 20
 PAUSE_SECONDS = 5
 # A process that passes either limit has crashed; it has given no verdict.
-MEMORY_BYTES = 4 << 30
+MEMORY_BYTES = 3 << 30
 
 
 @dataclass
@@ -199,8 +205,11 @@ def classify_gti(status: int, output: str) -> Verdict:
     errors = re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output)
     codes = sorted({code for code, _ in errors})
     message = errors[0][1] if errors else ""
-    if status < 0:  # killed: whatever it printed before is not a verdict
-        return Verdict(ICE, codes, output if status == -1 else f"signal {-status}")
+    # Whatever it printed before is not a verdict.
+    if status == -1:
+        return Verdict(OVER_LIMIT, codes, output)
+    if status < 0 or status > 128:  # a shell reports signal 11 as 139
+        return Verdict(CRASHED, codes, f"signal {-status if status < 0 else status - 128}")
     if status == 0 and not errors:
         return Verdict(ACCEPT)
     if GTI_ICE in codes or not errors:
@@ -222,7 +231,7 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     it is never a verdict; only an internal error counts, since it ends the compilation.
     """
     outcome = classify_gti(status, output)
-    if outcome.kind == ICE:
+    if outcome.kind in BROKEN:
         return outcome, None
     # An analysis that fails after its bodies were judged judged a broken program.
     if refused := region_check.refusal(output):
@@ -312,6 +321,8 @@ def outcome(gti: Verdict, rust: Verdict) -> str:
         return INVALID
     if gti.kind == ICE:
         return CRASH
+    if gti.kind in BROKEN:
+        return gti.kind
     if gti.kind == OTHER:
         return INVALID
     if gti.kind == RESTRICTED:
@@ -351,17 +362,18 @@ def wait_while_paused() -> None:
         time.sleep(PAUSE_SECONDS)
 
 
-def invoke(command: list[str], cwd: Path) -> tuple[int, str]:
+def invoke(command: list[str], cwd: Path, seconds: int = 0) -> tuple[int, str]:
     """The exit status and the output, or -1 and which limit the process passed."""
     wait_while_paused()
+    seconds = seconds or TIMEOUT_SECONDS
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
                                    stderr=output, start_new_session=True)
-        deadline, passed, delay = time.monotonic() + TIMEOUT_SECONDS, "", 0.001
+        deadline, passed, delay = time.monotonic() + seconds, "", 0.001
         try:
             while process.poll() is None and not passed:
                 if time.monotonic() > deadline:
-                    passed = f"stopped after {TIMEOUT_SECONDS} s"
+                    passed = f"stopped after {seconds} s"
                 elif memory(process.pid) > MEMORY_BYTES:
                     passed = f"stopped above {MEMORY_BYTES >> 20} MB"
                 else:
@@ -632,7 +644,7 @@ def flat_differences(results: list[Result]) -> list[str]:
                                 f"rustc rejects: {result.key}")
             kinds = {verdict.kind, flat.kind}
             issue = CRASHES_IN_ONE_FORM.get((checker, result.key))
-            crash = ICE in kinds and len(kinds) == 2
+            crash = not kinds.isdisjoint(BROKEN) and len(kinds) == 2
             if kinds == {ACCEPT, REJECT} or crash and not issue:
                 failures.append(f"inheritance: {checker} says {verdict.kind}, and {flat.kind} "
                                 f"without it: {result.key}")
@@ -906,7 +918,7 @@ def run(args: argparse.Namespace) -> int:
             results = list(pool.map(lambda c: progress(compare(c, tools, c in checked)), selected))
 
     entries = load_reviewed(REVIEWED) if REVIEWED.exists() else []
-    differences = [r for r in results if r.outcome in (UNSOUND, RELATION, STRICT, CRASH)]
+    differences = [r for r in results if r.outcome in (UNSOUND, RELATION, STRICT, CRASH, CRASHED, OVER_LIMIT)]
     explained = {id(r): explain(r, entries) for r in differences}
     unexplained = [r for r in differences if explained[id(r)] is None]
     counts = Counter(r.outcome for r in results)

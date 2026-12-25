@@ -359,9 +359,10 @@ class NewCheckerTest(unittest.TestCase):
 
     def test_an_internal_error_wins_over_a_rejection(self):
         ice = "error[GTI-B0001]: Internal compiler error\n"
-        for output, status in ((self.rejected() + ice, 1), (ice + self.rejected(), 0),
-                               (self.rejected(), -6), (self.rejected(), 1)):
-            self.assertEqual(self.got(output, status=status), "ice")
+        for output, status, kind in ((self.rejected() + ice, 1, "ice"), (ice + self.rejected(), 0, "ice"),
+                                     (self.rejected(), 1, "ice"), (self.rejected(), -6, "crash"),
+                                     (self.rejected(), 139, "crash"), (self.rejected(), -1, "over limit")):
+            self.assertEqual(self.got(output, status=status), kind)
 
     def test_a_rejection_must_be_where_the_rule_is_broken(self):
         self.assertEqual(self.got(self.rejected(errors=(4,))), tool.WRONG_PLACE)

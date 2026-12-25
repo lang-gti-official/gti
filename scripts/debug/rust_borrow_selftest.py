@@ -110,7 +110,8 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.gti(65, "GTI-S2017", "GTI-S2003"), "other")
         self.assertEqual(self.gti(65, "GTI-S2017", "GTI-B0001"), "ice")
         # A crash without a diagnostic is not a rejection.
-        self.assertEqual(self.gti(-11), "ice")
+        self.assertEqual(self.gti(-11), "crash")
+        self.assertEqual(self.gti(139, "GTI-S2017"), "crash")
 
     def test_rust(self) -> None:
         self.assertEqual(self.rust(0), "accept")
@@ -414,7 +415,7 @@ class LimitTest(unittest.TestCase):
             "import time; print('error[GTI-S2017]: no', flush=True); x = bytearray(400 << 20)\n"
             "for i in range(0, len(x), 4096): x[i] = 1\ntime.sleep(60)")
         self.assertEqual((status, output), (-1, "stopped above 200 MB"))
-        self.assertEqual(comparison.classify_gti(status, output).kind, comparison.ICE)
+        self.assertEqual(comparison.classify_gti(status, output).kind, comparison.OVER_LIMIT)
         self.assertEqual(comparison.classify_rust(status, output).kind, comparison.OTHER)
 
     def test_time(self) -> None:
@@ -441,7 +442,8 @@ class LimitTest(unittest.TestCase):
     def test_a_crash_after_a_diagnostic_is_no_rejection(self) -> None:
         output = "error[GTI-S2017]: no\n"
         self.assertEqual(comparison.classify_gti(1, output).kind, comparison.REJECT)
-        self.assertEqual(comparison.classify_gti(-6, output).kind, comparison.ICE)
+        for status in (-6, 134):
+            self.assertEqual(comparison.classify_gti(status, output).kind, comparison.CRASHED)
         self.assertEqual(comparison.classify_rust(-6, "error[E0597]: no").kind, comparison.OTHER)
 
 
