@@ -2125,6 +2125,52 @@ int main() { return 0; }
        {"function Page::shown", "call: () -> Shown<'b>&<'this>"}});
 }
 
+// A lifetime behind a raw pointer supplies an unwritten result only if nothing
+// else does. The pointer itself has none, and a type parameter behind it is no
+// lifetime.
+GTI_UNIT_TEST(region_scheme_pointer_inputs) {
+  return check(
+      R"(
+import std.functional;
+import std.string_view;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+std::string_view at(std::string_view* item) { unsafe { return *item; } }
+std::string_view inner(std::string_view** item) { unsafe { return **item; } }
+std::string_view number(int* item) { return "text"; }
+std::string_view other(std::string_view* item, std::string_view other) { return other; }
+std::string_view either(std::string_view* item, std::string_view* other) { unsafe { return *item; } }
+int& first(int& value, std::string_view* item) { return value; }
+std::string_view typed<T>(T value, std::string_view* item) { return "text"; }
+std::string_view generic<T>(T* item) { return "text"; }
+std::string_view* moved(std::string_view* item) { return item; }
+void taken(std::function<std::string_view(std::string_view*)> pick);
+class Table {
+public:
+  Table() {}
+  std::string_view own(std::string_view* item) { return "text"; }
+  static std::string_view of(std::string_view* item) { unsafe { return *item; } }
+};
+int main() { return 0; }
+)",
+      {{"function at", "call: (string_view<'1>*) -> string_view<'1>"},
+       {"function inner", "call: (string_view<'1>**) -> string_view<'1>"},
+       {"function number", "call: (int32_t*) -> string_view<'static>"},
+       {"function either",
+        "call: (string_view<'1>*, string_view<'2>*) -> string_view<'3>"},
+       {"function other",
+        "call: (string_view<'1>*, string_view<'2>) -> string_view<'2>"},
+       {"function first",
+        "call: (int32_t&<'1>, string_view<'2>*) -> int32_t&<'1>"},
+       {"function typed", "call: (T, string_view<'1>*) -> string_view<'2>"},
+       {"function generic", "call: (T*) -> string_view<'static>"},
+       {"function moved", "call: (string_view<'1>*) -> string_view<'1>*"},
+       {"function taken", "call: (std::function<for<'1> "
+                          "string_view<'1>(string_view<'1>*)>) -> void"},
+       {"function Table::own",
+        "call: (string_view<'2>*) -> string_view<'this>"},
+       {"function Table::of", "call: (string_view<'1>*) -> string_view<'1>"}});
+}
+
 // A member alias means its class's lifetimes, whatever has the same name where
 // it is used.
 GTI_UNIT_TEST(region_choice_member_aliases) {

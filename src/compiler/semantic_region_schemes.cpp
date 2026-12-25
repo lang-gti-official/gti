@@ -549,7 +549,8 @@ private:
     std::vector<GenericParameterId> parameters;
     bool repeated = false;
   };
-  void freeTerms(const RegionType &type, Suppliers &terms) const;
+  void freeTerms(const RegionType &type, Suppliers &terms,
+                 bool pointees = false) const;
   Suppliers resultSuppliers(const std::vector<const RegionType *> &inputs);
   bool isErasedReference(const RegionType &type) const;
   bool isBound(SchemeRegion region) const;
@@ -1932,15 +1933,20 @@ bool SemanticVisitor::Impl::RegionSchemes::isBound(SchemeRegion region) const {
 }
 
 // The regions and type parameters of a value of `type` that a borrow can
-// come from. Nothing is checked through a raw pointer.
+// come from. Nothing is checked through a raw pointer, but the lifetimes
+// behind one are there to be named: `pointees` adds them.
 void SemanticVisitor::Impl::RegionSchemes::freeTerms(const RegionType &type,
-                                                     Suppliers &terms) const {
+                                                     Suppliers &terms,
+                                                     bool pointees) const {
   const auto add = [](auto &list, auto item) {
     if (std::find(list.begin(), list.end(), item) == list.end())
       list.push_back(item);
   };
-  if (type.erased.kind == SemanticType::RawPointer)
+  if (type.erased.kind == SemanticType::RawPointer) {
+    if (pointees)
+      freeTerms(type.arguments.front(), terms, true);
     return;
+  }
   if (isParameter(type.erased)) {
     add(terms.parameters, type.erased.genericParameterId);
     return;
@@ -1956,7 +1962,7 @@ void SemanticVisitor::Impl::RegionSchemes::freeTerms(const RegionType &type,
       add(terms.regions, region);
   Suppliers nested;
   for (const RegionType &argument : type.arguments)
-    freeTerms(argument, nested);
+    freeTerms(argument, nested, pointees);
   for (const SchemeRegion region : nested.regions)
     if (!bound(region))
       add(terms.regions, region);
@@ -1977,12 +1983,14 @@ bool SemanticVisitor::Impl::RegionSchemes::isErasedReference(
 // What may supply a result whose lifetime is not written: every reference and
 // every value that holds a borrow. A value of a type parameter's type counts
 // only when none of those exists, and a reference to an erased object only
-// when nothing typed does.
+// when nothing typed does. What a raw pointer refers to counts last: a body
+// that returns it where something else is an input is then rejected.
 auto SemanticVisitor::Impl::RegionSchemes::resultSuppliers(
     const std::vector<const RegionType *> &inputs) -> Suppliers {
   Suppliers strong;
   Suppliers generic;
   Suppliers weak;
+  Suppliers pointed;
   const auto merge = [](Suppliers &into, const Suppliers &from, bool repeated) {
     for (const SchemeRegion region : from.regions)
       if (std::find(into.regions.begin(), into.regions.end(), region) ==
@@ -2006,13 +2014,22 @@ auto SemanticVisitor::Impl::RegionSchemes::resultSuppliers(
     freeTerms(*input, terms);
     if (!terms.regions.empty()) {
       merge(strong, terms, input->packExpansion);
-    } else if (!terms.parameters.empty()) {
+      continue;
+    }
+    if (!terms.parameters.empty()) {
       merge(generic, terms, false);
       genericPack |= input->packExpansion;
     }
+    Suppliers all;
+    freeTerms(*input, all, true);
+    // A type parameter behind a raw pointer names no lifetime.
+    all.parameters.clear();
+    merge(pointed, all, input->packExpansion);
   }
   if (!strong.regions.empty())
     return strong;
+  if (weak.regions.empty() && generic.parameters.empty())
+    return pointed;
   if (weak.regions.empty() || genericPack)
     return generic;
   merge(weak, generic, false);
