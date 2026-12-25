@@ -4600,6 +4600,56 @@ int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
               {"harmless", accepted}});
 }
 
+// A case of an enum with lifetimes needs only what its payload's type says. A
+// lifetime written before the `::` is one like any other (LC-3, gti#1476).
+GTI_UNIT_TEST(region_check_enum_cases) {
+  return check("enum cases", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+enum class Slot<lifetime a> { none, some(V<a> value) };
+enum class Of<T> { none, some(T value) };
+using Always = Slot<static>;
+class Own<lifetime a> {
+public:
+  using Same = Slot<a>;
+  int&<a> n;
+  Own(int&<a> n) : n(n) {}
+  void aliased<lifetime b>(V<b> y) { auto z = Same::some(y); }
+  void written<lifetime b>(V<b> y) { auto z = Slot<a>::some(y); }
+  Slot<a> plain() { return Slot<_>::some(V(this.n)); }
+  int empty() { auto z = Slot<_>::none; return 1; }
+};
+Slot<b> passes<lifetime b>(V<b> y) { return Slot<_>::some(y); }
+int reads<lifetime b>(Slot<b>& slot) {
+  switch (slot) { case Slot::none: return 0; case Slot::some(auto& v): return v.n; }
+}
+void always<lifetime b>(V<b> y) { auto z = Slot<static>::some(y); }
+void named<lifetime b, lifetime c>(V<b> y, V<c> x) { auto z = Slot<c>::some(y); }
+void aliased<lifetime b>(V<b> y) { auto z = Always::some(y); }
+void argument<lifetime b>(V<b> y) { auto z = Of<V<static>>::some(y); }
+Of<V<b>> generic<lifetime b>(V<b> y) { return Of<V<_>>::some(y); }
+int good() { int k = 1; auto held = Slot<_>::some(V(k)); return reads(held); }
+int bad() {
+  mut auto held = Slot<_>::none;
+  { int k = 1; held = Slot<_>::some(V(k)); }
+  return reads(held);
+}
+int main() { return good(); }
+)",
+               {{"passes", accepted},
+                {"reads", accepted},
+                {"generic", accepted},
+                {"good", accepted},
+                {"Own::plain", accepted},
+                {"Own::empty", accepted},
+                {"bad", rejected, "the end of its storage"},
+                {"Own::written", unsupported, "written in the body"},
+                {"Own::aliased", unsupported, "can bring a lifetime: Same"},
+                {"always", unsupported, "written in the body"},
+                {"named", unsupported, "written in the body"},
+                {"argument", unsupported, "written in the body"},
+                {"aliased", unsupported, "can bring a lifetime: Always"}});
+}
+
 // A callable's slots leave out what its signature names. That is right for a
 // lifetime that the signature binds, and would lose any other one (LC-10).
 GTI_UNIT_TEST(region_check_signature_lifetimes) {

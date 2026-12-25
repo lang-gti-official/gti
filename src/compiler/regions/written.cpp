@@ -94,8 +94,9 @@ struct WrittenTypes::Names {
   std::unordered_map<const ClassDecl *,
                      std::map<std::string, Brings, std::less<>>>
       own;
-  // What declares lifetimes of its own. The parser does not keep those that
-  // are written before a `::` in an expression, so nobody can look at them.
+  // What declares lifetimes of its own and has members, each of which can need
+  // something of them. A case of an enum needs only what the enum's type says,
+  // and lifetimes written before its `::` are judged like any others.
   NameSet withLifetimes;
   const TargetInfo &target;
   // Functions of a conformance use its parameters.
@@ -279,7 +280,6 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
       addLifetimes(type->name(), type->lifetimeParameters());
       addGeneric(type->name(), std::move(parameters), scope);
     } else if (const auto *type = stmtAs<EnumDecl>(declaration)) {
-      addLifetimes(type->name(), type->lifetimeParameters());
       addGeneric(type->name(), {&type->genericParameters()}, {});
       for (const EnumeratorDecl &one : type->enumerators())
         addValue(one.name);
@@ -386,8 +386,7 @@ public:
         const std::vector<Token> &path = name->name().segments;
         for (std::size_t i = 0; i + 1 < path.size(); ++i)
           if (this->names.withLifetimes.contains(path[i].lexeme))
-            note("a member of " + path[i].lexeme +
-                 ", whose lifetimes are not kept");
+            note("a member of " + path[i].lexeme + ", which has lifetimes");
       }
       if (const auto *call = exprAs<Call>(&expression))
         // As a token, a name is caught only when it is known to be harmful by
