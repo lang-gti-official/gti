@@ -394,9 +394,13 @@ NOT_YET = "nothing yet"
 COVERAGE_ONLY = {
     "an alias in an `#if` is overlooked": "it is still known by itself, and then counts as harmful",
 }
-# Breaks that no program can turn into a wrong verdict, and why. A program that does it anyway
-# still counts, and then the reason is wrong. The unit case is the test of these.
-FORGED = "only a compiler that lowers a program wrongly reaches it; the body is then unsupported"
+# Breaks that no program can turn into a wrong verdict, and why. Each reason comes from reading
+# the code and is no proof. A program that catches such a break still counts, and it shows that
+# the reason is wrong: then take the break out of this list.
+#
+# A defence against MIR that the compiler builds wrongly has no program, since each program would
+# need a fault of the compiler as well. Its unit case changes the MIR, and is the right proof.
+FORGED = "a defence against wrong lowering; its unit case changes the MIR"
 NO_PAIR = {
     "no flow: a join": "only the optimizer gives a block parameters, after the check and for scalars",
     "replacing destroys nothing": "lowering destroys the old value with an instruction of its own, which the check reads as well",
@@ -409,13 +413,18 @@ NO_PAIR = {
     "an operand that is not followed is not noticed": FORGED,
     "a place is used after its end": FORGED,
     "a constructor without instructions is empty": "a base or a field that a borrow enters leaves at least the instructions that read it",
-    "callers through a base are not in doubt": "an override that needs more than its base says is rejected itself (LC-9), so a caller "
-                                               "that keeps to the base is right",
+    # `report/rule_unjudged_override_keeps_argument` is that program: its caller becomes accepted, and rustc accepts it too.
+    "callers through a base are not in doubt": "an override that needs more than its base says is wrong itself (LC-9). If it is not "
+                                               "judged, the program stays unsupported there, and the caller is right by the base",
     "override: what it takes for granted is not asked": "a polymorphic method cannot have a `requires` clause (GTI-S2049)",
     "the class behind an owner is known when it writes": "`->` borrows the owner as a whole, so whatever comes from the object already "
                                                          "conflicts with the end of the owner",
-    "a type that nests too deeply observes nothing": "the body is unsupported anyway; the break that also hides that is caught",
-    "lifetimes written before a `::` are not missed": "the rule for static calls sees them too; the break of both is caught",
+    "a type that nests too deeply observes nothing":
+        "a second rule stops it: `a type whose parts nest too deeply` makes the body unsupported. The break of both, `what is "
+        "destroyed below many levels is taken for nothing`, is caught",
+    "lifetimes written before a `::` are not missed":
+        "a second rule stops it: `a static call through a class with lifetimes`. The break of both, `the lifetimes of a class "
+        "that a static method is called through are lost`, is caught",
     "a temporary ends nowhere": "it moves an error to another line of the same statement",
     "verifier: what is needed": "it repeats the solver, so a wrong verdict needs a fault in both",
     "verifier: a caller's lifetime is always needed": "it can only refuse a right solution",

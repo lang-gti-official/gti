@@ -3076,6 +3076,16 @@
    "name": "rule_destroyed_below_many_levels_ok",
    "got": "unsupported",
    "report": "not judged yet: a type whose parts nest too deeply"
+  },
+  {
+   "name": "rule_unjudged_override_keeps_argument",
+   "got": "unsupported",
+   "report": "not judged yet: closures are not covered yet"
+  },
+  {
+   "name": "rule_unjudged_override_keeps_argument_ok",
+   "got": "unsupported",
+   "report": "not judged yet: closures are not covered yet"
   }
  ]
 }
