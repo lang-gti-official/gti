@@ -5683,6 +5683,7 @@ public:
   Item() = default;
   Item(int n) { this.n = n; }
   void operator+=(int other) mut { this.n += other; }
+  void add(int other) mut { this.n += other; }
   int operator+(int other) { return this.n + other; }
 };
 int grow(mut std::vector<Item>& v) { v.push_back(Item(5)); return 1; }
@@ -5716,6 +5717,7 @@ void refFieldOther(mut Hold& h) { h.ref += bump(h.other); }
 void whole(mut Item& x) { x += touch(x); }
 void element() { mut Item v[2] = {Item(), Item()}; v[0] += touch(v[0]); }
 void indexChanged(mut int i) { mut Item v[2] = {Item(), Item()}; v[i] += next(i); }
+void indexChangedMethod(mut int i) { mut Item v[2] = {Item(), Item()}; v[i].add(next(i)); }
 int main() { return 0; }
 )",
                {
@@ -5734,6 +5736,7 @@ int main() { return 0; }
                    {"ownedOther", accepted},
                    {"payloadOther", accepted},
                    {"refFieldOther", accepted},
+                   {"indexChangedMethod", accepted},
                    {"indexChanged", accepted},
                    {"through", rejected, "conflicts"},
                    {"whole", accepted},
