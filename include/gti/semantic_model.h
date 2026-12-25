@@ -2987,6 +2987,10 @@ public:
   shareMacroExpansion(const ExpressionStmt &statement) const;
   [[nodiscard]] std::shared_ptr<const Stmt>
   shareMacroExpansion(const Call &call) const;
+  // Everything that this snapshot made and that a source pointer can name. HIR
+  // keeps it after the snapshot is gone. Nothing notices a member that owns
+  // made syntax and is missing here, except a crash in a generic instance.
+  [[nodiscard]] std::vector<std::shared_ptr<const void>> madeSyntax() const;
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *
   findMacroDeclaration(const Call &call) const;
@@ -3790,6 +3794,7 @@ private:
   // Each concrete function instance owns its checked, specialized body.
   std::unordered_map<const FunctionDecl *, std::shared_ptr<BlockStmt>>
       reflectedBodies;
+  // Whatever owns made syntax, here or below, belongs in madeSyntax().
   std::unordered_map<const ExpressionStmt *, StmtPtr> macroExpansions;
   std::unordered_map<const Call *, StmtPtr> macroValueExpansions;
   std::unordered_map<const Call *, const FunctionDecl *> macroValueDeclarations;

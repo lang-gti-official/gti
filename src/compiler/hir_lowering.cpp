@@ -2882,6 +2882,9 @@ private:
     const auto &symbols = model.database().symbols();
     output.program.concreteSymbols.insert(output.program.concreteSymbols.end(),
                                           symbols.begin(), symbols.end());
+    std::ranges::move(
+        model.madeSyntax(),
+        std::back_inserter(output.program.sourceStatementOwners_));
   }
 
   [[nodiscard]] SemanticInstanceAnalysis *

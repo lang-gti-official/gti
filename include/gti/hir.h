@@ -1211,9 +1211,10 @@ public:
   [[nodiscard]] const std::vector<HirValueId> &
   valueIdsForSource(const Expr &source) const;
 
-  // Reached synthetic statement roots whose descendants HIR references.
-  // Concrete semantic deltas and the HirLowerer may die before MIR lowering.
-  [[nodiscard]] const std::vector<std::shared_ptr<const Stmt>> &
+  // Everything that a source pointer of this program can name beside the
+  // parsed files: the syntax that its instances' analyses made. Those
+  // analyses and the HirLowerer may die before MIR lowering.
+  [[nodiscard]] const std::vector<std::shared_ptr<const void>> &
   sourceStatementOwners() const {
     return sourceStatementOwners_;
   }
@@ -1221,7 +1222,7 @@ public:
 private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend struct mir_detail::StagedProgramIdentity;
-  std::vector<std::shared_ptr<const Stmt>> sourceStatementOwners_;
+  std::vector<std::shared_ptr<const void>> sourceStatementOwners_;
   friend class HirLowerer;
 
   bool nativeObjectLayout_ = false;

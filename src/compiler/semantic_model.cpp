@@ -1345,6 +1345,37 @@ const Token *SemanticModel::findMacroDefault(const Expr &expression) const {
   return base == nullptr ? nullptr : base->findMacroDefault(expression);
 }
 
+std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
+  std::vector<std::shared_ptr<const void>> all;
+  const auto add = [&](const auto &shared) {
+    if (shared)
+      all.push_back(shared);
+  };
+  for (const auto &[syntax, made] : constexprForExpansions)
+    if (made)
+      for (const ConstexprForIteration &iteration : made->iterations)
+        add(iteration.block);
+  for (const auto &[syntax, made] : reflectedBodies)
+    add(made);
+  for (const auto &[syntax, made] : macroExpansions)
+    add(made);
+  for (const auto &[syntax, made] : macroValueExpansions)
+    add(made);
+  for (const auto &[syntax, made] : expressionAliases)
+    add(made.expression);
+  for (const auto &[syntax, made] : lambdas)
+    add(made.specialization);
+  for (const auto &[syntax, made] : implicitFieldInitializers)
+    add(made);
+  for (const auto &made : designatedConstructors)
+    add(made);
+  for (const auto &made : expansionArena)
+    add(made);
+  for (const auto &made : expressionArena)
+    add(made);
+  return all;
+}
+
 std::shared_ptr<const Stmt>
 SemanticModel::shareMacroExpansion(const Call &call) const {
   if (const auto found = macroValueExpansions.find(&call);
