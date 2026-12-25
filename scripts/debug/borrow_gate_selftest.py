@@ -57,6 +57,16 @@ class Judge(unittest.TestCase):
         self.assertEqual((found.kind, found.places), ("reject", [("f", 7)]))
         self.assertEqual(gate.judge(1, hidden + report(("f", "accepted", 0), word="past-refusal")).kind, "accept")
 
+    def test_without_a_proof_the_default_checker_must_refuse(self) -> None:
+        for kind in (UNSUPPORTED, NOT_JUDGED, "reject", INVALID):
+            with self.subTest(kind=kind):
+                self.assertIn("it compiles although", gate.as_default(Found(kind), 0, ""))
+                self.assertEqual(gate.as_default(Found(kind), 1, BORROW), "")
+                self.assertIn("without an error", gate.as_default(Found(kind), 1, "sorry\n"))
+                self.assertIn("stops with", gate.as_default(Found(kind), 139, BORROW))
+        self.assertEqual(gate.as_default(Found("accept"), 0, ""), "")
+        self.assertIn("refused", gate.as_default(Found("accept"), 1, BORROW))
+
     def test_a_rejection_counts_at_its_place(self) -> None:
         at = lambda *places: Found("reject", list(places))
         for expected, found, said in (
@@ -151,7 +161,7 @@ class Run(unittest.TestCase):
             compiler = Path(folder) / "gti"
             compiler.write_text("")
             self.assertEqual(gate.Gate(argparse.Namespace(compiler=compiler, only=["nothing"], rust_verdicts=None, jobs=1,
-                                                          output=None, record=False)).run(), 1)
+                                                          output=None, record=False, default_setting=None)).run(), 1)
 
 
 class Data(unittest.TestCase):
@@ -167,6 +177,15 @@ class Data(unittest.TestCase):
                     self.assertEqual(sum(file.exists() for file in files), 1)
                     if entry["expect"] == "reject" and not entry.get("in") and not entry.get("lines"):
                         self.assertTrue(one.get("shared"), "the place of the error")
+
+    def test_each_reason_without_a_verdict_has_programs(self) -> None:
+        listed = json.loads(gate.UNPROVEN.read_text(encoding="utf-8"))
+        known = {case.key for case in gate.cases()}
+        self.assertTrue(listed["before_the_switch"])
+        for one in listed["reasons"]:
+            with self.subTest(reason=one["reason"]):
+                self.assertIn(one["kind"], (UNSUPPORTED, NOT_JUDGED))
+                self.assertTrue(one["pairs"] and set(one["pairs"]) <= known)
 
     def test_no_name_of_a_machine(self) -> None:
         for file in [Path(gate.__file__), *gate.DATA.rglob("*")]:

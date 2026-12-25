@@ -14,6 +14,7 @@ goes first. Its parts:
     borrow_gate/projects.json   the projects of `examples/`, built with the check
     examples                    each program in `examples/` that is not in a project
     past bugs                   `borrow_reports.py run --checker new`
+    borrow_gate/unproven.json   programs that get no verdict, one for each reason
 
 `sets.json` says for each program whether it must be rejected or accepted, and in which
 functions or lines the error is. rustc or the author of the program said so, never a checker.
@@ -27,6 +28,11 @@ also fails for each program that isn't judged right and isn't in `borrow_gate/kn
 for each one there that got worse. `--record` writes that file from the run. It leaves out a
 set with an accepted wrong program or a crash. The list has to be empty before the switch, but
 for what is decided to stay unsupported.
+
+What the checker can't prove must be an error once it is the default. `--default-setting NAME=VALUE`
+is the environment that makes it so, or an empty text if nothing is needed. With it the gate
+compiles each program a second time as a user does: one that isn't accepted has to end with an
+error, and an accepted one has to compile. Without it the gate says that this is not tested.
 
 Beside its numbers the gate prints what no program covers (`rust_borrow_not_generated.json`).
 Set GTI_SWEEP_PAUSE to a file name to make it wait while that file exists.
@@ -51,12 +57,12 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
 from debug.borrow_reports import profile
-from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, invoke, load_rust,
-                                          opened, print_not_generated)
+from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, cases, invoke, load_rust,
+                                          opened, print_not_generated, render)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_gate"
-KNOWN = DATA / "known.json"
+KNOWN, UNPROVEN = DATA / "known.json", DATA / "unproven.json"
 RIGHT, UNSUPPORTED, ELSEWHERE, SHARED = "right", "unsupported", "rejected elsewhere", "rejected in a shared function"
 FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", "not valid GTI", "crash", "WRONGLY ACCEPTED"
 # From harmless to worst. A program may stay where the list of known ones has it, or get better.
@@ -71,6 +77,7 @@ class Found:
     places: list[tuple[str, int | None]] = field(default_factory=list)
     why: str = ""
     causes: tuple[str, ...] = ()    # of an outcome that is not `accept`, without names of the program
+    default: str = ""               # what is wrong with the compiler's answer when the checker is the default
 
 
 def judge(status: int, output: str) -> Found:
@@ -101,6 +108,17 @@ def judge(status: int, output: str) -> Found:
     causes = {r.kind for r in report.rejections} if kind == "reject" else set(report.reasons)
     return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
                  tuple(sorted(causes)))
+
+
+def as_default(found: Found, status: int, output: str) -> str:
+    """What is wrong once the checker decides: without a proof there has to be an error."""
+    if status < 0 or status > 128:
+        return f"the compiler stops with {status}"
+    if status and "error[" not in output:
+        return "it fails without an error message"
+    if found.kind == "accept":
+        return "accepted, and as the default it is refused" if status else ""
+    return "" if status else f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
 
 
 def outcome(expected: dict, shared: list[str], found: Found) -> str:
@@ -149,7 +167,43 @@ class Gate:
                                      *arguments, "--emit-mir", "-o", os.devnull], source.parent)
             if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", output):
                 break
-        return judge(status, output)
+        found = judge(status, output)
+        if self.args.default_setting is not None:
+            found.default = as_default(found, *self.compile(source, arguments, self.args.default_setting))
+            if found.default:
+                self.problems.append(f"as the default: {source.parent.name}/{source.name}: {found.default}")
+        return found
+
+    def compile(self, source: Path, arguments: list[str], setting: str) -> tuple[int, str]:
+        """As a user compiles it: without a report, and through the backend."""
+        return invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *setting.split(), self.compiler, source.name,
+                       *arguments, "--emit-llvm", "-o", os.devnull], source.parent)
+
+    def unproven(self) -> None:
+        """Each reason for no verdict. Once the checker is the default, each has to be an error."""
+        if not self.wanted("unproven"):
+            return
+        listed = json.loads(UNPROVEN.read_text(encoding="utf-8"))
+        known = {case.key: case for case in cases()}
+        reached, gone, setting = 0, [], self.args.default_setting
+        with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+            for number, one in enumerate(listed["reasons"]):
+                for nth, key in enumerate(one["pairs"]):
+                    file = Path(folder) / f"unproven-{number}-{nth}.gti"
+                    file.write_text(render(known[key]).gti, encoding="utf-8")
+                    found = self.check(file, "all")
+                    if found.kind == one["kind"] and (found.kind == NOT_JUDGED or one["reason"] in found.why):
+                        reached += 1
+                        break
+                else:
+                    gone.append(one["reason"])
+        print(f"without a verdict: {reached} of {len(listed['reasons'])} reasons have a program that reaches them"
+              + (f", not: {'; '.join(gone)}" if gone else ""))
+        if not reached:
+            self.problems.append("unproven: no program is without a verdict, so nothing shows that this is an error")
+        if setting is None:
+            print("  NOT TESTED: that each of them ends with an error once this checker is the default (--default-setting)")
+        print("  before the switch:" + "".join(f"\n    {need}" for need in listed["before_the_switch"]), flush=True)
 
     def report(self, name: str, kinds: dict[str, str], results: dict[str, tuple[str, str]]) -> None:
         """`kinds`: must each program be rejected or accepted? `results`: its outcome and why."""
@@ -316,12 +370,13 @@ class Gate:
         self.examples()
         self.projects()
         self.reports()
+        self.unproven()
         unwritten = json.loads(NOT_GENERATED.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
             self.problems += opened(unwritten, self.compiler, Path(folder))
         wrong = Counter({what: n for (side, what), n in self.totals.items() if side == "reject"})
         right = Counter({what: n for (side, what), n in self.totals.items() if side == "accept"})
-        if not self.totals and not self.wanted("past bugs"):
+        if not self.totals and not self.wanted("past bugs") and not self.wanted("unproven"):
             self.problems.append("nothing matches --only")
         # Never the first number without the others: a checker that judges nothing accepts nothing.
         print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
@@ -364,10 +419,11 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--compiler", type=Path, required=True, help="a gti with the checker of RFC 0021")
     parser.add_argument("--rust-verdicts", type=Path, help="made by `rust_borrow_comparison.py rustc FILE`")
-    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`")
+    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--output", type=Path, help="write the outcome of every program to this directory")
     parser.add_argument("--prepare", action="store_true", help="download the native sources that a project needs")
+    parser.add_argument("--default-setting", metavar="NAME=VALUE", help="the environment that makes the new checker the default")
     parser.add_argument("--record", action="store_true", help="write known.json from this run")
     args = parser.parse_args(arguments)
     args.only = args.only or ["*"]

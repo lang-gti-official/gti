@@ -465,7 +465,9 @@ the tool's own decisions with stand-in compilers and needs no Rust.
 the default. It judges hand-written programs with a known place of the error, small groups
 of the generated pairs, the programs and projects in `examples/`, and the reported bugs. It
 fails on an accepted wrong program, a crash, and every other outcome that isn't in
-`scripts/debug/borrow_gate/known.json`. It also prints which constructs none of them covers.
+`scripts/debug/borrow_gate/known.json`. It also prints which constructs none of them covers. With
+`--default-setting` it compiles every program as it would be with that checker as the default:
+what the checker can't prove must then end with an error.
 
 ```sh
 python3 scripts/debug/rust_borrow_comparison.py rustc rustc.json

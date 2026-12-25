@@ -1,0 +1,222 @@
+{
+ "about": "What the new checker can give no verdict on, one entry per reason, with pairs that reach it. Rust rejects what it can't prove, and so must GTI once this checker is the default: with the setting of the switch each of these programs has to end with an error. The gate runs that with `--default-setting`. A reason of which no pair is left is printed.",
+ "before_the_switch": [
+  "A setting of the compiler that makes the new checker the default. Without it the gate can't run the programs below as the switch will.",
+  "With that setting `unsupported`, `not judged` and an internal error each end with an error and a status that isn't 0, for a program, a project, a package and an imported library.",
+  "A body that the checker does not count (`unaccounted`) ends with an error too. No program does that, so it needs a compiler that is broken on purpose.",
+  "An empty borrow_gate/known.json, but for what the owner decided to leave unsupported."
+ ],
+ "reasons": [
+  {
+   "reason": "a base initializer without its instruction",
+   "kind": "unsupported",
+   "pairs": [
+    "string/class/base_field.unwritten_constructor/once/write_after_use/value"
+   ]
+  },
+  {
+   "reason": "a borrow of a mutable global",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/global_state.part_of_global/once/none/value",
+    "int/class/global_alias.field/once/none/value",
+    "int/class/global_alias.method/once/none/value"
+   ]
+  },
+  {
+   "reason": "a borrowed value that nothing makes",
+   "kind": "unsupported",
+   "pairs": [
+    "element/class/erased_reference.object/once/move/whole",
+    "field/nested/erased_reference.object/once/write/whole"
+   ]
+  },
+  {
+   "reason": "a call of a body that is not covered",
+   "kind": "unsupported",
+   "pairs": [
+    "int/enum/kept_list/if/ends/whole",
+    "int/enum/kept/if/none/whole",
+    "int/class/kept/if/none/value"
+   ]
+  },
+  {
+   "reason": "a call of a closure",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/written_in_body.lambda_parameter_shorter/once/none/value",
+    "int/class/captured/once/none/value",
+    "int/nested/captured/once/none/value"
+   ]
+  },
+  {
+   "reason": "a call of a function without a body here",
+   "kind": "unsupported",
+   "pairs": [
+    "field/nested/body_elsewhere.keeps_silently/if/write_after_use/whole",
+    "int/class/body_elsewhere.keeps/once/none/value",
+    "int/class/body_elsewhere.keeps/once/read/value"
+   ]
+  },
+  {
+   "reason": "a callable's signature that names a lifetime from outside or relates its own",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/type_slot.function_result_unrelated/once/none/value",
+    "int/class/type_slot.function_result/once/none/value",
+    "int/class/type_slot.function_result/once/read/value"
+   ]
+  },
+  {
+   "reason": "a captured variable",
+   "kind": "unsupported",
+   "pairs": [
+    "element/class/capture_copy.copied/once/move/whole",
+    "field/nested/capture_copy.copied/once/write/whole"
+   ]
+  },
+  {
+   "reason": "a closure body",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/written_in_body.lambda_parameter_shorter/once/none/value",
+    "element/class/capture_copy.copied/once/move/whole",
+    "field/nested/capture_copy.copied/once/write/whole"
+   ]
+  },
+  {
+   "reason": "a conversion from a class to a class",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/async_result.parameter/once/none/value",
+    "int/nested/async_result.parameter/loop/read/value"
+   ]
+  },
+  {
+   "reason": "a conversion from a class to a reference",
+   "kind": "unsupported",
+   "pairs": [
+    "int/nested/erased_reference.any/once/none/value",
+    "field/class/erased_reference.any/once/write_sibling/value"
+   ]
+  },
+  {
+   "reason": "a conversion from a reference to a reference",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/two_steps.held/once/none/value",
+    "int/class/two_steps.held/once/read/value"
+   ]
+  },
+  {
+   "reason": "a conversion from a scalar to a class",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/task_argument.borrow/once/none/value",
+    "int/nested/task_argument.borrow/once/none/value"
+   ]
+  },
+  {
+   "reason": "a field whose type comes from a callable's signature",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/type_slot.function_parameter_unrelated/once/none/value",
+    "int/class/callable_variance.function_by_value_bound/once/none/value",
+    "int/class/callable_variance.function_by_value_bound/once/read/value"
+   ]
+  },
+  {
+   "reason": "a lifetime written in the body",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/written_in_body.element_shorter/once/none/value",
+    "int/class/constructor/once/none/value",
+    "int/class/constructor/once/none/whole"
+   ]
+  },
+  {
+   "reason": "a member",
+   "kind": "unsupported",
+   "pairs": [
+    "int/enum/kept_list/if/ends/whole",
+    "int/enum/push/if/none/whole",
+    "field/enum/push/if/none/whole"
+   ]
+  },
+  {
+   "reason": "a name in the body that can bring a lifetime",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/written_in_body.class_alias_not_static/once/none/value",
+    "int/class/library_view.map_iterator/once/none/value",
+    "int/class/library_view.set_iterator/once/none/value"
+   ]
+  },
+  {
+   "reason": "a pointer that hides where its object's borrows are kept",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/untyped_handle.hidden/once/none/value",
+    "int/class/untyped_handle.shown/once/none/value",
+    "field/nested/untyped_handle.hidden/if/ends/whole"
+   ]
+  },
+  {
+   "reason": "an async body",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/task_argument.borrow/once/none/value",
+    "int/nested/task_argument.borrow/once/none/value"
+   ]
+  },
+  {
+   "reason": "an async instruction",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/task_argument.borrow/once/none/value",
+    "int/nested/task_argument.borrow/once/none/value"
+   ]
+  },
+  {
+   "reason": "an async terminator",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/task_argument.borrow/once/none/value",
+    "int/nested/task_argument.borrow/once/none/value"
+   ]
+  },
+  {
+   "reason": "the end of a borrowed value that nothing makes",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/written_in_body.lambda_parameter_shorter/once/none/value",
+    "int/class/written_in_body.lambda_parameter/once/none/value",
+    "int/class/written_in_body.lambda_parameter/once/read/value"
+   ]
+  },
+  {
+   "reason": "the intrinsic erase-reference",
+   "kind": "unsupported",
+   "pairs": [
+    "int/nested/erased_reference.any/once/none/value",
+    "field/class/erased_reference.any/once/write_sibling/value"
+   ]
+  },
+  {
+   "reason": "the intrinsic function-pointer-invoke",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/type_slot.sender/once/none/value",
+    "int/class/type_slot.sender/once/read/value"
+   ]
+  },
+  {
+   "reason": "an internal error",
+   "kind": "not judged",
+   "pairs": [
+    "int/class/own_storage_given.moved_enum_right/once/none/value",
+    "int/class/own_storage_lent.pair_written_link_right/once/none/value"
+   ]
+  }
+ ]
+}
