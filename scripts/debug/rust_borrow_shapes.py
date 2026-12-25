@@ -4987,6 +4987,237 @@ LOST_NEEDS = Group(
     "GTI infers it from the target's body.", (Shape("lost_need", lost_needs()),))
 
 
+# A temporary and a branch in one statement ------------------------------------------
+
+# A temporary ends with its statement, on every way out of it. The programs combine what makes
+# one, each expression of the grammar that branches or leaves, where it stands, and what keeps
+# the view. The valid program uses the view inside the statement.
+STATEMENT = (
+    "import std.optional;\nimport std.panic;\nimport std.string;\nimport std.string_view;\n"
+    "struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint seen(V& v) { return v.value; }\n"
+    "struct W<lifetime a> { std::string_view<a> text; W(std::string_view<a> text) : text(text) {} };\n"
+    "int seen(W& v) { return int(v.text.size()); }\n"
+    "struct Box<lifetime a> { mut $V<a> item; Box($V<a> item) : item(item) {} };\n"
+    "class Wrap<lifetime a> { public: int&<a> n; Wrap(int&<a> n) : n(n) {} V<a> view(int extra) { return V<_>(this.n); } "
+    "V<_> own(int extra) { return V<_>(this.n); } };\n"
+    "class Plain { public: int n; Plain(int n) : n(n) {} V<_> view(int extra) { return V<_>(this.n); } "
+    "Wrap<_> wrap() { return Wrap<_>(this.n); } };\n"
+    "class Loud { public: mut int n; Loud(int n) : n(n) {} ~Loud() { this.n = 0; } V<_> view(int extra) { return V<_>(this.n); } };\n"
+    "class List { mut std::vector<int> all{}; public: List(int n) { this.all.push_back(n); } "
+    "V<_> view(int extra) { return V<_>(this.all[0u64]); } };\n"
+    "class Maybe { std::optional<int> one; public: Maybe(int n) : one(std::optional<int>(n)) {} "
+    "V<_> view(int extra) { return V<_>(this.one.value()); } };\n"
+    'class Fails { public: int n; Fails(int n) : n(n) { if (n > 5) { std::panic("no"); } } };\n'
+    "Plain plain() { return Plain(4); }\nLoud loud() { return Loud(4); }\n"
+    "std::vector<int> list() { mut std::vector<int> all{}; all.push_back(4); return all; }\n"
+    "V<a> first<lifetime a>(std::vector<int>&<a> all, int extra) { return V<_>(all[0u64]); }\n"
+    "V<a> inside<lifetime a>(std::optional<int>&<a> o, int extra) { return V<_>(o.value()); }\n"
+    "W<a> text<lifetime a>(std::string_view<a> t, int extra) { return W<_>(t); }\n"
+    "$V<a> pass<lifetime a>($V<a> v, int extra) { return v; }\n$V<a> later<lifetime a>(int extra, $V<a> v) { return v; }\n"
+    "void put<lifetime a>(mut $V<a>& to, $V<a> v) { to = v; }\n"
+    "expected<int, int> check(int n) { if (n > 5) { return unexpected(n); } return n; }\n"
+    "expected<Plain, int> plain_or(int n) { if (n > 5) { return unexpected(n); } return Plain(n); }\n"
+    "expected<Loud, int> loud_or(int n) { if (n > 5) { return unexpected(n); } return Loud(n); }\n"
+    'int stops(int n) { if (n > 5) { std::panic("no"); } return n; }\n'
+    "int num(bool b) { if (b) { return 1; } return 2; }\n#macro int early(int n) { if (n > 5) { return 3; } return n; }\n",
+    "#[derive(Clone, Copy)]\nstruct V<'a> { value: &'a i32 }\nimpl<'a> V<'a> { fn seen(&self) -> i32 { *self.value } }\n"
+    "#[derive(Clone, Copy)]\nstruct W<'a> { text: &'a str }\nimpl<'a> W<'a> { fn seen(&self) -> i32 { self.text.len() as i32 } }\n"
+    "struct Holder<'a> { item: $V<'a> }\nstruct Wrap<'a> { n: &'a i32 }\n"
+    "impl<'a> Wrap<'a> { fn view(&self, _e: i32) -> V<'a> { V { value: self.n } } fn own(&self, _e: i32) -> V<'_> { V { value: self.n } } }\n"
+    "struct Plain { n: i32 }\nimpl Plain { fn new(n: i32) -> Self { Plain { n } } fn view(&self, _e: i32) -> V<'_> { V { value: &self.n } } "
+    "fn wrap(&self) -> Wrap<'_> { Wrap { n: &self.n } } }\n"
+    "struct Loud { n: i32 }\nimpl Drop for Loud { fn drop(&mut self) { self.n = 0; } }\n"
+    "impl Loud { fn new(n: i32) -> Self { Loud { n } } fn view(&self, _e: i32) -> V<'_> { V { value: &self.n } } }\n"
+    "struct List { all: Vec<i32> }\nimpl List { fn new(n: i32) -> Self { List { all: vec![n] } } fn view(&self, _e: i32) -> V<'_> { V { value: &self.all[0] } } }\n"
+    "struct Maybe { one: Option<i32> }\nimpl Maybe { fn new(n: i32) -> Self { Maybe { one: Some(n) } } "
+    "fn view(&self, _e: i32) -> V<'_> { V { value: self.one.as_ref().unwrap() } } }\n"
+    'struct Fails { n: i32 }\nimpl Fails { fn new(n: i32) -> Self { if n > 5 { panic!("no"); } Fails { n } } }\n'
+    "fn plain() -> Plain { Plain::new(4) }\nfn loud() -> Loud { Loud::new(4) }\nfn list() -> Vec<i32> { vec![4] }\n"
+    "fn first<'a>(all: &'a Vec<i32>, _e: i32) -> V<'a> { V { value: &all[0] } }\n"
+    "fn inside<'a>(o: &'a Option<i32>, _e: i32) -> V<'a> { V { value: o.as_ref().unwrap() } }\n"
+    "fn text<'a>(t: &'a str, _e: i32) -> W<'a> { W { text: t } }\nfn pass<'a>(v: $V<'a>, _e: i32) -> $V<'a> { v }\n"
+    "fn later<'a>(_e: i32, v: $V<'a>) -> $V<'a> { v }\nfn put<'a>(to: &mut $V<'a>, v: $V<'a>) { *to = v; }\n"
+    "fn check(n: i32) -> Result<i32, i32> { if n > 5 { Err(n) } else { Ok(n) } }\n"
+    "fn plain_or(n: i32) -> Result<Plain, i32> { if n > 5 { Err(n) } else { Ok(Plain::new(n)) } }\n"
+    "fn loud_or(n: i32) -> Result<Loud, i32> { if n > 5 { Err(n) } else { Ok(Loud::new(n)) } }\n"
+    'fn stops(n: i32) -> i32 { if n > 5 { panic!("no"); } n }\nfn num(b: bool) -> i32 { if b { 1 } else { 2 } }\n'
+    "macro_rules! early { ($e:expr) => { 'out: { let n = $e; if n > 5 { break 'out 3; } n } } }\n")
+# `@` is the place of the branch.
+TEMPORARY = {
+    "plain": ("Plain(4).view(@)", "Plain::new(4).view(@)"), "destructor": ("Loud(4).view(@)", "Loud::new(4).view(@)"),
+    "result": ("plain().view(@)", "plain().view(@)"), "result_destructor": ("loud().view(@)", "loud().view(@)"),
+    "text": ('text(std::string("abc").view(), @)', 'text(&String::from("abc"), @)'),
+    "list": ("List(4).view(@)", "List::new(4).view(@)"), "list_argument": ("first(list(), @)", "first(&list(), @)"),
+    "maybe": ("Maybe(4).view(@)", "Maybe::new(4).view(@)"),
+    "optional_argument": ("inside(std::optional<int>(4), @)", "inside(&Some(4 + stops(0)), @)"),
+    "chain": ("Plain(4).wrap().view(@)", "Plain::new(4).wrap().view(@)"),
+    "chain_own": ("Plain(4).wrap().own(@)", "Plain::new(4).wrap().own(@)")}
+# Every expression that branches, leaves the function or can stop the program.
+BRANCHES = {
+    "none": ("1", "1"), "question": ("?check(1)", "check(1)?"),
+    "question_twice": ("?check(1) + ?check(2)", "check(1)? + check(2)?"),
+    "question_in_arm": ("(c ? ?check(1) : 2)", "(if c { check(1)? } else { 2 })"),
+    "question_in_and": ("num(c && ?check(1) > 0)", "num(c && check(1)? > 0)"),
+    "question_in_or": ("num(c || ?check(1) > 0)", "num(c || check(1)? > 0)"),
+    "question_in_constructor": ("Fails(?check(1)).n", "Fails::new(check(1)?).n"),
+    "question_in_temporary": ("Loud(?check(1)).n", "Loud::new(check(1)?).n"),
+    "question_after_comma": ("(yes(), ?check(1))", "{ yes(); check(1)? }"),
+    "question_in_macro": ("early!(?check(1))", "early!(check(1)?)"),
+    "choice": ("(c ? 1 : 2)", "(if c { 1 } else { 2 })"),
+    "choice_of_calls": ("(c ? stops(1) : stops(2))", "(if c { stops(1) } else { stops(2) })"),
+    "choice_of_temporaries": ("(c ? Loud(1) : Loud(2)).n", "(if c { Loud::new(1) } else { Loud::new(2) }).n"),
+    "and": ("num(c && yes())", "num(c && yes())"), "or": ("num(c || yes())", "num(c || yes())"),
+    "panics": ("stops(1)", "stops(1)"), "constructor_panics": ("Fails(1).n", "Fails::new(1).n"),
+    "expect": ('check(1).expect("no")', 'check(1).expect("no")'), "divides": ("(8 / k)", "(8 / *k)"),
+    "macro": ("early!(1)", "early!(1)"),
+    "closure": ("[c]() -> int { if (c) { return 1; } return 2; }()", "(|| { if c { return 1; } 2 })()")}
+# What keeps the view: what is there before, the statement with the view `$`, and the read.
+KEEPERS = {
+    "kept": (("", ""), ("$V<_> h = $;", "let h = $;"), ("seen(h)", "h.seen()")),
+    "assigned": (("mut $V<_> h = $N;", "let mut h = $N;"), ("h = $;", "h = $;"), ("seen(h)", "h.seen()")),
+    "pushed": (("mut std::vector<$V<_>> out{};", "let mut out = Vec::new();"), ("out.push_back($);", "out.push($);"),
+               ("seen(out[0u64])", "out[0].seen()")),
+    "field": (("mut Box<_> b = Box<_>($N);", "let mut b = Holder { item: $N };"), ("b.item = $;", "b.item = $;"),
+              ("seen(b.item)", "b.item.seen()")),
+    "built": (("", ""), ("Box<_> b = Box<_>($);", "let b = Holder { item: $ };"), ("seen(b.item)", "b.item.seen()")),
+    "stored": (("mut $V<_> h = $N;", "let mut h = $N;"), ("put(h, $);", "put(&mut h, $);"), ("seen(h)", "h.seen()")),
+    "optional": (("", ""), ("std::optional<$V<_>> o = std::optional<$V<_>>($);", "let o = Some($);"),
+                 ("seen(o.value())", "o.unwrap().seen()"))}
+# Where the branch stands. `$1` is the expression with `@`, `$0` the one without a branch.
+POSITIONS = {
+    "after": ("pass($0, @)", "pass($0, @)"), "before": ("later(@, $0)", "later(@, $0)"),
+    "outside": ("(c ? $0 : $N)", "(if c { $0 } else { $N })")}
+RECEIVERS_BY_BRANCH = {
+    "question": ("(?plain_or(4)).view(1)", "plain_or(4)?.view(1)"),
+    "question_destructor": ("(?loud_or(4)).view(1)", "loud_or(4)?.view(1)"),
+    "choice": ("(c ? Plain(4) : Plain(5)).view(1)", "(if c { Plain::new(4) } else { Plain::new(5) }).view(1)"),
+    "choice_destructor": ("(c ? Loud(4) : Loud(5)).view(1)", "(if c { Loud::new(4) } else { Loud::new(5) }).view(1)"),
+    "question_argument": ("Plain(?check(4)).view(1)", "Plain::new(check(4)?).view(1)"),
+    "question_argument_destructor": ("Loud(?check(4)).view(?check(1))", "Loud::new(check(4)?).view(check(1)?)")}
+
+
+def statement_ends() -> tuple[Route, ...]:
+    routes, main = [], ("int n = 1;\n  int k = n;", "let n = 1;\n  let k = n;")
+
+    def add(name: str, view: tuple[str, str], keeper: str, is_text: bool, used: tuple[str, str] = ("", "")) -> None:
+        kind = "W" if is_text else "V"
+        near = ('W<_>("abc")', 'W { text: "abc" }') if is_text else ("V<_>(k)", "V { value: k }")
+        view = tuple(part.replace("$N", other) for part, other in zip(view, near))
+        for side in ("wrong", "right"):
+            texts = []
+            for at, seen in ((0, "int m = seen($);"), (1, "let m = $.seen();")):
+                value = view[at] if side == "wrong" else near[at]
+                inside = "" if side == "wrong" else seen.replace("$", used[at] or view[at])
+                if keeper == "returned":
+                    give = (f"expected<$V<a>, int> give<lifetime a>(int&<a> k, bool c) {{ {inside} return {value}; }}\n"
+                            "expected<int, int> run(int& k, bool c) { return seen(?give(k, c)); }\n",
+                            f"fn give<'a>(k: &'a i32, c: bool) -> Result<$V<'a>, i32> {{ {inside} Ok({value}) }}\n"
+                            "fn run(k: &i32, c: bool) -> Result<i32, i32> { Ok(give(k, c)?.seen()) }\n")[at]
+                else:
+                    before, step, read = (part[at] for part in KEEPERS[keeper])
+                    body = f"{before} {inside} {step.replace('$V', '#').replace('$N', '%').replace('$', value).replace('#', '$V')}"
+                    give = (f"expected<int, int> run(int& k, bool c) {{ {body} return {read}; }}\n",
+                            f"fn run(k: &i32, c: bool) -> Result<i32, i32> {{ {body} Ok({read}) }}\n")[at]
+                texts.append((STATEMENT[at] + give).replace("$V", kind).replace("$N", near[at]))
+            routes.append(declared(f"{name}_{side}", tuple(texts), main,
+                                   ("int m = run(k, true).value();", "let m = run(&k, true).unwrap();"),
+                                   side == "wrong", f"{name}_right", "statement_end"))
+
+    def filled(view: tuple[str, str], branch: str) -> tuple[str, str]:
+        return tuple(part.replace("@", inner) for part, inner in zip(view, BRANCHES[branch]))
+
+    for made, view in TEMPORARY.items():
+        for branch in BRANCHES:
+            for keeper in (*KEEPERS, "returned"):
+                # Every pair of the three, not every combination.
+                if keeper == "kept" or made in ("plain", "destructor") or branch in ("question", "none"):
+                    add(f"{made}_{branch}_{keeper}", filled(view, branch), keeper, made == "text")
+        for position, form in POSITIONS.items():
+            plain = filled(view, "none")
+            if position == "outside" and made != "text":
+                continue  # GTI-S2051: `?:` gives no object that borrows
+            for branch in ("question", "choice", "panics", "and", "macro") if position != "outside" else ("none",):
+                at = tuple(part.replace("$0", one) for part, one in zip(form, plain))
+                add(f"{made}_{position}_{branch}", filled(at, branch), "kept", made == "text",
+                    # Rust ends the temporaries of an arm with the arm, so its valid program has no arm.
+                    plain if position == "outside" else ("", ""))
+    for name, view in RECEIVERS_BY_BRANCH.items():
+        for keeper in (*KEEPERS, "returned"):
+            add(f"receiver_{name}_{keeper}", view, keeper, False)
+    return tuple(routes)
+
+
+# The same with a local of a block. What leaves the block stands between the borrow and its end.
+BLOCK_LOCALS = {
+    "plain": ("Plain x = Plain(4);", "x.view(1)", "let x = Plain::new(4);", "x.view(1)"),
+    "destructor": ("Loud x = Loud(4);", "x.view(1)", "let x = Loud::new(4);", "x.view(1)"),
+    "list": ("std::vector<int> x = list();", "first(x, 1)", "let x = list();", "first(&x, 1)"),
+    "optional": ("std::optional<int> x = std::optional<int>(4);", "inside(x, 1)", "let x = Some(4 + stops(0));", "inside(&x, 1)"),
+    "text": ('std::string x = std::string("abc");', "text(x.view(), 1)", 'let x = String::from("abc");', "text(&x, 1)")}
+# `#` borrows from the local, `%` puts back a view that lives. Only the way out decides.
+WAYS_OUT = {
+    "break": ("for (mut int i = 0; i < 2; ++i) { $L # if (c) { ! break; } % }", "for _ in 0..2 { $L # if c { ! break; } % }"),
+    "break_while": ("while (true) { $L # if (c) { ! break; } % }", "loop { $L # if c { ! break; } % }"),
+    "break_do": ("do { $L # if (c) { ! break; } % } while (c);", "loop { $L # if c { ! break; } % if !c { break; } }"),
+    "break_outer": ("for (mut int i = 0; i < 2; ++i) { $L # while (c) { ! break; } if (c) { ! break; } % }",
+                    "for _ in 0..2 { $L # while c { ! break; } if c { ! break; } % }"),
+    "break_switch": ("switch (k) { case 1: { $L # if (c) { ! break; } % break; } default: { break; } }",
+                     "'out: { match *k { 1 => { $L # if c { ! break 'out; } % } _ => {} } }"),
+    "continue": ("for (mut int i = 0; i < 2; ++i) { m = m + seen(h); $L # if (c) { ! continue; } % }",
+                 "for _ in 0..2 { m += h.seen(); $L # if c { ! continue; } % }"),
+    "continue_while": ("mut int i = 0; while (i < 2) { i = i + 1; m = m + seen(h); $L # if (c) { ! continue; } % }",
+                       "let mut i = 0; while i < 2 { i += 1; m += h.seen(); $L # if c { ! continue; } % }"),
+    "falls": ("if (c) { $L # ! }", "if c { $L # ! }"), "else": ("if (!c) { m = 2; } else { $L # ! }", "if !c { m = 2; } else { $L # ! }")}
+# The same out of a function that got a `mut` reference to the view.
+WAYS_BACK = {
+    "return": ("$L # if (c) { ! return 1; } % return 2;", "$L # if c { ! return Ok(1); } % Ok(2)"),
+    "return_in_loop": ("for (mut int i = 0; i < 2; ++i) { $L # if (c) { ! return 1; } % } return 2;",
+                       "for _ in 0..2 { $L # if c { ! return Ok(1); } % } Ok(2)"),
+    "question": ("$L # ! int e = ?check(1); % return e;", "$L # ! let e = check(1)?; % Ok(e)"),
+    "question_in_arm": ("$L # ! int e = c ? ?check(1) : 2; % return e;", "$L # ! let e = if c { check(1)? } else { 2 }; % Ok(e)"),
+    "question_in_loop": ("for (mut int i = 0; i < 2; ++i) { $L # ! int e = ?check(1); % } return 2;",
+                         "for _ in 0..2 { $L # ! let _e = check(1)?; % } Ok(2)"),
+    "panics": ("$L # ! int e = stops(1); % return e;", "$L # ! let e = stops(1); % Ok(e)"),
+    "unexpected": ("$L # if (c) { ! return unexpected(1); } % return 2;", "$L # if c { ! return Err(1); } % Ok(2)")}
+
+
+def block_ends() -> tuple[Route, ...]:
+    routes, main = [], ("int n = 1;\n  int k = n;", "let n = 1;\n  let k = n;")
+    for kind, (local, view, rust_local, rust_view) in BLOCK_LOCALS.items():
+        name = "W" if kind == "text" else "V"
+        near = ('W<_>("abc")', 'W { text: "abc" }') if kind == "text" else ("V<_>(k)", "V { value: k }")
+        for way, form in {**WAYS_OUT, **WAYS_BACK}.items():
+            back = way in WAYS_BACK
+            for side in ("wrong", "right"):
+                texts = []
+                for at, (declares, borrowed) in enumerate(((local, view), (rust_local, rust_view))):
+                    to = "h" if at == 0 or not back else "*h"
+                    # A caller's object can't hold the view at all, so the valid program only reads it.
+                    keep = f"{to} = {borrowed};" if side == "wrong" or not back else \
+                        (f"int s = seen({borrowed});", f"let _s = {borrowed}.seen();")[at]
+                    body = form[at].replace("$L", declares).replace("#", keep).replace("%", f"{to} = {near[at]};")
+                    # In C and Rust `!` also negates; here it stands alone as a statement.
+                    body = body.replace("! ", f"{to} = {near[at]}; " if side == "right" else "")
+                    if back:
+                        texts.append((f"expected<int, int> leave<lifetime a>(mut $V<a>& h, int&<a> k, bool c) {{ {body} }}\n"
+                                      f"int run(int& k, bool c) {{ mut $V<_> h = {near[0]}; auto r = leave(h, k, c); return seen(h); }}\n",
+                                      f"fn leave<'a>(h: &mut $V<'a>, k: &'a i32, c: bool) -> Result<i32, i32> {{ {body} }}\n"
+                                      f"fn run(k: &i32, c: bool) -> i32 {{ let mut h = {near[1]}; let _r = leave(&mut h, k, c); h.seen() }}\n")[at])
+                    else:
+                        texts.append((f"int run(int& k, bool c) {{ mut $V<_> h = {near[0]}; mut int m = 0; {body} return m + seen(h); }}\n",
+                                      f"fn run(k: &i32, c: bool) -> i32 {{ let mut h = {near[1]}; let mut m = 0; {body} m + h.seen() }}\n")[at])
+                routes.append(declared(f"{kind}_{way}_{side}", tuple((a + b).replace("$V", name) for a, b in zip(STATEMENT, texts)), main,
+                                       ("int m = run(k, true);", "let m = run(&k, true);"), side == "wrong",
+                                       f"{kind}_{way}_right", "block_end"))
+    return tuple(routes)
+
+
+STATEMENT_ENDS = Group(
+    "A temporary of Rust ends with its statement too, and a local with its block, on every way out. "
+    "Rust has no macro that returns from itself; a labelled block stands for it.",
+    (Shape("statement_end", statement_ends()), Shape("block_end", block_ends())))
+
+
 OPERATORS = Group(
     "A declared operator is a method, and its operands are the receiver and the argument. The other "
     "calls that GTI writes without a call are plain calls in Rust.",
@@ -5004,7 +5235,8 @@ GROUPS: dict[str, Group] = {
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
     "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
-    "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS}
+    "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS,
+    "statement ends": STATEMENT_ENDS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

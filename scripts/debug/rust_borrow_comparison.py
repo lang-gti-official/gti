@@ -188,6 +188,8 @@ class Verdict:
     # What the new checker says of the MIR that an internal error of today's compiler left
     # behind. It is no verdict on the program, so nothing here counts it as one.
     beside_error: str = ""
+    # The same for a program that today's checker refuses before the new one runs.
+    behind_refusal: str = ""
     # The functions with the errors of rustc or the new checker, as `Class::name` or `name`.
     # Older records do not have them, or without the class.
     functions: list[str] = field(default_factory=list)
@@ -417,13 +419,16 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 
 
-def judge_beside_error(output: str) -> tuple[str, list[str], list[str]]:
+def judge_beside_error(output: str, mark: str = "beside-error ") -> tuple[str, list[str], list[str]]:
     """The new checker on MIR that an internal error left behind, or "" without one.
+
+    With the mark `past-refusal ` it is the MIR of a program that today's checker refuses.
 
     The lists are those of `functions_by_verdict`.
     """
-    marked = [line.removeprefix("beside-error ") for line in output.splitlines()
-              if line.startswith("beside-error ")]
+    marked = [line.removeprefix(mark) for line in output.splitlines()
+              if line.startswith((mark + "summary", mark + "body", mark + "reject", mark + "unsupported", mark + "total",
+                                  mark + "NO MIR", mark + "taken"))]
     if not marked:
         return "", [], []
     if marked == ["NO MIR"]:
@@ -585,10 +590,11 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
                                tools.work))
     if not tools.new:
         return gti, None
-    status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",beside-errors",
+    status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors",
                              tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
     new, _ = judge_new(status, output, source,
                        mir.read_text(encoding="utf-8") if mir.exists() else None)
+    new.behind_refusal, _, _ = judge_beside_error(output, "past-refusal ")
     new.beside_error, accepted, unjudged = judge_beside_error(output)
     if new.beside_error:
         new.accepted, new.unjudged = accepted, unjudged
@@ -722,6 +728,15 @@ def not_counted(results: list[Result]) -> list[str]:
              for r in results if r.rust.kind == OTHER]
     found += [f"the report of {NEW} contradicts itself or the program: {r.key}: {r.new.message[:110]}"
               for r in results if r.new and NOT_JUDGED in (r.new.kind, r.new.beside_error)]
+    # No verdict of the checker on the program, but the same mistake as an accepted one.
+    known = json.loads(JUDGED.read_text(encoding="utf-8"))["accepted_behind"]
+    hidden = [r.key for r in results if r.new and r.rust.kind == REJECT
+              and ACCEPT in (r.new.beside_error, r.new.behind_refusal)]
+    found += [f"{NEW} accepts the MIR of a wrong program that today's compiler stops: {key}" for key in hidden
+              if not any(fnmatchcase(key, one["match"]) for one in known)]
+    found += [f"{NEW} accepts nothing of `{one['match']}` any more: remove it from {JUDGED.name}" for one in known
+              if any(fnmatchcase(r.key, one["match"]) for r in results if r.new and r.rust.kind == REJECT)
+              and not any(fnmatchcase(key, one["match"]) for key in hidden)]
     # A right program that misbehaves is compiled wrongly, or both checkers and rustc's twin miss its fault.
     return found + [f"rustc accepts it, and the program misbehaves: {r.key}" for r in results
                     if r.rust.kind == ACCEPT and r.misbehaves]
@@ -1176,6 +1191,12 @@ def run(args: argparse.Namespace) -> int:
         return 2
     selected = [case for case in cases()
                 if any(fnmatchcase(case.key, pattern) for pattern in args.only)]
+    if getattr(args, "keys", None):
+        keys = set(Path(args.keys).read_text(encoding="utf-8").split())
+        if unknown := keys - {case.key for case in selected}:
+            print(f"no such pair, or `--only` leaves it out: {min(unknown)}", file=sys.stderr)
+            return 2
+        selected = [case for case in selected if case.key in keys]
     if args.sample:
         chosen = sample(selected)
         selected = [case for case in selected if case in chosen]
@@ -1201,7 +1222,7 @@ def run(args: argparse.Namespace) -> int:
         listed = load_reviewed(REVIEWED) if REVIEWED.exists() else []
         over = expired(listed, tools)
         unwritten = json.loads(NOT_GENERATED.read_text(encoding="utf-8"))
-        open_forms = opened(unwritten, tools.new or compiler, work) if args.only == ["*"] else []
+        open_forms = opened(unwritten, tools.new or compiler, work) if args.only == ["*"] and not getattr(args, "keys", None) else []
         with ThreadPoolExecutor(args.jobs) as pool:
             progress = Progress(len(selected), args.json)
             results = list(pool.map(lambda c: progress(compare(c, tools, c in checked)), selected))
@@ -1212,7 +1233,7 @@ def run(args: argparse.Namespace) -> int:
     unexplained = [r for r in differences if explained[id(r)] is None]
     counts = Counter(r.outcome for r in results)
     print(f"{len(results)} pairs; {version or invoke([rustc, '--version'], ROOT)[1].strip()}")
-    if args.new and args.only == ["*"]:
+    if args.new and args.only == ["*"] and not getattr(args, "keys", None):
         print("  " + pairs_since(judged_by_shape(results), json.loads(JUDGED.read_text(encoding="utf-8"))))
     print(f"  {'':<14}" + "".join(f"{checker:>18}" for checker in checkers))
     for name in OUTCOMES:
@@ -1227,7 +1248,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"  programs rustc rejects that {checker} accepts: {acceptances(results, checker)}")
         print(f"  programs rustc accepts that {checker} rejects: "
               f"{rejections_by_rule(results, checker)}")
-    if args.only == ["*"]:
+    if args.only == ["*"] and not getattr(args, "keys", None):
         print_not_generated(unwritten)
     for checker in checkers:
         pairs = [(r.gti, r.flat) if checker == CURRENT else (r.new, r.new_flat)
@@ -1270,6 +1291,11 @@ def run(args: argparse.Namespace) -> int:
         if beside:
             print(f"\nNOT VERDICTS: {NEW} on MIR beside an internal error of today's compiler:")
             for (rust, said), count in sorted(beside.items()):
+                print(f"  {count:>5}  rustc {rust}, {NEW} {said}")
+        behind = Counter((r.rust.kind, r.new.behind_refusal) for r in results if r.new.behind_refusal)
+        if behind:
+            print(f"\nNOT VERDICTS: {NEW} on the MIR of programs that today's checker refuses first:")
+            for (rust, said), count in sorted(behind.items()):
                 print(f"  {count:>5}  rustc {rust}, {NEW} {said}")
     named, wrongly_named = named_differences(results)
     if named:
@@ -1321,7 +1347,7 @@ def run(args: argparse.Namespace) -> int:
         for r in elsewhere:
             print(f"  {r.key}: {', '.join(r.new.functions)}, not {', '.join(r.rust.functions)}")
     print(f"\n{len(differences)} differences, {len(unexplained)} unexplained")
-    complete = args.only == ["*"]
+    complete = args.only == ["*"] and not getattr(args, "keys", None)
     # A selection of cases may lack a kind that the shape has, and so may a sample of the
     # first set.
     whole = [r for r in results if not args.sample or shape_of(parse_key(r.key)) != FIRST_SET]
@@ -1395,6 +1421,7 @@ def main() -> int:
                         help="which accepted programs run under AddressSanitizer")
     runner.add_argument("--clang", help="clang for the memory check")
     runner.add_argument("--only", action="append", help="glob over case keys; repeatable")
+    runner.add_argument("--keys", metavar="FILE", help="only the pairs whose keys this file lists")
     runner.add_argument("--first", action="append",
                         help="glob over case keys to run before the others; repeatable, in order")
     runner.add_argument("--wrong-first", action="store_true",
