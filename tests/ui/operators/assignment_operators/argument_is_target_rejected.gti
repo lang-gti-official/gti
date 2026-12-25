@@ -1,0 +1,59 @@
+// The operator frees what the target holds before it reads its argument, so the argument must not be the target, a borrow of it, or its owner.
+//@ check-fail
+import std.memory;
+import std.vector;
+
+class Item {
+public:
+  mut std::unique_ptr<int> box;
+  Item(int value) : box(std::make_unique<int>(value)) {}
+  void operator=(Item& other) mut {
+    this.box = std::make_unique<int>(0);
+    *this.box = *other.box + 1;
+  }
+  void operator=(mut std::vector<Item>& list) mut { list.clear(); }
+  void operator=(mut std::unique_ptr<Item>& owner) mut { owner.reset(); }
+};
+class Outer {
+public:
+  mut Item held;
+  Outer() : held(Item(1)) {}
+  mut Item& access() mut { return this.held; }
+};
+void itself_field(mut Outer& o) { o.held = o.held; }  //~ ERROR GTI-S2017
+void alias_field(mut Outer& o) {
+  Item& alias = o.held;
+  o.held = alias;  //~ ERROR GTI-S2017
+}
+void itself_nested(mut std::unique_ptr<Outer>& o) { o->held = o->held; }  //~ ERROR GTI-S2017
+void alias_nested(mut std::unique_ptr<Outer>& o) {
+  Item& alias = o->held;
+  o->held = alias;  //~ ERROR GTI-S2017
+}
+void itself_deref(mut std::unique_ptr<Item>& o) { *o = *o; }  //~ ERROR GTI-S2017
+void alias_deref(mut std::unique_ptr<Item>& o) {
+  Item& alias = *o;
+  *o = alias;  //~ ERROR GTI-S2017
+}
+void itself_element(mut std::vector<Item>& o) { o[0u64] = o[0u64]; }  //~ ERROR GTI-S2017
+void alias_element(mut std::vector<Item>& o) {
+  Item& alias = o[0u64];
+  o[0u64] = alias;  //~ ERROR GTI-S2017
+}
+void itself_accessor(mut Outer& o) { o.access() = o.access(); }  //~ ERROR GTI-S2017
+void alias_accessor(mut Outer& o) {
+  Item& alias = o.access();
+  o.access() = alias;  //~ ERROR GTI-S2017
+}
+void itself_reference(mut Item& o) { o = o; }  //~ ERROR GTI-S2017
+void alias_reference(mut Item& o) {
+  Item& alias = o;
+  o = alias;  //~ ERROR GTI-S2017
+}
+void its_list(mut std::vector<Item>& list) { list[0u64] = list; }  //~ ERROR GTI-S2017
+void its_owner(mut std::unique_ptr<Item>& owner) { *owner = owner; }  //~ ERROR GTI-S2017
+int main() {
+  mut Item array[1] = {Item(1)};
+  array[0] = array[0];  //~ ERROR GTI-S2017
+  return 0;
+}

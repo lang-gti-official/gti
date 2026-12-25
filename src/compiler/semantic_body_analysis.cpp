@@ -8641,8 +8641,7 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
       contextualInitializerType = targetType;
     valueType = analyzeExpectedCallableResult(expr.value(), targetType);
     contextualInitializerType = enclosingInitializerType;
-    if (hasExactOperatorCandidate(OverloadedOperator::Assignment, targetType,
-                                  valueType)) {
+    if (hasAssignmentOperator(targetType, valueType)) {
       ExprPtr receiver;
       if (expr.path().segments.size() == 1) {
         receiver = std::make_unique<Variable>(expr.name());
@@ -11785,6 +11784,13 @@ auto SemanticVisitor::Impl::visitDereferenceSetExpr(const DereferenceSet &expr)
     if (targetPlace.root != nullptr) {
     }
   }
+  if (simpleAssignment && hasAssignmentOperator(valueTarget, valueType)) {
+    currentType = SemanticType::Unknown;
+    if (mutableTarget)
+      callAssignmentOperator(expr, expr.oper(), expr.object(), valueTarget,
+                             valueType, expr.value(), targetPlace);
+    return;
+  }
   if (simpleAssignment && !isOwnershipAssignment(valueTarget, valueType,
                                                  expr.value(), targetPlace)) {
     const ExpressionInfo *valueInfo =
@@ -11897,6 +11903,11 @@ auto SemanticVisitor::Impl::visitPlaceSetExpr(const PlaceSet &expr) -> void {
         std::span<const ExprPtr>(&expr.value(), 1));
     currentType = selected ? callExpressionType(selected->returnType)
                            : SemanticType::Unknown;
+    return;
+  }
+  if (simpleAssignment && hasAssignmentOperator(targetType, valueType)) {
+    callAssignmentOperator(expr, expr.oper(), expr.target(), targetType,
+                           valueType, expr.value(), targetPlace);
     return;
   }
   if (simpleAssignment && !isOwnershipAssignment(targetType, valueType,
@@ -12367,6 +12378,14 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
       appendReadOnlyPlaceContext(diagnostics.back(), expr.object());
     }
   } else if (!overloadedMutation) {
+  }
+  if (simpleAssignment && hasAssignmentOperator(elementType, valueType)) {
+    currentType = SemanticType::Unknown;
+    if (mutableElement && targetStateValid && !directSelfMove &&
+        !uncertainMoveAlias)
+      callAssignmentOperator(expr, expr.oper(), expr.object(), elementType,
+                             valueType, expr.value(), targetPlace);
+    return;
   }
   const bool valueAssignable =
       !simpleAssignment ||
@@ -15054,6 +15073,14 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
       appendReadOnlyPlaceContext(diagnostics.back(), expr.object());
     }
   } else if (!overloadedMutation) {
+  }
+  if (simpleAssignment && hasAssignmentOperator(targetType, valueType)) {
+    currentType = SemanticType::Unknown;
+    if (resolvedMember.assignable && mutableReceiver && targetStateValid &&
+        !directSelfMove)
+      callAssignmentOperator(expr, expr.oper(), expr.object(), targetType,
+                             valueType, expr.value(), targetPlace);
+    return;
   }
   if (simpleAssignment && !isOwnershipAssignment(targetType, valueType,
                                                  expr.value(), targetPlace)) {

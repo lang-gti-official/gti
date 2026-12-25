@@ -4775,9 +4775,16 @@ private:
       bool projection);
 
   [[nodiscard]] bool
-  hasExactOperatorCandidate(OverloadedOperator kind,
-                            const SemanticType &receiverType,
-                            const SemanticType &argumentType) const;
+  hasAssignmentOperator(const SemanticType &receiverType,
+                        const SemanticType &argumentType) const;
+
+  // Resolves a checked `target = value` as a call of the target's operator=.
+  void callAssignmentOperator(const Expr &expr, const Token &oper,
+                              const ExprPtr &receiver,
+                              const SemanticType &targetType,
+                              const SemanticType &valueType,
+                              const ExprPtr &value,
+                              const SemanticPlace &target);
 
   [[nodiscard]] bool
   exactOperatorArgumentMatches(const SemanticType &parameterType,

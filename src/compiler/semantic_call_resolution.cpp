@@ -7032,26 +7032,57 @@ auto SemanticVisitor::Impl::resolveSymbolicOperator(
   return selected;
 }
 
-auto SemanticVisitor::Impl::hasExactOperatorCandidate(
-    OverloadedOperator kind, const SemanticType &receiverType,
-    const SemanticType &argumentType) const -> bool {
+// Whether a class declares an operator= for a value of `argumentType`, taken by
+// value or by reference. Such an assignment is a call of that operator, and
+// never the generated assignment.
+auto SemanticVisitor::Impl::hasAssignmentOperator(
+    const SemanticType &receiverType, const SemanticType &argumentType) const
+    -> bool {
   const ClassInfo *owner = classInfo(receiverType);
   if (owner == nullptr) {
     return false;
   }
-  const auto found =
-      owner->members.find(std::string(operatorFunctionName(kind)));
+  const auto found = owner->members.find(
+      std::string(operatorFunctionName(OverloadedOperator::Assignment)));
   if (found == owner->members.end() ||
       found->second.symbol.type != SemanticType::Function) {
     return false;
   }
   const Symbol overloadSet =
       substituteSymbol(found->second.symbol, receiverType);
-  return std::any_of(overloadSet.overloads.begin(), overloadSet.overloads.end(),
-                     [&](const CallableCandidate &candidate) {
-                       return candidate.parameterTypes.size() == 1 &&
-                              candidate.parameterTypes.front() == argumentType;
-                     });
+  return std::any_of(
+      overloadSet.overloads.begin(), overloadSet.overloads.end(),
+      [&](const CallableCandidate &candidate) {
+        if (candidate.parameterTypes.size() != 1)
+          return false;
+        const SemanticType &type = candidate.parameterTypes.front();
+        return type == argumentType || (type.kind == SemanticType::Reference &&
+                                        type.arguments.size() == 1 &&
+                                        type.arguments.front() == argumentType);
+      });
+}
+
+auto SemanticVisitor::Impl::callAssignmentOperator(
+    const Expr &expr, const Token &oper, const ExprPtr &receiver,
+    const SemanticType &targetType, const SemanticType &valueType,
+    const ExprPtr &value, const SemanticPlace &target) -> void {
+  if (const ProjectedValueState *state = unavailableProjectedState(target)) {
+    reportUnavailablePlace(oper, *state, &target);
+    currentType = SemanticType::Unknown;
+    return;
+  }
+  // The call takes the operator row of this expression. The operator that
+  // selects the target, as `->` or `[]`, is its projection.
+  if (const ResolvedOperatorInfo *projection = semanticModel.findOperator(expr))
+    semanticModel.recordProjectionOperator(expr,
+                                           ResolvedOperatorInfo(*projection));
+  const std::optional<CallableCandidate> selected = resolveOperator(
+      expr, OverloadedOperator::Assignment, receiver, targetType, oper,
+      std::span<const SemanticType>(&valueType, 1),
+      std::span<const ExprPtr>(&value, 1), false, std::nullopt,
+      OperatorReceiverState{.place = target, .mutableReceiver = true});
+  currentType = selected ? callExpressionType(selected->returnType)
+                         : SemanticType::Unknown;
 }
 
 auto SemanticVisitor::Impl::exactOperatorArgumentMatches(
