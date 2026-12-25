@@ -18,6 +18,6 @@ tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	17	through-mut	wr
 tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	18	through-mut	write `&<this>` and keep the object while the result is used
 tests/ui/borrow/stored_region_results/referent_relays.gti	50	through-mut	write `&<this>` and keep the object while the result is used
 tests/ui/borrow/stored_region_union/get_or.gti	39	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/ownership/text_provenance/stored/override_valid.gti	36	one-lifetime	class Forwards<lifetime a> with std::vector<std::string_view<a>> in both fields
+tests/ui/ownership/text_provenance/stored/override_valid.gti	32	one-lifetime	class Forwards<lifetime a> with std::vector<std::string_view<a>> in both fields
 tests/ui/ownership/text_provenance/virtual_root_instances.gti	19	override-shorter	no repair today: gti#1439
 tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_1.gti	13	override-shorter	no repair today: gti#1439
