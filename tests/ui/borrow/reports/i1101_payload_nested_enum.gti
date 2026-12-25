@@ -1,0 +1,22 @@
+// #1101: The payload is another enum that holds the view.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+enum class Inner { none, text(std::string_view value) };
+enum class Pay { none, inner(Inner inner) };
+bool good(Pay& pay) {
+  switch (pay) {
+    case Pay::inner(auto& inner):
+      switch (inner) { case Inner::text(auto& value): return value == "text"; default: return false; }
+    default: return false;
+  }
+}
+int main() {
+  mut std::vector<Pay> items{};
+  {
+    std::string owner{"text"};
+    items.push_back(Pay::inner(Inner::text(owner.view())));
+  }
+  return good(items[0u64]) ? 0 : 1;  //~ ERROR GTI-S2017
+}

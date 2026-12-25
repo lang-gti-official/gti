@@ -1,0 +1,12 @@
+// #1187: A constructor that nothing calls writes a borrowed variable.
+class E {
+public:
+  mut int k = 0;
+  E() {
+    mut int v = 1;
+    int& q = v;
+    v = 2;
+    this.k = q;
+  }
+};
+int main() { return 0; }

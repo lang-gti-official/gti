@@ -159,6 +159,9 @@ void usage(std::ostream &out) {
          "[--tidy]\n"
          "       gti-test --llvm-admission-evidence SOURCE NEW_DIRECTORY "
          "O0|O2\n"
+         "       gti-test --region-schemes [--all] [--incomplete] "
+         "[--instances]\n"
+         "                SOURCE|PROJECT_DIRECTORY...\n"
          "Runs every test under tests/ui, tests/project and tests/lsp (or\n"
          "--root DIR). A positional argument that names a file or directory\n"
          "selects it; any other selects tests whose path contains it.\n"
@@ -653,6 +656,8 @@ int main(int argc, char **argv) {
                                             {argv + 5, argv + argc});
   }
   const gti_test::MacroStoreNamespace macroStores;
+  if (argc > 1 && std::string_view(argv[1]) == "--region-schemes")
+    return gti_test::printRegionSchemes(argv[0], {argv + 2, argv + argc});
   Options options;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];

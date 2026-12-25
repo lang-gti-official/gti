@@ -1,0 +1,25 @@
+// PR #893: A list holds an object with two references to something that has ended.
+//@ check-fail
+import std.string;
+import std.vector;
+class Label {
+  std::string body;
+public:
+  Label() : body("text") {}
+  std::string_view text() { return this.body.view(); }
+};
+class Pair {
+  Label& first;
+  Label& second;
+public:
+  Pair(Label& first, Label& second) : first(first), second(second) {}
+  std::string_view text() { return this.first.text(); }
+};
+int main() {
+  mut std::vector<Pair> list{};
+  {
+    Label label{};
+    list.push_back(Pair(label, label));
+  }
+  return list[0u64].text() == "text" ? 0 : 1;  //~ ERROR GTI-S2017
+}

@@ -1,0 +1,9 @@
+// #46: The owner is unchanged while the pair is used.
+//@ check-pass
+import std.string;
+import std.utility;
+int main() {
+  std::string text{"abc"};
+  std::pair<std::string_view, int> p{text.view(), 1};
+  return p.first.size() == 3u64 ? 0 : 1;
+}

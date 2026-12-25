@@ -1,0 +1,26 @@
+// The script's own program, apart from the application's. The check rejects
+// `Third::name`: a caller that knows only `Second` may keep the text forever.
+import std.string;
+
+class First {
+public:
+  mut std::string own;
+  First() : own("text") {}
+  virtual std::string_view name() { return this.own.view(); }
+};
+class Second : public First {
+public:
+  Second() : First() {}
+  std::string_view<static> name() override { return "fixed"; }
+};
+class Third : public Second {
+public:
+  Third() : Second() {}
+  std::string_view<this> name() override { return this.own.view(); }
+};
+
+int prepare(Second& object) { return object.name() == "text" ? 0 : 1; }
+int main() {
+  Third third{};
+  return prepare(third);
+}

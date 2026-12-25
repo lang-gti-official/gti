@@ -1,0 +1,17 @@
+// PR #893: A list holds an object with a mut reference to something that has ended.
+//@ check-fail
+import std.vector;
+class Writer {
+  mut int& target;
+public:
+  Writer(mut int& target) : target(target) {}
+  int get() { return this.target; }
+};
+int main() {
+  mut std::vector<Writer> list{};
+  {
+    mut int owner = 0;
+    list.push_back(Writer(owner));
+  }
+  return list[0u64].get();  //~ ERROR GTI-S2017
+}

@@ -1,0 +1,19 @@
+// RULE: LC-8
+// EXPECT: accept
+// WHY: nothing observes x when v is destroyed
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+int main() { mut std::vector<View<_>> v{}; int x = 1; v.push_back(View<_>(x)); return 0; }

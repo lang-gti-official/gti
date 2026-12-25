@@ -1,0 +1,15 @@
+// A method of another package keeps its argument, and its signature does not
+// say so. Today's checker refuses the method after its MIR is complete, so the
+// RFC 0021 check judges it and tells its callers which relation it needs. The
+// build stops there, and the client is then not judged instead of accepted.
+env GTI_REGION_CHECK=all
+$ cd app
+$ gti build client
+? 65
+stderr: error[GTI-S2045]
+stderr: region-check body Shelf::add
+stderr: callers must provide
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: region-check body main
+stderr: region-check NOT JUDGED: the build stopped before target client

@@ -1,0 +1,13 @@
+// RULE: LC-7/LC-9
+// EXPECT: accept
+// WHY: owner outlives the list
+import std.vector;
+import std.string;
+import std.functional;
+int main() {
+  std::string s = "ab";
+  mut std::vector<std::string_view> list{};
+  mut auto push = [mut &list](std::string_view t) { list.push_back(t); };
+  push(s.view());
+  return list[0u64].size() == 2u64 ? 0 : 1;
+}

@@ -1,0 +1,10 @@
+// A lifetime that a module's alias, associated type or default argument writes
+// counts as written in the body that uses it: the check cannot see it in MIR,
+// so it leaves the body unjudged.
+env GTI_REGION_CHECK=all
+$ gti main.gti --emit-mir -o main.mir
+stderr: a name in the body that can bring a lifetime: Always: 1 bodies
+stderr: a name in the body that can bring a lifetime: element: 1 bodies
+stderr: a name in the body that can bring a lifetime: put: 1 bodies
+stderr: accepted=7 rejected=0 unsupported=3
+!stderr: NOT JUDGED

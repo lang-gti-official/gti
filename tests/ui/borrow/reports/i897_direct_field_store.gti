@@ -1,0 +1,22 @@
+// #897: The text is stored in the field directly, through the base reference.
+//@ check-fail
+import std.string;
+import std.vector;
+class Base {
+public:
+  mut std::vector<std::string_view> list{};
+  Base() = default;
+  void put(std::string_view text) mut { this.list.push_back(text); }
+};
+class Derived : public Base {
+public:
+  Derived() : Base() {}
+};
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut Derived x{};
+  mut Base& b = x;
+  b.list.push_back(owner.view());
+  owner = std::string("another text");  //~ ERROR GTI-S2017
+  return x.list[0u64] == "a text that is long enough for the heap" ? 0 : 1;
+}

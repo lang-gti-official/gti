@@ -1,0 +1,6 @@
+export module store;
+import std.string;
+import std.vector;
+export namespace store {
+  void put(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+}

@@ -123,6 +123,7 @@ void SemanticVisitor::Impl::validateCodegenAttributes(
 }
 
 auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
+  regionSchemes.reset();
   reflectedMethodTargets.clear();
   macroLookup.clear();
   macroLookupBase = nullptr;
@@ -167,6 +168,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   nextLambdaId = 1;
   requestSession.sourceLambdaIdentities.clear();
   requestSession.instanceLambdaCalls.reset();
+  requestSession.specializedLambdaCalls.reset();
   nextPlaceSelectionId = 1;
   instanceSymbolCeiling = 0;
   instanceLambdaCeiling = 0;
@@ -261,6 +263,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->onProgram = onConstantProgram;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;

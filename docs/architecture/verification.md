@@ -351,14 +351,26 @@ store, what then happens to the owner, and how the holder is last used. Each
 fragment is written once for both languages. Lifetimes GTI elides or infers are
 written out in the Rust text.
 
+`rust_borrow_shapes.py` adds destructors, closures and callables, inheritance, `mut`
+borrows, functions that store a borrow of an object they get by reference, generic classes
+and functions, and results that borrow the receiver, a parameter or what an object holds.
+Its cases cover each pair of choices once instead of every combination.
+Each group says how its GTI constructs are written in Rust. Where the Rust program has
+another structure, the shape is marked `approximate`, and agreement there is no evidence
+that GTI is right.
+
 ```sh
 python3 scripts/debug/rust_borrow_comparison.py run --compiler build-release/gti
 python3 scripts/debug/rust_borrow_comparison.py run --check unsound
+python3 scripts/debug/rust_borrow_comparison.py run --sample --check unsound
+python3 scripts/debug/rust_borrow_comparison.py run --new ../checker/build-release/gti
 python3 scripts/debug/rust_borrow_comparison.py run --only '*/enum/kept*'
+python3 scripts/debug/rust_borrow_comparison.py run --only '*/drop_reads.*' --kinds
 python3 scripts/debug/rust_borrow_comparison.py show int/enum/kept_local/once/none/whole
 ```
 
-It needs `rustc` on `PATH` and is run by hand; the full set takes several minutes. A
+It needs `rustc` on `PATH` and is run by hand; the full set takes hours,
+and `--sample`, with every new shape and few cases of the first set, less than one. A
 program GTI accepts and Rust rejects is also run at `-O0` and `-O3`, since a wrong
 result proves the problem. `--check unsound` fails unless
 `rust_borrow_reviewed.json` explains every such program, by an open issue or by the
@@ -366,9 +378,135 @@ reason GTI is right to differ, and fails when an entry no longer matches anythin
 False rejections and internal errors are counted and grouped; `--check all` would
 require reviewing those as well.
 
+`--new` names a build with the checker of RFC 0021. It gets its own table, from its own
+report. An acceptance of a program Rust rejects counts against it even if nothing
+confirms that it checked every body.
+
+Every function that stores is called, by a caller that rustc accepts and by one that it
+rejects. A rejected program has one fault. The names in rustc's errors do not show that,
+since two faults may be about one variable: a run fails if rustc reports two kinds of error,
+or rejects the same program without its event. If a store involves several owners, a separate
+caller ends or changes each while the others stay alive, and rustc judges each caller. The
+Rust text writes every relation a store needs. A few routes leave one out on purpose; Rust
+rejects those functions for any caller, which is reported as `no relation` and never as
+unsafe. A run fails if a program breaks one of these rules.
+
+The number of unsafe programs a checker accepts is always printed with the number that it
+judged. `JUDGED NONE` marks a shape about which its zero says nothing.
+
+An interface is a trait and a call through it a call on `dyn Trait`, so those shapes are
+exact. A base class has no counterpart in Rust. Instead, GTI is compared with itself: the
+same program with the members of the base in the derived class, and with direct calls in
+place of virtual ones, must get the same verdict. A run fails if it does not.
+
+Every shape needs a program that both compilers accept and one that both reject, and so
+does every choice within a group. Otherwise a checker could pass by never looking.
+`rust_borrow_one_sided.json` explains each exception.
+
+A sample of the accepted programs, which includes every new shape, also runs under
+AddressSanitizer (`memory_check.py`). Any finding is an unsound program, whatever Rust
+says. The end of a block and a move do not show in the IR, so the check writes them into
+its copy of the program. To measure what it can see, it also runs a twin of each rejected
+program with raw pointers in place of the borrows. The table gives the detection rate for
+each shape. `rust_borrow_undetected.json` says why each missed kind cannot be seen at run
+time, for example a read beside a live `mut` borrow of an owner that is still alive. Each
+reason names the routes it is true for, and every name has to be needed. For those only Rust's verdict and the reason stand. The check needs the `clang` of the LLVM
+that built the compiler; `--memory none` skips it.
+
 `rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
-model covers only the shapes it builds. `python3 scripts/debug/selftest.py` checks
+model covers only the shapes it builds. "No unsafe program accepted" says nothing about:
+
+- a value whose type shows no lifetime although its contents have one, such as an owner of
+  raw storage or a type-erased wrapper. No shape builds one yet;
+- wrappers, nested containers, exchanges, globals and async functions, which have no shape yet;
+- variables that the memory check could not follow. The run counts the accepted programs
+  that ran without every variable watched;
+- `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some
+  caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
+
+## Past use-after-free reports
+
+`scripts/debug/borrow_reports.py` runs a borrow checker over every use-after-free
+reported so far, one program for each form of each report, and over programs written
+by a reviewer from the rules of
+[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23). Every program that must
+be rejected is paired with the nearest valid one, so a checker that rejects everything
+fails too.
+
+```sh
+python3 scripts/debug/borrow_reports.py run --compiler build-release/gti
+python3 scripts/debug/borrow_reports.py run --only 'i1101_*' --gaps
+python3 scripts/debug/borrow_reports.py run --checker new
+python3 scripts/debug/borrow_reports.py rust
+```
+
+Programs that today's checker gets right are tests in `tests/ui/borrow/reports`. The
+others are in `scripts/debug/borrow_reports/gaps` and are listed in `known_gaps.json`,
+with what the checker does instead. The list fails when an entry is fixed or changes.
+Then remove its line and move the program to `tests/ui`; `gti-test --bless` adds the
+annotations. `--checker new` uses the second list.
+
+While the new checker runs beside today's, its verdict comes only from its own report.
+A report that is missing, incomplete, contradicts itself or leaves out a body of the
+program is `not judged`, which is a failure for every program. The outcome of the
+compilation belongs to today's checker and is never used instead. The bodies it checked
+are compared with its own count of the program's bodies, with the MIR and with the
+functions in the source. There is no MIR for a program that today's checker refuses. An
+acceptance of such a program is `accepted, bodies not confirmed`, which is not right.
+
+A rejection by the new checker counts only if its valid pair is not rejected too, and
+only at the `place` in the entry: a function and the lines in it that an error may name.
+An error in another place fails, and so does one without a line. The lines are:
+
+- the statement that breaks the rule, and a later use of the borrow;
+- if an owner ends too early: the borrow, the statement that lets it out and the end of
+  the scope, but not the declaration of the owner;
+- if the signature does not promise a lifetime: the statement that returns or stores the
+  borrow.
+
+The function must differ from the one in the valid pair, or name something that does.
+Write the place from the source, before running any checker. `origin` is `source` for
+such a place and `rewritten` for one first written with a checker's output in view and
+then again from the source.
+
+A compiler that runs longer than a minute or uses more than 4 GB has crashed.
+
+Each program has a Rust equivalent where one exists. `rust` checks the recorded
+verdicts and needs `rustc` on `PATH`. The Rust program writes the lifetimes that GTI
+elides or infers. `approximate` marks an entry whose Rust program relates more than the
+GTI signature does. Where GTI's rule differs from Rust's, the entry
+says why. A new report adds its program, the nearest valid one and both Rust programs
+to `entries.json`. Only the reviewer changes the programs in `reviewer/`, including
+their `EXPECT` and `PAIR` lines.
+
+## Borrow checker compile-time budget
+
+`scripts/debug/borrow_checker_budget.py` measures the budget of
+[RFC 0021](https://github.com/lang-gti-official/rfcs/pull/23): a full build, the
+build after a one-line edit, editor diagnostics after an edit, peak memory, and how
+much longer a function takes when it doubles in size. It alternates two compilers and
+reports `ok`, `rework` or `stop` for each row, with the noise beside it.
+
+```sh
+python3 scripts/debug/borrow_checker_budget.py \
+  --baseline ../rfc0021-baseline/build-release/gti --baseline-commit 97edb4e30 \
+  --candidate build-release/gti --config projects.json
+python3 scripts/debug/borrow_checker_budget.py --baseline build-release/gti \
+  --candidate build-release/gti
+```
+
+The first command exits with 0 only if every budget row was measured for every
+configured project, or waived by name with `--waive`, and none is over a limit or
+uncertain. The baseline is always today's checker, never an earlier candidate. Build
+it, with `gti_lsp`, in a detached worktree at the pinned commit (`git worktree add
+--detach ../rfc0021-baseline 97edb4e30`) that no other task uses. A checker behind a flag also needs `--candidate-proof`, a
+pattern in its output that shows it ran. The second command compares a compiler with
+itself. It shows the noise of the machine and gives no verdict.
+
+On macOS CPU time, instructions and memory are those of `gti` alone. A whole build can
+hide the cost of one phase, so the generated functions are judged by their cost as
+well as by their growth. The tool is run by hand; timing never gates CI.
 
 ## Failure capture and opt-in fuzzing
 

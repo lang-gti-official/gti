@@ -66,6 +66,8 @@ public:
   }
 
   [[nodiscard]] TypeRef type(const TypeRef &value) const {
+    if (options && options->type)
+      options->type(value);
     TypeRef copy = value;
     if (expansion != 0 || options) {
       for (Token &segment : copy.name.segments) {
@@ -371,7 +373,9 @@ private:
       const auto &node = static_cast<const ConceptTest &>(expression);
       return std::make_unique<ConceptTest>(
           ConceptApplication{.name = path(node.application().name),
-                             .arguments = types(node.application().arguments)},
+                             .arguments = types(node.application().arguments),
+                             .lifetimeArguments =
+                                 types(node.application().lifetimeArguments)},
           tok(node.close()));
     }
     case ExprKind::LiteralExpr: {
@@ -479,7 +483,12 @@ private:
       const auto &node = static_cast<const ConditionalStmt &>(statement);
       std::vector<ConditionalBranch> branches;
       branches.reserve(node.branches().size());
+      const StmtList *active = options && options->target
+                                   ? node.activeBranch(*options->target)
+                                   : nullptr;
       for (const ConditionalBranch &branch : node.branches()) {
+        if (options && options->target && &branch.statements != active)
+          continue;
         ConditionalBranch copy;
         if (branch.condition) {
           copy.condition.emplace(cloneCompileCondition(*branch.condition));

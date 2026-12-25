@@ -1,0 +1,581 @@
+{
+ "current": [
+  {
+   "name": "i46_constructor_makes_view_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i906_lambda_copies_span_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i906_array_span_forwarded_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i906_span_of_live_list",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i910_store_through_reference_field",
+   "got": "ice",
+   "report": "#910"
+  },
+  {
+   "name": "i910_store_through_reference_field_ok",
+   "got": "reject",
+   "report": "#910"
+  },
+  {
+   "name": "i921_store_class_referent_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i921_store_string_referent_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i921_store_scalar_referent_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i921_method_stores_own_field_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i925_through_local_list_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i925_method_stores_element_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i926_through_reference_field_of_this_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i941_span_of_temporary_field",
+   "got": "ice",
+   "report": "#1355"
+  },
+  {
+   "name": "i956_mutex_owner_alive",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i959_mutex_in_optional_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr964_closure_also_captures_reference_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i979_lambda_store_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_constructor_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "#1489"
+  },
+  {
+   "name": "i1101_push_back_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1101_emplace_back_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1101_resize_fill_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1101_swap_list_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1101_move_list_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1101_user_container_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1101_payload_struct_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1101_payload_nested_enum_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1101_payload_generic_enum_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1101_payload_second_ok",
+   "got": "ice",
+   "report": "#1307"
+  },
+  {
+   "name": "i1103_call_on_object_element",
+   "got": "ice",
+   "report": "#1103"
+  },
+  {
+   "name": "i1187_uncalled_constructor",
+   "got": "accept",
+   "report": "#1187"
+  },
+  {
+   "name": "i1217_function_ref_store_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1217_map_of_lists_ok",
+   "got": "reject",
+   "report": "#1207"
+  },
+  {
+   "name": "i1301_view_of_local_without_destructor",
+   "got": "ice",
+   "report": "#1354"
+  },
+  {
+   "name": "i1303_payload_lifetimes_swapped",
+   "got": "accept",
+   "report": "#1303"
+  },
+  {
+   "name": "i1303_payload_lifetimes_swapped_named",
+   "got": "accept",
+   "report": "#1303"
+  },
+  {
+   "name": "i1303_list_enum_lifetimes_swapped",
+   "got": "accept",
+   "report": "#1303"
+  },
+  {
+   "name": "i1309_constructor_stores_other_argument",
+   "got": "reject",
+   "report": "#1309"
+  },
+  {
+   "name": "i1315_enum_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "i1315_enum_of_local_read",
+   "got": "ice",
+   "report": "#1315"
+  },
+  {
+   "name": "i1315_enum_of_local_emplace",
+   "got": "ice",
+   "report": "#1315"
+  },
+  {
+   "name": "i1315_enum_of_dead_caller_value",
+   "got": "ice",
+   "report": "#1315"
+  },
+  {
+   "name": "i1315_enum_of_caller_value",
+   "got": "ice",
+   "report": "#1315"
+  },
+  {
+   "name": "i1318_reference_to_view_parameter",
+   "got": "accept",
+   "report": "#1318"
+  },
+  {
+   "name": "i1318_enum_reference_to_view_parameter",
+   "got": "ice",
+   "report": "#1318"
+  },
+  {
+   "name": "pr1324_reference_to_local_view",
+   "got": "accept",
+   "report": "PR #1324"
+  },
+  {
+   "name": "pr1324_reference_to_object_parameter",
+   "got": "accept",
+   "report": "PR #1324"
+  },
+  {
+   "name": "pr1324_reference_to_local_object",
+   "got": "accept",
+   "report": "PR #1324"
+  },
+  {
+   "name": "pr1324_reference_to_dead_caller_view",
+   "got": "accept",
+   "report": "PR #1324"
+  },
+  {
+   "name": "i1331_own_field",
+   "got": "accept",
+   "report": "#1331"
+  },
+  {
+   "name": "i1338_destructor_reads_dead_scalar",
+   "got": "accept",
+   "report": "#1338"
+  },
+  {
+   "name": "i1343_reference_to_view_field",
+   "got": "ice",
+   "report": "#1343"
+  },
+  {
+   "name": "i1344_held_reference_via_local",
+   "got": "ice",
+   "report": "#1344"
+  },
+  {
+   "name": "i1344_held_reference",
+   "got": "reject",
+   "report": "#1344"
+  },
+  {
+   "name": "i1346_elided_text_of_parameter",
+   "got": "ice",
+   "report": "#1346"
+  },
+  {
+   "name": "pr513_own_lifetime_in_base",
+   "got": "other",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr521_same_lifetime",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr878_returned_list_owner_unchanged",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr885_callee_keeps_view_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1351_temporary_guard_in_function",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "pr894_stored_through_ref_cell_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1351_temporary_guard",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1219_awaited_list_owner_unchanged",
+   "got": "reject",
+   "report": "#1219"
+  },
+  {
+   "name": "i1219_awaited_object_owner_unchanged",
+   "got": "reject",
+   "report": "#1219"
+  },
+  {
+   "name": "i1353_stored_through_raw_pointer",
+   "got": "accept",
+   "report": "#1353"
+  },
+  {
+   "name": "i1353_object_stored_through_raw_pointer",
+   "got": "accept",
+   "report": "#1353"
+  },
+  {
+   "name": "pr1323_object_stored_one_call_away_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr887_stored_through_two_functions_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1381_own_text_under_class_lifetime",
+   "got": "accept",
+   "report": "#1381"
+  },
+  {
+   "name": "i1385_part_of_object_holding_reference",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "i935_stored_through_pointer_to_global",
+   "got": "accept",
+   "report": "#935"
+  },
+  {
+   "name": "reviewer/lc2_cross_boxes_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc2_generic_move_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc3_enum_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "reviewer/lc3_param_into_box_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc5_store_other_path_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_class_add_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_caller_dead",
+   "got": "other",
+   "report": "GTI-S2067, a limit on the read in the caller, hides the borrow error"
+  },
+  {
+   "name": "reviewer/lc8_dropck_reject",
+   "got": "accept",
+   "report": "#1338"
+  },
+  {
+   "name": "reviewer/lc9_generic_run_type_args_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc10_raw_store_caller_dead",
+   "got": "accept",
+   "report": "#1353"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_ok",
+   "got": "reject",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_dead",
+   "got": "other",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_ok",
+   "got": "other",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_selfrec_deep_store_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_dead",
+   "got": "restricted",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_ok",
+   "got": "restricted",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc2_base_caller_ok",
+   "got": "ice",
+   "report": "#1361"
+  },
+  {
+   "name": "reviewer/lc2_payload_caller_ok",
+   "got": "ice",
+   "report": "#1294, #1171"
+  },
+  {
+   "name": "reviewer/lc3_array_param_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc3_param_into_user_box_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc4_mut_ref_invariant_ok",
+   "got": "ice",
+   "report": "#1339"
+  },
+  {
+   "name": "reviewer/lc5_loop_store_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_async_add_ok",
+   "got": "ice",
+   "report": "#1362"
+  },
+  {
+   "name": "reviewer/lc7_class_param_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_ok",
+   "got": "other",
+   "report": "GTI-S2067, a limit on the read in the caller"
+  },
+  {
+   "name": "reviewer/lc7_ref_cell_add_caller_dead",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "reviewer/lc7_through_function_value_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc9_generic_target_shared_t_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc9_stored_callable_member_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc8_erased_collector_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc8_erased_looker_ok",
+   "got": "ice",
+   "report": "#1363"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_unwritten_dead",
+   "got": "accept",
+   "report": "#1369"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_written_ok",
+   "got": "reject",
+   "report": "#1329"
+  },
+  {
+   "name": "reviewer/lc6_method_text_from_param",
+   "got": "accept",
+   "report": "#1372"
+  },
+  {
+   "name": "i1317_list_of_caller_borrows_unwritten",
+   "got": "reject",
+   "report": "#1317; RFC 0021 accepts it"
+  },
+  {
+   "name": "i1317_list_of_enums_nested",
+   "got": "ice",
+   "report": "#1317"
+  }
+ ],
+ "new": [
+  {
+   "name": "reviewer/lc1_unique_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc6_method_text_from_param_written_ok",
+   "got": "not reached",
+   "report": "#1372, today's false error stops it before the checker"
+  }
+ ]
+}

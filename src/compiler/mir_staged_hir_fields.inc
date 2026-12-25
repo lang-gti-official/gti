@@ -196,6 +196,8 @@ MIR_RECEIPT_FIELDS(SemanticBorrowDependencySet, dependencies,
                    possibleAlternatives)
 MIR_RECEIPT_FIELDS(SemanticLoanDependency, place, designatedFields, access,
                    protectsStorage, parent, conditions)
+MIR_RECEIPT_FIELDS(CompiledDeclarationFacts, noAmbientStorage,
+                   relationPositions)
 MIR_RECEIPT_FIELDS(SemanticSourceDependencySeal, source, target, kind,
                    directiveSource, directiveStart, directiveEnd, directiveLine,
                    includeSpelling, includeOccurrence)
@@ -204,7 +206,7 @@ MIR_RECEIPT_FIELDS(SemanticSourceGraphSeal, entry, preludeRoots, units,
 MIR_RECEIPT_FIELDS(SemanticSourceUnitSeal, id, path, declarationStart,
                    declarationCount, standardLibraryName, packageIdentity,
                    packageRelativePath, role, entry, prelude,
-                   compiledScalarInterface, noAmbientStorageDeclarations, moduleName)
+                   compiledScalarInterface, compiledDeclarations, moduleName)
 #define SYMBOL_RECORD_MEMBERS(idOf) \
   idOf(Symbol, id), kind, name, qualifiedName, sourceUnit, expansion, \
       nameSpan, declarationSpan, definitionSpan, type, traits, access, \

@@ -1,0 +1,17 @@
+// PR #502: A consuming method promises lifetime a but returns what a reference of
+// lifetime b refers to.
+//@ check-fail
+struct Box { int value; Box(int value) : value(value) {} };
+class Pair<lifetime a, lifetime b> {
+  Box&<a> first;
+  Box&<b> second;
+public:
+  Pair(Box&<a> first, Box&<b> second) : first(first), second(second) {}
+  int&<a> get() && { return this.second.value; }  //~ ERROR GTI-S2127
+};
+int main() {
+  Box x{1};
+  Box y{0};
+  int& r = Pair<_, _>(x, y).get();
+  return r;
+}

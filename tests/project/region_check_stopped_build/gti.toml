@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "client"
+version = "1.0.0"
+[targets.client]
+kind = "executable"
+root = "src/main.gti"
+[dependencies]
+middle = { path = "middle" }
+other = { path = "other" }

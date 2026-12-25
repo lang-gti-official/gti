@@ -11703,6 +11703,24 @@ void rebuildMirReachability(MirBody &body) {
   }
 }
 
+bool mirBlockIsExecutable(const MirBody &body, MirBlockId target) {
+  std::vector<bool> seen(body.blocks.size() + 1, false);
+  std::vector<MirBlockId> pending{body.entry};
+  while (!pending.empty()) {
+    const MirBlockId id = pending.back();
+    pending.pop_back();
+    const MirBlock *block = body.findBlock(id);
+    if (block == nullptr || seen[id])
+      continue;
+    if (id == target)
+      return true;
+    seen[id] = true;
+    for (const MirBlockId next : ownershipSuccessors(body, block->terminator))
+      pending.push_back(next);
+  }
+  return false;
+}
+
 bool rebuildMirValueUses(MirBody &body) {
   std::vector<std::vector<MirValueUse>> uses;
   const bool valid = collectMirValueUses(body, uses);

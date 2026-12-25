@@ -1,0 +1,78 @@
+// The RFC 0021 check judges an application that calls a package on every way
+// to build it: the package from source or as an archive, with and without the
+// cache and debug info, and after an edit. It accepts a caller that keeps the
+// owner alive and itself rejects one that does not. A linked body that the
+// check has not accounted for would print NOT JUDGED, too.
+env GTI_REGION_CHECK=all
+$ cd app
+$ gti build client --no-cache
+stderr: region-check body main
+stderr: region-check linked: bodies=
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ gti build client
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+// Nothing changed, but the cache does not say what this check found.
+$ gti build client
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ gti build client -g
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ cp ../dangling.gti src/main.gti
+$ gti build client
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=main line=7
+!stderr: NOT JUDGED
+$ gti build client -g
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=main line=7
+$ gti build client --no-cache
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=main line=7
+$ gti check client
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=main line=7
+$ cp ../alive.gti src/main.gti
+$ gti check client
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+// The archive alone, without the package's sources beside it.
+$ cd ../keeper
+$ gti build keeper
+$ sh -c "cp build/gti/dev/*/keeper.gtilib ../consumer/keeper.gtilib"
+$ cd ..
+$ rm -r keeper
+$ cd consumer
+$ gti build client
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+// An archive has no debug info, so there is no such build to judge.
+$ gti build client -g
+? 78
+stderr: requires LLVM without debug
+$ cp ../dangling.gti src/main.gti
+$ gti build client
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=main line=7
+$ gti build client --no-cache
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=main line=7
+// A program that does not reach the check says so.
+$ cp ../broken.gti src/main.gti
+$ gti build client
+? 65
+stderr: region-check NOT JUDGED:
+!stderr: region-check total
