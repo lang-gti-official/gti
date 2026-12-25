@@ -1,0 +1,12 @@
+// A definition outside its class is for every lifetime of the class, so its
+// owner cannot name one of them, or `static`.
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int first();
+  int second();
+};
+int View<static>::first() { return this.value; }  //~ ERROR GTI-P0001 every lifetime of the class
+int View<this>::second() { return this.value; }  //~ ERROR GTI-P0001 every lifetime of the class
+int main() { return 0; }

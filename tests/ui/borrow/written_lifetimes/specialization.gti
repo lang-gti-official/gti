@@ -1,0 +1,15 @@
+// A lifetime cannot select a specialization.
+namespace boxes {
+class Box<T, lifetime a> {
+public:
+  T own;
+  int&<a> value;
+  Box(T own, int&<a> value) : own(own), value(value) {}
+};
+}
+class boxes::Box<int, static> {  //~ ERROR GTI-P0001 cannot select a specialization
+public:
+  int own;
+  Box(int own) : own(own) {}
+};
+int main() { return 0; }
