@@ -269,5 +269,11 @@
     "outcome": "relation?",
     "issue": 1508,
     "reason": "A function gives out its argument's own storage with the lifetime of a reference that the argument holds."
+  },
+  {
+    "match": "*/own_storage_lent.*_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1496,
+    "reason": "The result borrows the argument itself, and the caller keeps only the borrow that the argument holds."
   }
 ]

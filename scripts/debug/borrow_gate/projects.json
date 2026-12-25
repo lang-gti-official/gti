@@ -19,7 +19,7 @@
  {"project": "objective-cpp-bridge", "run": [["check"]], "only": "darwin"},
  {"project": "procedural-html-project", "run": [["check"]]},
  {"project": "scoped-configuration", "run": [["check", "game"], ["check", "unit"]]},
- {"project": "toy-3d-engine", "run": [["check", "toy-3d-engine"], ["check", "math-tests"], ["check", "model-tests"]], "needs": ["packages/assimp/vendor"]},
+ {"project": "toy-3d-engine", "run": [["check", "toy-3d-engine"], ["check", "math-tests"], ["check", "model-tests"]], "needs": ["assimp"]},
  {"project": "transit-planner", "run": [["check"]]},
  {"project": "window-factory", "run": [["check"]]}
 ]

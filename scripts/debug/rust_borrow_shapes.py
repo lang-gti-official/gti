@@ -4622,9 +4622,75 @@ def own_storage_given() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# The same with a right signature: the result borrows the owner itself, so its caller is wrong
+# when the owner changes, moves or ends while the result is in use (issue #1496). What writes
+# to each source, in GTI and in Rust.
+OWN_WRITES = {
+    "field": ("own.count = 4;",) * 2, "element": ("own.nums[0u64] = 4;", "own.nums[0] = 4;"),
+    "unique": ("own.box = std::make_unique<int>(4);", "own.boxed = Box::new(4);"),
+    "nested": ("own.inside.count = 4;",) * 2, "base": ("own.low = 4;", "own.base.low = 4;")}
+
+
+def own_storage_lent() -> tuple[Route, ...]:
+    routes = []
+    for carrier, (gti, kind, value, read, rust, rust_kind, rust_value, rust_read) in OWN_CARRIERS.items():
+        text = "text" in carrier
+        owner, given = ("Naming", ('"abc"', '"abc"')) if text else ("Owning", ("n", "&n"))
+        # Two carriers meet every source, the others a plain field and an element behind a list.
+        sources = {"field": ("own.text.view()", "own.text")} if text else \
+            OWN_SOURCES if carrier in ("reference", "class") else {k: OWN_SOURCES[k] for k in ("field", "element")}
+        hold = "int& r" if carrier == "reference" else "auto r"
+        reads = f"int m = {read};", f"let m = {rust_read};"
+
+        def add(source: str, places: tuple[str, str], event: str, wrong: bool, early: bool) -> None:
+            near = "b" if source else "a"
+            functions = (
+                f"{OWN_CLASSES[0]}{gti}{kind.replace('<a>', f'<{near}>')} make<lifetime a, lifetime b>({owner}<a>&<b> own) "
+                f"{{ return {value.replace('$', places[0])}; }}\nvoid take({owner}<_> own) {{}}\n",
+                f"{OWN_CLASSES[1]}{rust}fn make<'a, 'b>(own: &'b {owner}<'a>) -> {rust_kind.replace(chr(39) + 'a', chr(39) + near)} "
+                f"{{ {rust_value.replace('$', places[1])} }}\nfn take(_own: {owner}) {{}}\n")
+            result = f"{hold} = make(own);", "let r = make(&own);"
+            if event == "ends":
+                # The owner ends when `leave` returns. The right one reads the result there.
+                parameter = ("std::string_view<a> n", "n: &'a str") if text else ("int&<a> n", "n: &'a i32")
+                inside = f"{owner}<_> own{{n}};", f"let own = {owner}::new(n);"
+                if early:
+                    functions = (f"{functions[0]}int leave<lifetime a>({parameter[0]}) {{ {inside[0]} {result[0]} {reads[0]} return m; }}",
+                                 f"{functions[1]}fn leave<'a>({parameter[1]}) -> i32 {{ {inside[1]} {result[1]} {reads[1]} m }}")
+                    use = f"int m = leave({given[0]});", f"let m = leave({given[1]});"
+                else:
+                    functions = (f"{functions[0]}{kind} leave<lifetime a>({parameter[0]}) {{ {inside[0]} return make(own); }}",
+                                 f"{functions[1]}fn leave<'a>({parameter[1]}) -> {rust_kind} {{ {inside[1]} make(&own) }}")
+                    use = f"{hold} = leave({given[0]});\n  {reads[0]}", f"let r = leave({given[1]});\n  {reads[1]}"
+                start = "int n = 3;", "let n = 3;"
+            else:
+                start = (f"int n = 3;\n  mut {owner}<_> own{{{given[0]}}};", f"let n = 3;\n  let mut own = {owner}::new({given[1]});")
+                ending = ("take(std::move(own));", "take(own);") if event == "moved" else \
+                    ('own.text = std::string("other");', 'own.text = String::from("other");') if text else \
+                    ("own.nums.push_back(4);", "own.nums.push(4);") if event == "grown" else OWN_WRITES[source or "field"]
+                use = tuple(f"{one}\n  " + (f"{last}\n  {end}" if early else f"{end}\n  {last}")
+                            for one, last, end in zip(result, reads, ending))
+            name = f"{carrier}_{event}_{source or 'link'}"
+            routes.append(declared(f"{name}_{'wrong' if wrong else 'early_right' if early else 'right'}", functions, start, use,
+                                   wrong, f"{name}_early_right", "own_storage_lent"))
+
+        for event in ("written", "moved", "ends"):
+            for source, places in sources.items():
+                add(source, places, event, True, False)
+                add(source, places, event, False, True)
+            # What the owner borrows is not the owner: this result may stay.
+            add("", ("own.link", "own.link" if text else "*own.link"), event, False, False)
+        if "element" in sources:
+            add("element", OWN_SOURCES["element"], "grown", True, False)
+            add("element", OWN_SOURCES["element"], "grown", False, True)
+    return tuple(routes)
+
+
 GIVEN_STORAGE = Group(
     "A function that gives out the storage of an owner with the lifetime of what the owner borrows is wrong, "
-    "whatever carries the reference out.", (Shape("own_storage_given", own_storage_given()),))
+    "whatever carries the reference out. With the lifetime of the borrow of the owner it is right, and its callers must "
+    "keep the owner as it is.",
+    (Shape("own_storage_given", own_storage_given()), Shape("own_storage_lent", own_storage_lent())))
 
 
 OPERATORS = Group(

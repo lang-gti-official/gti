@@ -7,5 +7,6 @@
  {"name": "generic_getter", "match": "*/generic_getter.*", "pairs": 48},
  {"name": "owed_relation", "match": "*/owed_relation.*", "pairs": 128},
  {"name": "own_storage_given", "match": "*/own_storage_given.*/once/none/*", "pairs": 80},
+ {"name": "own_storage_lent", "match": "*/own_storage_lent.*/once/none/*", "pairs": 148},
  {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80}
 ]

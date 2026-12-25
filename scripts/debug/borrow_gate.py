@@ -70,6 +70,7 @@ class Found:
     kind: str                       # accept, reject, unsupported, or one of the outcomes above
     places: list[tuple[str, int | None]] = field(default_factory=list)
     why: str = ""
+    causes: tuple[str, ...] = ()    # of an outcome that is not `accept`, without names of the program
 
 
 def judge(status: int, output: str) -> Found:
@@ -97,7 +98,9 @@ def judge(status: int, output: str) -> Found:
     if unaccounted := [count for count in re.findall(r"\bunaccounted=(\d+)", output) if count != "0"]:
         return Found(NOT_JUDGED, why=f"unaccounted bodies: {' '.join(unaccounted)}")
     kind = ("reject" if report.counts["rejected"] else "unsupported" if report.counts["unsupported"] else "accept")
-    return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))))
+    causes = {r.kind for r in report.rejections} if kind == "reject" else set(report.reasons)
+    return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
+                 tuple(sorted(causes)))
 
 
 def outcome(expected: dict, shared: list[str], found: Found) -> str:
@@ -173,6 +176,18 @@ class Gate:
             (self.args.output / f"{name.replace(' ', '_')}.txt").write_text(
                 "".join(f"{kinds[p]}\t{what}\t{p}\t{why}\n" for p, (what, why) in sorted(results.items())), encoding="utf-8")
 
+    @staticmethod
+    def split(found: dict[str, Found]) -> None:
+        """The valid programs that are not accepted, by cause. One program can have several."""
+        causes: dict[tuple[str, str], list[str]] = {}
+        for program, one in found.items():
+            if one.kind != "accept":
+                for cause in one.causes or (one.why[:120],):
+                    causes.setdefault((one.kind, cause), []).append(program)
+        for (kind, cause), programs in sorted(causes.items(), key=lambda entry: (entry[0][0], -len(entry[1]))):
+            names = ", ".join(programs[:4]) + (", ..." if len(programs) > 4 else "")
+            print(f"    {kind}: {cause}: {len(programs)}: {names}")
+
     def programs(self) -> None:
         sets = json.loads((DATA / "sets.json").read_text(encoding="utf-8"))
         for one in sets:
@@ -192,6 +207,7 @@ class Gate:
             self.report(name, {p: listed[p]["expect"] for p in there}, {
                 p: (outcome(listed[p], one.get("shared", []), f),
                     " ".join(f"{function}:{line}" for function, line in f.places) or f.why) for p, f in found.items()})
+            self.split({p: f for p, f in found.items() if listed[p]["expect"] == "accept"})
             if different := {p: e["differs"] for p, e in listed.items() if "differs" in e}:
                 print("".join(f"  rustc refuses {p}: {why}\n" for p, why in different.items()), end="")
 
@@ -207,6 +223,7 @@ class Gate:
         self.report("examples", dict.fromkeys(files, "accept"), {
             p: (outcome({"expect": "accept"}, [], f), " ".join(f"{a}:{b}" for a, b in f.places) or f.why)
             for p, f in found.items()})
+        self.split(found)
 
     def projects(self) -> None:
         if not self.wanted("projects"):
@@ -218,6 +235,11 @@ class Gate:
         self.problems += [f"projects: {p} is not listed" for p in sorted(there - named)]
         self.problems += [f"projects: {p} is listed and does not exist" for p in sorted(named - there)]
         results = {}
+        for package in sorted({package for one in listed for package in one.get("needs", [])} if self.args.prepare else ()):
+            run = subprocess.run([sys.executable, ROOT / "packages/prepare.py", "--gti", self.compiler, package],
+                                 capture_output=True, text=True)
+            if run.returncode:
+                self.unbuilt.append(f"projects: packages/prepare.py {package} failed: {(run.stdout + run.stderr)[-300:]}")
         with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
             for part in ("examples", "packages"):
                 shutil.copytree(ROOT / part, Path(folder) / part, ignore=shutil.ignore_patterns("build"))
@@ -225,7 +247,8 @@ class Gate:
                 if one.get("only", sys.platform) != sys.platform:
                     print(f"  not on this system: {one['project']}")
                     continue
-                if missing := [path for path in one.get("needs", []) if not (ROOT / path).exists()]:
+                if missing := [f"packages/{package}/vendor" for package in one.get("needs", [])
+                               if not (ROOT / "packages" / package / "vendor").exists()]:
                     # Not a verdict, and not silent either.
                     self.unbuilt.append(f"projects: {one['project']} was not built: {', '.join(missing)} is missing")
                     continue
@@ -277,9 +300,12 @@ class Gate:
         if not self.wanted("past bugs"):
             return
         run = subprocess.run([sys.executable, Path(__file__).with_name("borrow_reports.py"), "run", "--checker", "new",
-                              "--compiler", self.compiler, "--jobs", str(self.args.jobs)], capture_output=True, text=True)
+                              "--compiler", self.compiler, "--compiler-env", region_check.ENVIRONMENT,
+                              "--jobs", str(self.args.jobs), "--gaps"], capture_output=True, text=True)
         text = run.stdout + run.stderr
-        print("past bugs:\n" + "\n".join(line for line in text.splitlines() if line.startswith("  ") and "   " not in line))
+        if self.args.output:
+            (self.args.output / "past_bugs.txt").write_text(text, encoding="utf-8")
+        print("past bugs: " + "\n".join(re.findall(r"^\d+ programs, .*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
         self.problems += [f"past bugs: {line}" for line in re.findall(r"^FAIL (.*)", text, re.M)]
         if not re.search(r"^  0 of the [1-9]\d* judged programs that must be rejected are accepted", text, re.M):
             self.problems.append(f"past bugs: no line says that no wrong one is accepted: {text[-300:]}")
@@ -341,6 +367,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--output", type=Path, help="write the outcome of every program to this directory")
+    parser.add_argument("--prepare", action="store_true", help="download the native sources that a project needs")
     parser.add_argument("--record", action="store_true", help="write known.json from this run")
     args = parser.parse_args(arguments)
     args.only = args.only or ["*"]
