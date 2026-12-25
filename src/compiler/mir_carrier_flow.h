@@ -22,7 +22,6 @@ namespace lang {
 mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
                            const MirInstruction &instruction);
 
-// A value's stored borrow of storage that no other loan stands for.
 // A read-only accessor result that borrows its owners and nothing else, itself
 // or through further such results of the same owner. What stores its reference
 // borrows those owners: the result is a temporary, which ends before the object
@@ -30,6 +29,7 @@ mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
 [[nodiscard]] bool mirPlainSharedCallResult(const MirBody &body,
                                             const MirLoan *loan);
 
+// A value's stored borrow of storage that no other loan stands for.
 [[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
 // A plain stored borrow that only reads what it borrows, whether or not
