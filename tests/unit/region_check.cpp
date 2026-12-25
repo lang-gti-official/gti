@@ -699,6 +699,52 @@ int main() { return constructed() + constructedOwn() + moved(); }
                 {"moved", rejected, "conflicts with a borrow"}}) != 0;
 }
 
+// A definition outside its class can swap the names of the method's lifetimes.
+// Its callers follow the positions, not the names.
+GTI_UNIT_TEST(region_check_renamed_lifetimes) {
+  return check("renamed lifetimes", classes + R"(
+class Both {
+public:
+  Both() {}
+  int&<m> pick<lifetime m, lifetime n>(int&<m> first, int&<n> second);
+  void other<lifetime m, lifetime n>(mut View<m>& to, View<m> same, View<n> from);
+  void swapped<lifetime m, lifetime n>(mut View<m>& to, View<m> same, View<n> from);
+};
+int&<n> Both::pick<lifetime n, lifetime m>(int&<n> first, int&<m> second) {
+  return first;
+}
+void Both::other<lifetime n, lifetime m>(mut View<n>& to, View<n> same, View<m> from) {
+  to = from;
+}
+void Both::swapped<lifetime n, lifetime m>(mut View<n>& to, View<n> same, View<m> from) {
+  to = same;
+}
+int right() {
+  mut int one = 1; mut int two = 2; Both both = Both();
+  int& kept = both.pick(one, two);
+  two = 3;
+  return kept;
+}
+int wrong() {
+  mut int one = 1; mut int two = 2; Both both = Both();
+  int& kept = both.pick(one, two);
+  one = 3;
+  return kept;
+}
+int main() {
+  int n = 1; Both both = Both(); mut View<_> to{n};
+  both.other(to, View<_>(n), View<_>(n));
+  both.swapped(to, View<_>(n), View<_>(n));
+  return right() + wrong();
+}
+)",
+               {{"Both::pick", accepted},
+                {"Both::other", rejected, "'n' must outlive 'm'"},
+                {"Both::swapped", accepted},
+                {"right", accepted},
+                {"wrong", rejected, "conflicts with a borrow"}});
+}
+
 // LC-10: what a callee without a body needs is unknown, not nothing.
 GTI_UNIT_TEST(region_check_missing_bodies) {
   return check("missing bodies", classes + R"(
@@ -778,6 +824,34 @@ int main() {
                              {"label", accepted},
                              {"labelDead", rejected, "conflicts with a borrow"},
                              {"looked", accepted}});
+  // What a body needs to be `static` outlives everything. That hides no error
+  // about anything else in the body.
+  const int unrelated =
+      check("other errors beside a store in a global", text + R"(
+class Seen<lifetime a> { int&<a> n; public: Seen(int&<a> n) : n(n) {} int get() { return this.n; } };
+int conflict(std::string_view text) {
+  kept = text;
+  mut int x = 1; Seen<_> seen{x};
+  x = 2;
+  return seen.get();
+}
+class Two<lifetime a, lifetime b> {
+  mut Seen<a> one; Seen<b> two;
+public:
+  Two(Seen<a> one, Seen<b> two) : one(one), two(two) {}
+  void crossed(std::string_view text) mut { kept = text; this.one = this.two; }
+  void right(std::string_view text, Seen<a> next) mut { kept = text; this.one = next; }
+};
+int main() {
+  int n = 1;
+  mut Two two{Seen<_>(n), Seen<_>(n)};
+  two.crossed("a"); two.right("a", Seen<_>(n));
+  return conflict("a");
+}
+)",
+            {{"conflict", rejected, "conflicts with a borrow"},
+             {"Two::crossed", rejected, "'b' must outlive 'a'"},
+             {"Two::right", accepted}});
   const int written = check("a written lifetime stored in a global", text + R"(
 void named<lifetime a>(std::string_view<a> text) { kept = text; }
 void fixed(std::string_view<static> text) { kept = text; }
@@ -821,7 +895,7 @@ int main() {
              {"Hidden::keep", accepted},
              {"More::put", rejected, "the method it overrides"},
              {"More::keep", accepted}});
-  return callers + written + dispatched;
+  return callers + unrelated + written + dispatched;
 }
 
 // LC-6: what a raw pointer refers to has a lifetime like any other input.
