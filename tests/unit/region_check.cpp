@@ -9,6 +9,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -2406,10 +2407,81 @@ int main() {
   return failures;
 }
 
+using Places = std::set<std::pair<std::size_t, std::size_t>>;
+int checkPlaces(const std::string &source, const Places &expected) {
+  Places found;
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const RegionBodyReport &body : checkRegions(hir, mir, schemes).bodies)
+      for (const RegionCheckError &error : body.errors)
+        found.emplace(error.source ? error.source->line : 0,
+                      error.borrow ? error.borrow->line : 0);
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  (void)Frontend(options).analyze(std::filesystem::current_path() /
+                                      "regions.gti",
+                                  source, {root / "prelude.gti"}, {}, {root});
+  if (found == expected)
+    return 0;
+  for (const auto &[line, borrow] : found)
+    std::cerr << "an error at line " << line << " about " << borrow << '\n';
+  return 1;
+}
+
 // What a temporary's end destroys and an operator that is not spelled as a
 // call have no place of their own. Both are on the line of their statement.
 GTI_UNIT_TEST(region_check_error_places) {
-  const std::string source = R"(
+  // The temporary ends with the statement, and not where it was borrowed.
+  const std::string arm = R"(
+import std.string;
+import std.string_view;
+std::string text() { return "a text"; }
+int one(bool first) {
+  std::string keep = text();
+  std::string_view view =
+      first
+          ? text()
+                .view()
+          : keep.view();
+  return int(view.size());
+}
+int main() { return one(true); }
+)";
+  // The subtraction can fail, so the call is in another block than the borrow
+  // of the receiver, which has no place of its own.
+  const std::string blocks = R"(
+import std.memory;
+import std.vector;
+class Node {
+public:
+  mut int height = 0;
+  mut std::size_t left = 0;
+  Node() = default;
+};
+class Tree {
+  mut std::vector<std::unique_ptr<Node>> nodes{};
+public:
+  Tree() = default;
+  int height(std::size_t node) { return this.nodes[
+            node - 1]->height; }
+  void refresh(std::size_t node) mut {
+    int left = this.height(
+        this.nodes[
+            node - 1]
+            ->left);
+    this.nodes[
+            node - 1]->height = left;
+  }
+};
+int main() { mut Tree tree{}; return 0; }
+)";
+  return checkPlaces(R"(
 class View<lifetime a> {
   int&<a> value;
 public:
@@ -2435,25 +2507,9 @@ int main() {
   View<_> held = lock(text)->view();
   return held.get();
 }
-)";
-  std::vector<std::pair<std::size_t, std::size_t>> lines;
-  FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    for (const RegionBodyReport &body : checkRegions(hir, mir, schemes).bodies)
-      for (const RegionCheckError &error : body.errors)
-        lines.emplace_back(error.source ? error.source->line : 0,
-                           error.borrow ? error.borrow->line : 0);
-  };
-  (void)Frontend(options).analyze(
-      std::filesystem::current_path() / "regions.gti", source);
-  for (const auto &[line, borrow] : lines)
-    if (line != 24 || borrow != 24)
-      std::cerr << "an error at line " << line << " about " << borrow << '\n';
-  return lines.empty() || std::ranges::any_of(lines, [](const auto &one) {
-           return one != std::pair<std::size_t, std::size_t>(24, 24);
-         });
+)",
+                     {{24, 24}}) +
+         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{18, 19}});
 }
 
 // Measuring tools read this line, so its form is fixed.
@@ -2486,6 +2542,7 @@ GTI_UNIT_TEST(region_check_summary) {
 GTI_UNIT_TEST(region_check_replaced_object_is_destroyed) {
   const std::string source = R"(
 import std.string;
+import std.utility;
 class Loud<lifetime a> {
   mut std::string_view<a> seen;
 public:
@@ -2499,13 +2556,38 @@ int replaced() {
   loud = Loud<_>(y.view());
   return 0;
 }
-int main() { return replaced(); }
+int moved() {
+  std::string y = "y";
+  mut Loud<_> loud{y.view()};
+  mut Loud<_> spare{y.view()};
+  { std::string x = "x"; loud = Loud<_>(x.view()); }
+  loud = std::move(spare);
+  return 0;
+}
+int main() { return replaced() + moved(); }
 )";
-  const std::vector<Expected> expected{{"replaced", rejected, "conflicts"}};
+  const std::vector<Expected> expected{{"replaced", rejected, "conflicts"},
+                                       {"moved", rejected, "conflicts"}};
   return check("as lowered", source, expected) +
          check("without its cleanup", source, expected,
                [](const HirProgram &, MirProgram &program) {
                  remove(program, MirInstructionKind::CleanupBeforeAssign);
+                 // The ends that can fail need the old value as well.
+                 for (const MirFunctionInstance &function :
+                      program.functionInstances())
+                   for (const MirBlock &block : function.body.blocks)
+                     for (const MirInstruction &one : block.instructions)
+                       if (block.terminator.invokeInstruction == one.id &&
+                           (one.kind == MirInstructionKind::Drop ||
+                            one.kind ==
+                                MirInstructionKind::CleanupBeforeAssign)) {
+                         auto &end =
+                             const_cast<MirTerminator &>(block.terminator);
+                         end.kind = MirTerminatorKind::Goto;
+                         end.invokeInstruction = 0;
+                         end.elseTarget = 0;
+                         break;
+                       }
                });
 }
 
@@ -2706,6 +2788,13 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
         expect("loud", true, {true});
         expect("other", true, {true});
         expect("seen", false, {false});
+        // The item of the first node, and all of the nodes behind it.
+        if (const auto parts = types.writingParts(
+                named("loud").parameterTypes.front().arguments[0]);
+            parts.size() != 2) {
+          std::cerr << "loud: " << parts.size() << " parts are written\n";
+          ++failures;
+        }
         // Any class may stand behind the interface.
         expect("seen", true, {true}, true);
         expect("nested", false, {true}, false, "nest too deeply");
