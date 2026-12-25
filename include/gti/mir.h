@@ -1244,9 +1244,9 @@ struct MirScopeEnd {
 };
 
 // Where the storage of the body's variables ends, for the lifetime check. Only
-// MirLowerer::recordScopeEnds fills it. It changes nothing about the body, so
-// comparisons, verification keys and archives leave it out: a body from an
-// archive has none recorded.
+// Lowering fills it if `recordScopeEnds` asks for it. It changes nothing about
+// the body, so comparisons, verification keys and archives leave it out: a body
+// from an archive has none recorded.
 struct MirScopeEnds {
   bool recorded = false;
   std::vector<MirScopeEnd> ends;
