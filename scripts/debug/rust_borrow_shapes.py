@@ -504,8 +504,10 @@ INHERITANCE = Group(
                      "fn look<'a>(b: &Base<'a>) -> i32 { b.get() }"),
                     ("d.put($M($O;_)); [[discard]] look(d);",
                      "d.base.put($M($O;_)); look(&d.base);")),
-            unwritten_constructor(),
-            unwritten_constructor("unwritten_constructor_leaf", LEAF_BASE, "x")),
+            # An enum that holds a reference cannot be assigned to a field (#1431).
+            unwritten_constructor(holders=("class", "nested", "list")),
+            unwritten_constructor("unwritten_constructor_leaf", LEAF_BASE, "x",
+                                  holders=("class", "nested", "list"))),
               approximate="a base class is a field in Rust"),
         # An interface is a trait and a call through it one on `dyn Trait`: nothing differs.
         Shape("virtual_store", (
@@ -1499,8 +1501,8 @@ def of_temporary(name: str, expression: tuple[str, str], destroyed: bool) -> tup
     """Kept beyond the statement that made the temporary, or used only within it."""
     options = dict(repeatable=False, inner=True, owners=("int", "string"), holders=("class", "enum"),
                    twin=f"temporary.{name}{'_destroyed' if destroyed else ''}")
-    if name == "dereference":
-        options["owners"] = ("int",)
+    if name == "dereference":  # GTI-S2067 refuses an enum made from an operator's result
+        options |= dict(owners=("int",), holders=ONE)
     base = T("Temp base{};", "let base = Temp::new();")
     kind = _temporary(destroyed)
 
@@ -1522,7 +1524,9 @@ def of_temporary(name: str, expression: tuple[str, str], destroyed: bool) -> tup
 
 def of_library(name: str, owner_name: str, expression: tuple[str, str], extra=("", ""), before=("", ""),
                **options) -> tuple[Route, ...]:
-    options |= dict(repeatable=False, inner=True, owners=(owner_name,), holders=("class", "enum"),
+    # GTI-S2067 refuses an enum made from an operator's result; a string's view is a method's.
+    options |= dict(repeatable=False, inner=True, owners=(owner_name,),
+                    holders=("class", "enum") if name == "string" else ONE,
                     twin=f"temporary.library_{name}")
     functions = T(extra[0] + "int number_of($E x) { return $R(x); }",
                   extra[1] + "fn number_of<'a>(x: $E) -> i32 { $R(x) }")
