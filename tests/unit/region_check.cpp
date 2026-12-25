@@ -11,6 +11,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <regex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -3127,7 +3128,23 @@ int main() {
 }
 )",
                      {{24, 24}}) +
-         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}});
+         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}}) +
+         // rustc 1.99 also marks `inner.as_str()` as the borrow that does not
+         // live long enough, not the later use of `outer`.
+         checkPlaces(R"(import std.string;
+int outerScope() {
+  mut std::string_view outer = "";
+  {
+    std::string inner{"temporary"};
+    std::string_view w = inner.view();
+    auto h = [w]() -> std::string_view { return w; };
+    outer = h();
+  }
+  return int(outer.size());
+}
+int main() { return outerScope(); }
+)",
+                     {{6, 6}});
 }
 
 // Measuring tools read this line, so its form is fixed.
@@ -5179,4 +5196,91 @@ GTI_UNIT_TEST(region_check_library_returns_a_local) {
                       {}, library, true, one.file);
   }
   return failures;
+}
+
+// Programs that are accepted although a model of the rules rejected them. Each
+// was translated to Rust, for rustc 1.99.
+GTI_UNIT_TEST(region_check_accepted_beside_the_model) {
+  const std::string view = R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+)";
+  // rustc accepts these. The operand decides `U`, so the default type argument
+  // that writes `static` is never used:
+  //   fn put<T, U>(x: T, y: U) {}
+  //   fn inferred<'b>(y: V<'b>) { put(1, y); put::<i32, _>(1, y); }
+  // It rejects `put::<i32, V<'static>>(1, y)`, and so does this check.
+  const std::string associated = R"(
+concept observed<T> { typename element; int id(T source); };
+class H { public: H() {} };
+for concept observed<H> { using element = V<static>; int id(H source) { return 1; } };
+)";
+  const std::string defaults = R"(
+void put<T, U = V<static>>(T x, U y) {}
+void putAssociated<T, U = observed<H>::element>(T x, U y) {}
+)";
+  const std::string calls = R"(
+void inferred<lifetime b>(V<b> y) { put(1, y); }
+void partly<lifetime b>(V<b> y) { put<int>(1, y); }
+void byAssociated<lifetime b>(V<b> y) { putAssociated(1, y); }
+void written<lifetime b>(V<b> y) { put<int, V<static>>(1, y); }
+int main() { return 0; }
+)";
+  const std::vector<Expected> verdicts{
+      {"inferred", accepted},
+      {"partly", accepted},
+      {"byAssociated", accepted},
+      {"written", rejected, "must outlive static"}};
+  // The same with the declarations in another module.
+  const std::string module = std::regex_replace(
+      view + associated + defaults, std::regex("(^|\n)(class|concept|void)"),
+      "$1export $2");
+  return check("a default type argument that is not used",
+               view + associated + defaults + calls, verdicts) +
+         check("a default type argument of another module",
+               "import std.array;" + calls, verdicts, {},
+               "export module array;" + module) +
+         // rustc accepts `let q: E<V<'static>> = E::<V<'static>>::None;` with
+         // a `y: V<'b>` in scope. Nothing of `y` goes into the value.
+         check(
+             "a payload type without a value", view + R"(
+enum class E<T> { none, some(T x) };
+void none<lifetime b>(V<b> y) { E<V<static>> q = E<V<static>>::none; }
+void some<lifetime b>(V<b> y) { E<V<static>> q = E<V<static>>::some(y); }
+int main() { return 0; }
+)",
+             {{"none", accepted}, {"some", rejected, "must outlive static"}}) +
+         // rustc rejects this constructor, `is::<V<'static>>(y)` for a
+         // `y: V<'_>`. GTI infers that an unwritten input has to be `static`
+         // and requires it from every caller, so no short value gets in.
+         check("a field initializer that needs `static`", view + R"(
+int is<T>(T x) { return 0; }
+class K { public: int v; K(V<_> y) : v(is<V<static>>(y)) {} };
+int always(V<static> y) { return K(y).v; }
+int dead() { int k = 1; V v{k}; return K(v).v; }
+int passes<lifetime b>(V<b> y) { return K(y).v; }
+int main() { return dead(); }
+)",
+               {{"K::constructor", accepted},
+                {"always", accepted},
+                {"dead", rejected, "the end of its storage"},
+                {"passes", rejected, "must outlive static"}}) +
+         // rustc rejects a closure `|| take::<V<'static>>(y)` even when nothing
+         // calls it. Here the relation belongs to running the body, so a call
+         // is rejected, and so is giving the closure to a function that could
+         // call it. A closure that never runs reads nothing.
+         check("a closure that needs `static`", view + R"(
+void take<T>(T x) {}
+void run<F>(F f) { f(); }
+void never<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; }
+void calls<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; g(); }
+void copied<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; auto h = g; h(); }
+void given<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; run(g); }
+void moved<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; run(std::move(g)); }
+int main() { return 0; }
+)",
+               {{"never", accepted},
+                {"calls", rejected, "must outlive static"},
+                {"copied", rejected, "must outlive static"},
+                {"given", rejected, "must outlive static"},
+                {"moved", rejected, "must outlive static"}});
 }
