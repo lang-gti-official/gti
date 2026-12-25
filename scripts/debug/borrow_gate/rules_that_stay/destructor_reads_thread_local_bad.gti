@@ -1,0 +1,16 @@
+import std.io;
+
+void show();
+
+class Last {
+public:
+  Last() {}
+  ~Last() { show(); }
+  int one() { return 1; }
+};
+
+thread_local mut int name = 1;
+Last held{};
+void show() { std::println(name); }
+
+int main() { return held.one() - name; }

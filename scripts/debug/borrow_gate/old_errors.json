@@ -1,0 +1,3204 @@
+{
+ "about": "Each message that today's compiler reports with one of nine codes about borrows and ownership, see `borrow_old_errors.py`. A `|` stands for a part that isn't fixed. `verdicts` counts the errors of tests/ui by what the new checker of 248f13f5b says once these codes are overlooked: `rejected` is at the same line or function, `accepted` and `rejected elsewhere` were read one by one. `pair` is in `rules_that_stay/`, `test` in tests/ui, `program` in `old_errors/`.",
+ "messages": [
+  {
+   "code": "GTI-S2017",
+   "function": "analyzeReferenceErasureCall",
+   "text": "Restoration requires concrete checked field dependencies for its original referent type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "analyzeSwitchStatement",
+   "text": "Switch subject is derived from temporary storage that does not outlive the subject expression.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "checkLambda",
+   "text": "A capture initializer conflicts with an earlier borrowing capture of the same storage.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "callables/borrowing_captures/borrowing_captures_13.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "checkLambda",
+   "text": "Borrowing captures overlap while at least one requires exclusive mutable access.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "checkLambda",
+   "text": "Captured borrowed state requires complete checked dependency paths for its environment.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "types/sum_types/class_payload_enums_27.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "mirBorrowDiagnostics",
+   "text": "",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Conflicts with a live borrow, `conflictMessage`.",
+   "verdicts": {
+    "rejected": 1493,
+    "rejected elsewhere": 33,
+    "accepted": 20,
+    "unsupported": 128
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "mirBorrowDiagnostics",
+   "text": "A guard cannot store borrowed text or references, because they could be read after their owner changes.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "mirBorrowDiagnostics",
+   "text": "Cannot use a borrowed value after its owner or retained dependency has become unavailable.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 208,
+    "rejected elsewhere": 9,
+    "accepted": 8,
+    "unsupported": 6
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "mirBorrowDiagnostics",
+   "text": "This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.|The called function's lifetimes let it keep a borrow of an argument here, but nothing keeps that argument's owner unchanged. Pass a local variable kept in another local, or a reference parameter with a matching lifetime.|An override cannot keep text or references it was passed, because a call through the base type cannot tell that it does.|This stores text in something that outlives this function. Static storage requires a view with a static lifetime.|The stored view can outlive its owner. Declare a lifetime that keeps the owner borrowed or store owned text.|This stores a reference in something that outlives this function, but nothing there keeps its referent unchanged. Let the caller make the borrowing object and pass it in.|This call may retain a borrow beyond its owner's lifetime.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 49,
+    "rejected elsewhere": 10,
+    "accepted": 4,
+    "unsupported": 14
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "mirBorrowDiagnostics",
+   "text": "This storage or call requires an ownerless value, but the supplied value retains an external owner.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportCallArgumentMismatch",
+   "text": "",
+   "messages": [
+    {
+     "text": "cannot bind a mutable reference to a temporary",
+     "class": "stays",
+     "rule": "mutability",
+     "pair": "mutable_argument_of_temporary"
+    },
+    {
+     "text": "cannot bind a reference to a temporary",
+     "class": "stays",
+     "rule": "types",
+     "pair": "argument_that_is_no_place"
+    },
+    {
+     "text": "cannot borrow a temporary because the selected function may retain",
+     "class": "goes",
+     "rule": "borrows",
+     "verdicts": {
+      "rejected elsewhere": 1,
+      "accepted": 1,
+      "internal error": 16
+     }
+    },
+    {
+     "text": "cannot borrow a temporary through a native, callback, unresolved, or declaration-only call target",
+     "class": "unclear",
+     "rule": "borrows",
+     "verdicts": {
+      "internal error": 2
+     },
+     "test": "macros/values/macro_fresh_argument_boundaries_3.gti"
+    },
+    {
+     "text": "contains tracked borrowed state and cannot be borrowed as a temporary argument",
+     "class": "unclear",
+     "rule": "borrows",
+     "verdicts": {}
+    },
+    {
+     "text": "is an explicit move from existing storage",
+     "class": "stays",
+     "rule": "moves",
+     "test": "expected/transform_error_compiler/diagnostics_13.gti"
+    },
+    {
+     "text": "is not a concrete class or struct temporary",
+     "class": "stays",
+     "rule": "types"
+    },
+    {
+     "text": "is not a supported fresh value producer",
+     "class": "unclear",
+     "rule": "borrows",
+     "verdicts": {
+      "internal error": 2
+     },
+     "test": "generics/temporary_results/reject_unresolved_producer.gti"
+    }
+   ]
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportCallArgumentMismatch",
+   "text": " requires a mutable value for parameter '|'.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_argument_of_fixed_value"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportCommaTransientConflict",
+   "text": "A comma expression creates overlapping transient borrowed results while at least one result is mutable.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportCommaTransientConflict",
+   "text": "The right side of a comma expression mutates storage borrowed by its left side within the same full expression.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "comma_changes_what_it_read"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportMissingFunctionReturnBorrowSummary",
+   "text": "",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Where a result may come from, `Returned reference must derive from \u2026`.",
+   "verdicts": {
+    "rejected": 63,
+    "rejected elsewhere": 2,
+    "accepted": 2,
+    "unsupported": 7,
+    "internal error": 51,
+    "stopped earlier": 18
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportMissingLambdaReturnBorrowSummary",
+   "text": "A lambda's borrowed return dependency is ambiguous; exactly one reference parameter with sufficient access may provide its owner.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 2,
+    "stopped earlier": 1
+   },
+   "test": "callables/lambda_references/rejections_12.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportMissingLambdaReturnBorrowSummary",
+   "text": "A lambda's borrowed return requires exactly one reference parameter that outlives the result; captures are not result origins.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 2,
+    "stopped earlier": 1
+   },
+   "test": "callables/borrowing_captures/borrowing_captures_46.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportMissingLambdaReturnBorrowSummary",
+   "text": "A lambda's mutable reference return requires exactly one mutable reference parameter that outlives the result.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 2,
+    "internal error": 1,
+    "stopped earlier": 1
+   },
+   "test": "callables/lambda_references/rejections_10.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "reportReceiverRestrictedReference",
+   "text": "Cannot bind a mutable reference to field '|' because method '|' has no trailing 'mut' receiver qualifier.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_reference_in_read_only_receiver"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "resolveGenericReturnBorrowContract",
+   "text": "The result region's pack must expand to exactly one reference or single-dependency carrier with sufficient access in this instance.|The result region must be supplied by a reference parameter or single-dependency carrier with sufficient access in this instance.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "stopped earlier": 1
+   },
+   "test": "callables/reference_results/owner_ambiguous.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "selectConstructorCallArguments",
+   "text": "The returned field holds a view without a declared owner in the result lifetime.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateCallPlaceExclusivityImpl",
+   "text": "A later call operand mutates storage borrowed by an earlier operand; the transient loan remains active through the enclosing full-expression.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 27,
+    "rejected elsewhere": 1,
+    "accepted": 2,
+    "unsupported": 2,
+    "internal error": 2,
+    "stopped earlier": 4
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateCallPlaceExclusivityImpl",
+   "text": "Call creates overlapping reference accesses while at least one access is mutable.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 27,
+    "unsupported": 9,
+    "internal error": 31,
+    "stopped earlier": 4
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateCallPlaceExclusivityImpl",
+   "text": "Cannot read storage while an exclusive mutable borrow created by an earlier operand of the same call is still live.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 6,
+    "accepted": 2
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceBinding",
+   "text": "A mutable reference requires a mutable initializer.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_reference_of_fixed_value"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceBinding",
+   "text": "A read-only loan cannot be upgraded to a mutable reborrow.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_reference_of_read_only_reference"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceBinding",
+   "text": "Reference initializer is derived from temporary storage that does not outlive the binding.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 14,
+    "internal error": 4,
+    "stopped earlier": 3
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceBinding",
+   "text": "Reference initializer must be an addressable value, not a temporary.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_of_temporary"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceBinding",
+   "text": "Reference requires an exact '|' initializer, but received '|'.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_of_another_type"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferencePlacement",
+   "text": "A reference type substituted into a | requires an explicit reference declarator; keep the generic argument as the referent type and write '&' at the binding.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_as_type_argument"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferencePlacement",
+   "text": "References cannot be nested inside another type yet.",
+   "class": "stays",
+   "rule": "types",
+   "test": "expected/transform_error_compiler/diagnostics_13.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferencePlacement",
+   "text": "References cannot be used as a | yet.",
+   "class": "stays",
+   "rule": "types",
+   "test": "concurrency/thread_local/semantics/invalid_declarations_7.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReferent",
+   "text": "References cannot refer to another reference.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_to_reference"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReferent",
+   "text": "References cannot refer to void.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_to_void"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "A reference derived from range element '|' cannot escape its iteration.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 3
+   },
+   "test": "declarations/structured_bindings/structured_bindings_4.gti"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "A reference protected by a temporary mutex guard cannot escape the guard's full expression.|A reference protected by a local mutex guard cannot escape the guard's scope.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "A reference to a borrowed-state object must return storage owned by the receiver or the selected reference parameter, not a local or by-value object.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 3,
+    "internal error": 7
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "Mutable reference return requires a mutable value.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_result_of_fixed_value"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "Reference return requires an addressable value, not a temporary.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_result_of_temporary"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "Reference return requires an exact '|' value, but received '|'.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "reference_result_of_another_type"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReferenceReturn",
+   "text": "reference",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 838,
+    "rejected elsewhere": 30,
+    "accepted": 23,
+    "unsupported": 44,
+    "internal error": 156,
+    "stopped earlier": 41
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateReturnedCallRegion",
+   "text": "The returned reference depends on storage owned by this function, which is destroyed when the function returns.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 8
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateSequencedTransientLoans",
+   "text": "A later operand accesses storage that is still borrowed by an earlier operand of the same full expression.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 14,
+    "accepted": 3,
+    "unsupported": 3,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateSignatureRegions",
+   "text": "The returned reference's|The returned borrowing value's| elided region is ambiguous among | borrowed parameters; name the suppliers with a lifetime parameter.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected elsewhere": 2,
+    "accepted": 4,
+    "stopped earlier": 3
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "visitFunctionDecl",
+   "text": "A mutable function return must be a reference type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "The parser says the same first, as GTI-P0001."
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "visitFunctionDecl",
+   "text": "A mutable reference return requires a mutable receiver.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_result_of_read_only_receiver"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "visitPlaceSetExpr",
+   "text": "The right operand accesses storage still mutably borrowed by the assignment target.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 2
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "visitReturnStmt",
+   "text": "The returned value holds a view whose owner is not covered by the result lifetime.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 12,
+    "accepted": 2,
+    "unsupported": 1
+   }
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "visitVariableDecl",
+   "text": "Reference bindings require an initializer.",
+   "class": "stays",
+   "rule": "initialization",
+   "pair": "reference_without_initializer"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeImplicitReturnMove",
+   "text": "An implicit return move cannot consume thread-local storage because its availability must remain valid across calls.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_thread_local"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeImplicitReturnMove",
+   "text": "An implicit return move cannot partially move structured binding '|' until place-aware partial initialization tracking is available.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "declarations/structured_bindings/structured_bindings_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeImplicitReturnMove",
+   "text": "Cannot return a value while one of its owned places remains moved.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeIntegerArithmeticIntrinsicCall",
+   "text": "Integer arithmetic operations expect exactly two operands.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeIntegerArithmeticIntrinsicCall",
+   "text": "Integer arithmetic operations infer their operand type and do not take explicit type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeIntegerArithmeticIntrinsicCall",
+   "text": "Integer arithmetic operations require a fixed-width integer type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeIntegerArithmeticIntrinsicCall",
+   "text": "Integer arithmetic operations require two operands of the same fixed-width integer type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot consume a field through a borrowed reference in the current lifetime model.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "ownership/consuming/receivers/retained_consuming_field_receiver_9.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot consume a global binding because its move state is not locally provable.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot consume a reference; move the owning value instead.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_out_of_reference"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot consume lambda capture '|', whose type holds a reference.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "stopped earlier": 1
+   },
+   "test": "callables/owned_captures/rejections.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot consume thread-local storage because its availability must remain valid across calls.|std::move cannot consume global binding '|' because its move state is not locally provable.|std::move cannot consume static class storage because its move state is not locally provable.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_thread_local"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot consume |thread-local|global| binding '|' because its move state is not locally provable.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_thread_local"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot partially move a field, indexed element, or borrowed place until place-aware initialization tracking is available.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "ownership/consuming_ranges/rejects_15.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot partially move a receiver field in a destructor; field cleanup remains owned by the enclosing object.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_in_destructor"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot partially move field '|' until place-aware initialization tracking is available.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move cannot partially move structured binding '|' until place-aware partial initialization tracking is available.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "declarations/structured_bindings/structured_bindings_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move does not take type arguments.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move expects exactly one value.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move requires a movable value, but type '|' is not movable.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "memory/placement/reject_array_element_move.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move requires a named local value or by-value parameter.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move requires a named local value or by-value parameter; temporaries are already values.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "ownership/moves/explicit_value_moves_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move requires an in-range constant fixed-array index; a dynamic index may alias another element.|std::move requires a writable field or constant-index fixed-array place; make its owning binding and receiver mutable.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_unknown_element"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeMoveCall",
+   "text": "std::move(this) requires a consuming receiver with a movable owned type.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "ownership/member_operators/invalid_consuming_method_3.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeRestoringIntrinsicCall",
+   "text": "",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "calls/implicit_construction/copy_source_rejected.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeRestoringIntrinsicCall",
+   "text": "Restoring transfer of '|' is not supported: a reference to it may name the base part of a derived object.",
+   "class": "stays",
+   "rule": "moves",
+   "about": "Only the library can write this.",
+   "test": "stdlib/utility/restoring_exchange/case_20.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeRestoringIntrinsicCall",
+   "text": "Restoring transfer requires an initialized writable place.",
+   "class": "stays",
+   "rule": "mutability",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "calls/implicit_construction/copy_source_rejected.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "A shared owner can only be upcast to a class or interface base type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "Cannot upcast shared ownership from '|' to '|'; the target must be a public base.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "Shared-owner upcast consumes its source handle; use std::move for a named handle.",
+   "class": "stays",
+   "rule": "moves",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "Shared-owner upcast requires a trusted shared-owner result.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "Shared-owner upcast target '|' must have polymorphic destruction.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "gti_internal::shared_owner_upcast<Base> requires exactly one target base type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "shared_owner_upcast expects exactly one consumed gti_internal::shared_owner<Derived> value.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeSharedOwnerIntrinsicCall",
+   "text": "shared_owner_upcast requires the exact trusted shared_owner<Derived> capability.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": " expects exactly two unique owners.| expects exactly one unique owner.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": " requires gti_internal::unique_owner<T>.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": " requires stable unique-owner storage.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "A unique owner can only be upcast to a class or interface base type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Allocation of '|' requires one value of the exact pointee type; this type has no default initialization.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Cannot upcast unique ownership from '|' to '|'; the target must be a public base.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Compiler-private unique allocation currently requires a class, struct, scalar, or generic object type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "ownership/owners_and_storage/unique_ownership_and_allocation_7.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Scalar allocation requires one value of the exact pointee type '|'.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Unique allocation cannot hold a lambda that captures text, because the owner does not track the storage that the text names.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "Only the library can write this.",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "async/callables/text_captures.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Unique allocation cannot retain checked borrowed state because the owner does not track external borrow dependencies.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "Only the library can write this.",
+   "verdicts": {
+    "internal error": 9
+   },
+   "test": "callables/owning_functions/borrowed_target_rejection_1.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Unique-owner operations infer their pointee type and do not take explicit type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "Unique-owner upcast target '|' must have polymorphic destruction.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "gti_internal::allocate_unique_owner<T> requires exactly one pointee type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "gti_internal::unique_owner_upcast<Base> requires exactly one target base type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "unique_owner_borrow_mut requires mutable unique-owner storage.",
+   "class": "stays",
+   "rule": "mutability",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "unique_owner_swap requires mutable unique-owner storage.",
+   "class": "stays",
+   "rule": "mutability",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "unique_owner_swap requires stable unique-owner storage.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "unique_owner_swap requires two owners with the same pointee type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "analyzeUniqueOwnerIntrinsicCall",
+   "text": "unique_owner_upcast expects exactly one gti_internal::unique_owner<Derived> value.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "checkLambda",
+   "text": "Whether this lambda moves out of a capture depends on a compile-time branch, which is not supported.",
+   "class": "stays",
+   "rule": "types",
+   "test": "callables/owned_captures/generic_capability.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportCallArgumentMismatch",
+   "text": " requires copying type '|', but copy construction is unavailable.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "memory/placement/reject_copy_argument.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportCallArgumentMismatch",
+   "text": " requires moving type '|', but move construction is unavailable.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "types/function_signatures/signature_deduction_15.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportCallArgumentMismatch",
+   "text": " would call the deleted copy constructor of '|'.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "copied_without_copying"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportCallArgumentMismatch",
+   "text": "transfer ownership.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "generics/explicit_argument_conversion_rejected.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportOwnershipErasureCapabilityAmplification",
+   "text": "Cannot upcast | ownership from '|' to '|'; erasing the concrete type would grant | capability that the source owner does not have.",
+   "class": "stays",
+   "rule": "types",
+   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportUnavailablePlace",
+   "text": "Place '|' has already been moved.|Place '|' may have been moved on another control-flow path.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "used_after_move"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "reportUnavailableValue",
+   "text": "Value '|' has already been moved.|Value '|' may have been moved on another control-flow path.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "used_after_move"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "requireInitializedReceiver",
+   "text": "Method cannot return while part of 'this' remains moved.|Method cannot return because part of 'this' may remain moved on another control-flow path.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "receiver_left_moved"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateLoopBackedge",
+   "text": "Place '|' is not available at a reachable loop backedge.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_in_loop"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateLoopBackedge",
+   "text": "Value '|' is not available at a reachable loop backedge.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "moved_in_loop"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateReferenceReferent",
+   "text": "References to compiler-private unique owners are not supported; borrow the owned value instead.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateType",
+   "text": "Compiler-private shared ownership requires one object type.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateType",
+   "text": "Compiler-private unique ownership requires a concrete non-reference object type.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateType",
+   "text": "Fixed arrays of compiler-private unique owners are not supported.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateType",
+   "text": "Shared ownership currently requires a class, struct, or scalar object type without borrowed state.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "validateType",
+   "text": "gti_internal::unique_owner<T> requires exactly one pointee type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitAssignExpr",
+   "text": "Cannot move a binding into itself.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "ownership/moves/explicit_value_moves_2.gti"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitIndexSetExpr",
+   "text": "Cannot assign a moved value through an index that may alias its source place.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitIndexSetExpr",
+   "text": "Cannot move a place into itself.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitSetExpr",
+   "text": "Cannot move a place into itself.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitVariableDecl",
+   "text": "Compiler-private unique owner bindings require an initializer.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitVariableDecl",
+   "text": "Compiler-private unique owners can only be local bindings, function values, or class fields.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2018",
+   "function": "visitVariableDecl",
+   "text": "Unique owners can only be local bindings, function values, or class fields.",
+   "class": "stays",
+   "rule": "types",
+   "test": "ownership/owners_and_storage/unique_ownership_and_allocation_6.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeAsyncIntrinsicCall",
+   "text": "",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "async/callables/text_captures.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "A container contract check requires exactly one bool condition and no type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "A raw text-view assertion requires a character address, uint64_t count and one checked owner place.|A raw C-string assertion requires a character address and one checked owner place.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "An expression-text capability requires one typed expression, an optional string-view fallback and a string-view result.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "An expression-text fallback must be compile-time literal-backed string-view text.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "language/expression_text/explicit_fallback_2.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Constant text construction requires a writable char pointer, a counted view and uint64_t offset and count.|Constant character destruction requires a writable char pointer and uint64_t count.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Constant-evaluation storage intrinsics take no type arguments: constant_evaluation(), constant_allocate(uint64_t, uint64_t) and constant_release(void*).",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Enum extraction requires an integral enum and its exact underlying integer type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Expression text requires one complete written source expression; a synthetic or composed expansion has no exact written spelling.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this.",
+   "test": "language/expression_text/rejections_1.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Expression text requires the exact expression type as its generic argument.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Narrowing a text view requires one writable view place and uint64_t offset and count.",
+   "class": "stays",
+   "rule": "mutability",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Object construction requires a writable pointer to a complete object type followed by constructor arguments.|Object destruction requires one writable pointer to a complete object type; the element type is inferred from the pointer.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Owner-tracked access requires a typed pointer to a complete object and a checked owner place.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Owner-tracked construction requires a mutable complete destination owner place.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Owner-tracked initialization requires a writable pointer, a mutable owner place and an exact completed movable value.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Owner-tracked relocation requires a complete movable object.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Owner-tracked relocation requires matching writable object pointers and two mutable storage owners.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Panic requires one counted text-view message and no type arguments.|Terminal owner failure requires no arguments or type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Range relocation requires a complete bitwise-relocatable type without checked borrowed state.|Object relocation requires a complete relocatable type without checked borrowed state.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Range relocation requires two writable pointers to the same complete object type and a size_t count.|Object relocation requires two writable pointers to the same complete object type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Raw construction cannot store checked borrowed state without a tracked destination owner.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "Only the library can write this.",
+   "verdicts": {
+    "internal error": 1,
+    "stopped earlier": 1
+   },
+   "test": "ownership/text_provenance/ownerless/owned_construction_hir_3.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "SIMD operations require matching float or double arrays with 1 to 64 lanes and an equally sized mutable output array (bool lanes for comparisons).",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Taking a raw object requires a complete relocatable type without checked borrowed state.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeIntrinsicCall",
+   "text": "Taking a raw object requires one writable pointer to its complete object type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeMetaAttributeAccess",
+   "text": "'attribute' takes the attribute type as its one generic argument and no call arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeMetaConstructCall",
+   "text": "std::meta::construct takes the constructed type as its one generic argument.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeMetaFieldAccess",
+   "text": "Reflected field access takes exactly one owner argument.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeMetaFieldDefault",
+   "text": "'default_value' takes no arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeMetaIntrinsicCall",
+   "text": "A reflection capability takes its subject as generic arguments, no call arguments, and must retain its exact standard-library result type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeOptionalStorageIntrinsicCall",
+   "text": "Optional storage operations infer their element type from the storage argument and do not take explicit type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeOptionalStorageIntrinsicCall",
+   "text": "Optional storage operations require the exact trusted gti_internal::optional_storage<T> capability.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeOptionalStorageIntrinsicCall",
+   "text": "Optional storage publication requires one completed payload value of the exact element type; construct the payload before publishing it.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeOptionalStorageIntrinsicCall",
+   "text": "optional_storage_construct expects mutable optional storage and one completed payload value.|This optional storage operation expects exactly one storage argument.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzePolymorphicStorageIntrinsicCall",
+   "text": "Inline polymorphic storage requires one completed payload of a concrete class publicly derived from polymorphic '|', with failure-free relocation, inert cleanup, no checked borrowed state or retained text, and no concurrency capability beyond its own; '|' does not qualify.",
+   "class": "stays",
+   "rule": "threads and tasks",
+   "about": "Nobody could see a borrow behind the interface.",
+   "test": "async/callables/text_captures.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzePolymorphicStorageIntrinsicCall",
+   "text": "Polymorphic storage operations infer their interface and payload types from their arguments and do not take explicit type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzePolymorphicStorageIntrinsicCall",
+   "text": "Polymorphic storage operations require the exact trusted gti_internal::polymorphic_storage<Interface, Bytes, Align> capability.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzePolymorphicStorageIntrinsicCall",
+   "text": "polymorphic_storage_construct expects mutable polymorphic storage and one completed payload value.|This polymorphic storage operation expects exactly one storage argument.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeReferenceErasureCall",
+   "text": "An erased checked reference must denote an object referent type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeReferenceErasureCall",
+   "text": "Restoration requires an erased checked reference, not a raw pointer or unrelated object.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeReferenceErasureCall",
+   "text": "Restoring a checked reference requires one erased reference and its original referent type.|Erasing a checked reference requires one stable object place and infers its type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeSourceLocationIntrinsicCall",
+   "text": "A source-location capability takes no arguments and must retain its exact standard-library result type.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "analyzeStorageBoundsCheckCall",
+   "text": "index_bounds_check expects a uint64_t index and a uint64_t logical size.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "metaQueryFailure",
+   "text": "Unknown method trait selector |.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "metaQueryFailure",
+   "text": "Unknown reflection trait selector |.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "metaQueryFailure",
+   "text": "Unknown reflection type-relation selector |.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "reflectedEnumBody",
+   "text": "Invalid reflected payload operation signature.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "reflectedEnumBody",
+   "text": "Payload reflection needs the alternative and field descriptors.",
+   "class": "stays",
+   "rule": "types",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "requireMutableStorage",
+   "text": " requires mutable storage.",
+   "class": "stays",
+   "rule": "mutability",
+   "about": "Only the library can write this."
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "selectConstructorCallArguments",
+   "text": "This opaque capability cannot be constructed as an object; use its checked reference or invocation factory.",
+   "class": "stays",
+   "rule": "types",
+   "test": "callables/borrowing_captures/borrowing_captures_26.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateStorageValueConstruction",
+   "text": "Storage construction of '|' requires zero arguments or one exact value, but received (|).",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateStorageValueConstruction",
+   "text": "Storage element type '|' is not default-initializable.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Compiler-private optional storage requires exactly one payload type.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Compiler-private polymorphic storage requires one interface type, an inline byte capacity, and an inline alignment.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Fixed arrays of compiler-private storage are not supported.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Optional storage payload '|' must be a move-constructible value without borrowed state; void, reference, and raw-pointer payloads are not supported.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Polymorphic storage requires a polymorphic class or interface, not '|'.",
+   "class": "stays",
+   "rule": "types",
+   "test": "callables/closure_objects/scalar_interface_rejected.gti"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Polymorphic storage requires an inline capacity from 1 to 4096 bytes and a power-of-two alignment no greater than 4096.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "no_room_for_the_object"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Uninitialized storage requires a complete object type.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2019",
+   "function": "validateType",
+   "text": "Uninitialized storage requires exactly one complete object type.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "analyzeFunctionBody",
+   "text": "A consuming reference result must preserve a complete checked external dependency; the consumed receiver cannot own its storage.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "consumed_owner_returns_its_field"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "analyzeStringViewMemberCall",
+   "text": "No matching overload for text-view '|Ambiguous call to text-view '|'.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "arrowTargetType",
+   "text": "Operator '->' requires a class defining operator->.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "reportConsumingBorrowedResult",
+   "text": "A consuming method cannot return a reference or tracked borrowed state; this call returns '|'.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 3
+   },
+   "test": "expected/transform_error_compiler/diagnostics_7.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": " requires a mutable receiver.",
+   "class": "stays",
+   "rule": "mutability",
+   "test": "stdlib/string/concatenation_readonly_destination.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": "A consuming conversion operator|A consuming operator| requires an owned temporary or an explicitly moved receiver.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "operators/conversions/conversions_25.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": "A consuming operator cannot return a reference or tracked borrowed state.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 1
+   },
+   "test": "async/callables/unsupported_consuming.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": "Consuming invocation of an owned field cannot return a reference or borrowed state.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 4
+   },
+   "test": "ownership/consuming/receivers/retained_consuming_field_receiver_5.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": "No exact overload of |.",
+   "class": "stays",
+   "rule": "types",
+   "test": "constexpr/consteval/checked_fence_11.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": "Type '|' does not define |.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "missing_operator"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "resolveOperator",
+   "text": "Use of | is ambiguous.",
+   "class": "stays",
+   "rule": "types",
+   "test": "generics/callable_concepts/callable_concept_capabilities_6.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "validateOperatorDeclaration",
+   "text": "",
+   "class": "stays",
+   "rule": "types",
+   "about": "The form of an operator that a class declares.",
+   "test": "generics/domain_value_operators/domain_value_operator_capabilities_6.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "validateSelectedFunction",
+   "text": "A consuming method requires an owned temporary or an explicitly moved receiver.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "consuming_method_on_named_object"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "validateSelectedFunction",
+   "text": "Consuming invocation of owned storage cannot return a reference or borrowed state.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 2
+   },
+   "test": "callables/owned_inline/named_borrow_escape_rejected.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitBinaryExpr",
+   "text": "Range iterator operator!= must accept its sentinel by value or read-only reference.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitCallExpr",
+   "text": "A consuming method requires an owned temporary or an explicitly moved receiver.",
+   "class": "stays",
+   "rule": "moves",
+   "pair": "consuming_method_on_named_object"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitCallExpr",
+   "text": "operator() calls do not take explicit type arguments.",
+   "class": "stays",
+   "rule": "types",
+   "test": "ownership/member_operators/callable_member_operators_2.gti"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitDereferenceSetExpr",
+   "text": "Dereference assignment requires an owning value or a class defining operator*.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitFunctionDecl",
+   "text": "A consuming method of a class whose cleanup uses its stored references cannot return a borrow in region '|': cleanup still holds the exclusive reference '|' while the result is live.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1
+   }
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitFunctionDecl",
+   "text": "A consuming |operator|method| cannot return a reference or tracked borrowed state.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 2,
+    "accepted": 1,
+    "unsupported": 2,
+    "internal error": 1,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2022",
+   "function": "visitUnaryExpr",
+   "text": "Dereference requires a class defining operator*.",
+   "class": "stays",
+   "rule": "types",
+   "test": "ownership/consuming_ranges/rejects_13.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyze",
+   "text": "This call returns a reference into a value holding dynamic text from a local owner, but not to a field of it, so the text it reaches cannot be tracked.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyze",
+   "text": "This reference result needs a field lifetime that connects the argument's stored view to its owner.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzeCaptureValue",
+   "text": "Lambda capture '|' cannot hold text that borrows a local owner.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 2
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzeFunctionPointerCall",
+   "text": "A GTI invocation pointer's |c_string|std::string_view| result is ownerless, but this target returns text from |its parameter '|'.|an argument.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 4
+   },
+   "test": "ownership/text_provenance/ownerless/invocation_pointer_text_targets_2.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzeFunctionPointerCall",
+   "text": "An owner-dependent c_string|A dynamic std::string_view| cannot be returned through a GTI invocation pointer in the single-owner |text-borrow model.|view model.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 29,
+    "rejected elsewhere": 4,
+    "accepted": 13,
+    "unsupported": 1,
+    "internal error": 2,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzeInferredVariable",
+   "text": "This field holds dynamic text from a local owner; a switch on the field can observe it, but it cannot yet be copied or moved out of its value.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzeIntrinsicCall",
+   "text": "The new object would keep a reference to a copy of its argument, which lasts only for this call.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "Only the library can write this.",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "borrow/borrowing_lists/emplace_rejected.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzePayloadConstruction",
+   "text": "A value can hold dynamic text from one owner; this argument would add a second owner dependency.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "enum_with_two_texts"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "analyzeSwitchStatement",
+   "text": "A reference cannot yet bind a payload that holds dynamic text from a local owner; bind it by value.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "enum_with_two_texts"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "checkTaskLambdaArguments",
+   "text": "A task that is kept cannot hold this lambda, which captures text that it may not own.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 2,
+    "stopped earlier": 2
+   },
+   "test": "async/borrow/text_escapes.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "finalizeTextDependentValues",
+   "text": "This value holds dynamic text from a local owner, and '|' keeps a task that may keep that text.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 4
+   },
+   "test": "async/callables/text_fields.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "irPersistentStorageDiagnostics",
+   "text": "This call has unresolved GTI storage effects while a borrow of persistent storage is live.|This call accesses persistent storage through an overlapping path while a conflicting borrow is live.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "accepted": 1,
+    "unsupported": 129
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "mirBorrowDiagnostics",
+   "text": "A lambda cannot borrow an enclosing lambda's by-reference capture.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 2
+   },
+   "test": "callables/borrowing_captures/borrowing_captures_64.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "mirBorrowDiagnostics",
+   "text": "An enum payload cannot hold this object, because the borrow checker cannot follow all of its borrows into the enum.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "unsupported": 16
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "mirBorrowDiagnostics",
+   "text": "Borrowed value is derived from temporary storage that is destroyed while the borrow may still be live.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 14,
+    "rejected elsewhere": 6,
+    "accepted": 1,
+    "unsupported": 5
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "mirBorrowDiagnostics",
+   "text": "This borrows through a container element that a constructor filled with borrowed references. The borrow checker cannot yet tell which of the constructor's arguments it borrows.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 5
+   },
+   "test": "borrow/constructor_declared_stores/element_reference_relay.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "mirBorrowDiagnostics",
+   "text": "This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.|The called function's lifetimes let it keep a borrow of an argument here, but nothing keeps that argument's owner unchanged. Pass a local variable kept in another local, or a reference parameter with a matching lifetime.|An override cannot keep text or references it was passed, because a call through the base type cannot tell that it does.|This stores text in something that outlives this function. Static storage requires a view with a static lifetime.|The stored view can outlive its owner. Declare a lifetime that keeps the owner borrowed or store owned text.|This stores a reference in something that outlives this function, but nothing there keeps its referent unchanged. Let the caller make the borrowing object and pass it in.|This call may retain a borrow beyond its owner's lifetime.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 85,
+    "rejected elsewhere": 24,
+    "accepted": 18,
+    "unsupported": 12
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "mirBorrowDiagnostics",
+   "text": "This puts an object into a container while it holds a borrow that its constructor stored. The container would not keep that borrow's owner unchanged.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 14,
+    "rejected elsewhere": 2
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "recordResolvedCall",
+   "text": "A reference selected from a conditional borrowed carrier cannot yet be returned through a field, element or dereference of another value; call it on a named local, parameter or temporary carrier.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "recordThreadLocalDeclaration",
+   "text": "Thread-local storage cannot retain a checked reference or another value's borrowed state through thread shutdown.",
+   "class": "stays",
+   "rule": "globals",
+   "about": "Until the checker has a rule for what a global or thread_local may hold."
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "reportAllocatedConstructorStore",
+   "text": "This allocates an object whose constructor keeps a borrow of an argument's referent in it. The allocation's owner would not keep that borrow's owner unchanged.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 2
+   },
+   "test": "borrow/constructor_declared_stores/allocated.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "reportCapturedTextReturn",
+   "text": "An owner-dependent c_string|A dynamic std::string_view| cannot escape without one exact owner dependency.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 29,
+    "rejected elsewhere": 4,
+    "accepted": 13,
+    "unsupported": 1,
+    "internal error": 2,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "reportMissingFunctionReturnBorrowSummary",
+   "text": "The result is declared 'static', but a return does not borrow one exact static storage place.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "retainDependentTextInitializer",
+   "text": "This field holds dynamic text from a local owner; a switch on the field can observe it, but it cannot yet be copied or moved out of its value.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "A borrowed aggregate must contain checked stored-reference paths through ordinary nominal fields and cannot declare a custom destructor.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "A value storing references cannot also retain a text view without proof that the text is static.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 3,
+    "accepted": 2
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "An empty return cannot retain dependencies from constructor default arguments.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "Construction of a stored-reference carrier must bind every borrowed field from an exact compatible constructor parameter.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "rejected elsewhere": 1,
+    "internal error": 3,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "Construction requires a complete checked dependency contract for every active borrowed field and alternative.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 5,
+    "stopped earlier": 1
+   },
+   "test": "stdlib/optional/borrowed_escape_rejected.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "Implicit construction requires a complete checked dependency contract for every borrowed field.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "The stored view borrows a temporary owner that ends with this statement.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1
+   },
+   "program": "view_of_temporary_stored"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "selectConstructorCallArguments",
+   "text": "This construction cannot retain a borrowed argument without a checked destination owner.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 2,
+    "rejected elsewhere": 1,
+    "accepted": 3
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateAsyncLambdaCallee",
+   "text": "This async lambda is destroyed at the end of its full expression, but the task its call returns borrows it.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1,
+    "stopped earlier": 1
+   },
+   "test": "async/callables/temporary_objects_kept.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateCurrentReturnBorrowSource",
+   "text": "Every returned borrowed field must derive from its declared owner dependency; local or unrelated storage cannot escape.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateOwnerDependentTextReturn",
+   "text": "",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "The text of `validateCurrentReturnBorrowSource`.",
+   "verdicts": {
+    "rejected": 2,
+    "accepted": 2,
+    "internal error": 3
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateOwnerDependentTextReturn",
+   "text": " cannot escape without one exact owner dependency.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 29,
+    "rejected elsewhere": 4,
+    "accepted": 13,
+    "unsupported": 1,
+    "internal error": 1,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowInitialization",
+   "text": "A composed borrowed value cannot retain temporary owner storage.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowInitialization",
+   "text": "A composed borrowed value requires a checked owner for every stored dependency.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 2,
+    "stopped earlier": 2
+   },
+   "test": "ownership/stored_references/composed_carrier_cannot_move_reference.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowInitialization",
+   "text": "A value holding dynamic text must name its text's owner.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowInitialization",
+   "text": "Borrowed state cannot be nested inside another stored value in the current lifetime model.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "stopped earlier": 1
+   },
+   "test": "borrow/callbacks/receiver_capture_tests_9.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowInitialization",
+   "text": "Stored-reference value is derived from temporary storage that does not outlive the binding.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 6,
+    "internal error": 4,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowReturn",
+   "text": "A borrowed return requires a complete dependency set preserving every caller-owned origin, access mode and active alternative.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 28,
+    "rejected elsewhere": 1,
+    "accepted": 1,
+    "unsupported": 1,
+    "internal error": 1,
+    "stopped earlier": 4
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowReturn",
+   "text": "A return type cannot nest borrowed state in the current lifetime model.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredBorrowReturn",
+   "text": "stored-reference value",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 3,
+    "internal error": 2
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "A borrowed field cannot copy its carrier out of a reference parameter; take the carrier by value, optionally using std::move.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1,
+    "internal error": 2
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "A composed borrowed value requires a declared constructor that explicitly binds every borrowed field.",
+   "class": "stays",
+   "rule": "initialization",
+   "about": "GTI-S2000 stops the same programs."
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "A conditionally borrowed value requires a declared constructor with a complete checked field-initialization contract.",
+   "class": "stays",
+   "rule": "initialization",
+   "about": "GTI-S2000 stops the same programs.",
+   "test": "ownership/expected/fallible_borrows_7.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "A nested stored-reference field requires a declared constructor that binds it from one exact carrier parameter.",
+   "class": "stays",
+   "rule": "initialization",
+   "about": "GTI-S2000 stops the same programs."
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "A stored reference field must be bound explicitly by every constructor.",
+   "class": "stays",
+   "rule": "initialization",
+   "about": "GTI-S2000 stops the same programs."
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "A stored reference field requires a declared constructor that binds it from a reference parameter.",
+   "class": "stays",
+   "rule": "initialization",
+   "about": "A constructor says what each reference field borrows.",
+   "pair": "reference_field_without_constructor"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Borrowed field state must use checked stored-reference paths through ordinary nominal fields; fallible and other non-nominal carriers cannot be stored as fields.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Every constructor of a composed borrowed value must bind each borrowed field directly from an exact reference or carrier parameter.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Every constructor of a nested stored-reference class must initialize its borrowed field directly from one exact carrier parameter, optionally using std::move.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "internal error": 2
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Every constructor of a stored-reference class must bind field '|' from exactly one reference parameter.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "stopped earlier": 1
+   },
+   "test": "ownership/stored_references/stored_reference_scoped_storage_3.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Stored reference field '|' must be bound directly from a constructor reference parameter.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "internal error": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Stored reference field '|' must be bound from a constructor parameter.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "internal error": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Stored reference field '|' requires a parameter of exact type '|'.",
+   "class": "stays",
+   "rule": "initialization",
+   "about": "GTI-S2017 for a reference of another type stops the same programs.",
+   "test": "concurrency/thread_local/semantics/full_expression_cleanup_7.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "validateStoredReferenceContracts",
+   "text": "Stored reference fields cannot duplicate an exclusive dependency from the same constructor parameter.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected elsewhere": 5,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitConstructorDecl",
+   "text": "Constructor parameters cannot nest borrowed state in the current lifetime model.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitFunctionDecl",
+   "text": "Borrowed state cannot be nested in a function return type in the current lifetime model.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitFunctionDecl",
+   "text": "Function parameters cannot nest borrowed state in the current lifetime model.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitSetExpr",
+   "text": "Cannot store borrowed text or references through a temporary guard. Store an owned value instead.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitVariableDecl",
+   "text": "A c_string field cannot be initialized with text that borrows a local owner: stored text must outlive every object that holds it.|A std::string_view field cannot be initialized with text that borrows a local owner: stored text must outlive every object that holds it.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "ownership/static_text_fields/default_member_initializer.gti"
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitVariableDecl",
+   "text": "Borrowed field state must use checked stored-reference paths through ordinary nominal fields; fallible and other non-nominal carriers cannot be stored as fields.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2045",
+   "function": "visitVariableDecl",
+   "text": "Values carrying stored references cannot have global or static storage duration.",
+   "class": "stays",
+   "rule": "globals",
+   "about": "Until the checker has a rule for what a global or thread_local may hold.",
+   "pair": "thread_local_holds_borrow"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadConstruction",
+   "text": "Borrowed payload construction requires complete, stable dependency origins for every retained field.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadConstruction",
+   "text": "Payload argument | has type '|'; variant '|' requires exact type '|'.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/payload_enums/generic_instances/rejections_1.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadConstruction",
+   "text": "Payload field type '|' conditionally retains references; a class carrying a guarded dependency set cannot be an enum payload yet.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "expected/ergonomics/diagnostics_13.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadConstruction",
+   "text": "Payload variant '|' expects | argument|.|s.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadConstruction",
+   "text": "Payload variants do not take generic arguments.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadConstruction",
+   "text": "Unit variant '|' is a value; write it without '()'.",
+   "class": "stays",
+   "rule": "types",
+   "test": "concurrency/thread_local/semantics/enum_designator_effects_12.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadEnumComparison",
+   "text": "Values of payload enum '|' cannot be compared: field '|' of case '|::|' has type '|', which has no usable '=='.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/payload_enums/equality/incomparable.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "A consumed reference payload uses a plain binding to transfer its reference; explicit reference patterns reborrow an unconsumed enum.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "A read-only reference payload cannot produce an exclusive mutable reborrow.",
+   "class": "stays",
+   "rule": "mutability"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "An exclusive reference payload cannot be copied from an unconsumed enum; reborrow it with 'auto&' or 'mut auto&', or consume the enum to transfer the reference.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "borrow/reference_payloads/reference_payloads_22.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Duplicate payload binding '|' in this pattern.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/sum_types/payload_enum_diagnostics_5.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Payload field | of variant '|' has move-only type '|' and cannot be copied into a non-consuming match binding.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "types/sum_types/borrowed_payload_patterns_7.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Payload field | of variant '|' has type '|', which can be neither moved nor copied into a match binding.",
+   "class": "stays",
+   "rule": "moves"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Payload switch patterns accept only plain binding names.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Payload switch patterns do not take generic arguments.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Payload-enum cases must name a variant, optionally followed by binding names in parentheses.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Switch case must name a variant of '|'.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/payload_enums/generic_instances/rejections_1.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzePayloadSwitchPattern",
+   "text": "Variant '|' exposes | payload field|.|s.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "A borrowed payload pattern requires a stable enum place, but this switch consumes its subject.",
+   "class": "stays",
+   "rule": "moves",
+   "test": "types/sum_types/borrowed_payload_patterns_6.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "A borrowed payload pattern requires a stable enum place; bind the enum to a local variable before matching it.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "A consuming borrowed payload requires one exact active carrier with independently transferable dependencies.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 1
+   },
+   "test": "borrow/reference_payloads/reference_payloads_6.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "A mutable payload pattern requires a mutable enum receiver.",
+   "class": "stays",
+   "rule": "mutability",
+   "pair": "mutable_pattern_on_fixed_enum"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "A payload-binding switch arm must have exactly one case label.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "A stored reference selection requires a complete checked external dependency set and its exact active carrier authority; consuming handoff is not yet verified.|A stored reference selection requires the subject's complete checked external dependency set and its exact active carrier authority.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 2,
+    "internal error": 1
+   }
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "An if case subject must have a payload enum type.",
+   "class": "stays",
+   "rule": "types",
+   "test": "language/conditionals/if_case_wrong_subject.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "Duplicate payload-enum switch variant.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "analyzeSwitchStatement",
+   "text": "Payload-enum switch is not exhaustive; missing |.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "switch_misses_a_case"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "checkLambda",
+   "text": "Lambda capture '|' cannot |move|copy| owning payload-enum type '|' in this local-value slice.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/sum_types/class_payload_enums_18.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "mirBorrowDiagnostics",
+   "text": "A consuming borrowed payload requires one exact active carrier with independently transferable dependencies.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "unsupported": 1
+   },
+   "test": "borrow/reference_payloads/reference_payloads_6.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "registerEnums",
+   "text": "Generic enum declarations require a payload alternative.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/generic_enums/invalid_declarations_4.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "registerEnums",
+   "text": "Payload enum variants cannot declare numeric values; their closed declaration order defines the tag.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "registerEnums",
+   "text": "Payload enums use compiler-defined variant indices and cannot declare an integral backing type.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/sum_types/payload_enum_diagnostics_2.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "resolveEnumPayloads",
+   "text": "Duplicate payload field name '|' in variant '|'.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "resolveEnumPayloads",
+   "text": "Payload enum fields are values and do not take 'mut'.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/generic_enums/invalid_declarations_3.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "resolveEnumPayloads",
+   "text": "Payload enum fields cannot be variadic.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "resolveEnumPayloads",
+   "text": "Payload enum fields require names so switch patterns can bind them.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "resolveEnumPayloads",
+   "text": "Payload field type '|' is outside the supported payload field family.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "validateConcreteEnumPayloads",
+   "text": "Payload enum '|' has a recursive by-value layout.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "enum_that_contains_itself"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "validateConcreteEnumPayloads",
+   "text": "Payload field type '|' is not a supported owning or passive enum payload.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/payload_enums/generic_instances/rejections_1.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "validateOwningPayloadEnumByValueBoundary",
+   "text": "Owning payload enum type '|' cannot cross a by-value | boundary in this slice.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/generic_enums/owning_enum_packs_2.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "validateType",
+   "text": "",
+   "class": "stays",
+   "rule": "types",
+   "about": "Number of type arguments.",
+   "test": "types/payload_enums/equality/incomparable.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "visitQualifiedNameExpr",
+   "text": "A generic payload variant requires a concrete enum owner type.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/generic_enums/invalid_declarations_5.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "visitQualifiedNameExpr",
+   "text": "Payload variant '|' requires | constructor argument|.|s.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "visitVariableDecl",
+   "text": "Instance field '|' has type '|', which contains owning payload-enum state unsupported for this owner in the owning-field slice.",
+   "class": "stays",
+   "rule": "types",
+   "test": "types/sum_types/class_payload_enums_19.gti"
+  },
+  {
+   "code": "GTI-S2067",
+   "function": "visitVariableExpr",
+   "text": "A borrowed payload binding is only valid directly in a payload-enum case pattern.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2081",
+   "function": "reportMutableReceiverFailure",
+   "text": "",
+   "messages": [
+    {
+     "text": "requires a mutable receiver",
+     "class": "stays",
+     "rule": "mutability"
+    },
+    {
+     "text": "A temporary receiver cannot produce a reference, pointer-like value",
+     "class": "goes",
+     "rule": "borrows",
+     "verdicts": {
+      "rejected elsewhere": 1,
+      "internal error": 11,
+      "stopped earlier": 1
+     }
+    },
+    {
+     "text": "An explicit move from existing storage",
+     "class": "stays",
+     "rule": "moves"
+    },
+    {
+     "text": "Only a concrete class or struct value",
+     "class": "stays",
+     "rule": "types"
+    },
+    {
+     "text": "requires a complete set of stable owner dependencies",
+     "class": "unclear",
+     "rule": "borrows",
+     "verdicts": {}
+    },
+    {
+     "text": "requires an owner whose storage remains alive",
+     "class": "unclear",
+     "rule": "borrows",
+     "verdicts": {}
+    },
+    {
+     "text": "not produced directly by an ordinary constructor",
+     "class": "stays",
+     "rule": "types",
+     "test": "ownership/temporaries/ephemeral_carrier_invalid_9.gti"
+    }
+   ]
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "mirBorrowDiagnostics",
+   "text": "Cannot show which owner this return puts in each part of a result whose regions name different suppliers for different parts.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "mirBorrowDiagnostics",
+   "text": "No input supplies this borrowed result, so it is implicitly 'static', but a return borrows storage that does not live for 'static'.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 12,
+    "unsupported": 1,
+    "internal error": 3
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "mirBorrowDiagnostics",
+   "text": "Returned value may borrow an owner that its result's regions do not name for that part of the result.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 14
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "mirBorrowDiagnostics",
+   "text": "The result is declared 'static', but a return borrows storage that does not live for 'static'.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 7
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "mirBorrowDiagnostics",
+   "text": "This call might store an argument where the function's lifetimes do not allow it. What it stores could not be determined.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {}
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "mirBorrowDiagnostics",
+   "text": "This stores '|' in '|', but the function's lifetimes do not say that '|' lives as long as what '|' holds.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 14,
+    "rejected elsewhere": 1
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "reportMissingFunctionReturnBorrowSummary",
+   "text": "The result is declared 'static', but a return does not borrow one exact static storage place.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 2
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateCallLifetimeRequirements",
+   "text": "This call requires | to outlive |, which the caller does not establish.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 6,
+    "accepted": 7,
+    "unsupported": 1
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateCallTypeOutlives",
+   "text": "This call requires type '|' to outlive '|', which the caller does not establish.",
+   "class": "stays",
+   "rule": "bounds on types",
+   "about": "The checker sees a bound only where a value carries the lifetime, see #1560.",
+   "pair": "bound_on_type"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateConformanceAssociatedRegions",
+   "text": "Associated type '|' requires type '|' to outlive '|', which the conformance block's head does not establish.",
+   "class": "stays",
+   "rule": "bounds on types",
+   "about": "The checker sees a bound only where a value carries the lifetime, see #1560.",
+   "pair": "associated_type_that_ends"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateConstructorFieldRegions",
+   "text": "Field '|' stores region '|', but parameter '|' |elides its region|is written in region '|'|; write `|` as `&<|>`.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "accepted": 1
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateCurrentReturnBorrowSource",
+   "text": "No input supplies this borrowed result, so it is implicitly 'static', but a return borrows storage that does not live for 'static'.|Returned | refers to local or by-value storage that does not outlive this call.| refers to temporary storage that is destroyed at the end of this full expression.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 12,
+    "unsupported": 1,
+    "internal error": 3
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateReturnedCallRegion",
+   "text": " of parameter '|' borrows |, which is not declared to outlive the result's region '|'.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 31,
+    "unsupported": 1,
+    "internal error": 4,
+    "stopped earlier": 4
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateReturnedCallRegion",
+   "text": "The returned call's region is supplied by |an argument's region|'|'|, which is not declared to outlive the result's region '|'.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 31,
+    "unsupported": 1,
+    "internal error": 4,
+    "stopped earlier": 4
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateReturnedCallRegion",
+   "text": "The returned parameter's region '|' is not declared to outlive the result's region '|'.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 3,
+    "unsupported": 1,
+    "internal error": 2
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateReturnedFieldRegion",
+   "text": "Field '|' holds region '|', but the result declares region '|'.",
+   "class": "unclear",
+   "rule": "borrows",
+   "verdicts": {
+    "internal error": 1
+   },
+   "test": "borrow/lifetimes/lifetimes_97.gti"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateReturnedReceiverRegion",
+   "text": "The result declares region '|', but this return borrows through field '|', which holds |.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 8,
+    "internal error": 19,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateReturnedReceiverRegion",
+   "text": "The result declares region '|', which the receiver supplies only through the references it stores, but this return borrows storage the receiver owns.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 8,
+    "internal error": 19,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateSignatureRegions",
+   "text": "A 'static' result cannot borrow thread-local storage; it ends with its thread.",
+   "class": "stays",
+   "rule": "globals",
+   "about": "Until the checker treats a thread_local as something that ends with its thread.",
+   "pair": "static_of_thread_local"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateSignatureRegions",
+   "text": "No parameter supplies the result's region '|': none carries it or a region declared to outlive it.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 1,
+    "internal error": 3
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateWrittenDeclarationRegions",
+   "text": "The initializer of '|' borrows region '|', which is not declared to outlive the region '|' its type writes.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 22
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateWrittenPatternRegions",
+   "text": "Type argument region |<invocation>|bound per invocation|'|'| does not match the region '|' fixed by the patterned primary '|'.",
+   "class": "stays",
+   "rule": "types",
+   "pair": "type_pattern_with_two_lifetimes"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateWrittenRegionFlow",
+   "text": " borrows region '|', which is not declared to outlive the region '|' that | requires.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 22
+   }
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateWrittenReturnRegions",
+   "text": "The returned value borrows region '|', which is not declared to outlive the result's region '|'.",
+   "class": "goes",
+   "rule": "borrows",
+   "verdicts": {
+    "rejected": 20,
+    "internal error": 2,
+    "stopped earlier": 1
+   }
+  },
+  {
+   "code": "GTI-S2140",
+   "function": "checkUnborrowedArguments",
+   "text": "This argument may carry a borrow, but '{0}' keeps it beyond the call and requires an argument that borrows nothing.",
+   "class": "stays",
+   "rule": "threads and tasks",
+   "about": "The checker has no rule for a task that a group keeps (part D).",
+   "pair": "group_keeps_task_with_text"
+  }
+ ]
+}
