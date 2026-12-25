@@ -171,11 +171,6 @@
    "report": "#1092"
   },
   {
-   "name": "i1092_erased_swap_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
    "name": "i1101_push_back_ok",
    "got": "ice",
    "report": "#1307"
@@ -256,16 +251,6 @@
    "report": "#1354"
   },
   {
-   "name": "i1321_stored_view_outlives_destructor",
-   "got": "accept",
-   "report": "#1321"
-  },
-  {
-   "name": "i1321_stored_view_via_local",
-   "got": "accept",
-   "report": "#1321"
-  },
-  {
    "name": "i1303_payload_lifetimes_swapped",
    "got": "accept",
    "report": "#1303"
@@ -284,11 +269,6 @@
    "name": "i1303_list_enum_lifetimes_swapped",
    "got": "accept",
    "report": "#1303"
-  },
-  {
-   "name": "i1309_constructor_leaves_self_borrow",
-   "got": "accept",
-   "report": "#1309"
   },
   {
    "name": "i1309_constructor_stores_other_argument",
@@ -369,11 +349,6 @@
    "name": "i1331_own_field",
    "got": "accept",
    "report": "#1331"
-  },
-  {
-   "name": "i1336_constructor_stores_text_in_argument",
-   "got": "accept",
-   "report": "#1336"
   },
   {
    "name": "i1338_destructor_reads_dead_scalar",
@@ -517,11 +492,6 @@
   },
   {
    "name": "i1389_function_returns_argument_ok",
-   "got": "reject",
-   "report": "#1389"
-  },
-  {
-   "name": "i1389_function_written_lifetime_ok",
    "got": "reject",
    "report": "#1389"
   },
@@ -701,11 +671,6 @@
    "report": "#1372"
   },
   {
-   "name": "reviewer/lc6_method_text_from_param_written_ok",
-   "got": "reject",
-   "report": "#1372"
-  },
-  {
    "name": "review_temporary_arrow_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
@@ -796,11 +761,6 @@
    "report": "#1417"
   },
   {
-   "name": "i1417_base_gets_text_ok",
-   "got": "other",
-   "report": "#1417"
-  },
-  {
    "name": "i1417_base_gets_reference_ok",
    "got": "ice",
    "report": "#1417"
@@ -808,11 +768,6 @@
   {
    "name": "i1417_base_arguments_conflict",
    "got": "accept",
-   "report": "#1417"
-  },
-  {
-   "name": "i1417_base_arguments_conflict_ok",
-   "got": "other",
    "report": "#1417"
   },
   {
@@ -824,31 +779,6 @@
    "name": "i1422_constructor_calls_itself",
    "got": "accept",
    "report": "#1422"
-  },
-  {
-   "name": "i1092_erased_std_swap_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_push_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_function_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_swap_after_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_named_swap_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
   },
   {
    "name": "k1_b10_bad_text_base_other_lifetime",
@@ -944,36 +874,6 @@
    "name": "k1_h14_bad_loop_with_join",
    "got": "reject",
    "report": "only by a false rejection of `list_of`"
-  },
-  {
-   "name": "i1092_erased_returns_int_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_in_field_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_in_vector_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_captured_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_through_function_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
-   "name": "i1092_erased_assigned_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
   },
   {
    "name": "i1422_constructor_base",

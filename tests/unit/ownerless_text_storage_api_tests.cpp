@@ -2493,7 +2493,8 @@ int main() {
   expect(lang::deriveMirRetainingStoreEffects(*writer, &result.mir).complete,
          "a checked constructor writing only private storage has no outward "
          "retention");
-  // A constructor body that writes a formal is not private construction.
+  // A constructor body that writes through a formal is not private
+  // construction.
   // Mutate the already-lowered body to ensure that this proof checks actual
   // destinations, not just the constructor's nominal identity.
   auto outward = result.mir;
@@ -2511,6 +2512,16 @@ int main() {
               place.projections.empty() &&
               place.binding == constructor->parameterBindings.front())
             formalPlace = place.id;
+        // The formal itself is the constructor's own copy; what it points to
+        // is not.
+        if (const auto *formal = constructor->body.findPlace(formalPlace)) {
+          auto pointee = *formal;
+          pointee.id = constructor->body.places.size() + 1;
+          pointee.projections.push_back(
+              {.kind = lang::MirProjectionKind::RawDereference});
+          formalPlace = pointee.id;
+          constructor->body.places.push_back(std::move(pointee));
+        }
         for (auto &candidateBlock : constructor->body.blocks)
           for (auto &candidate : candidateBlock.instructions)
             if (formalPlace &&

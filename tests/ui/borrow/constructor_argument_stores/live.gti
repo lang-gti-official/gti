@@ -1,0 +1,74 @@
+// Text that outlives the argument a constructor stores it in is accepted, and
+// so is a constructor that only reads its text or changes something else.
+//@ run-pass
+//@ stdout: first
+//@ stdout: second
+//@ stdout: kept
+//@ stdout: copy
+//@ stdout: copy
+import std.io;
+import std.string;
+import std.vector;
+
+struct Slot {
+  mut std::string_view label = "none";
+  mut int size = 0;
+  Slot() = default;
+};
+
+struct Keeper {
+  mut int count = 0;
+  Keeper(mut Slot& slot, std::string_view text) { slot.label = text; }
+};
+
+struct Pair {
+  mut int count = 0;
+  Pair(mut Slot& other, mut Slot& slot, std::string_view text) {
+    other.size = int(text.size());
+    slot.label = text;
+  }
+};
+
+struct Reader {
+  std::string own;
+  Reader(mut Slot& slot, mut std::vector<std::string>& copies,
+         mut std::string& text, std::string_view from)
+      : own(from) {
+    slot.size = int(from.size());
+    copies.push_back(std::string(from));
+    text += from;
+  }
+};
+
+void inner(std::string_view text) {
+  mut Slot slot{};
+  Keeper keeper{slot, text};
+  std::println(slot.label);
+}
+
+int main() {
+  mut Slot outer{};
+  mut std::vector<std::string> copies{};
+  mut std::string text{};
+  std::string first{"first"};
+  mut Slot slot{};
+  Keeper keeper{slot, first.view()};
+  std::println(slot.label);
+  {
+    std::string second{"second"};
+    inner(second.view());
+    Keeper literal{outer, "kept"};
+    std::string from{"copy"};
+    Reader reader{slot, copies, text, from.view()};
+  }
+  std::println(outer.label);
+  {
+    std::string third{"third"};
+    mut Slot near{};
+    Pair pair{outer, near, third.view()};
+    slot.size = int(near.label.size());
+  }
+  std::println(copies[0]);
+  std::println(text);
+  return outer.size + slot.size - 10;
+}

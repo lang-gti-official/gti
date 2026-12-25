@@ -1,0 +1,44 @@
+// A generic function that calls a closure with text stores it where the
+// closure does.
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+
+void apply<F>(mut F f, std::string_view text) { f(text); }
+void apply_lent<F>(mut F& f, std::string_view text) { f(text); }
+void apply_twice<F>(mut F f, std::string_view text) { apply(std::move(f), text); }
+
+int temporary() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    apply([mut &slot](std::string_view text) -> void { slot.label = text; }, title.view());
+  }
+  return int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+int lent() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    mut auto store = [mut &slot](std::string_view text) -> void { slot.label = text; };
+    apply_lent(store, title.view());
+  }
+  return int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+int forwarded() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    apply_twice([mut &texts](std::string_view text) -> void { texts.push_back(text); }, title.view());
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int main() { return temporary() + lent() + forwarded(); }

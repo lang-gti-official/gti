@@ -3,6 +3,7 @@
 #include "gti/backend.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/mir.h"
+#include "gti/region_relations.h"
 
 #include <cstdint>
 #include <map>
@@ -86,6 +87,7 @@ struct LlvmPackageCode {
   std::map<std::size_t, std::string> checkedDestructors;
   PackageStorageEffects storageEffects;
   PackageRetentions retentions;
+  PackageRelations relations;
   std::map<std::size_t, std::string> storageSymbols;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
@@ -109,10 +111,27 @@ struct LlvmPackageCode {
 
 // The native definitions of a finished build, which a later edit of a few
 // bodies links against and overrides.
+// One datum of program storage: its type, size, alignment, mutability, initial
+// contents and how it is initialized and cleaned up. An edit links to the
+// recorded datum by name, so its own must have the same facts.
+struct LlvmStorage {
+  SymbolId symbol = 0;
+  // A digest. Empty if something in the datum cannot be compared.
+  std::string facts;
+  // What the addresses in the datum lead to, in the order it holds them.
+  struct Reference {
+    // Zero for a body.
+    SymbolId storage = 0;
+    MirBodyAddress body{};
+  };
+  std::vector<Reference> references = {};
+};
+
 struct LlvmBaseDefinitions {
   std::map<std::pair<MirBodyKind, std::size_t>, std::string> bodies;
   // Mutable storage. Everything else in a module may be duplicated.
   std::set<std::string> state;
+  std::vector<LlvmStorage> storage;
   // The polymorphic classes whose objects the program allocates. Only their
   // dispatch tables have a cleanup.
   std::set<HirClassInstanceId> owned;
@@ -158,6 +177,10 @@ struct LlvmBackendOptions {
   // Filled by an incremental build whose definitions can be overridden.
   LlvmBaseDefinitions *baseDefinitions = nullptr;
   const LlvmReplacement *replacement = nullptr;
+  // Filled with every datum the program has, in the order of their symbols.
+  std::vector<LlvmStorage> *storage = nullptr;
+  // Describe the storage and generate nothing.
+  bool storageOnly = false;
 };
 
 // Resolved producer facts for whole-program object caches. LLVM types remain

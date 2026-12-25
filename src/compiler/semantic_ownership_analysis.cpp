@@ -7740,15 +7740,31 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
                         return value.kind == SemanticType::Array &&
                                inlineTextStorage(value);
                       });
-      const bool inlineTextResult =
-          inlineTextStorage(returnType) &&
-          (returnType.kind == SemanticType::Array || arrayInput);
       // A region written on a supplier this instance makes owned supplies
       // nothing, and a mutable result needs a supplier that can grant
       // mutable access. Over a pack this selects its borrowing elements.
       std::vector<SemanticType> expanded;
       for (const SemanticType &type : parameterTypes)
         SemanticType::appendExpandedArgument(expanded, type);
+      // A text result relies on a body check that knows a parameter's text but
+      // not where a parameter keeps it. So each input that names the region
+      // must be the text itself or a string whose own storage has the region.
+      const bool textInputs =
+          !lifetime.classBinder &&
+          std::ranges::all_of(lifetime.parameters, [&](std::size_t position) {
+            if (position >= expanded.size())
+              return false;
+            const SemanticType &type = expanded[position];
+            return type.kind == SemanticType::StringView ||
+                   type.kind == SemanticType::CString ||
+                   (type.kind == SemanticType::Reference &&
+                    type.referenceAccess == AccessMode::ReadOnly &&
+                    type.arguments.size() == 1 &&
+                    isDefaultLibraryClass(type.arguments.front(), "string"));
+          });
+      const bool inlineTextResult =
+          inlineTextStorage(returnType) &&
+          (returnType.kind == SemanticType::Array || arrayInput || textInputs);
       // A result naming several regions relies on its complete per-part
       // contract. One with an unconditional mutable stored path has none
       // (see signatureCompleteReturnBorrow), so it keeps its first region's

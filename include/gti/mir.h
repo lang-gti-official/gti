@@ -4,6 +4,7 @@
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include <map>
 
 #include <algorithm>
@@ -2297,6 +2298,9 @@ public:
   hiddenImplementations() const {
     return hiddenImplementations_;
   }
+  void setHiddenImplementations(HirProgram::HiddenImplementations hidden) {
+    hiddenImplementations_ = std::move(hidden);
+  }
   // See HirProgram::assumedPointerTargets.
   [[nodiscard]] const HirProgram::AssumedPointerTargets &
   assumedPointerTargets() const {
@@ -2323,6 +2327,18 @@ public:
   packageConstructor(HirConstructorInstanceId id) const {
     const auto row = packageConstructors_.find(id);
     return row == packageConstructors_.end() ? nullptr : &row->second;
+  }
+  // What the callers of a function, constructor or destructor must observe
+  // (RFC 0021, LC-7): recorded by the check of a body in this program, or by
+  // the producer of one that is defined elsewhere. Null if nothing did.
+  [[nodiscard]] const RegionRelations *
+  regionRelations(MirBodyAddress body) const {
+    const auto row = regionRelations_.find({body.kind, body.owner});
+    return row == regionRelations_.end() ? nullptr : &row->second;
+  }
+  void recordRegionRelations(MirBodyAddress body, RegionRelations relations) {
+    regionRelations_.insert_or_assign({body.kind, body.owner},
+                                      std::move(relations));
   }
   [[nodiscard]] bool packageDestructor(HirDestructorInstanceId id) const {
     return packageDestructors_.contains(id);
@@ -2354,6 +2370,12 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // The bodies of an invalid program where lowering gave up on a part of the
+  // source and went on. They lack that part, so no analysis of one of them can
+  // show that it is safe.
+  [[nodiscard]] const std::vector<MirBodyAddress> &incompleteBodies() const {
+    return incompleteBodies_;
+  }
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
     return sourceDebugProfile_;
   }
@@ -2549,6 +2571,7 @@ private:
   bool nativeObjectLayout_ = false;
   std::uint64_t semanticSnapshot_ = 0;
   bool valid_ = true;
+  std::vector<MirBodyAddress> incompleteBodies_;
   SourceDebugProfile sourceDebugProfile_ = SourceDebugProfile::None;
   TargetInfo target_ = TargetInfo::host();
   ExecutionProfile executionProfile_ = ExecutionProfile::SingleThreaded;
@@ -2578,6 +2601,8 @@ private:
   HirProgram::AssumedPointerTargets assumedPointerTargets_;
   std::map<HirFunctionInstanceId, std::string> packageRetentions_;
   std::map<HirConstructorInstanceId, std::string> packageConstructors_;
+  std::map<std::pair<MirBodyKind, std::size_t>, RegionRelations>
+      regionRelations_;
   std::map<HirDestructorInstanceId, std::string> packageDestructors_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;

@@ -1,0 +1,13 @@
+import kit;
+import std.string;
+struct Context {
+  mut std::string_view font = "mono";
+  Context() = default;
+};
+void measure(mut Context& context, kit::Driver& driver) { driver.send(std::string("resize")); }
+int main() {
+  mut Context context{};
+  kit::Driver driver{};
+  measure(context, driver);
+  return int(context.font.size());
+}

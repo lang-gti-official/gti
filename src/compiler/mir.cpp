@@ -4088,6 +4088,59 @@ loanPermitsPlace(const MirBody &body, const MirLoan &loan,
   return authority;
 }
 
+// Whether code that runs with an object's own access, such as its destructor,
+// may write what `loan` borrows: storage reached through a reference the object
+// holds as `mut`. Such a loan names no part of the object itself.
+[[nodiscard]] bool objectMayWriteLoan(const MirBody &body, MirPlaceId objectId,
+                                      const MirLoan &loan) {
+  const auto written = [&](MirPlaceId id) {
+    const auto *source = body.findPlace(id);
+    const auto *object = body.findPlace(objectId);
+    if (!source || !object || source->root != object->root ||
+        source->binding != object->binding || source->value != object->value ||
+        source->temporary != object->temporary || source->loan != object->loan)
+      return false;
+    std::vector<SymbolId> path;
+    bool reached = false;
+    for (const auto &projection : source->projections) {
+      reached = projection.kind == MirProjectionKind::Dereference;
+      if (reached)
+        break;
+      if (projection.kind == MirProjectionKind::Field)
+        path.push_back(projection.field);
+    }
+    if (!reached)
+      return false;
+    // What the object holds says how it holds this referent. An unknown path
+    // may be exclusive.
+    bool shared = false;
+    for (const auto &held : body.loans) {
+      if (held.kind != MirLoanKind::Stored || !held.lifecycleBound ||
+          std::find(held.carriers.begin(), held.carriers.end(),
+                    object->binding) == held.carriers.end())
+        continue;
+      const auto access = [&](const auto &dependency) {
+        if (dependency.designatedFields != path &&
+            !dependency.designatedFields.empty())
+          return true;
+        shared = true;
+        return dependency.access == AccessMode::ReadOnly;
+      };
+      if (!access(held) ||
+          !std::all_of(held.additionalDependencies.begin(),
+                       held.additionalDependencies.end(), access))
+        return true;
+    }
+    return !shared;
+  };
+  return written(loan.source) ||
+         std::any_of(loan.additionalDependencies.begin(),
+                     loan.additionalDependencies.end(),
+                     [&](const auto &dependency) {
+                       return written(dependency.source);
+                     });
+}
+
 // A base publication uses field zero. Its source is the very value handed
 // to the base constructor, and the publication follows the constructor's
 // successful completion. A reference borrowed from the shell itself cannot
@@ -4219,6 +4272,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           unknownPublications.insert(loan.id);
       }
   }
+  // The places whose destructors can observe what their objects hold.
+  std::optional<std::set<MirPlaceId>> destroyedObjects;
   const auto plainSharedDependency = [&](MirLoanId id) {
     return mirPlainSharedDependency(body.findLoan(id));
   };
@@ -4241,6 +4296,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       if (instruction.tombstone ||
           (instruction.kind != MirInstructionKind::Initialize &&
            instruction.kind != MirInstructionKind::Assign &&
+           instruction.kind != MirInstructionKind::Construct &&
            instruction.kind != MirInstructionKind::Call))
         continue;
       const auto inputs = carried.storeInputs.find(instruction.id);
@@ -7054,58 +7110,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       // of the object itself, so the drop's own place check does not see it.
       if (cleanup && instruction.destination &&
           mirCleanupObservesContents(program, body, instruction)) {
-        const auto written = [&](MirPlaceId id) {
-          const auto *source = body.findPlace(id);
-          const auto *object = body.findPlace(*instruction.destination);
-          if (!source || !object || source->root != object->root ||
-              source->binding != object->binding ||
-              source->value != object->value ||
-              source->temporary != object->temporary ||
-              source->loan != object->loan)
-            return false;
-          std::vector<SymbolId> path;
-          bool reached = false;
-          for (const auto &projection : source->projections) {
-            reached = projection.kind == MirProjectionKind::Dereference;
-            if (reached)
-              break;
-            if (projection.kind == MirProjectionKind::Field)
-              path.push_back(projection.field);
-          }
-          if (!reached)
-            return false;
-          // What the object holds says how it holds this referent. An unknown
-          // path may be exclusive.
-          bool shared = false;
-          for (const auto &held : body.loans) {
-            if (held.kind != MirLoanKind::Stored || !held.lifecycleBound ||
-                std::find(held.carriers.begin(), held.carriers.end(),
-                          object->binding) == held.carriers.end())
-              continue;
-            const auto access = [&](const auto &dependency) {
-              if (dependency.designatedFields != path &&
-                  !dependency.designatedFields.empty())
-                return true;
-              shared = true;
-              return dependency.access == AccessMode::ReadOnly;
-            };
-            if (!access(held) ||
-                !std::all_of(held.additionalDependencies.begin(),
-                             held.additionalDependencies.end(), access))
-              return true;
-          }
-          return !shared;
-        };
         for (const auto id : liveLoanIds()) {
           const auto &loan = body.loans[id - 1];
           if (active[id - 1] == MirLoanFlowState::Inactive || !loan.escapes ||
               loan.entry ||
-              (!written(loan.source) &&
-               std::none_of(loan.additionalDependencies.begin(),
-                            loan.additionalDependencies.end(),
-                            [&](const auto &dependency) {
-                              return written(dependency.source);
-                            })))
+              !objectMayWriteLoan(body, *instruction.destination, loan))
             continue;
           auto rejected =
               failure(body, owner,
@@ -7206,6 +7215,47 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 .loan = loan};
             return rejected;
           }
+      // Storage that outlives the body keeps a borrow made through an object
+      // the body destroys. The object's destructor runs while the borrow is
+      // still held, whatever happens to that storage in between.
+      if (const auto stored = carried.storeInputsByTarget.find(instruction.id);
+          !instruction.tombstone && stored != carried.storeInputsByTarget.end())
+        for (const auto &[target, held] : stored->second) {
+          if (!held || !mirCallerStorage(body, target))
+            continue;
+          if (!destroyedObjects) {
+            destroyedObjects.emplace();
+            for (const auto &candidate : body.blocks)
+              for (const auto &drop : candidate.instructions)
+                if (!drop.tombstone && drop.destination &&
+                    drop.kind == MirInstructionKind::Drop &&
+                    mirCleanupObservesContents(program, body, drop))
+                  destroyedObjects->insert(*drop.destination);
+          }
+          for (const auto id : *held) {
+            const auto *loan = body.findLoan(id);
+            if (!loan ||
+                std::none_of(destroyedObjects->begin(), destroyedObjects->end(),
+                             [&](MirPlaceId object) {
+                               return objectMayWriteLoan(body, object, *loan);
+                             }))
+              continue;
+            auto rejected =
+                failure(body, owner,
+                        "cleanup may write storage that caller storage keeps "
+                        "in loan " +
+                            std::to_string(id),
+                        block.id, instruction.id);
+            rejected.errors.back().borrow = {
+                .kind = MirBorrowRejectionKind::Conflict,
+                .write = true,
+                .loanAccess = loan->access,
+                .cleanupWrite = true,
+                .loan = id,
+                .instruction = instruction.kind};
+            return rejected;
+          }
+        }
       // A caller sees which of its arguments another now holds, but not a
       // borrow of what an argument refers to or of this body's own storage.
       if (const auto stored = carried.storeInputsByTarget.find(instruction.id);
@@ -7250,6 +7300,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               // loans.
               const bool callResult =
                   instruction.kind != MirInstructionKind::Call &&
+                  instruction.kind != MirInstructionKind::Construct &&
                   (!instruction.operands.empty() &&
                    instruction.operands.front().kind == MirOperandKind::Value &&
                    [&] {
@@ -10585,6 +10636,24 @@ void rebuildMirReachability(MirBody &body) {
   for (std::size_t index = 0; index < body.blocks.size(); ++index) {
     body.blocks[index].reachable = reachable[index];
   }
+}
+
+bool mirBlockIsExecutable(const MirBody &body, MirBlockId target) {
+  std::vector<bool> seen(body.blocks.size() + 1, false);
+  std::vector<MirBlockId> pending{body.entry};
+  while (!pending.empty()) {
+    const MirBlockId id = pending.back();
+    pending.pop_back();
+    const MirBlock *block = body.findBlock(id);
+    if (block == nullptr || seen[id])
+      continue;
+    if (id == target)
+      return true;
+    seen[id] = true;
+    for (const MirBlockId next : ownershipSuccessors(body, block->terminator))
+      pending.push_back(next);
+  }
+  return false;
 }
 
 bool rebuildMirValueUses(MirBody &body) {

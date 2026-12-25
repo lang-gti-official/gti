@@ -1,0 +1,26 @@
+// #1321: The view is a local first.
+//@ check-fail
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+void first<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& out) {
+  View<_> view{growing.values[0u64]};
+  out.push_back(view);  //~ ERROR GTI-S2017
+}
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(0);
+  mut std::vector<View<_>> out{};
+  first(Growing<_>(values), out);
+  return out[0u64].get();
+}

@@ -1,0 +1,20 @@
+// #1092: A callable captured by a second one swaps two lists.
+//@ check-fail
+import std.functional;
+import std.string;
+import std.utility;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  std::function<int(mut List&, mut List&)> first{[](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }};
+  mut std::move_only_function<int(mut List&, mut List&) mut> call{[first = std::move(first)](mut List& a, mut List& b) -> int { return first(a, b); }};  //~ ERROR GTI-S2017
+  mut List out{};
+  {
+    std::string owner{"text"};
+    mut List in{};
+    in.push_back(owner.view());
+    int done = call(out, in);  //~ ERROR GTI-S2017
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}

@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -1022,6 +1023,8 @@ struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
   std::string retention;
+  // Empty if the record has no row for the entry.
+  std::optional<RegionRelations> relations = {};
   // The names that the package's object and its users give the storage.
   std::map<SymbolId, std::string> storageNames = {};
 };
@@ -1213,7 +1216,8 @@ public:
 
   // Reached synthetic statement roots whose descendants HIR references.
   // Concrete semantic deltas and the HirLowerer may die before MIR lowering.
-  [[nodiscard]] const std::vector<std::shared_ptr<const Stmt>> &
+  // With HirLoweringScope::retainMadeSyntax, all syntax that those deltas own.
+  [[nodiscard]] const std::vector<std::shared_ptr<const void>> &
   sourceStatementOwners() const {
     return sourceStatementOwners_;
   }
@@ -1221,7 +1225,7 @@ public:
 private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend struct mir_detail::StagedProgramIdentity;
-  std::vector<std::shared_ptr<const Stmt>> sourceStatementOwners_;
+  std::vector<std::shared_ptr<const void>> sourceStatementOwners_;
   friend class HirLowerer;
 
   bool nativeObjectLayout_ = false;
@@ -1262,6 +1266,12 @@ private:
 [[nodiscard]] bool
 sourceOwnedGeneratedDefaultConstructor(const HirProgram &,
                                        const HirConstructorInstance &);
+
+// Also a constructor generated from the fields of a written class, whose
+// lowered body is present.
+[[nodiscard]] bool
+sourceOwnedGeneratedConstructor(const HirProgram &,
+                                const HirConstructorInstance &);
 
 struct HirProgramPlanVerificationResult {
   std::vector<std::string> errors;
@@ -1305,8 +1315,14 @@ struct HirDemandTrace {
     Node from;
     Node to;
     Phase phase;
+    friend auto operator<=>(const Edge &, const Edge &) = default;
   };
+  // Bounds a trace's roots, edges and nodes together. It guards memory and is
+  // far beyond real programs.
+  static constexpr std::size_t maxRows = 16'000'000;
   std::vector<Root> roots;
+  // Each demand once. How often lowering repeats one depends on the order in
+  // which it discovers instances, not only on the program.
   std::vector<Edge> edges;
   // These nodes have no directly attributable written body in this trace.
   // Other nodes still need independent source and binding authentication.
@@ -1330,6 +1346,8 @@ struct HirLoweringResult {
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
   std::optional<HirDemandTrace> demands;
+  // The trace was requested but exceeded its row limit.
+  bool demandsTooLarge = false;
   std::vector<Diagnostic> diagnostics;
 
   // Discovery stopped at these unchecked primary bodies. This is not usable
@@ -1403,11 +1421,18 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  // Lower every constructor of a non-generic class for inspection, including
+  // those a package cannot export.
+  bool uncalledConstructors = false;
+  // Keep the syntax that the analysis of an instance makes as long as the
+  // program, for an inspection that reads the sources of values.
+  bool retainMadeSyntax = false;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.
   bool executableRootsOnly = false;
   bool recordDemands = false;
+  std::size_t demandRowLimit = HirDemandTrace::maxRows;
 };
 
 class HirLowerer {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compile_limits.h"
+#include "gti/region_scheme.h"
 #include "gti/semantic_model.h"
 
 #include <atomic>
@@ -16,6 +17,7 @@ class VerifiedMacroUnit;
 class SemanticPreamble;
 class SourceManager;
 class SemanticInstanceProvider;
+class HirProgram;
 
 struct EditedFunctionBody {
   const Program &program;
@@ -92,7 +94,8 @@ public:
   }
 };
 
-class SemanticVisitor final : public SemanticInstanceProvider {
+class SemanticVisitor final : public SemanticInstanceProvider,
+                              public RegionSchemeProvider {
 public:
   explicit SemanticVisitor(
       TargetInfo target = TargetInfo::host(),
@@ -126,8 +129,15 @@ public:
   void setCancellation(const std::atomic<bool> *cancellation);
   // Offer review-only scaffolds for ordinary enums in the edited source.
   void setEnumSwitchCaseSuggestions(bool enabled);
+  // Keep what lambdaScheme needs from checked generic lambdas. Set before
+  // check(); without it those schemes are incomplete.
+  void setLambdaSchemeRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
+  using ConstantProgramObserver =
+      std::function<void(const HirProgram &, const FunctionDecl *)>;
+  // FrontendOptions::onConstantProgram. Set before check().
+  void setConstantProgramObserver(ConstantProgramObserver observer);
   using MacroUnitObserver =
       std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
   void setMacroUnitObserver(MacroUnitObserver observer);
@@ -137,6 +147,7 @@ public:
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
+  void setDeclarationsOnly(bool enabled);
   [[nodiscard]] bool cancelled() const;
   // Trusted prefix preamble (see SemanticPreambleCache). buildPreamble
   // analyses `prefix`, a program made of a larger program's leading
@@ -226,6 +237,33 @@ public:
   // Deferred bodies a compile-time path needed where they could not be made
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
+
+  // RFC 0021 lifetime schemes, built when asked for. Valid after check()
+  // succeeded and until takeModel().
+  [[nodiscard]] const RegionScheme &
+  regionScheme(const SchemeOwner &owner) override;
+  [[nodiscard]] RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh) override;
+  [[nodiscard]] RegionTypes freshRegionType(const SemanticType &type,
+                                            const RegionSource &fresh) override;
+  [[nodiscard]] const RegionScheme &
+  lambdaScheme(const SemanticType &type) override;
+  [[nodiscard]] RegionTypes
+  writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
+                   const RegionSource &fresh) override;
+  [[nodiscard]] WrittenRegions
+  writtenRegions(const SchemeOwner &body, const Expr &expression,
+                 const RegionSource &fresh) override;
+  [[nodiscard]] std::vector<SchemeOwner>
+  intrinsicDeclarations(IntrinsicKind kind) override;
+  [[nodiscard]] std::vector<const Stmt *> declarations() override;
+  // Every declaration that has a scheme, in declaration order, or those of
+  // one source unit.
+  [[nodiscard]] std::vector<SchemeOwner>
+  regionSchemeOwners(SourceUnitId unit = 0);
 
 private:
   friend class Frontend;

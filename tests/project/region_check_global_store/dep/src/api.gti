@@ -1,0 +1,7 @@
+export module words;
+import std.string;
+
+export namespace words {
+mut std::string_view kept = "none";
+void store(std::string_view text) { kept = text; }
+}

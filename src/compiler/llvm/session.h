@@ -122,6 +122,13 @@ public:
   void recordBody(MirBodyAddress address, llvm::Function &function) {
     bodies_.emplace_back(address, &function);
   }
+  [[nodiscard]] std::optional<MirBodyAddress>
+  bodyOf(const llvm::Function &function) const {
+    const auto found =
+        std::ranges::find(bodies_, &function,
+                          &std::pair<MirBodyAddress, llvm::Function *>::second);
+    return found == bodies_.end() ? std::nullopt : std::optional(found->first);
+  }
   [[nodiscard]] bool hasSourceDefinition(HirFunctionInstanceId id,
                                          const llvm::Function &function) const;
   // One shared private constant per distinct text literal in this module.

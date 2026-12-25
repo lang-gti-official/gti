@@ -20,7 +20,12 @@ std::string_view takeField(std::string_view &bytes,
 void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
-inline constexpr std::string_view packageMagic = "gti.package-code.9\n";
+// All of one length: the reader takes the magic off by its size.
+inline constexpr std::string_view packageMagic = "gti.package-code.B\n";
+inline constexpr std::string_view namedStoresPackageMagic =
+    "gti.package-code.A\n";
+inline constexpr std::string_view retentionPackageMagic =
+    "gti.package-code.9\n";
 inline constexpr std::string_view effectPackageMagic = "gti.package-code.8\n";
 inline constexpr std::string_view entryPackageMagic = "gti.package-code.7\n";
 inline constexpr std::string_view indexedPackageMagic = "gti.package-code.6\n";
@@ -36,6 +41,7 @@ struct PackageArchive {
   std::string nativeClosure;
   PackageStorageEffects storage;
   PackageRetentions retentions;
+  PackageRelations relations;
   std::set<std::string> checkedUnits;
   std::map<std::string, CheckedPackageFunctions> checkedFunctions;
   std::map<std::string, CheckedPackageTypes> checkedTypes;

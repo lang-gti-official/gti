@@ -1,0 +1,1 @@
+`gti doc` documents exactly the API a consumer can reach, plus each executable target. It records module documentation, bases, conformances, concept members, constant values and default arguments, accepts `--package`, writes to the package's `build/doc` directory, and reports source errors with their location.

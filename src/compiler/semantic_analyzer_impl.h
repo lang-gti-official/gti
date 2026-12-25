@@ -110,6 +110,62 @@ struct BindingDependency {
   return next.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Reads a model for a staged constant instead of copying it: while open, no
+// lookup records a demand in the model, and `lent` is the synthesised
+// function its readers see. Only a model whose reads nothing else observes
+// qualifies (SemanticModel::onlyDemandObservesReads). A null model makes the
+// scope inert.
+class StagedModelReading {
+public:
+  StagedModelReading(const SemanticModel *model,
+                     const SemanticModel::LentFunction *lent)
+      : model(model), lent(lent) {
+    if (model == nullptr)
+      return;
+    assert(model->onlyDemandObservesReads());
+    sink = model->setFunctionDemandSink(nullptr);
+    previous = model->lendFunction(lent);
+  }
+  ~StagedModelReading() {
+    if (model != nullptr)
+      restore();
+  }
+  StagedModelReading(const StagedModelReading &) = delete;
+  StagedModelReading &operator=(const StagedModelReading &) = delete;
+
+  // A query the enclosing analyzer answers for itself while the scope is
+  // open: it reads the model exactly as it does outside the scope.
+  class Suspended {
+  public:
+    explicit Suspended(const StagedModelReading *reading)
+        : reading(reading && reading->model ? reading : nullptr) {
+      if (this->reading != nullptr)
+        this->reading->restore();
+    }
+    ~Suspended() {
+      if (reading == nullptr)
+        return;
+      reading->model->setFunctionDemandSink(nullptr);
+      reading->model->lendFunction(reading->lent);
+    }
+    Suspended(const Suspended &) = delete;
+    Suspended &operator=(const Suspended &) = delete;
+
+  private:
+    const StagedModelReading *reading;
+  };
+
+private:
+  void restore() const {
+    model->setFunctionDemandSink(sink);
+    model->lendFunction(previous);
+  }
+  const SemanticModel *model;
+  const SemanticModel::LentFunction *lent;
+  std::unordered_set<FunctionId> *sink = nullptr;
+  const SemanticModel::LentFunction *previous = nullptr;
+};
+
 class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
@@ -286,6 +342,29 @@ public:
   // fact, diagnostic, or identity counter survives this operation.
   void resetRequestState(const Program *program);
 
+  // Lifetime schemes (semantic_region_schemes.cpp). Null until one is asked
+  // for.
+  class RegionSchemes;
+  std::shared_ptr<RegionSchemes> regionSchemes;
+  [[nodiscard]] RegionSchemes &regionSchemeBuilder();
+  const RegionScheme &regionScheme(const SchemeOwner &owner);
+  RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh);
+  RegionTypes freshRegionType(const SemanticType &type,
+                              const RegionSource &fresh);
+  const RegionScheme &lambdaScheme(const SemanticType &type);
+  RegionTypes writtenLocalType(const SchemeOwner &body,
+                               const VariableDecl &local,
+                               const RegionSource &fresh);
+  WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
+                                const RegionSource &fresh);
+  std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
+  std::vector<const Stmt *> regionDeclarations() const;
+  std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
+
   [[nodiscard]] bool rawAuditEnabled() const {
     return rawPointerAudit != RawPointerAuditMode::Off;
   }
@@ -314,12 +393,18 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  // Whether specializedLambdaCalls is filled.
+  bool recordsLambdaSchemes = false;
+  // Workers share the request's StagedConstantResults, which carries it.
+  SemanticVisitor::ConstantProgramObserver onConstantProgram;
   SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
+  // FrontendOptions::declarationsOnly.
+  bool declarationsOnly = false;
   bool analysisCancelled = false;
   void throwIfCancelled() const {
     if (enforceErrorLimit && compileLimits.errorLimit != 0) {
@@ -2416,6 +2501,7 @@ private:
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
+    SemanticVisitor::ConstantProgramObserver onProgram;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -5432,6 +5518,8 @@ private:
 
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
+  // Whether a written type names a lifetime anywhere in it.
+  [[nodiscard]] static bool writesLifetimes(const TypeRef &type);
   [[nodiscard]] std::optional<LambdaInfo>
   lambdaInfoFor(const SemanticType &type) const;
 
@@ -5700,6 +5788,15 @@ private:
 
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);
+
+  // The first lifetime name that `application` writes and that no lifetime
+  // parameter of the concept takes; `_` names none.
+  [[nodiscard]] static const Token *
+  surplusConceptLifetime(const ConceptApplication &application,
+                         const RegisteredConcept &conceptInfo);
+  [[nodiscard]] static std::string
+  surplusConceptLifetimeMessage(const Token &lifetime,
+                                const RegisteredConcept &conceptInfo);
 
   void resolveTypeAliasDependencies(const TypeRef &type,
                                     const std::vector<std::string> &scope);
@@ -6277,6 +6374,11 @@ private:
   // Whether a provisional summary grew in the current evaluation.
   bool provisionalTextBorrowGrew = false;
 
+  // Reports an override that writes `this` on its text result although the
+  // text of its root, which writes no lifetime, does not borrow the receiver.
+  void validateWrittenTextOverride(const FunctionDecl &stmt,
+                                   const FunctionInfo &function);
+
   // Whether `function`'s summary is still being computed: a call to it is
   // recursive and reads its current approximation.
   [[nodiscard]] bool textBorrowSummaryInProgress(const FunctionInfo &function);
@@ -6655,6 +6757,7 @@ private:
   [[nodiscard]] bool isMutexLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool isMemoryLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isStorageLibraryUnit(SourceUnitId sourceUnit) const;
   struct TextViewOverload {
     const CallableCandidate *candidate;
     std::vector<std::size_t> ephemeralBorrowArguments;
@@ -7529,6 +7632,15 @@ private:
   bindResultUseStep(std::vector<SemanticType> targets) {
     return {.kind = ResultUseStep::Kind::Bind, .targets = std::move(targets)};
   }
+  // The Bind step for the argument of `operation` on `receiver`; none when
+  // its parameter is not known.
+  [[nodiscard]] std::optional<ResultUseStep>
+  operatorArgumentUse(const SemanticType &receiver,
+                      OverloadedOperator operation) const;
+  // Analyzes a subscript's index or a compound assignment's right operand.
+  [[nodiscard]] SemanticType
+  analyzeOperatorArgument(const ExprPtr &argument, const SemanticType &receiver,
+                          std::optional<OverloadedOperator> operation);
   // The Bind step for each argument of `expr`, from the parameters at its
   // position in every candidate of the callee; none when they are not known.
   [[nodiscard]] std::vector<std::optional<ResultUseStep>>
@@ -8682,6 +8794,9 @@ private:
     using InstanceLambdaCalls =
         std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
     std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
+    // The same for a generic lambda's checked bodies in an instance. Only
+    // lifetime schemes read these.
+    std::shared_ptr<InstanceLambdaCalls> specializedLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;

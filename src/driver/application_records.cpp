@@ -24,7 +24,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-15";
+constexpr std::string_view schema = "gti-application-records-19";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -50,6 +50,12 @@ public:
   void number(std::uint64_t value) {
     for (int i = 0; i < 8; ++i)
       bytes.push_back(static_cast<char>(value >> (8 * i)));
+  }
+  // One byte for each seven bits, for tables with many small numbers.
+  void compact(std::uint64_t value) {
+    for (; value >= 0x80; value >>= 7)
+      bytes.push_back(static_cast<char>(value | 0x80));
+    bytes.push_back(static_cast<char>(value));
   }
   std::string bytes;
 };
@@ -82,6 +88,21 @@ public:
                << (8 * i);
     bytes.remove_prefix(8);
     return value;
+  }
+  std::uint64_t compact() {
+    std::uint64_t value = 0;
+    for (int shift = 0; shift < 64; shift += 7) {
+      if (bytes.empty())
+        break;
+      const auto byte = static_cast<unsigned char>(bytes.front());
+      bytes.remove_prefix(1);
+      if (shift == 63 && byte > 1)
+        break;
+      value |= static_cast<std::uint64_t>(byte & 0x7f) << shift;
+      if (byte < 0x80)
+        return value;
+    }
+    throw std::invalid_argument("invalid compact number");
   }
   [[nodiscard]] bool done() const { return bytes.empty(); }
 
@@ -184,32 +205,14 @@ std::string embeddedIn(const SourceUnit &unit) {
   return result;
 }
 
-// Program storage, by name.
-std::map<std::string, SymbolId>
-storageIn(const FrontendResult &built,
-          const PersistentInstanceIdentities &ids) {
-  std::map<std::string, SymbolId> result;
-  const auto add = [&](SymbolId symbol, HirClassInstanceId owner) {
-    auto name = applicationStorage(built.semantics, built.sourceGraph, symbol);
-    if (owner)
-      name = name.empty() || ids.classes[owner - 1].empty()
-                 ? std::string()
-                 : name + ' ' + ids.classes[owner - 1];
-    const auto [row, unique] = result.emplace(std::move(name), symbol);
-    if (!unique && row->second != symbol)
-      row->second = 0;
-  };
-  for (const auto &step : built.mir.programInitializationPlan().steps)
-    add(step.symbol, step.ownerClass);
-  for (const auto &row : built.mir.threadLocalStorage())
-    add(row.symbol, 0);
-  std::map<SymbolId, unsigned> uses;
-  for (const auto &[name, symbol] : result)
-    ++uses[symbol];
-  std::erase_if(result, [&](const auto &row) {
-    return row.first.empty() || row.second == 0 || uses[row.second] > 1;
-  });
-  return result;
+// The function whose definition contains `position`. Empty if none.
+std::string signatureAt(const SourceText &source, std::size_t position) {
+  const auto next = std::ranges::upper_bound(source.functions, position, {},
+                                             &SourceFunction::start);
+  if (next == source.functions.begin())
+    return {};
+  const auto &function = *std::prev(next);
+  return position < function.end ? function.signature : std::string();
 }
 
 // Names that code can use without writing them.
@@ -567,6 +570,7 @@ void ApplicationRecords::save(
                             : Recheck::Compare});
       });
   auto calls = directCalls(built, *entry);
+  std::map<std::string, SourceText> parsed;
   Writer out;
   out.text(schema);
   out.text(producer_);
@@ -620,6 +624,8 @@ void ApplicationRecords::save(
         own ? readSource(*text, path, unit.proceduralSourceGroups)
             : std::nullopt;
     out.number(parsedUnit.has_value());
+    if (parsedUnit)
+      parsed.emplace(path, *parsedUnit);
     if (parsedUnit) {
       std::map<std::string, std::vector<FunctionUse>> uses;
       const auto &sites = calls[path];
@@ -737,12 +743,28 @@ void ApplicationRecords::save(
       out.number(write);
     }
     out.text(row->retention);
+    out.text(encodeRegionRelations(row->relations));
   }
-  const auto storage = storageIn(built, ids);
-  out.number(storage.size());
-  for (const auto &[identity, symbol] : storage) {
-    out.text(identity);
-    out.number(symbol);
+  auto data = programData(
+      built, ids, [&](const std::string &path, std::size_t position) {
+        const auto found = parsed.find(path);
+        return found == parsed.end() ? std::string()
+                                     : signatureAt(found->second, position);
+      });
+  data.describe(definitions.storage, ids);
+  out.number(data.storage.size());
+  for (const auto &datum : data.storage) {
+    out.text(datum.file);
+    out.text(datum.function);
+    out.text(datum.name);
+    out.text(datum.facts);
+    out.number(datum.symbol);
+  }
+  out.text(data.initializers);
+  out.number(data.dispatch.size());
+  for (const auto &[type, table] : data.dispatch) {
+    out.text(type);
+    out.text(table);
   }
   out.number(definitions.state.size());
   for (const auto &symbol : definitions.state)
@@ -797,15 +819,26 @@ void ApplicationRecords::save(
               validApplicationDemandGraph(*built.applicationDemands)
           ? &*built.applicationDemands
           : nullptr;
-  out.number(demandGraph != nullptr);
+  out.number(demandGraph ? 1 : built.applicationDemandsTooLarge ? 2 : 0);
   if (demandGraph) {
+    // Thousands of declarations share each source path.
+    std::map<std::string_view, std::size_t> paths;
+    for (const auto &root : demandGraph->roots)
+      if (root.source)
+        paths.emplace(root.source->source, 0);
+    out.number(paths.size());
+    std::size_t nextPath = 0;
+    for (auto &[path, index] : paths) {
+      out.text(path);
+      index = nextPath++;
+    }
     out.number(demandGraph->roots.size());
     for (const auto &root : demandGraph->roots) {
       out.number(static_cast<unsigned>(root.kind));
       out.number(static_cast<unsigned>(root.phase));
       out.number(root.source.has_value());
       if (root.source) {
-        out.text(root.source->source);
+        out.number(paths.at(root.source->source));
         out.number(root.source->start);
         out.number(root.source->end);
         out.number(static_cast<std::uint64_t>(root.source->line));
@@ -815,14 +848,14 @@ void ApplicationRecords::save(
     for (const auto &node : demandGraph->nodes) {
       out.number(static_cast<unsigned>(node.kind));
       out.text(node.identity);
-      out.number(node.unresolvedOwner);
+      out.number((node.unresolvedOwner ? 1U : 0U) | (node.fixedBody ? 2U : 0U));
       out.text(node.shape);
     }
     out.number(demandGraph->edges.size());
     for (const auto &edge : demandGraph->edges) {
-      out.number(edge.from);
-      out.number(edge.to);
-      out.number(static_cast<unsigned>(edge.phase));
+      out.compact(edge.from);
+      out.compact(edge.to);
+      out.compact(static_cast<unsigned>(edge.phase));
     }
   }
   out.number(indirect.has_value());
@@ -1033,12 +1066,22 @@ bool ApplicationRecords::read() {
       row.storage.emplace(symbol, in.number() != 0);
     }
     row.retention = in.text();
+    row.relations = decodeRegionRelations(in.text());
     row.symbol = bodies_.at({unsigned(MirBodyKind::Function), identity}).symbol;
     functions_.emplace(identity, std::move(row));
   }
+  data_.storage.resize(in.number());
+  for (auto &datum : data_.storage) {
+    datum.file = in.text();
+    datum.function = in.text();
+    datum.name = in.text();
+    datum.facts = in.text();
+    datum.symbol = in.number();
+  }
+  data_.initializers = in.text();
   for (auto count = in.number(); count != 0; --count) {
-    const auto identity = in.text();
-    storage_.emplace(identity, in.number());
+    const auto type = in.text();
+    data_.dispatch.emplace(type, in.text());
   }
   for (auto count = in.number(); count != 0; --count)
     base_.state.insert(in.text());
@@ -1075,8 +1118,9 @@ bool ApplicationRecords::read() {
     }
   }
   const auto demandGraphPresent = in.number();
-  if (demandGraphPresent > 1)
+  if (demandGraphPresent > 2)
     throw std::invalid_argument("invalid application demand graph marker");
+  demandGraphTooLarge_ = demandGraphPresent == 2;
   if (demandGraphPresent == 1) {
     using Graph = ApplicationDemandGraph;
     auto &graph = demandGraph_.emplace();
@@ -1097,12 +1141,17 @@ bool ApplicationRecords::read() {
       stringBytes += value.size();
       return value;
     };
-    const auto small = [&](std::uint64_t limit) {
-      const auto value = in.number();
+    const auto within = [](std::uint64_t value, std::uint64_t limit) {
       if (value > limit)
         throw std::invalid_argument("invalid application demand field");
       return value;
     };
+    const auto small = [&](std::uint64_t limit) {
+      return within(in.number(), limit);
+    };
+    std::vector<std::string> paths;
+    for (auto left = small(Graph::maxRows); left != 0; --left)
+      paths.push_back(text(Graph::maxSourcePathBytes));
     const auto roots = count();
     graph.roots.reserve(roots);
     for (std::size_t i = 0; i < roots; ++i) {
@@ -1113,11 +1162,14 @@ bool ApplicationRecords::read() {
           static_cast<HirDemandTrace::Phase>(
               small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)))};
       if (small(1)) {
-        const auto source = text(Graph::maxSourcePathBytes);
+        const auto path = in.number();
+        if (path >= paths.size())
+          throw std::invalid_argument("invalid application demand path");
         const auto start = in.number();
         const auto end = in.number();
         const auto line = small(std::numeric_limits<int>::max());
-        root.source = SourceSpan{source, start, end, static_cast<int>(line)};
+        root.source =
+            SourceSpan{paths[path], start, end, static_cast<int>(line)};
       }
       graph.roots.push_back(std::move(root));
     }
@@ -1127,18 +1179,22 @@ bool ApplicationRecords::read() {
       const auto kind = static_cast<HirDemandTrace::Kind>(
           small(static_cast<unsigned>(HirDemandTrace::Kind::Enum)));
       auto identity = text(Graph::maxIdentityBytes);
-      const bool unresolved = small(1) != 0;
+      const auto owner = small(3);
       auto shape = text(Graph::maxIdentityBytes);
-      graph.nodes.push_back(
-          {kind, std::move(identity), unresolved, std::move(shape)});
+      graph.nodes.push_back({.kind = kind,
+                             .identity = std::move(identity),
+                             .unresolvedOwner = (owner & 1) != 0,
+                             .shape = std::move(shape),
+                             .fixedBody = (owner & 2) != 0});
     }
     const auto edges = count();
     graph.edges.reserve(edges);
     for (std::size_t i = 0; i < edges; ++i) {
-      const auto from = small(Graph::maxRows);
-      const auto to = small(Graph::maxRows);
+      const auto from = within(in.compact(), Graph::maxRows);
+      const auto to = within(in.compact(), Graph::maxRows);
       const auto phase = static_cast<HirDemandTrace::Phase>(
-          small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)));
+          within(in.compact(),
+                 static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)));
       graph.edges.push_back({static_cast<Graph::Index>(from),
                              static_cast<Graph::Index>(to), phase});
     }
@@ -1588,6 +1644,7 @@ ApplicationRecords::entries() const {
       result->storage.emplace(row.contract, row.storage);
     if (!row.retention.empty())
       result->retentions.emplace(row.contract, row.retention);
+    result->relations.emplace(row.contract, row.relations);
   }
   return result;
 }
@@ -1597,8 +1654,15 @@ bool ApplicationRecords::checkDiagnosticPointers(
     const std::set<BodyName> &reverifiedFormers) {
   if (!diagnosticPointers_)
     return true;
-  if (!built.diagnosticPointers)
+  const auto reject = [](int reason, const BodyName &body) {
+    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+        trace && std::string_view(trace) == "1")
+      std::fprintf(stderr, "gti diagnostic pointer miss: %d (%u:%s)\n", reason,
+                   body.first, body.second.c_str());
     return false;
+  };
+  if (!built.diagnosticPointers)
+    return reject(1, {});
   const auto &before = *diagnosticPointers_;
   const auto &current = *built.diagnosticPointers;
   if (!std::ranges::includes(before.functions, current.functions) ||
@@ -1607,7 +1671,7 @@ bool ApplicationRecords::checkDiagnosticPointers(
                              current.indirect.adapterFunctions) ||
       !std::ranges::includes(before.indirect.pointerLambdas,
                              current.indirect.pointerLambdas))
-    return false;
+    return reject(2, {});
   const auto covers = [](const auto &recorded, const auto &observed) {
     return std::ranges::all_of(observed, [&](const auto &entry) {
       const auto prior = recorded.find(entry.first);
@@ -1617,7 +1681,7 @@ bool ApplicationRecords::checkDiagnosticPointers(
   };
   if (!covers(before.formations, current.formations) ||
       !covers(before.adapterFormations, current.adapterFormations))
-    return false;
+    return reject(3, {});
 
   // Omitted diagnostic code still contributes its old formations. Require a
   // full build if an inventoried application's formation site changed or was
@@ -1674,34 +1738,39 @@ bool ApplicationRecords::checkDiagnosticPointers(
   if (!keepsFormations(before.formations, current.formations, true) ||
       !keepsFormations(before.adapterFormations, current.adapterFormations,
                        false))
-    return false;
+    return reject(4, {});
   for (const auto &[target, formers] : before.adapterFormations)
     if (compiled.contains(target) || !untouched(target))
-      return false;
+      return reject(5, target);
   for (const auto &id : before.lambdas) {
     const BodyName key{unsigned(MirBodyKind::Lambda), id};
     // An application-owned target can disappear from the diagnostic view;
     // its unchanged owner is the witness for the omitted formation. The
     // executable owner checks apply independently to present replacements.
     if (before.applicationOwners.contains(key) && !untouched(key))
-      return false;
+      return reject(6, key);
   }
-  for (const auto &body : *before.storageFreeClosure) {
-    const bool present =
-        current.visibleBodies.contains(body) || compiled.contains(body);
+  // Every body that this build replaces must be proved again. Another one
+  // still runs as recorded, and so do the calls and cleanups it makes: this
+  // partial program may see it without seeing all that it can reach.
+  for (const auto &body : *before.storageFreeClosure)
     if (current.ambiguousBodies.contains(body) ||
-        (present && !current.storageFreeBodies.contains(body)) ||
-        (!present && !untouched(body)))
-      return false;
-  }
+        (!current.storageFreeBodies.contains(body) &&
+         (compiled.contains(body) || !untouched(body))))
+      return reject(7, body);
   return true;
 }
 
 std::optional<LlvmReplacement>
 ApplicationRecords::replacement(const FrontendResult &built,
                                 bool closeCallers) {
+  widened_ = false;
   if (built.diagnosticDemandProofMissing)
-    return miss("the diagnostic demand closure changed or lacks provenance"),
+    return miss(demandGraphTooLarge_ || built.applicationDemandsTooLarge
+                    ? "the program uses more functions and types than the "
+                      "record of a build can hold"
+                    : "the diagnostic demand closure changed or lacks "
+                      "provenance"),
            std::nullopt;
   if (testSuite_ && built.testCases != testCases_)
     return miss("the test catalog changed"), std::nullopt;
@@ -1993,9 +2062,8 @@ ApplicationRecords::replacement(const FrontendResult &built,
         raises(built.mir, key.first, key.second) != before)
       return miss("code that uses an edited function cannot be found"),
              std::nullopt;
-  for (const auto &[name, symbol] : storageIn(built, ids))
-    if (const auto found = storage_.find(name); found != storage_.end())
-      result.storage.emplace(symbol, found->second);
+  if (!matchStorage(built, ids, result.storage))
+    return std::nullopt;
   return result;
 }
 
@@ -2039,6 +2107,72 @@ ApplicationRecords::warnings(std::vector<Diagnostic> found) const {
 
 bool ApplicationRecords::recordable(const std::vector<Diagnostic> &rows) {
   return std::ranges::all_of(rows, isRecordable);
+}
+
+FunctionAt ApplicationRecords::functionAt() {
+  return [this](const std::string &path, std::size_t position) {
+    const auto unit = std::ranges::find(units_, path, &Unit::path);
+    const auto *source =
+        unit != units_.end() && !unit->text.empty() ? read(path) : nullptr;
+    return source ? signatureAt(*source, position) : std::string();
+  };
+}
+
+// The edit defines no storage. It links to the recorded datum of the same
+// identity, and leaves alone those that it does not compile the function of.
+bool ApplicationRecords::matchStorage(const FrontendResult &built,
+                                      const PersistentInstanceIdentities &ids,
+                                      std::map<SymbolId, SymbolId> &symbols) {
+  currentIds_ = ids;
+  currentData_ = programData(built, ids, functionAt());
+  if (!data_.sameDispatch(currentData_))
+    return miss("a dispatch table changed");
+  std::map<std::string, std::vector<std::size_t>> current, recorded;
+  for (std::size_t i = 0; i < currentData_.storage.size(); ++i)
+    current[currentData_.storage[i].identity()].push_back(i);
+  for (std::size_t i = 0; i < data_.storage.size(); ++i)
+    recorded[data_.storage[i].identity()].push_back(i);
+  storageMatches_.clear();
+  for (const auto &[identity, rows] : current) {
+    const auto found = recorded.find(identity);
+    if (found == recorded.end() || found->second.size() != rows.size())
+      return miss("static storage was added or removed");
+    // The backend's facts must agree pair by pair, so any pairing will do.
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      storageMatches_.emplace_back(rows[i], found->second[i]);
+      symbols.emplace(currentData_.storage[rows[i]].symbol,
+                      data_.storage[found->second[i]].symbol);
+    }
+  }
+  for (const auto &[identity, rows] : recorded) {
+    if (current.contains(identity))
+      continue;
+    const auto &datum = data_.storage[rows.front()];
+    const auto unit = std::ranges::find(units_, datum.file, &Unit::path);
+    // Another file than the application's is the same file as before. What
+    // its data was computed from is too, or this would be a whole build.
+    if (unit == units_.end() || unit->text.empty())
+      continue;
+    const auto *source = read(datum.file);
+    const auto function =
+        source ? std::ranges::find(source->functions, datum.function,
+                                   &SourceFunction::signature)
+               : decltype(source->functions.begin()){};
+    if (datum.function.empty() || !source ||
+        function == source->functions.end() ||
+        edited_.contains({datum.file, function->position}))
+      return miss("static storage was added or removed");
+  }
+  return true;
+}
+
+bool ApplicationRecords::keepsStorage(const std::vector<LlvmStorage> &rows) {
+  currentData_.describe(rows, currentIds_);
+  for (const auto &[now, before] : storageMatches_)
+    if (const auto &facts = currentData_.storage[now].facts;
+        facts.empty() || facts != data_.storage[before].facts)
+      return miss("the type or contents of static storage changed");
+  return true;
 }
 
 bool ApplicationRecords::miss(std::string_view reason) {

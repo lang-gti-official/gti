@@ -25,6 +25,11 @@ public std API in ordinary GTI
 ## Standard library modules
 
 Standard library interfaces use explicit source modules.
+`std.package.archive` provides an owning in-memory package writer and reader.
+Its source API uses a versioned runtime C boundary for bounded byte transfer;
+the runtime and driver share the package codec, so public inspection uses the
+same archive validation as package installation. `std.package` itself remains
+the synthetic package-name/version interface.
 `import std.name;` resolves through `stdlib/module-map.json`;
 `import std;` selects the map’s portable aggregate. The former `stdlib/modules`
 wrappers and legacy republication are removed. Keeping canonical source paths
