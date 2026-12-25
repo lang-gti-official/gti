@@ -909,6 +909,221 @@
    "name": "i1092_erased_assigned_beside_unsafe",
    "got": "accept",
    "report": "#1092"
+  },
+  {
+   "name": "i1422_constructor_base",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_bound_local",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_braced",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_called",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_derived_member_init",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_lambda",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_member",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_member_init",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_method",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_nested_construction",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_nested_member",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_relayed",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_returned",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_returned_twice",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_static_factory",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_temporary",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_recursive",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_mutually_recursive",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_capture",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_in_caller",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_base_field",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_base_field_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_member_method",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_member_method_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_nested_field",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_nested_field_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_helper",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_virtual_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_relay",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_view",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_text",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_numbers",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_point",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_maybe",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_element",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_front",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_pointee",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_cleared_after",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_local_through_virtual_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_one_lifetime_for_list_and_elements",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1409_result_of_guard_method",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "i1409_result_of_lambda_given_guard",
+   "got": "accept",
+   "report": "#1409"
   }
  ],
  "new": [
