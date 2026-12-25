@@ -1,0 +1,37 @@
+// An enum may not change or move while a reference restored from its erased object is used.
+//@ check-fail
+import std.memory;
+import std.string_view;
+import std.utility;
+
+enum class Plain { idle, complete };
+enum class Text { none, some(std::string_view value) };
+
+int length(Text& item) {
+  switch (item) {
+  case Text::none: return 0;
+  case Text::some(auto& value): return value.size() == 3u64 ? 1 : 2;
+  }
+}
+int plain_changed() {
+  mut Plain item = Plain::idle;
+  std::erased_object& erased = std::erase_ref(item);
+  Plain& restored = unsafe { std::restore_ref<Plain>(erased) };
+  item = Plain::complete;  //~ ERROR GTI-S2017
+  return restored == Plain::complete ? 0 : 1;
+}
+int text_changed() {
+  mut Text item = Text::none;
+  std::erased_object& erased = std::erase_ref(item);
+  Text& restored = unsafe { std::restore_ref<Text>(erased) };
+  item = Text::some("abc");  //~ ERROR GTI-S2017
+  return length(restored);
+}
+int text_moved() {
+  Text item = Text::some("abc");
+  std::erased_object& erased = std::erase_ref(item);
+  Text& restored = unsafe { std::restore_ref<Text>(erased) };
+  Text other = std::move(item);  //~ ERROR GTI-S2017
+  return length(restored) + length(other);
+}
+int main() { return plain_changed() + text_changed() + text_moved(); }

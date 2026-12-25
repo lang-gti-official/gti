@@ -1,0 +1,48 @@
+// A reference to an enum that is restored from an erased object keeps that object's borrow.
+//@ run-pass
+import std.memory;
+import std.string_view;
+
+enum class Plain { idle, complete };
+enum class Number { none, some(int value) };
+enum class Nested { none, some(Plain value) };
+enum class Text { none, some(std::string_view value) };
+
+int plain() {
+  mut Plain item = Plain::idle;
+  {
+    mut std::erased_object& erased = std::erase_mut(item);
+    unsafe { std::restore_mut<Plain>(erased) = Plain::complete; }
+  }
+  std::erased_object& erased = std::erase_ref(item);
+  Plain& restored = unsafe { std::restore_ref<Plain>(erased) };
+  return restored == Plain::complete ? 0 : 1;
+}
+int number() {
+  Number item = Number::some(3);
+  std::erased_object& erased = std::erase_ref(item);
+  Number& restored = unsafe { std::restore_ref<Number>(erased) };
+  switch (restored) {
+  case Number::none: return 2;
+  case Number::some(auto& value): return value == 3 ? 0 : 2;
+  }
+}
+int nested() {
+  Nested item = Nested::some(Plain::complete);
+  std::erased_object& erased = std::erase_ref(item);
+  Nested& restored = unsafe { std::restore_ref<Nested>(erased) };
+  switch (restored) {
+  case Nested::none: return 4;
+  case Nested::some(auto& value): return value == Plain::complete ? 0 : 4;
+  }
+}
+int text() {
+  Text item = Text::some("abc");
+  std::erased_object& erased = std::erase_ref(item);
+  Text& restored = unsafe { std::restore_ref<Text>(erased) };
+  switch (restored) {
+  case Text::none: return 8;
+  case Text::some(auto& value): return value.size() == 3u64 ? 0 : 8;
+  }
+}
+int main() { return plain() + number() + nested() + text(); }

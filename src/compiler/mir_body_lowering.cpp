@@ -11037,6 +11037,25 @@ private:
                        });
   }
 
+  // An enum with only numbers in its payload, or with none, holds nothing that
+  // a reference to it would have to keep.
+  [[nodiscard]] bool
+  enumPayloadMayHoldDependencies(const SemanticType &type) const {
+    const auto owner = std::find_if(
+        program.enumDeclarations().begin(), program.enumDeclarations().end(),
+        [&](const auto &candidate) { return candidate.type == type; });
+    return owner == program.enumDeclarations().end() ||
+           std::any_of(owner->enumerators.begin(), owner->enumerators.end(),
+                       [&](const auto &alternative) {
+                         return std::any_of(alternative.payloadTypes.begin(),
+                                            alternative.payloadTypes.end(),
+                                            [&](const SemanticType &payload) {
+                                              return mayHoldValueDependencies(
+                                                  payload);
+                                            });
+                       });
+  }
+
   [[nodiscard]] bool borrowsCarrierStorage(const HirValue &value) const {
     if (value.info.category != ValueCategory::Place)
       return false;
@@ -11081,6 +11100,11 @@ private:
              parameters[value.borrowArgument].kind != SemanticType::Reference &&
              parameters[value.borrowArgument].kind != SemanticType::TypePack;
     }();
+    // A reference restored from an erased object already carries its loan.
+    const bool restored =
+        value.borrowOrigin == BorrowOriginKind::Argument &&
+        value.borrowArgument < value.parameterTypes.size() &&
+        opaqueWitnessReference(value.parameterTypes[value.borrowArgument]);
     if (value.info.type.kind == SemanticType::StringView ||
         value.info.type.kind == SemanticType::CString ||
         // A payload enum holding a reference or text is a carrier with a shell
@@ -11091,7 +11115,9 @@ private:
          (value.info.traits.containsBorrowedState ||
           (!byValueArgumentOrigin &&
            mirTypeMayHoldDependencies(value.info.type, value.info.traits) &&
-           mayHoldValueDependencies(value.info.type)))))
+           (value.info.type.kind == SemanticType::Enum
+                ? !restored && enumPayloadMayHoldDependencies(value.info.type)
+                : mayHoldValueDependencies(value.info.type))))))
       return true;
     // Erasure removes the visible referent layout, not the addressable
     // shell's lifetime or its inherited owners. Preserve the selected
