@@ -885,7 +885,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
     std::vector<Statement> statements;
 
     explicit Locations(const HirBody &body,
-                       std::vector<std::shared_ptr<const Stmt>> &owners) {
+                       std::vector<std::shared_ptr<const void>> &owners) {
       values.reserve(body.values.size());
       for (const auto &v : body.values)
         values.push_back({v.id, v.source});
@@ -900,7 +900,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
     }
   };
 
-  std::vector<std::shared_ptr<const Stmt>> sourceOwners;
+  std::vector<std::shared_ptr<const void>> sourceOwners;
   std::vector<Locations> functions, constructors, destructors;
 
   // A procedural closure keeps no HIR locations: its verified unit maps
