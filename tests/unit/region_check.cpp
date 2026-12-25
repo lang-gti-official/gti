@@ -58,7 +58,10 @@ int check(std::string_view what, const std::string &source,
   // The program is one that the compiler refuses today for the same reason.
   if (pastRefusals)
     options.overlook = [](const Diagnostic &error) {
-      return error.code == "GTI-S2127" || error.code == "GTI-S2017";
+      return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+             error.code == "GTI-S2045" ||
+             (error.code == "GTI-S2022" &&
+              error.message.starts_with("A consuming reference result"));
     };
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
@@ -2253,6 +2256,412 @@ int main() {
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
 }
 
+// A temporary without a destructor ends where its own full expression does: on
+// every way out of it, and not with a statement that a macro runs inside it.
+GTI_UNIT_TEST(region_check_full_expressions) {
+  return check("full expressions", R"(
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+class Plain {
+public:
+  int n;
+  Plain(int n) : n(n) {}
+  V<_> view(int by) { return V<_>(this.n); }
+  int size(int by) { return this.n + by; }
+};
+int sum(V<_> view, int by) { return view.p + by; }
+expected<int, int> check(int x) {
+  if (x > 5) { return unexpected<int>(1); }
+  return x;
+}
+#macro int inner(int by) {
+  int here = by;
+  int& alias = here;
+  return alias;
+}
+#macro int dies(int by) {
+  V<_> kept = Plain(by).view(by);
+  return kept.p;
+}
+expected<int, int> kept() {
+  V<_> kept = Plain(4).view(?check(1));
+  return kept.p;
+}
+expected<int, int> keptAfterTwo() {
+  V<_> kept = Plain(4).view(?check(1) + ?check(2));
+  return kept.p;
+}
+expected<int, int> used() { return sum(Plain(4).view(2), ?check(1)); }
+expected<int, int> usedInTry() { return ?check(sum(Plain(4).view(1), 2)); }
+expected<int, int> keptBehindOr(bool b) {
+  V<_> kept = Plain(4).view(b || ?check(1) > 0 ? 1 : 2);
+  return kept.p;
+}
+expected<int, int> keptInLoop() {
+  int k = 1;
+  mut V<_> kept{k};
+  for (mut int i = 0; i < 2; ++i) {
+    kept = Plain(4).view(?check(i));
+    if (i == 0) { continue; }
+    break;
+  }
+  return kept.p;
+}
+int chosen(bool b) {
+  V<_> kept = Plain(4).view(b ? 1 : 2);
+  return kept.p;
+}
+int besideMacro() { return sum(Plain(4).view(1), inner!(2)); }
+int afterMacro() {
+  V<_> kept = Plain(4).view(inner!(2));
+  return kept.p;
+}
+int insideMacro() { return dies!(2); }
+int main() {
+  [[discard]] kept();
+  [[discard]] keptAfterTwo();
+  [[discard]] keptBehindOr(true);
+  [[discard]] keptInLoop();
+  [[discard]] used();
+  [[discard]] usedInTry();
+  return chosen(true) + besideMacro() + afterMacro() + insideMacro();
+}
+)",
+               {{"kept", rejected, "the end of its storage"},
+                {"keptAfterTwo", rejected, "the end of its storage"},
+                {"keptBehindOr", rejected, "the end of its storage"},
+                {"keptInLoop", rejected, "the end of its storage"},
+                {"used", accepted},
+                {"usedInTry", accepted},
+                {"chosen", rejected, "the end of its storage"},
+                {"besideMacro", accepted},
+                {"afterMacro", rejected, "the end of its storage"},
+                {"insideMacro", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
+// The same where only one way through an expression makes the temporary. Its
+// end is on every way, and says nothing about a borrow that was never made.
+GTI_UNIT_TEST(region_check_conditional_temporaries) {
+  return check("temporaries made on one way", R"(
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+class Plain {
+public:
+  int n;
+  Plain(int n) : n(n) {}
+  V<_> view(int by) { return V<_>(this.n); }
+  V<_> also(bool by) { return V<_>(this.n); }
+  V<_> with(Plain by) { return V<_>(this.n); }
+};
+class Loud { public: int n; Loud(int n) : n(n) {} ~Loud() { int gone = this.n; } V<_> view(int by) { return V<_>(this.n); } };
+expected<int, int> check(int x) { if (x > 5) { return unexpected<int>(1); } return x; }
+bool test(int x) { return x > 2; }
+bool put<lifetime a>(mut V<a>& into, V<a> v) { into = v; return true; }
+int read(V<_> v) { return v.p; }
+expected<int, int> okArg() { int got = read(Plain(4).view(?check(1))); return got; }
+expected<int, int> okTwo() { int got = read(Plain(4).view(?check(1) + ?check(2))); return got; }
+expected<int, int> okLoud() { int got = read(Loud(4).view(?check(1))); return got; }
+expected<int, int> okInner() { int got = read(Plain(4).with(Plain(?check(1)))); return got; }
+expected<int, int> okShort() { int got = read(Plain(4).also(test(1) && ?check(1) > 0)); return got; }
+expected<int, int> okChoice(bool b) { int got = read(Plain(4).view(b ? ?check(1) : 2)); return got; }
+expected<int, int> okAssign() { mut int got = 0; got = read(Plain(4).view(?check(1))); return got; }
+expected<int, int> okLoop() { mut int got = 0; for (mut int i = 0; i < 2; ++i) { got = read(Plain(4).view(?check(i))); if (i == 1) { break; } else { continue; } } return got; }
+int oneAnd(bool b) { bool got = b && read(Plain(4).view(1)) > 0; return got ? 1 : 0; }
+int oneAndLoud(bool b) { bool got = b && read(Loud(4).view(1)) > 0; return got ? 1 : 0; }
+expected<int, int> oneAndTry(bool b) { bool got = b && read(Plain(4).view(?check(1))) > 0; return got ? 1 : 0; }
+int oneArm(bool b) { int got = b ? read(Plain(4).view(1)) : 2; return got; }
+int oneArmLoud(bool b) { int got = b ? read(Loud(4).view(1)) : 2; return got; }
+expected<int, int> oneArmTry(bool b) { int got = b ? read(Plain(4).view(?check(1))) : 2; return got; }
+expected<int, int> twoArmsTry(bool b) { int got = b ? read(Plain(4).view(?check(1))) : read(Loud(5).view(?check(2))); return got; }
+expected<int, int> oneLoop(bool b) { int k = 1; mut V<_> kept{k}; mut int got = 0; for (mut int i = 0; i < 3; ++i) { got += b && read(Loud(4).view(?check(i))) > 0 ? read(kept) : 2; kept = V<_>(k); } return got + kept.p; }
+int badAnd(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Plain(4).view(1)); return kept.p; }
+expected<int, int> badAndTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Plain(4).view(?check(1))); return kept.p; }
+expected<int, int> badAndLoud(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Loud(4).view(?check(1))); return kept.p; }
+expected<int, int> badArmTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b ? put(kept, Plain(4).view(?check(1))) : false; return kept.p; }
+expected<int, int> badAndLoop(bool b) { int k = 1; mut V<_> kept{k}; for (mut int i = 0; i < 2; ++i) { bool did = b && put(kept, Loud(4).view(?check(i))); } return kept.p; }
+int main() { return 0; }
+)",
+               {{"okArg", accepted},
+                {"okTwo", accepted},
+                {"okLoud", accepted},
+                {"okInner", accepted},
+                {"okShort", accepted},
+                {"okChoice", accepted},
+                {"okAssign", accepted},
+                {"okLoop", accepted},
+                {"oneAnd", accepted},
+                {"oneAndLoud", accepted},
+                {"oneAndTry", accepted},
+                {"oneArm", accepted},
+                {"oneArmLoud", accepted},
+                {"oneArmTry", accepted},
+                {"oneLoop", accepted},
+                {"badAnd", rejected, "the end of its storage"},
+                {"badAndTry", rejected, "the end of its storage"},
+                {"badAndLoud", rejected, "the end of its storage"},
+                {"badArmTry", rejected, "the end of its storage"},
+                {"badAndLoop", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
+// What a consumed object borrowed may leave a consuming method. The caller,
+// who destroys the object, answers for a destructor that may still use it.
+GTI_UNIT_TEST(region_check_consumed_objects) {
+  return check("consumed objects", R"(
+import std.memory;
+import std.utility;
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Quiet<lifetime o> {
+protected:
+  mut Box&<o> direct;
+  mut int own = 0;
+public:
+  Quiet(mut Box&<o> direct) : direct(direct) {}
+  int&<o> consumed() && { return this.direct.value; }
+  int&<o> inside() && { return this.own; }
+};
+class Loud<lifetime o> : public Quiet<o> {
+public:
+  Loud(mut Box&<o> direct) : Quiet<o>(direct) {}
+  ~Loud() { this.direct.value = 99; }
+};
+class Reader<lifetime o> {
+  Box&<o> direct;
+public:
+  Reader(Box&<o> direct) : direct(direct) {}
+  ~Reader() { int last = this.direct.value; }
+  int&<o> consumed() && { return this.direct.value; }
+};
+class Inner<lifetime o> {
+public:
+  mut Box&<o> direct;
+  Inner(mut Box&<o> direct) : direct(direct) {}
+  ~Inner() { this.direct.value = 98; }
+};
+class Outer<lifetime o> {
+  mut Inner<o> inner;
+public:
+  Outer(mut Box&<o> direct) : inner(Inner<o>(direct)) {}
+  int&<o> consumed() && { return this.inner.direct.value; }
+};
+class Ref<lifetime a> {
+public:
+  mut Box&<a> direct;
+  Ref(mut Box&<a> direct) : direct(direct) {}
+};
+class Two<lifetime a, lifetime b> {
+  mut Ref<a>&<b> far;
+public:
+  Two(mut Ref<a>&<b> far) : far(far) {}
+  int&<b> near() && { return this.far.direct.value; }
+  int&<a> wide() && { return this.far.direct.value; }
+};
+class LoudTwo<lifetime a, lifetime b> : public Two<a, b> {
+public:
+  LoudTwo(mut Ref<a>&<b> far) : Two<a, b>(far) {}
+  ~LoudTwo() {}
+};
+class Owner<lifetime o> {
+  mut std::unique_ptr<Ref<o>> item;
+public:
+  Owner(std::unique_ptr<Ref<o>> item) : item(std::move(item)) {}
+  int&<o> pointed() && { return this.item->direct.value; }
+};
+enum class Maybe<lifetime a> { none, some(Ref<a> value) };
+class Hold<lifetime o> {
+  mut Maybe<o> held;
+  mut Box&<o> other;
+public:
+  Hold(Maybe<o> held, mut Box&<o> other)
+      : held(std::move(held)), other(other) {}
+  int&<o> chosen() && {
+    switch (this.held) {
+    case Maybe::some(mut auto& r): return r.direct.value;
+    case Maybe::none: return this.other.value;
+    }
+  }
+};
+class Row<lifetime o> {
+  mut Ref<o> cells[1];
+public:
+  Row(mut Ref<o> cells[1]) : cells(std::move(cells)) {}
+  int&<o> element() && { return this.cells[0].direct.value; }
+};
+class Open<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Open(mut Box&<o> direct) : direct(direct) {}
+  virtual int&<o> consumed() && { return this.direct.value; }
+};
+class Borrowed<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Borrowed(mut Box&<o> direct) : direct(direct) {}
+  int&<o> kept() mut { return this.direct.value; }
+};
+
+int quiet() { mut Box b{3}; int& r = Quiet<_>(b).consumed(); return r; }
+int loud() { mut Box b{3}; int& r = Loud<_>(b).consumed(); return r; }
+int copied() { mut Box b{3}; int k = Loud<_>(b).consumed(); return k; }
+int moved() {
+  mut Box b{3};
+  mut Loud<_> l{b};
+  int& r = std::move(l).consumed();
+  return r;
+}
+int movedQuiet() {
+  mut Box b{3};
+  mut Quiet<_> l{b};
+  int& r = std::move(l).consumed();
+  return r;
+}
+int movedCopied() {
+  mut Box b{3};
+  mut Loud<_> l{b};
+  int k = std::move(l).consumed();
+  return k;
+}
+int reader() { Box b{3}; int& r = Reader<_>(b).consumed(); return r; }
+int nested() { mut Box b{3}; int& r = Outer<_>(b).consumed(); return r; }
+int farther() {
+  mut Box b{3};
+  mut Ref<_> f{b};
+  int& r = LoudTwo<_, _>(f).near();
+  return r;
+}
+int&<a> leaves<lifetime a>(mut Box&<a> b) { return Loud<_>(b).consumed(); }
+int&<a> leavesQuiet<lifetime a>(mut Box&<a> b) {
+  return Quiet<_>(b).consumed();
+}
+int main() {
+  mut Box b{3};
+  mut Ref<_> f{b};
+  int first = Two<_, _>(f).near();
+  int second = Two<_, _>(f).wide();
+  int third = Quiet<_>(b).inside();
+  mut Borrowed<_> k{b};
+  int fourth = k.kept();
+  int fifth = leaves(b) + leavesQuiet(b);
+  return quiet() + loud() + copied() + moved() + movedQuiet() +
+         movedCopied() + reader() + nested() + farther() + first + second +
+         third + fourth + fifth;
+}
+)",
+               {{"Quiet::consumed", accepted},
+                {"Quiet::inside", rejected},
+                {"Reader::consumed", accepted},
+                {"Outer::consumed", accepted},
+                {"Two::near", accepted},
+                {"Two::wide", rejected},
+                {"Owner::pointed", rejected},
+                {"Open::consumed", rejected},
+                {"Hold::chosen", rejected},
+                {"Row::element", rejected},
+                {"Borrowed::kept", rejected},
+                {"quiet", accepted},
+                {"loud", rejected, "a destructor"},
+                {"copied", accepted},
+                {"moved", rejected, "a destructor"},
+                {"movedQuiet", accepted},
+                {"movedCopied", accepted},
+                {"reader", accepted},
+                {"nested", rejected, "a destructor"},
+                {"farther", rejected, "a destructor"},
+                {"leaves", rejected, "a destructor"},
+                {"leavesQuiet", accepted}},
+               {}, {}, true) != 0;
+}
+
+// Whoever calls through a callable sees only its signature. A function whose
+// body or signature asks for more is not accepted where it becomes one, also
+// if nothing in sight calls it. Each has a twin that asks for nothing.
+GTI_UNIT_TEST(region_check_lost_needs) {
+  const std::string text = R"(
+import std.functional;
+import std.string;
+class List<lifetime a> {
+public:
+  mut std::string_view<a> text;
+  List() : text("") {}
+};
+class Look<lifetime a, lifetime b> {
+public:
+  List<a>&<b> list;
+  Look(List<a>&<b> list) : list(list) {}
+};
+class Kept { public: static mut c_string text = nullptr; };
+using Report = (int, c_string) -> void;
+using Put = std::function_ptr<void(mut List<_>&, std::string_view)>;
+using Show = std::function_ptr<void(std::string_view)>;
+
+// Before their functions, which have to be judged first all the same.
+void beforeStores() { Put put{stores}; }
+void beforeKeeps() { Report report = keeps; }
+
+void stores(mut List<_>& list, std::string_view text) { list.text = text; }
+void reads(mut List<_>& list, std::string_view text) {}
+void shares<lifetime a>(mut List<a>& list, std::string_view<a> text) {}
+void relates<lifetime a, lifetime b>(mut List<a>& list, std::string_view<b> text)
+    requires outlives<b, a> {}
+void fixed(std::string_view<static> text) {}
+void open(std::string_view text) {}
+int nested(Look<_, _>& look) { return 0; }
+void keeps(int code, c_string text) { unsafe { Kept::text = text; } }
+void passes(int code, c_string text) { keeps(code, text); }
+void looks(int code, c_string text) {}
+
+void fromStores() { Put put{stores}; }
+void fromReads() { Put put{reads}; }
+void fromShares() { Put put{shares}; }
+void fromRelates() { Put put{relates}; }
+void fromFixed() { Show show{fixed}; }
+void fromOpen() { Show show{open}; }
+void fromNested() { std::function_ptr<int(Look<_, _>&)> look{nested}; }
+void fromStoring() {
+  Put put{[](mut List<_>& list, std::string_view text) { list.text = text; }};
+}
+void fromReading() {
+  Put put{[](mut List<_>& list, std::string_view text) {}};
+}
+void fromKeeps() { Report report = keeps; }
+void fromPasses() { Report report = passes; }
+void fromLooks() { Report report = looks; }
+int main() { return 0; }
+)";
+  const std::string_view lost = "cannot say what the function needs";
+  const std::string_view through = "a body that is not covered";
+  return check("lost needs", text,
+               {{"stores", accepted},
+                {"beforeStores", unsupported, through},
+                {"beforeKeeps", unsupported, lost},
+                {"fromStores", unsupported, through},
+                {"fromReads", accepted},
+                {"fromShares", unsupported, through},
+                {"fromRelates", unsupported, through},
+                {"fromFixed", unsupported, through},
+                {"fromOpen", accepted},
+                {"fromNested", accepted},
+                {"fromStoring", unsupported, through},
+                {"fromReading", accepted},
+                {"keeps", accepted},
+                {"fromKeeps", unsupported, lost},
+                {"fromPasses", unsupported, lost},
+                {"fromLooks", accepted}},
+               {}, {}, true) +
+             // Nobody knows what a function needs whose body is not judged.
+             check("the needs of a body that is not judged", R"(
+import std.functional;
+import std.string;
+using Show = std::function_ptr<void(std::string_view)>;
+void unsure(Show& show, std::string_view text) { show(text); }
+void convert() { std::function_ptr<void(Show&, std::string_view)> p{unsure}; }
+int main() { return 0; }
+)",
+                   {{"unsure", unsupported},
+                    {"function_ptr::constructor", unsupported, through},
+                    {"convert", unsupported, through}}) !=
+         0;
+}
+
 // A body's verdict comes from the body and from the signatures and published
 // relations of what it calls, never from a callee's code. Each pair differs
 // only in a callee, and the caller's result has to be the same.
@@ -4204,6 +4613,48 @@ int main() { return 0; }
                 {"passed", rejected, "must outlive static"},
                 {"K::constructor", accepted},
                 {"constructed", rejected, "the end of its storage"}});
+}
+
+// What a closure's signature writes is in its scheme, so it binds its calls. A
+// lifetime of the function or class around it says more than the scheme does:
+// it is the same one in every call.
+GTI_UNIT_TEST(region_check_written_closure_signatures) {
+  return check("lifetimes in the signatures of closures", R"(
+import std.string;
+using Text = std::string_view<static>;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Keep<lifetime a> { mut std::string_view<a> v; public: Keep(std::string_view<a> v) : v(v) {} void put(std::string_view<a> n) mut { this.v = n; } std::string_view<a> get() { return this.v; } };
+void run<F>(F f, mut std::string_view<static>& kept) { std::string s{"abc"}; kept = f(s.view()); }
+int resultWrong() { std::string s{"abc"}; auto f = [](std::string_view v) -> std::string_view<static> { return v; }; std::string_view<static> w = f(s.view()); return int(w.size()); }
+int resultRight() { std::string s{"abc"}; auto f = [](std::string_view v) -> std::string_view<static> { return "x"; }; std::string_view<static> w = f(s.view()); return int(w.size()); }
+int aliasWrong() { std::string s{"abc"}; auto f = [](std::string_view v) -> Text { return v; }; Text w = f(s.view()); return int(w.size()); }
+int parameterWrong() { int k = 1; auto f = [](V<static> v) -> int { return v.n; }; return f(V<_>(k)); }
+int parameterRight() { auto f = [](std::string_view<static> v) -> int { return int(v.size()); }; return f("abc"); }
+int genericWrong() { mut std::string_view<static> kept = "none"; run([](std::string_view v) -> std::string_view<static> { mut Keep<static> own{"none"}; own.put(v); return own.get(); }, kept); return int(kept.size()); }
+int genericRight() { mut std::string_view<static> kept = "none"; run([](std::string_view v) -> std::string_view<static> { mut Keep<static> own{"none"}; return own.get(); }, kept); return int(kept.size()); }
+int insideWrong() { int k = 1; auto f = [](V<_> v) -> int { auto g = [](V<static> w) -> int { return w.n; }; return g(v); }; return f(V<_>(k)); }
+int named<lifetime a>(V<a> p) { int k = 1; auto f = [](V<a> v) -> int { return v.n; }; return f(p) + f(V<_>(k)); }
+class Inside<lifetime a> {
+public:
+  int&<a> kept;
+  Inside(int&<a> kept) : kept(kept) {}
+  int asks() { int k = 1; auto f = [](V<a> v) -> int { return v.n; }; return f(V<_>(k)); }
+};
+std::string_view<a> namedResult<lifetime a>(std::string_view<a> p) { auto f = [](std::string_view<a> q) -> std::string_view<a> { return q; }; std::string_view<a> w = f(p); return w; }
+int main() { return resultWrong() + resultRight() + aliasWrong() + parameterWrong() + parameterRight() + genericWrong() + genericRight() + insideWrong(); }
+)",
+               {{"resultWrong", rejected, "the end of its value"},
+                {"resultRight", accepted},
+                {"aliasWrong", rejected, "the end of its value"},
+                {"parameterWrong", rejected, "the end of its storage"},
+                {"parameterRight", accepted},
+                {"genericWrong", accepted},
+                {"genericRight", accepted},
+                {"insideWrong", rejected, "the end of its storage"},
+                {"named", unsupported, "a lifetime written in the body"},
+                {"Inside::asks", unsupported, "a lifetime written in the body"},
+                {"namedResult", unsupported, "a lifetime written in the body"}},
+               {}, {}, true) != 0;
 }
 
 // A callee that takes a closure as `F` sees only its captures' slots. What the

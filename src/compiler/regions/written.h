@@ -29,10 +29,10 @@ struct BodyWrites {
 };
 
 // Lifetimes that are not written get numbers beyond those of every scheme.
-[[nodiscard]] BodyWrites findWrites(const HirBody &body,
-                                    const SchemeOwner &owner,
-                                    const HirProgram &hir,
-                                    RegionSchemeProvider &schemes);
+// `closure` is the one that `body` belongs to, if it is a closure's.
+[[nodiscard]] BodyWrites
+findWrites(const HirBody &body, const SchemeOwner &owner, const HirProgram &hir,
+           RegionSchemeProvider &schemes, const HirLambda *closure = nullptr);
 
 // Which types a body can write without a lifetime that MIR would lose. MIR has
 // no lifetimes, so the check takes each one in a body's types for unwritten.
