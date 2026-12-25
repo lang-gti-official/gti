@@ -333,6 +333,10 @@ brk('a closure owns the lifetimes of what is around it', WRITTEN,
     '                                                (BROKEN ? SchemeRegionKind::Bound : SchemeRegionKind::Declared);')
 brk('a variable called in a closure is taken for a type', WRITTEN,
     '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
+brk("a constructor's own lifetime need not say that it outlives the class's", TYPES + '|h',
+    'ofClass[shorter] && unwritten[longer]);', 'ofClass[shorter] && (BROKEN || unwritten[longer]));')
+brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
+    '(shorter < ofClass.size() &&', '(!BROKEN && shorter < ofClass.size() &&')
 
 # --- the check in the build's own analysis
 HIR, FRONTEND, LOWERING = (f'src/compiler/{name}.cpp' for name in ('hir_lowering', 'frontend', 'mir_body_lowering'))

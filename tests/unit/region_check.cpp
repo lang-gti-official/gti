@@ -2750,6 +2750,128 @@ int main() { return 0; }
                 {"Fine::constructor", accepted}}) != 0;
 }
 
+// LC-7: a constructor with an unwritten parameter lifetime says by its body
+// that the object keeps it. With a lifetime of its own it has to write that.
+GTI_UNIT_TEST(region_check_constructor_lifetimes) {
+  const std::string common = R"(
+class Plain<lifetime a> { public: int&<a> n; Plain(int&<a> x) : n(x) {} };
+class Under<lifetime a> { public: int&<a> n; Under(int& x) : n(x) {} };
+class Rows<lifetime a> { public: mut std::vector<Plain<a>> all{}; Rows() {}
+  void keep(int&<a> x) mut { this.all.push_back(Plain<a>(x)); } };
+)";
+  const std::string missing =
+      "must outlive 'a', and the signature does not say so";
+  // Where the object keeps the parameter: C is the class, P what is before its
+  // parameter list and I the end of the signature.
+  const std::pair<std::string, std::string> places[] = {
+      {"an initializer",
+       "class C<lifetime a> { public: int&<a> n; CP(int&R x) I : n(x) {} "
+       "int get() { return this.n; } };"},
+      {"a nested object",
+       "class C<lifetime a> { public: Plain<a> n; CP(int&R x) I : "
+       "n(Plain<a>(x)) {} int get() { return this.n.n; } };"},
+      {"a base",
+       "class C<lifetime a> : public Plain<a> { public: CP(int&R x) I : "
+       "Plain<a>(x) {} int get() { return this.n; } };"},
+      {"a base with an unwritten parameter",
+       "class C<lifetime a> : public Under<a> { public: CP(int&R x) I : "
+       "Under<a>(x) {} int get() { return this.n; } };"},
+      {"the body",
+       "class C<lifetime a> { public: mut std::vector<Plain<a>> all{}; "
+       "CP(int&R x) I { this.all.push_back(Plain<a>(x)); } "
+       "int get() { return this.all[std::size_t(0)].n; } };"},
+      {"a method", "class C<lifetime a> { public: mut Rows<a> rows{}; "
+                   "CP(int&R x) I { this.rows.keep(x); } "
+                   "int get() { return this.rows.all[std::size_t(0)].n; } };"},
+  };
+  const std::string use = R"(
+int right() { int x = 1; C<_> c{x}; return c.get(); }
+int wrong() { mut int x = 1; C<_> c{x}; x = 2; return c.get(); }
+int main() { return right() + wrong(); }
+)";
+  int failures = 0;
+  for (const auto &[place, shape] : places) {
+    const auto source = [&](std::string own, std::string region,
+                            std::string requirement) {
+      std::string text;
+      for (std::size_t at = 0; at < shape.size(); ++at)
+        if (shape.compare(at, 3, "CP(") == 0) {
+          text += "C" + own + "(";
+          at += 2;
+        } else if (shape.compare(at, 2, "&R") == 0) {
+          text += "&" + region;
+          ++at;
+        } else if (shape.compare(at, 3, " I ") == 0) {
+          text += " " + requirement + " ";
+          at += 2;
+        } else {
+          text += shape[at];
+        }
+      return "import std.vector;\n" + common + text;
+    };
+    const std::vector<Expected> callers = {
+        {"right", accepted}, {"wrong", rejected, "conflicts with a borrow"}};
+    const auto with = [&](Expected made) {
+      std::vector<Expected> all = callers;
+      all.push_back(std::move(made));
+      return all;
+    };
+    failures +=
+        check(place + ": an unwritten lifetime", source("", "", "") + use,
+              with({"C::constructor", accepted}), {}, {}, true) +
+        check(place + ": the lifetime of the class",
+              source("", "<a>", "") + use, with({"C::constructor", accepted}),
+              {}, {}, true) +
+        check(place + ": a lifetime of its own",
+              source("<lifetime b>", "<b>", "") + "int main() { return 0; }",
+              {{"C::constructor", rejected, missing}}, {}, {}, true) +
+        check(place + ": one that is said to outlive the class's",
+              source("<lifetime b>", "<b>", "requires outlives<b, a>") + use,
+              with({"C::constructor", accepted}), {}, {}, true);
+  }
+  // A lifetime that a class has no name for is inferred for every parameter,
+  // and one of its lifetimes says nothing about another.
+  return failures +
+         check("without a name in the class", R"(
+class Ref { int& n; public: Ref<lifetime b>(int&<b> x) : n(x) {}
+  int get() { return this.n; } };
+int right() { int x = 1; Ref r{x}; return r.get(); }
+int wrong() { mut int x = 1; Ref r{x}; x = 2; return r.get(); }
+int main() { return right() + wrong(); }
+)",
+               {{"Ref::constructor", accepted},
+                {"right", accepted},
+                {"wrong", rejected, "conflicts with a borrow"}}) +
+         check("a generic class", R"(
+class H<lifetime a, T> {
+public:
+  T kept; int&<a> n;
+  H(T kept, int& x) : kept(kept), n(x) {}
+};
+int main() { int x = 1; H<_, int> h{1, x}; return h.n - 1; }
+)",
+               {{"H::constructor", accepted}, {"main", accepted}}, {}, {},
+               true) +
+         check("a generic class with a lifetime of its own", R"(
+class H<lifetime a, T> {
+public:
+  T kept; int&<a> n;
+  H<lifetime b>(T kept, int&<b> x) : kept(kept), n(x) {}
+};
+int main() { int x = 1; H<_, int> h{1, x}; return h.n - 1; }
+)",
+               {{"H::constructor", rejected, missing}}, {}, {}, true) +
+         check("two lifetimes of the class", R"(
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> n; int&<b> second;
+  Pair(int&<b> x) : n(x), second(x) {}
+};
+int main() { return 0; }
+)",
+               {{"Pair::constructor", rejected, missing}}, {}, {}, true);
+}
+
 // The callee's signature says whether it borrows its argument. MIR passes a
 // temporary receiver as a value.
 GTI_UNIT_TEST(region_check_temporary_objects) {

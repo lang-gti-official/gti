@@ -75,6 +75,9 @@ struct SignatureShape {
   // slots of each type argument. Inferred relations name them by position.
   // LC-7: whether nothing written names the lifetime.
   std::vector<bool> unwritten;
+  // Whether it is the written lifetime of the class that a constructor makes,
+  // and no parameter names it. As long as `names`.
+  std::vector<bool> ofClass;
   // The scheme's own come first, with the names they are written with.
   std::vector<std::string> names;
   std::vector<std::pair<Region, Region>> declared;
@@ -121,14 +124,17 @@ struct SignatureShape {
 
   // Whether the callers can have to provide that a position is `static`, or
   // outlives another one (LC-7). A slot of a type argument is their choice in
-  // any case.
+  // any case. `K(int& x)` may need `x` to outlive the `a` of its `K<a>`, and
+  // `K<lifetime b>(int&<b> x)` has to say so.
   [[nodiscard]] bool inferableStatic(std::size_t longer) const {
     if (longer >= names.size())
       return true;
     return unwritten[longer] && input[longer];
   }
-  [[nodiscard]] bool inferableOutlives(std::size_t shorter) const {
-    return unwritten[shorter];
+  [[nodiscard]] bool inferableOutlives(std::size_t longer,
+                                       std::size_t shorter) const {
+    return unwritten[shorter] ||
+           (shorter < ofClass.size() && ofClass[shorter] && unwritten[longer]);
   }
   // All that a body with this signature could ask of its callers.
   [[nodiscard]] InferredRelations everyNeed() const {
@@ -137,7 +143,7 @@ struct SignatureShape {
       if (inferableStatic(longer))
         needs.emplace_back(longer, staticSlotPosition);
       for (std::size_t shorter = 0; shorter < unwritten.size(); ++shorter)
-        if (longer != shorter && inferableOutlives(shorter))
+        if (longer != shorter && inferableOutlives(longer, shorter))
           needs.emplace_back(longer, shorter);
     }
     return needs;

@@ -707,7 +707,8 @@ private:
         return;
     } else {
       if (shorter == generated.positionOf.end() ||
-          !generated.signature->inferableOutlives(shorter->second))
+          !generated.signature->inferableOutlives(longer->second,
+                                                  shorter->second))
         return;
       relation.second = shorter->second;
     }
