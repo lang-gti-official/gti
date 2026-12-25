@@ -241,8 +241,10 @@ void writtenLifetimes() {
          "the owner of a static call keeps lifetimes beside its types");
   expect(spelled("read<int, static>(y)") == "static ",
          "a call keeps its lifetime arguments");
-  expect(spelled("(Held<int, static>)") == "static ",
+  expect(spelled("(Held<int, _>)") == "_ ",
          "a concept test keeps its lifetime arguments");
+  expect(spelled("(Held<int, static>)") == "<error>",
+         "a concept test refuses a lifetime that would say nothing");
 }
 
 } // namespace
