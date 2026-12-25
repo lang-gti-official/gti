@@ -104,7 +104,10 @@ brk('a holder passed by value is not borrowed', BODY, '          values[i] = bor
 # --- what is reported instead of guessed
 brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrowed value that nothing makes");', '        if (!BROKEN) unsupported("a borrowed value that nothing makes");')
 brk('a callee without a body needs nothing', BODY, '      unsupported("a call of a function without a body here");', '      if (!BROKEN) unsupported("a call of a function without a body here");')
-brk('a callee without a body stores nothing', TYPES, '        shape.stored[value.regions[i] - 1] = true;', '        shape.stored[value.regions[i] - 1] = !BROKEN;')
+brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
+brk('a store in a global is an error in the body', CHECK, '          !(signature.unwritten[longer->second] &&', '          !(!BROKEN && signature.unwritten[longer->second] &&')
+brk('a written lifetime stored in a global is left to the callers', CHECK, '      if (longer->second < signature.names.size() &&', '      if (!BROKEN && longer->second < signature.names.size() &&')
+brk('a static result is left to the callers', BODY, '        if (region != staticRegion &&\n            output.positionOf.at(region) >= shape->names.size())', '        if (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size())')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
 
 # --- nothing is left out in silence

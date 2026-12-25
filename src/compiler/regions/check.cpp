@@ -576,8 +576,8 @@ private:
   }
 
   // LC-7: records a relation the callers must provide, if the signature
-  // leaves the shorter lifetime unwritten. A slot of a type argument is the
-  // callers' choice, so they can also be asked for `static`.
+  // leaves the shorter lifetime unwritten. An input stored in a global has to
+  // be `static`, which its own lifetime must say where it is written.
   void infer(const Key &key, const GeneratedBody &generated,
              const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
@@ -586,7 +586,11 @@ private:
       return;
     std::pair relation{longer->second, staticSlotPosition};
     if (missing.shorter == staticRegion) {
-      if (longer->second < generated.signature->names.size())
+      // A slot of a type argument is the callers' choice in any case.
+      const SignatureShape &signature = *generated.signature;
+      if (longer->second < signature.names.size() &&
+          !(signature.unwritten[longer->second] &&
+            signature.input[longer->second]))
         return;
     } else {
       if (shorter == generated.positionOf.end() ||
@@ -618,10 +622,18 @@ private:
       while (!work.empty()) {
         const Region region = work.back();
         work.pop_back();
+        const auto reach = [&](Region target) {
+          if (proven.emplace(start, target).second)
+            work.push_back(target);
+        };
         if (const auto next = shorter.find(region); next != shorter.end())
-          for (const Region target : next->second)
-            if (proven.emplace(start, target).second)
-              work.push_back(target);
+          std::for_each(next->second.begin(), next->second.end(), reach);
+        // What outlives `static` outlives everything.
+        if (region == staticRegion)
+          for (Region other = 0; other < generated.problem.regions.size();
+               ++other)
+            if (generated.problem.regions[other].universal)
+              reach(other);
       }
     }
     return proven;
@@ -678,7 +690,7 @@ private:
     const auto longer = generated.positionOf.find(missing.longer);
     const auto shorter = generated.positionOf.find(missing.shorter);
     const auto name = [&](Region region, auto position) -> std::string {
-      if (region == staticRegion)
+      if (region == staticRegion || generated.staticResults.contains(region))
         return "static";
       if (position == generated.positionOf.end())
         return "the result's lifetime";
@@ -707,8 +719,10 @@ private:
     if (!source)
       source = origin;
     report.errors.push_back(
-        {.kind = missing.shorter == staticRegion ? "not-static"
-                                                 : "relation-missing",
+        {.kind = missing.shorter == staticRegion ||
+                         generated.staticResults.contains(missing.shorter)
+                     ? "not-static"
+                     : "relation-missing",
          .message = name(missing.longer, longer) + " must outlive " +
                     name(missing.shorter, shorter) +
                     ", and the signature does not say so",

@@ -703,9 +703,10 @@ int main() { return constructed() + constructedOwn() + moved(); }
 GTI_UNIT_TEST(region_check_missing_bodies) {
   return check("missing bodies", classes + R"(
 void put(mut View<_>& to, View<_> value);
-void putWritten<lifetime a>(mut View<a>& to, View<a> value);
+void putWritten<lifetime a, lifetime b>(mut View<a>&<b> to, View<a> value);
 int look(View<_> value);
-int both(View<_> value, View<_> other);
+int lookWritten<lifetime a>(View<a> value);
+int count(int value);
 int unknown() {
   int y = 1; mut View<_> seen{y};
   { int x = 2; put(seen, View<_>(x)); }
@@ -722,17 +723,162 @@ int writtenOwn() {
   return seen.get();
 }
 int looked() { int x = 2; return look(View<_>(x)); }
-int two() { int y = 1; int x = 2; return both(View<_>(x), View<_>(y)); }
+int lookedWritten() { int x = 2; return lookWritten(View<_>(x)); }
+int counted() { return count(1); }
 int main() {
-  return unknown() + written() + writtenOwn() + looked() + two();
+  return unknown() + written() + writtenOwn() + looked() + lookedWritten() +
+         counted();
 }
 )",
                {{"unknown", unsupported},
-                // Nothing can be stored under the unwritten borrow of `to`.
                 {"written", rejected, "conflicts"},
                 {"writtenOwn", accepted},
-                {"looked", accepted},
-                {"two", accepted}});
+                // `look` could keep its argument in a global.
+                {"looked", unsupported},
+                {"lookedWritten", accepted},
+                {"counted", accepted}});
+}
+
+// LC-7: a global keeps only what is `static`. Where the lifetime of an input
+// is not written, its callers have to provide that.
+GTI_UNIT_TEST(region_check_stores_in_globals) {
+  const std::string text = R"(
+import std.string;
+import std.string_view;
+mut std::string_view kept = "none";
+void store(std::string_view text) { kept = text; }
+)";
+  const int callers = check("callers of a store in a global", text + R"(
+struct Label { mut std::string_view text = ""; Label() {} void keep() { kept = this.text; } };
+void forward(std::string_view text) { store(text); }
+void behind(std::string_view& text) { kept = text; }
+int look(std::string_view text) { return int(text.size()); }
+void literal() { store("a literal"); forward("another"); std::string_view name = "name"; behind(name); }
+void dead() { { std::string s = "text"; store(s.view()); } }
+void reset() { std::string s = "text"; store(s.view()); kept = "none"; }
+void through() { std::string s = "text"; forward(s.view()); }
+void inside() { std::string s = "text"; std::string_view v = s.view(); behind(v); }
+void label() { mut Label l{}; l.text = "text"; l.keep(); }
+void labelDead() { std::string s = "text"; mut Label l{}; l.text = s.view(); l.keep(); }
+void looked() { std::string s = "text"; [[discard]] look(s.view()); }
+int main() {
+  literal(); dead(); reset(); through(); inside(); label(); labelDead(); looked();
+  return 0;
+}
+)",
+                            {{"store", accepted},
+                             {"Label::keep", accepted},
+                             {"forward", accepted},
+                             {"behind", accepted},
+                             {"literal", accepted},
+                             {"dead", rejected, "conflicts with a borrow"},
+                             {"reset", rejected, "conflicts with a borrow"},
+                             {"through", rejected, "conflicts with a borrow"},
+                             {"inside", rejected, "conflicts with a borrow"},
+                             {"label", accepted},
+                             {"labelDead", rejected, "conflicts with a borrow"},
+                             {"looked", accepted}});
+  const int written = check("a written lifetime stored in a global", text + R"(
+void named<lifetime a>(std::string_view<a> text) { kept = text; }
+void fixed(std::string_view<static> text) { kept = text; }
+std::string_view<static> returned(std::string_view text) { return text; }
+std::string_view both(std::string_view text) { kept = text; return text; }
+class Base { public: Base() {} virtual void put(std::string_view text) { kept = text; } };
+int main() {
+  std::string_view v = "v";
+  named(v); fixed(v); [[discard]] returned(v); [[discard]] both(v); Base b{}; b.put(v);
+  return 0;
+}
+)",
+                            {{"named", rejected, "'a' must outlive static"},
+                             {"fixed", accepted},
+                             {"returned", rejected, "must outlive static"},
+                             {"both", accepted},
+                             {"Base::put", rejected, "must outlive static"}});
+  // An object behind a base or interface is all that a caller sees.
+  const int dispatched =
+      check("dispatched stores in a global", text + R"(
+interface Sink { void put(std::string_view text) mut; void keep(std::string_view<static> text) mut; };
+class Hidden : public Sink {
+public:
+  Hidden() = default;
+  void put(std::string_view text) mut override { kept = text; }
+  void keep(std::string_view<static> text) mut override { kept = text; }
+};
+class More : public Sink {
+public:
+  More() = default;
+  void put(std::string_view<static> text) mut override { kept = text; }
+  void keep(std::string_view<static> text) mut override { store(text); }
+};
+int main() {
+  mut Hidden h{}; mut More m{};
+  h.put("a"); h.keep("b"); m.put("a"); m.keep("b");
+  return 0;
+}
+)",
+            {{"Hidden::put", rejected, "must outlive static"},
+             {"Hidden::keep", accepted},
+             {"More::put", rejected, "the method it overrides"},
+             {"More::keep", accepted}});
+  return callers + written + dispatched;
+}
+
+// LC-6: what a raw pointer refers to has a lifetime like any other input.
+GTI_UNIT_TEST(region_check_lifetimes_behind_pointers) {
+  return check("lifetimes behind raw pointers", R"(
+import std.string;
+import std.string_view;
+std::string_view at(std::string_view* item) { unsafe { return *item; } }
+int dead() {
+  mut std::string_view out = "n";
+  {
+    std::string s = "a string on the heap that is long enough";
+    mut std::string_view v = s.view();
+    unsafe { out = at(&v); }
+  }
+  return out[0u64] == 'a' ? 0 : 2;
+}
+int alive() {
+  std::string s = "a string on the heap that is long enough";
+  mut std::string_view v = s.view();
+  unsafe { return at(&v)[0u64] == 'a' ? 0 : 2; }
+}
+int main() { return dead() + alive(); }
+)",
+               {{"at", accepted},
+                {"dead", rejected, "conflicts with a borrow"},
+                {"alive", accepted}}) +
+         // Another input comes first, and the body is held to it.
+         check("a raw pointer beside a reference", R"(
+import std.string;
+import std.string_view;
+std::string_view behind(std::string& s, std::string_view* item) { unsafe { return *item; } }
+std::string_view own(std::string& s, std::string_view* item) { return s.view(); }
+int& number(int& x, std::string_view* item) { return x; }
+int pastOwner() {
+  mut std::string_view out = "n";
+  std::string other = "other";
+  mut std::string_view v = other.view();
+  { std::string s = "a string on the heap"; out = own(s, &v); }
+  return int(out.size());
+}
+int pastPointee() {
+  mut std::string_view out = "n";
+  std::string keep = "k";
+  { std::string s = "a string on the heap"; mut std::string_view v = s.view(); out = own(keep, &v); }
+  return int(out.size());
+}
+int main() {
+  std::string s = "s"; mut std::string_view v = s.view(); int x = 0;
+  return pastOwner() + pastPointee() + number(x, &v) + int(behind(s, &v).size());
+}
+)",
+               {{"behind", rejected, "does not say so"},
+                {"own", accepted},
+                {"number", accepted},
+                {"pastOwner", rejected, "conflicts with a borrow"},
+                {"pastPointee", accepted}});
 }
 
 // LC-9: a caller through the interface sees only the interface's signature.
@@ -1014,6 +1160,11 @@ int placedOwn() {
 unsafe void hide(View<_>* address, mut Hidden& owner, View<_> value) {
   unsafe { std::construct_owned_at(address, owner, value); }
 }
+int hiding() {
+  mut Hidden hidden{};
+  { int x = 1; View<_> seen{x}; unsafe { hide(nullptr, hidden, seen); } }
+  return 0;
+}
 // A handle hides it as well, and naming another owner does not show it.
 class Handle {
   mut void* address = nullptr;
@@ -1073,10 +1224,11 @@ int shownOwn() {
 int main() {
   return hiddenPut() + hiddenInit() + hiddenNumber() + shownPut() +
          shownInit() + shownOwn() + placed() + placedOwn() + handled() +
-         handledTyped();
+         handledTyped() + hiding();
 }
 )",
-               {{"hide", rejected, "does not say so"},
+               {{"hide", accepted},
+                {"hiding", rejected, "conflicts with a borrow"},
                 // An unwritten result that no parameter gives is `static`.
                 {"handled", rejected, "conflicts with a borrow"},
                 {"handledTyped", unsupported},
@@ -1939,7 +2091,8 @@ int main() {
   return read(global, fn) ? 0 : 1;
 }
 )";
-  const std::vector<Expected> same = {{"read", accepted},
+  // What the pointer's own call operator asks of `fn` is not known yet.
+  const std::vector<Expected> same = {{"read", RegionVerdict::Unsupported},
                                       {"main", RegionVerdict::Unsupported}};
   // A written signature promises the borrow whatever the body returns.
   const std::string written = R"(

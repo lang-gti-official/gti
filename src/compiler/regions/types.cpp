@@ -841,19 +841,16 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     finish(value);
   if (shape.result)
     finish(*shape.result);
-  shape.stored.assign(shape.unwritten.size(), false);
-  const auto storedIn = [&](const Typed &value, bool whole) {
-    const TypeLayout &outer = layout(value.type);
-    for (std::size_t i = 0; i < value.regions.size(); ++i)
-      if (value.regions[i] != staticRegion &&
-          (whole || outer.variance[i] != RegionVariance::Covariant))
-        shape.stored[value.regions[i] - 1] = true;
+  shape.input.assign(shape.unwritten.size(), false);
+  const auto bring = [&](const Typed &value) {
+    for (const Region region : value.regions)
+      if (region != staticRegion)
+        shape.input[region - 1] = true;
   };
-  // A constructor or destructor writes the object itself.
   if (shape.receiver)
-    storedIn(*shape.receiver, shape.receiver->type.kind != Kind::Reference);
+    bring(*shape.receiver);
   for (const Typed &value : shape.parameters)
-    storedIn(value, false);
+    bring(value);
   for (const auto &[longer, shorter] : bounds) {
     if ((shorter != staticRegion && positionOf[shorter] == staticRegion) ||
         (longer != staticRegion && positionOf[longer] == staticRegion)) {

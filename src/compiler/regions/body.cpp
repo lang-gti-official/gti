@@ -1969,10 +1969,12 @@ private:
         Region &region = declaredResult.regions[i];
         // A slot of a type argument is the caller's choice wherever it
         // occurs, so its relations are inferred.
-        if (region == staticRegion ||
+        if (region != staticRegion &&
             output.positionOf.at(region) >= shape->names.size())
           continue;
         const Region copy = callerRegion();
+        if (region == staticRegion)
+          output.staticResults.insert(copy);
         if (layout.variance[i] != RegionVariance::Contravariant)
           output.problem.known.emplace_back(region, copy);
         if (layout.variance[i] != RegionVariance::Covariant)
@@ -2268,8 +2270,9 @@ private:
       return;
     }
     // Callers of a virtual method have its signature, and each override is
-    // compared with that.
-    if (!callee->virtualMethod && !callee->overrideMethod)
+    // compared with that. An `extern` function's declaration is all there is.
+    if (!callee->virtualMethod && !callee->overrideMethod &&
+        callee->linkage == LanguageLinkage::Gti)
       needBody(*callee, *signature);
     const std::vector<Region> positions =
         applySignature(*signature, {MirBodyKind::Function, callee->id}, at);

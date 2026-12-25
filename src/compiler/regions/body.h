@@ -12,6 +12,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,8 @@ struct GeneratedBody {
   const SignatureShape *signature = nullptr;
   // Position of each caller lifetime that has one.
   std::map<Region, std::size_t> positionOf;
+  // The result's copies of `static`: what `return` needs is no store.
+  std::set<Region> staticResults;
 };
 
 // Where control can go after a block; 0 is nowhere.
