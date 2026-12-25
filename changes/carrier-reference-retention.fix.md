@@ -7,3 +7,6 @@ The same holds for an object received by reference without a written lifetime.
 That also refuses valid callers, which keep the object. Until RFC 0021 the
 compiler cannot tell them from a caller that ends the object first, which left
 a dangling reference.
+A generic getter that makes its result from the object's own storage in an
+`if constexpr` branch or through a protocol concept lends that storage. Storing
+such a result past the object is now an error as well.

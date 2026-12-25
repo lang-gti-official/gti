@@ -1,0 +1,18 @@
+export module cells;
+import std.meta;
+
+export struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+export class Cell<T> {
+  mut T item;
+  int own = 7;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() { return this.item; }
+  T again() { return this.get(); }
+  T& peek() { return this.item; }
+};
