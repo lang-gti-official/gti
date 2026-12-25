@@ -95,6 +95,7 @@ from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding,
 from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, Case,
                                      beside_unsafe, cases, find_route, group_of, parse_key,
                                      render, render_raw, sample, shape_of, shapes)
+from debug.rust_borrow_shapes import partner
 
 ROOT = Path(__file__).resolve().parents[2]
 # Where GTI's rule has the error in another function than rustc, with the reason. `rust` and `gti` are
@@ -589,7 +590,7 @@ class Tools:
 
 
 # The variables whose end the memory check has to be told about.
-WATCHED = ("o", "p", "local", "c", "x")
+WATCHED = ("o", "p", "local", "c", "x", "own")
 
 
 def digest(source: str) -> str:
@@ -939,6 +940,7 @@ def one_sided(results: list[Result], checker: str) -> list[tuple[str, str]]:
     agree on. A dimension with one kind would pass a checker that never looks at it.
     """
     seen: dict[str, set[str]] = defaultdict(set)
+    refused = {parse_key(r.key).route for r in results if r.rust.kind == REJECT} if checker == "rustc" else set()
     for result in results:
         case = parse_key(result.key)
         shape, route = shape_of(case), find_route(case.route)
@@ -951,10 +953,11 @@ def one_sided(results: list[Result], checker: str) -> list[tuple[str, str]]:
         # The full product varies everything, so there the variant is no shape.
         level = shape if checker == "rustc" else group_of(shape)
         for where in (shape, *(f"{level}: {axis} {getattr(case, axis)}" for axis in AXES)):
-            seen[where] |= {verdict.kind} if agreement == AGREE else set()
+            seen[where] |= {verdict.kind} if agreement == AGREE or (
+                agreement == NO_RELATION and shape in LACKS_RELATION and verdict.kind == REJECT) else set()
         if checker == "rustc":  # a caller that is right and one that is wrong
             seen[f"route {route.twin or case.route}"] |= {verdict.kind} | (
-                {ACCEPT} if route.never or route.inner else set())
+                {ACCEPT} if route.never or route.inner else set()) | ({REJECT} if partner(case.route) in refused else set())
     return [(where, kind) for where, kinds in seen.items()
             for kind in (ACCEPT, REJECT) if kind not in kinds]
 
@@ -967,6 +970,8 @@ class OneSided:
     missing: str
     reason: str
     issue: int | None = None
+    # What the new checker has to learn before this can go. Empty for a reason that stays.
+    open: str = ""
 
 
 def load_one_sided(path: Path) -> list[OneSided]:
@@ -989,6 +994,9 @@ def check_kinds(results: list[Result], checkers: list[str], complete: bool) -> l
                 continue
             what = "rustc" if checker == "rustc" else f"{checker} and rustc both"
             failures.append(f"one-sided: {where}: no program that {what} {kind}")
+    if waits := Counter(entry.open for key, entry in reviewed.items() if entry.open and key in used):
+        print(f"open work: {waits.total()} places have only one kind of program that the new checker judges as rustc does: "
+              + ", ".join(f"{number} {what}" for what, number in waits.most_common()))
     if complete:
         failures += [f"stale one-sided entry: {where} ({checker}, {kind})"
                      for where, kind, checker in reviewed

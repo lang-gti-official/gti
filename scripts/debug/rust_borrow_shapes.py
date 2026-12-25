@@ -2893,6 +2893,118 @@ def signatures() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# What a target needs, compared with what its callable type promises: how GTI and Rust write each
+# pair, with the wrong text of `@` first. Rust's object for an owning callable stands for `BOX`.
+OWNING_CALLABLES = {"function": "Box<dyn {}>", "move_only_function": "Box<dyn {}>",
+                    "transfer_function": "Box<dyn {} + Send>"}
+CONVERTED = {
+    "promises_more": (
+        "$H(a) same<lifetime a>($H(a) x) { return x; }\nvoid f() { std::KIND<$H(@)($H(_))> call{same}; }",
+        "fn same<'a>(x: $H(a)) -> $H(a) { x }\nfn f() { let call: BOX{Fn($H(_)) -> $H(@)} = Box::new(same); }",
+        ("static", "_")),
+    "static_argument_assigned": (
+        "void f(std::KIND<void($H(@1))> x) { std::KIND<void($H(@2))> call = std::move(x); }",
+        "fn f(x: BOX{Fn($H(@1))}) { let call: BOX{Fn($H(@2))} = x; }", ("static _", "_ static")),
+    "static_argument_in_vector": (
+        "void f(mut std::vector<std::KIND<void($H(@2))>>& all, std::KIND<void($H(@1))> x) "
+        "{ all.push_back(std::move(x)); }",
+        "fn f(all: &mut Vec<BOX{Fn($H(@2))}>, x: BOX{Fn($H(@1))}) { all.push(x); }", ("static _", "_ static")),
+    "static_argument_in_field": (
+        "class Keep {\n  std::KIND<void($H(@2))> item;\npublic:\n"
+        "  Keep(std::KIND<void($H(@1))> x) : item(std::move(x)) {}\n};",
+        "struct Keep { item: BOX{Fn($H(@2))} }\n"
+        "impl Keep { fn new(x: BOX{Fn($H(@1))}) -> Self { Keep { item: x } } }", ("static _", "_ static")),
+    "result_of_capture": (
+        'void f() { std::string s{"text"}; std::KIND<std::string_view()> call{'
+        "[s = std::move(s)]() -> std::string_view { return @; }}; }",
+        'fn f() { let s = String::from("text"); let call: BOX{Fn() -> &\'static str} = '
+        "Box::new(move || -> &'static str { let t = s.as_str(); @ }); }", (("s.view()", "t"), ('"text"',) * 2)),
+}
+# `use` gets a closure that stores its second argument in its first, or only reads it. A closure
+# that captures a reference cannot be given to these in GTI today.
+STORING = ("void f() { use([](mut $H(_)& out, $H(_) x) -> void { @; }); }",
+           "fn f() { hand(|out: &mut $H(_), x: $H(_)| { @; }); }",
+           (("out = x", "*out = x"), ("int got = read(x)", "let got = read(&x)")))
+HANDED = {
+    "override_in_generic_class": (
+        "interface Sink { void take(mut $H(_)& out, $H(_) x); };\n"
+        "class Model<F> : public Sink {\n  F call;\npublic:\n  Model(F call) : call(std::move(call)) {}\n"
+        "  void take(mut $H(_)& out, $H(_) x) override { this.call(out, x); }\n};\n"
+        "void use<F>(F call) { Model<F> model{std::move(call)}; }\n",
+        "trait Sink { fn take(&self, out: &mut $H(_), x: $H(_)); }\nstruct Model<F> { call: F }\n"
+        "impl<F: Fn(&mut $H(_), $H(_))> Sink for Model<F> "
+        "{ fn take(&self, out: &mut $H(_), x: $H(_)) { (self.call)(out, x); } }\n"
+        "fn hand<F: Fn(&mut $H(_), $H(_))>(call: F) { let model = Model { call }; }\n"),
+    "field_in_generic_class": (
+        "class Model<F> {\n  F call;\npublic:\n  Model(F call) : call(std::move(call)) {}\n"
+        "  void take(mut $H(_)& out, $H(_) x) { this.call(out, x); }\n};\n"
+        "void use<F>(F call) {\n  Model<F> model{std::move(call)};\n  int n = 1;\n  mut $H(_) out{n};\n"
+        "  { int m = 2; model.take(out, $H(_)(m)); }\n  int seen = read(out);\n}\n",
+        "struct Model<F> { call: F }\nimpl<F: Fn(&mut $H(_), $H(_))> Model<F> "
+        "{ fn take(&self, out: &mut $H(_), x: $H(_)) { (self.call)(out, x); } }\n"
+        "fn hand<F: Fn(&mut $H(_), $H(_))>(call: F) {\n  let model = Model { call };\n  let n = 1;\n"
+        "  let mut out = View { value: &n };\n  { let m = 2; model.take(&mut out, View { value: &m }); }\n"
+        "  let seen = read(&out);\n}\n"),
+    # Stands for a pointer to a generic function, `&apply<F>`, which GTI has no expression for.
+    "generic_function_pointer": (
+        "void use<F>(F call) {\n  std::function_ptr<void(F&, mut $H(_)&, $H(_))> apply{"
+        "[](F& call, mut $H(_)& out, $H(_) x) -> void { call(out, x); }};\n}\n",
+        "fn hand<F: Fn(&mut $H(_), $H(_))>(call: F) {\n"
+        "  let apply: fn(&F, &mut $H(_), $H(_)) = |call, out, x| call(out, x);\n}\n"),
+}
+OTHER_CONVERSIONS = {
+    "pushes_capture": (
+        "void f<lifetime a>($H(a) x) {\n"
+        "  auto push = [&x](mut std::vector<$H(_)>& out) -> void { out.push_back(x); };\n"
+        "  std::function_ref<void(mut std::vector<$H(@)>&)> call{push};\n}",
+        "fn f<'a>(x: $H(a)) {\n  let push = |out: &mut Vec<$H(@)>| out.push(x);\n"
+        "  let call: &dyn Fn(&mut Vec<$H(@)>) = &push;\n}", ("_", "a")),
+    "pushes_argument": (
+        "void push<lifetime a>(mut std::vector<$H(a)>& out, $H(a) x) { out.push_back(x); }\n"
+        "void f() { std::function_ptr<@1void(mut std::vector<$H(@2)>&, $H(@2))> call{push}; }",
+        "fn push<'a>(out: &mut Vec<$H(a)>, x: $H(a)) { out.push(x); }\n"
+        "fn f() { let call: @1fn(&mut Vec<$H(@2)>, $H(@2)) = push; }",
+        ((" _", " _"), ("for<lifetime z> |z", "for<'z> |z"))),
+}
+PROMISED_TASK = (
+    "async int read_later(int& n) { await std::async::yield_now(); return n; }\n"
+    "interface Maker { std::task<int> make(); };\nclass Own : public Maker {\n  int n = 1;\npublic:\n"
+    "  Own() = default;\n  std::task<int@> make() override { return read_later(this.n); }\n};",
+    "use std::{future::Future, pin::Pin};\nasync fn read_later(n: &i32) -> i32 { *n }\n"
+    "trait Maker { fn make(&self) -> Pin<Box<dyn Future<Output = i32> + '_>>; }\nstruct Own { n: i32 }\n"
+    "impl Maker for Own { fn make(&self) -> Pin<Box<dyn Future<Output = i32> + @>> "
+    "{ Box::pin(read_later(&self.n)) } }", ((", static", "'static"), ("", "'_")))
+
+
+def conversions() -> tuple[Route, ...]:
+    routes = []
+
+    def add(name: str, gti: str, rust: str, choices, modules=()) -> None:
+        for end, choice in zip(("wrong", "right"), choices):
+            texts = []
+            for text, value in zip((gti, rust), (choice, choice) if isinstance(choice, str) else choice):
+                parts = value.split("|" if "|" in value else " ")
+                if "@1" in text:
+                    text = text.replace("@1", parts[0]).replace("@2", parts[1])
+                texts.append(text.replace("@", value))
+            routes.append(uncalled(
+                f"{name}_{end}", T(*texts), ("std.functional", "std.utility", *modules),
+                f"callable_conversion.{name}_right" if end == "wrong" else "", owners=("int",)))
+
+    for name, (gti, rust, choices) in CONVERTED.items():
+        for kind, box in OWNING_CALLABLES.items():
+            if (kind, name) == ("function", "result_of_capture"):
+                continue  # it copies its target, and a closure that owns a string has no copy
+            add(f"{kind}_{name}", gti.replace("KIND", kind),
+                re.sub(r"BOX\{(.*?)\}", lambda m: box.replace("{}", m[1]), rust), choices)
+    for name, (gti, rust) in HANDED.items():
+        add(name, gti + STORING[0], rust + STORING[1], STORING[2])
+    for name, (gti, rust, choices) in OTHER_CONVERSIONS.items():
+        add(name, gti, rust, choices)
+    add("method_promises_static_task", *PROMISED_TASK, modules=("std.async",))
+    return tuple(routes)
+
+
 CONTAINERS = {**{name: "$H(@)" for name in ("vector", "deque", "list", "forward_list")},
               "array": "$H(@), 2", "map": "int, $H(@)"}
 # One row for each kind of type that has a lifetime `@`: in GTI, in Rust, how it may change
@@ -3891,7 +4003,7 @@ VARIANCE = Group(
     "known type and a raw pointer `*mut` or `*const`. Every kind of type is returned with an "
     "unrelated lifetime, which is accepted only if the checker has no slot for it.", (
         Shape("container_variance", tuple(route for name in OWNING for route in shortened(name))),
-        Shape("callable_variance", signatures()), Shape("type_slot", slots()),
+        Shape("callable_variance", signatures()), Shape("callable_conversion", conversions()), Shape("type_slot", slots()),
         Shape("written_in_body", written_in_body()),
         Shape("results_only", results_only()),
         Shape("from_receiver", from_receiver()), Shape("two_steps", two_steps()),
@@ -4279,7 +4391,7 @@ def on_number(name: str, sign: str, receiver: str, changes: bool) -> list[Route]
     routes = [route("other", False, act(other), after),
               # Only an operator that changes its receiver makes this wrong.
               route("self", changes, act(place), after)]
-    if name not in ON_EVERY_RECEIVER:
+    if name not in ON_EVERY_RECEIVER and changes:  # `self` is the wrong one
         return routes
     if changes:
         part = tuple(f"{text}.n" for text in place)
@@ -4715,6 +4827,9 @@ def own_storage_lent() -> tuple[Route, ...]:
                     ("own.nums.push_back(4);", "own.nums.push(4);") if event == "grown" else OWN_WRITES[source or "field"]
                 use = tuple(f"{one}\n  " + (f"{last}\n  {end}" if early else f"{end}\n  {last}")
                             for one, last, end in zip(result, reads, ending))
+            # A read that sees the change ends the program with an error, so that running it shows the mistake.
+            first = 3 if source or text else 1
+            use = f"{use[0]}\n  if (m != {first}) {{ return 9; }}", f"{use[1]}\n  if m != {first} {{ std::process::exit(9); }}"
             name = f"{carrier}_{event}_{source or 'link'}"
             routes.append(declared(f"{name}_{'wrong' if wrong else 'early_right' if early else 'right'}", functions, start, use,
                                    wrong, f"{name}_early_right", "own_storage_lent"))
@@ -4822,6 +4937,73 @@ GIVEN_STORAGE = Group(
     "keep the owner as it is.",
     (Shape("own_storage_given", own_storage_given()), Shape("own_storage_lent", own_storage_lent()),
      Shape("own_storage_unwritten", own_storage_unwritten())))
+
+
+# Functions that a constant runs. Each has one branch that borrows and that no constant reaches, so
+# the evaluation of the constant never sees the mistake. In a call, `$` is its argument.
+CONSTANT_FUNCTIONS = {
+    "plain": ("constexpr int pick(int x) {{ {} }}", "const fn pick(x: i32) -> i32 {{ {} }}", "pick($)", "pick($)"),
+    "generic": ("constexpr int pick<T>(int x) {{ {} }}", "const fn pick<T>(x: i32) -> i32 {{ {} }}", "pick<int>($)", "pick::<i32>($)"),
+    "generic_value": ("constexpr int pick<uint64_t N>(int x) {{ {} }}", "const fn pick<const N: usize>(x: i32) -> i32 {{ {} }}",
+                      "pick<4>($)", "pick::<4>($)"),
+    "method": ("class Has {{\npublic:\n  static constexpr int pick(int x) {{ {} }}\n}};",
+               "struct Has;\nimpl Has {{ const fn pick(x: i32) -> i32 {{ {} }} }}", "Has::pick($)", "Has::pick($)"),
+    "generic_method": ("class Has {{\npublic:\n  static constexpr int pick<T>(int x) {{ {} }}\n}};",
+                       "struct Has;\nimpl Has {{ const fn pick<T>(x: i32) -> i32 {{ {} }} }}", "Has::pick<int>($)", "Has::pick::<i32>($)"),
+}
+# Declarations and statements that use the constant, in GTI and in Rust. `$1` and `$2` call the function.
+CONSTANT_USES = {
+    "variable": (("constexpr int four = $1;", "const FOUR: i32 = $1;"), ("int m = four;", "let m = FOUR;")),
+    "local": (("", ""), ("constexpr int m = $1;", "const M: i32 = $1;")),
+    "static_assert": (("", ""), ("static_assert($1 == 1);", "const _: () = assert!($1 == 1);")),
+    "class_static_assert": (("class Asks {\npublic:\n  static_assert($1 == 1);\n};", "struct Asks;\nimpl Asks { const OK: () = assert!($1 == 1); }"),
+                            ("", "let _ = Asks::OK;")),
+    "class_constant": (("class Holds {\npublic:\n  static constexpr int four = $1;\n};", "struct Holds;\nimpl Holds { const FOUR: i32 = $1; }"),
+                       ("int m = Holds::four;", "let m = Holds::FOUR;")),
+    "extent": (("constexpr uint64_t size = uint64_t($2);", "const SIZE: usize = $2 as usize;"),
+               ("int all[size] = {0, 0};\n  int m = all[0];", "let all: [i32; SIZE] = [0, 0];\n  let m = all[0];")),
+    "branch": (("", ""), ("mut int m = 0;\n  if constexpr ($1 == 1) { m = 1; }", "let mut m = 0;\n  if const { $1 == 1 } { m = 1; }")),
+    "parameter_default": (("int add(int a, int b = $1) { return a + b; }", "fn add(a: i32, b: i32) -> i32 { a + b }"),
+                          ("int m = add(1);", "let m = add(1, $1);")),
+    "unused_default": (("int add(int a, int b = $1) { return a + b; }", "fn add(a: i32, b: i32) -> i32 { a + b }\nfn unused() -> i32 { add(1, $1) }"),
+                       ("int m = add(1, 1);", "let m = add(1, 1);")),
+    "field_default": (("class Made {\npublic:\n  int four = $1;\n  Made() {}\n};", "struct Made { four: i32 }\nimpl Made { fn new() -> Self { Made { four: $1 } } }"),
+                      ("Made made{};\n  int m = made.four;", "let made = Made::new();\n  let m = made.four;")),
+    "unbuilt_field": (("class Made {\npublic:\n  int four = $1;\n  Made() {}\n};", "struct Made { four: i32 }\nimpl Made { fn new() -> Self { Made { four: $1 } } }"),
+                      ("", "")),
+    "concept": (("constexpr bool holds<T>() { return $1 == 1; }\nconcept fits<T> = holds<T>();\nint take<fits T>(T x) { return 1; }",
+                 "const fn holds<T>() -> bool { $1 == 1 }\nfn take<T>(x: T) -> i32 { const { assert!(holds::<i32>()) }; 1 }"), ("int m = take(1);", "let m = take(1);")),
+}
+# The branch that no constant reaches: a borrow, what ends it, and the read of the borrow.
+CONSTANT_BRANCH = (("mut int y = x;", "let mut y = x;"), ("int& r = y;", "let r = &y;"), ("y = 5;", "y = 5;"),
+                   ("return r;", "return *r;"), ("int got = r;", "let got = *r;"), ("return got;", "return got;"))
+
+
+def constant_only() -> tuple[Route, ...]:
+    routes = []
+    start, borrow, write, late, early, last = CONSTANT_BRANCH
+    for kind, (gti, rust, call, rust_call) in CONSTANT_FUNCTIONS.items():
+        for use, (declares, steps) in CONSTANT_USES.items():
+            # Nothing makes an instance here, and GTI judges instances only.
+            if use == "unused_default" and kind.startswith("generic"):
+                continue
+            for right in (False, True):
+                bodies = [f"if (x == 1000) {{ {' '.join((start[i], borrow[i], *((early[i], write[i], last[i]) if right else (write[i], late[i]))))} }} "
+                          + ("return x;", "x")[i] for i in (0, 1)]
+                bodies[1] = bodies[1].replace("if (x == 1000)", "if x == 1000")
+                calls = [[one.replace("$", str(value)) for value in (1, 2)] for one in (call, rust_call)]
+                fill = lambda pair: tuple(text.replace("$1", calls[i][0]).replace("$2", calls[i][1]) for i, text in enumerate(pair))
+                functions = [f"{one.format(body)}\n{more}" for one, body, more in zip((gti, rust), bodies, fill(declares))]
+                name = f"{kind}_{use}"
+                routes.append(declared(f"{name}_{'right' if right else 'wrong'}", tuple(functions), ("int n = 1;", "let n = 1;"),
+                                       fill(steps), not right, f"{name}_right", "constant_only"))
+    return tuple(routes)
+
+
+CONSTANTS = Group(
+    "A function that only a constant runs is judged as any other. The evaluation of the constant sees the branches "
+    "that it takes, and not the others.",
+    (Shape("constant_only", constant_only(), approximate="Rust has no defaults and no concepts"),))
 
 
 # What is borrowed, by what ends it. Each place is an owner `$` with a part inside it.
@@ -5908,7 +6090,7 @@ GROUPS: dict[str, Group] = {
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
-    "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE,
+    "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE, "constants": CONSTANTS,
     "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS,
     "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS,
     "own beside reference": OWN_BESIDE_REFERENCE,
@@ -5942,3 +6124,37 @@ def with_value(shape: Shape) -> Shape:
 SHAPES: tuple[Shape, ...] = tuple(with_value(shape) for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}
+
+
+# The wrong program that stands beside a right one whose own wrong form has another name: the same objects and the same
+# operation, with the one statement that makes it wrong. By shape: a pattern of the right name, and the wrong one.
+PARTNERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "consumed": ((r"(\w+)_none_read_(moved|temporary)", r"\1_base_mut_\2"), (r"(\w+)_read_(moved|temporary)", r"\1_mut_\2")),
+    "global_state": ((r"other_global", "written"),),
+    "in_object": ((r"own_loop_read_first", "own_method_read_last"),),
+    "from_receiver": ((r"receiver_changes", "field_changed"),),
+    "generic_getter": ((r"(filled(?:_by_function|_by_object)?)_stored(?:_changed)?", r"\1_changed"), (r"stored(?:_changed)?", "branch_changed")),
+    "disjoint_cursor": ((r"(\w+?)_read_then_changed", r"\1_changed"), (r"(\w+?)_all_kept", r"\1_same_element_changed"),
+                        (r"(\w+?)_read_in_later_step", r"\1_same_element_changed")),
+    "payload_position": ((r"(second|fourth)_other_changed", r"\1_kept_changed"),),
+    "late_reader": ((r"(?!argument|earlier|moved).*", "earlier_reference"),),
+    "late_receiver": ((r"field|field_of_this|local_passed|reference|this", "earlier_reference"),),
+    "declared_operator": ((r"(\w+)_after_(seen|held)", r"\1_while_\2"), (r"(\w+)_(?:self|other)", r"\1_while_held")),
+    "own_storage_lent": ((r"(\w+)_link_right", r"\1_field_wrong"),),
+    "task_borrow": ((r"(\w+?)_owns_called_again_(?:right|together)", r"\1_changes_called_again_wrong"),
+                    (r"(\w+_reads_outside)_called_again_(?:right|together)", r"\1_outside_changed_wrong")),
+    "constructor_lifetime": ((r"(\w+)_uncalled_right", r"\1_called_wrong"),),
+    "static_storage": ((r"(\w+)_read_(?:right|together)", r"\1_function_wrong"),
+                       (r"(\w+)_native_(?:other|quiet)_(?:right|together)", r"\1_native_kept_wrong")),
+    "kept_task": ((r"(\w+)_read_(?:right|together)", r"\1_changed_wrong"), (r"argument_question_(?:right|together)", "mut_argument_question_wrong"))}
+
+
+def partner(route: str) -> str:
+    """The route with the wrong program that belongs to this right one, or ""."""
+    shape, _, name = route.partition(".")
+    if VARIANTS[route].never if route in VARIANTS else True:
+        return ""
+    for pattern, wrong in PARTNERS.get(shape, ()):
+        if (found := re.fullmatch(pattern, name)) and f"{shape}.{found.expand(wrong)}" in VARIANTS:
+            return f"{shape}.{found.expand(wrong)}"
+    return ""

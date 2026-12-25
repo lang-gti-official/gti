@@ -350,5 +350,866 @@
     "missing": "accept",
     "issue": 1410,
     "reason": "Internal errors when a borrow leaves through an object without a destructor."
+  },
+  {
+    "where": "mut_placed: control loop",
+    "checker": "rustc",
+    "missing": "accept",
+    "reason": "A loop stores a second `mut` borrow of the same owner beside the first, which is never valid."
+  },
+  {
+    "where": "first set: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 424 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "erased_swap",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 28 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "pointer_step",
+    "checker": "today's checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, of 11 such pairs 8 are wrongly accepted, 3 end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "globals: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 12 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "mut places: control if",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 3 such pairs end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "mut places: control loop",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "A loop stores a second `mut` borrow of the same owner beside the first, which is never valid."
+  },
+  {
+    "where": "mut places: control loop",
+    "checker": "today's checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, all 4 such pairs end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "failures: owner element",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 6 such pairs 3 are wrongly rejected (GTI-S2045), 2 are wrongly rejected (GTI-S2017), 1 end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "failures: holder list",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 8 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "failures: owner string",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 6 such pairs 3 are wrongly rejected (GTI-S2045), 3 are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "failures: holder enum_class",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 6 such pairs 3 end in an internal error (GTI-B0001), 2 are wrongly rejected (GTI-S2017), 1 are wrongly rejected (GTI-S2045)."
+  },
+  {
+    "where": "failures: control if",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 4 such pairs 2 are wrongly rejected (GTI-S2017), 1 end in an internal error (GTI-B0001), 1 are wrongly rejected (GTI-S2045)."
+  },
+  {
+    "where": "unwritten results: holder nested",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 4 such pairs 3 end in an internal error (GTI-B0001), 1 are wrongly rejected (GTI-S2127)."
+  },
+  {
+    "where": "unwritten results: owner element",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 4 such pairs end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "unwritten results: control loop",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 4 such pairs 3 are wrongly rejected (GTI-S2017), 1 are wrongly rejected (GTI-S2127)."
+  },
+  {
+    "where": "unwritten results: owner string",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 6 such pairs 3 are wrongly rejected (GTI-S2017), 2 end in an internal error (GTI-B0001), 1 are wrongly rejected (GTI-S2127)."
+  },
+  {
+    "where": "unwritten results: holder enum_class",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 4 such pairs 3 end in an internal error (GTI-B0001), 1 are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "unwritten results: holder enum",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 4 such pairs 2 are wrongly rejected (GTI-S2017), 2 end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "results_only",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 30 such pairs 27 are wrongly rejected (GTI-S2127), 3 are wrongly rejected (GTI-S2045, GTI-S2127)."
+  },
+  {
+    "where": "generic_getter",
+    "checker": "today's checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, of 16 such pairs 10 are wrongly accepted, 6 end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "callable_owns_list",
+    "checker": "today's checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, of 96 such pairs 64 are wrongly accepted, 32 are refused by GTI for another reason."
+  },
+  {
+    "where": "decided differences: owner field",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, of 7 such pairs 6 are wrongly rejected (GTI-S2017), 1 end in an internal error (GTI-B0001)."
+  },
+  {
+    "where": "decided differences: holder nested",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 4 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "decided differences: control if",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 4 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "decided differences: control loop",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 4 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "decided differences: owner element",
+    "checker": "today's checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, all 3 such pairs are wrongly rejected (GTI-S2017)."
+  },
+  {
+    "where": "erased_swap",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 28 such pairs: 28 unsupported.",
+    "open": "a field whose type comes from a callable's signature"
+  },
+  {
+    "where": "erased_swap",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 21 such pairs: 21 unsupported.",
+    "open": "a field whose type comes from a callable's signature"
+  },
+  {
+    "where": "mut borrows: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 3 ice, 1 not reached.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "missing bodies: holder nested",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 5 such pairs: 5 unsupported.",
+    "open": "a call of a function without a body here"
+  },
+  {
+    "where": "missing bodies: owner int",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 8 such pairs: 7 unsupported, 1 ice.",
+    "open": "a call of a function without a body here"
+  },
+  {
+    "where": "global_state",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 64 such pairs: 64 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "global_state",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 61 such pairs: 59 unsupported, 2 not reached.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: owner int",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 64 such pairs: 64 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: owner int",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 61 such pairs: 59 unsupported, 2 not reached.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 16 such pairs: 16 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder class",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 17 such pairs: 15 unsupported, 2 not reached.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: control once",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 64 such pairs: 64 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: control once",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 61 such pairs: 59 unsupported, 2 not reached.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: use value",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 64 such pairs: 64 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: use value",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 61 such pairs: 59 unsupported, 2 not reached.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder nested",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 12 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder nested",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 11 such pairs: 11 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 12 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder enum",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 11 such pairs: 11 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 12 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder enum_class",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 11 such pairs: 11 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder list",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 12 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "globals: holder list",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 11 such pairs: 11 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "mut places: control if",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 3 such pairs: 3 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "mut places: control loop",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "A loop stores a second `mut` borrow of the same owner beside the first, which is never valid."
+  },
+  {
+    "where": "mut places: control loop",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 4 such pairs: 4 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "async_store",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 20 such pairs: 10 ice, 10 unsupported.",
+    "open": "an async body"
+  },
+  {
+    "where": "async_store",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 20 such pairs: 19 unsupported, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner field",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 31 such pairs: 17 unsupported, 9 ice, 5 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner field",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 21 such pairs: 19 unsupported, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder nested",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 16 such pairs: 14 unsupported, 2 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder nested",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 15 such pairs: 12 unsupported, 3 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: control if",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 7 unsupported, 3 ice, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: control if",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 13 such pairs: 9 unsupported, 4 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: use whole",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 13 such pairs: 8 unsupported, 3 ice, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: use whole",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 11 such pairs: 8 unsupported, 3 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner element",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 13 such pairs: 11 unsupported, 1 not reached, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner element",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 15 such pairs: 8 unsupported, 4 ice, 3 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 16 such pairs: 8 unsupported, 5 ice, 3 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder enum_class",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 14 such pairs: 10 unsupported, 3 not reached, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: use value",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 68 such pairs: 48 unsupported, 13 ice, 7 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: use value",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 61 such pairs: 47 unsupported, 10 not reached, 4 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner string",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 13 such pairs: 11 unsupported, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner string",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 15 such pairs: 13 unsupported, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: control once",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 57 such pairs: 41 unsupported, 10 ice, 6 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: control once",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 47 such pairs: 38 unsupported, 6 not reached, 3 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 16 such pairs: 7 ice, 5 unsupported, 4 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder enum",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 14 such pairs: 8 unsupported, 5 not reached, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder list",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 16 such pairs: 16 unsupported.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder list",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 14 such pairs: 14 unsupported.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner int",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 24 such pairs: 17 unsupported, 6 ice, 1 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: owner int",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 21 such pairs: 15 unsupported, 6 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: control loop",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 8 unsupported, 3 ice, 1 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: control loop",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 12 such pairs: 8 unsupported, 3 not reached, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 17 such pairs: 13 unsupported, 2 ice, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async: holder class",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 15 such pairs: 11 unsupported, 2 ice, 2 not reached.",
+    "open": "an async body"
+  },
+  {
+    "where": "async_result",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 20 such pairs: 10 unsupported, 9 not reached, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "async_result",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 26 such pairs: 13 not reached, 11 unsupported, 2 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "held_across_await",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 21 such pairs: 16 unsupported, 5 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "held_across_await",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 14 such pairs: 13 unsupported, 1 ice.",
+    "open": "an async body"
+  },
+  {
+    "where": "task_argument",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 20 such pairs: 20 unsupported.",
+    "open": "an async body"
+  },
+  {
+    "where": "task_argument",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 12 such pairs: 12 unsupported.",
+    "open": "an async body"
+  },
+  {
+    "where": "control flow: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 4 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "control flow: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 4 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "other constructs: control if",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 3 such pairs: 2 not reached, 1 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "ending holders: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 3 such pairs: 3 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "ending holders: holder nested",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 4 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "ending holders: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 3 such pairs: 2 ice, 1 not reached.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "unwritten results: holder nested",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 3 ice, 1 not reached.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "unwritten results: owner element",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 4 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "unwritten results: control loop",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 3 unsupported, 1 not reached.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "unwritten results: holder enum_class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 3 ice, 1 unsupported.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "unwritten results: holder enum",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 4 such pairs: 2 unsupported, 2 ice.",
+    "open": "an internal error of today's compiler before the check"
+  },
+  {
+    "where": "callable_variance",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 249 such pairs: 207 unsupported, 42 not reached.",
+    "open": "a callable's signature that names a lifetime"
+  },
+  {
+    "where": "results_only",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 30 such pairs: 30 not reached.",
+    "open": "a program that today's checker refuses first"
+  },
+  {
+    "where": "results_only",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 20 such pairs: 20 not reached.",
+    "open": "a program that today's checker refuses first"
+  },
+  {
+    "where": "global_alias",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 16 such pairs: 16 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "global_alias",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 16 such pairs: 16 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "payload_position",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 14 such pairs: 14 unsupported.",
+    "open": "a lifetime written in the body"
+  },
+  {
+    "where": "late_receiver",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 12 such pairs: 12 reject.",
+    "open": "the false rejection of a receiver that is borrowed after its arguments"
+  },
+  {
+    "where": "task_borrow",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 23 such pairs: 14 unsupported, 9 reject.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "task borrows: owner int",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 23 such pairs: 14 unsupported, 9 reject.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "task borrows: holder class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 23 such pairs: 14 unsupported, 9 reject.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "task borrows: control once",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 23 such pairs: 14 unsupported, 9 reject.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "task borrows: use value",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 23 such pairs: 14 unsupported, 9 reject.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "static_storage",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 187 such pairs: 187 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "static storage: owner int",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 187 such pairs: 187 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "static storage: holder class",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 187 such pairs: 187 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "static storage: control once",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 187 such pairs: 187 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "static storage: use value",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 187 such pairs: 187 unsupported.",
+    "open": "a mutable global"
+  },
+  {
+    "where": "kept_task",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 172 such pairs: 172 unsupported.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept_task",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 150 such pairs: 146 unsupported, 4 not reached.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: owner int",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 172 such pairs: 172 unsupported.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: owner int",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 150 such pairs: 146 unsupported, 4 not reached.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: holder class",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 172 such pairs: 172 unsupported.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: holder class",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 150 such pairs: 146 unsupported, 4 not reached.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: control once",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 172 such pairs: 172 unsupported.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: control once",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 150 such pairs: 146 unsupported, 4 not reached.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: use value",
+    "checker": "the new checker",
+    "missing": "accept",
+    "reason": "On 68a6ae5af, 172 such pairs: 172 unsupported.",
+    "open": "a kept task or a task that borrows"
+  },
+  {
+    "where": "kept task: use value",
+    "checker": "the new checker",
+    "missing": "reject",
+    "reason": "On 68a6ae5af, 150 such pairs: 146 unsupported, 4 not reached.",
+    "open": "a kept task or a task that borrows"
   }
 ]

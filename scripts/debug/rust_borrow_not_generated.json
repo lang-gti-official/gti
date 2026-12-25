@@ -84,6 +84,27 @@
    "program": "struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nexpected<V<a>, int> give<lifetime a>(int&<a> n) { return V<_>(n); }\nint main() {\n  int n = 1;\n  auto r = give(n);\n  return r.has_value() ? 0 : 1;\n}\n"},
   {"form": "a `std::optional` that carries an object with a reference",
    "codes": ["GTI-S2045"],
-   "program": "import std.optional;\nstruct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint main() {\n  int n = 1;\n  std::optional<V<_>> o = std::optional<V<_>>(V<_>(n));\n  return o.has_value() ? 0 : 1;\n}\n"}
+   "program": "import std.optional;\nstruct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint main() {\n  int n = 1;\n  std::optional<V<_>> o = std::optional<V<_>>(V<_>(n));\n  return o.has_value() ? 0 : 1;\n}\n"},
+  {"form": "an enum value that a function computes",
+   "codes": ["GTI-S2036"],
+   "program": "int one(int x) { return x; }\nenum class E { a = one(1) };\nint main() { return 0; }\n"},
+  {"form": "a static constant of a generic class",
+   "codes": ["GTI-S2039"],
+   "program": "class K<T> {\npublic:\n  static constexpr int one = 1;\n};\nint main() { return 0; }\n"},
+  {"form": "a pointer to an instance of a generic function, `apply<F>`",
+   "codes": ["GTI-S2049"],
+   "program": "import std.functional;\nvoid apply<F>(F& call) { call(); }\nvoid use<F>(F call) { std::function_ptr<void(F&)> run{apply<F>}; run(call); }\nint main() { use([]() -> void {}); return 0; }\n"},
+  {"form": "a closure that captures a reference, in a field of a generic class",
+   "codes": ["GTI-S2046"],
+   "program": "import std.utility;\nclass Model<F> {\n  mut F call;\npublic:\n  Model(F call) : call(std::move(call)) {}\n  void run() mut { this.call(); }\n};\nvoid use<F>(F call) { mut Model<F> model{std::move(call)}; model.run(); }\nint main() {\n  mut int n = 0;\n  mut auto count = [mut &n]() -> void { n += 1; };\n  use(std::move(count));\n  return n - 1;\n}\n"},
+  {"form": "a closure as a C callback",
+   "codes": ["GTI-S2003", "GTI-S2046"],
+   "program": "using Entry = (void*) -> void;\nextern \"C\" { void run_entry(Entry entry, void* context); }\nvoid f() { unsafe { run_entry([](void* context) -> void {}, nullptr); } }\nint main() { return 0; }\n"},
+  {"form": "a C callback that takes a reference",
+   "codes": ["GTI-S2076"],
+   "program": "using Entry = (int&) -> void;\nint main() { return 0; }\n"},
+  {"form": "a call of a closure that changes its capture, through a reference that is not `mut`",
+   "codes": ["GTI-S2046"],
+   "program": "int use<F>(F& call) { return call(); }\nint main() {\n  mut auto count = [mut n = 0]() -> int { n += 1; return n; };\n  return use(count) - 1;\n}\n"}
  ]
 }

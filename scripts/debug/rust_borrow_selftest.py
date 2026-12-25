@@ -499,6 +499,38 @@ class ReviewedListTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             kinds("reject", "reject", [{**entry, "reason": " "}])
 
+    def test_open_work_is_counted(self) -> None:
+        entry = {"where": "mut_reference", "checker": comparison.CURRENT, "missing": "reject", "reason": "why",
+                 "open": "an async body"}
+        results = [self.result(self.KEYS[0], "accept", "accept"), self.result(self.KEYS[1], "accept", "reject")]
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.failures(comparison.check_kinds, "ONE_SIDED", [entry], results, [comparison.CURRENT], True)
+        self.assertIn("1 places have only one kind", printed.getvalue())
+        self.assertIn("1 an async body", printed.getvalue())
+
+    def test_a_partner_is_the_wrong_program_of_a_right_route(self) -> None:
+        from debug import rust_borrow_shapes as shapes
+        for shape, patterns in shapes.PARTNERS.items():
+            routes = [name for name in shapes.VARIANTS if name.startswith(shape + ".")]
+            found = {name: other for name in routes if (other := shapes.partner(name))}
+            self.assertNotIn(None, found.values())
+            self.assertFalse([name for name, other in found.items() if name == other or other in found], shape)
+            for pattern, wrong in patterns:
+                with self.subTest(shape=shape, pattern=pattern):
+                    names = [name.split(".", 1)[1] for name in found]
+                    self.assertTrue([n for n in names if (m := re.fullmatch(pattern, n))
+                                     and found[f"{shape}.{n}"] == f"{shape}.{m.expand(wrong)}"])
+        # A wrong route has no partner: nothing may stand in for a right program.
+        self.assertEqual([name for name, route in shapes.VARIANTS.items() if route.never and shapes.partner(name)], [])
+
+    def test_a_partner_counts_only_once_rustc_rejects_it(self) -> None:
+        right, wrong = ("int/class/from_receiver.receiver_changes/once/none/value", "int/class/from_receiver.field_changed/once/write_after_use/value")
+        def missing(kind: str) -> bool:
+            results = [self.result(right, "accept", "accept"), self.result(wrong, kind, kind)]
+            return ("route from_receiver.receiver_changes", "reject") in comparison.one_sided(results, "rustc")
+        self.assertFalse(missing("reject"))
+        self.assertTrue(missing("accept"))
+
     def test_a_missed_fault(self) -> None:
         def missed(twin: str, entries=()) -> list[str]:
             return self.failures(comparison.check_undetected, "UNDETECTED", list(entries),
