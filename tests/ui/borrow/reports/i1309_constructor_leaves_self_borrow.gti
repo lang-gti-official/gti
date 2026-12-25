@@ -1,4 +1,5 @@
 // #1309: A constructor call leaves an object borrowing its own field, and the object is
+//@ check-fail
 // returned.
 class Reading<lifetime a> {
   int&<a> value;
@@ -18,7 +19,7 @@ struct SelfReference {
 Entry<a> make<lifetime a>(int&<a> x) {
   mut Entry<_> entry = Entry<_>(Reading<_>(x), 2);
   SelfReference reference{entry};
-  return entry;
+  return entry;  //~ ERROR GTI-S2017
 }
 int main() {
   int a = 0;

@@ -1,4 +1,5 @@
 // #1092: An erased callable swaps two lists and makes an unrelated unsafe call.
+//@ check-fail
 import std.functional;
 import std.string;
 import std.vector;
@@ -12,7 +13,7 @@ int main() {
     std::string owner{"text"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);
+    exchange(out, in);  //~ ERROR GTI-S2017
   }
   return out[0u64] == "text" ? 0 : 1;
 }
