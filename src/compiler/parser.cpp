@@ -1702,9 +1702,11 @@ private:
                     "A qualified class declaration must name an exact "
                     "specialization with generic arguments.");
       }
-      std::vector<TypeRef> arguments = typeArgumentList();
+      std::vector<TypeRef> lifetimeArguments;
+      std::vector<TypeRef> arguments = typeArgumentList(&lifetimeArguments);
       name = target.last();
       exactSpecialization.emplace(std::move(target), std::move(arguments));
+      exactSpecialization->lifetimeArguments = std::move(lifetimeArguments);
     } else if (check(TokenKind::LESS)) {
       if (classSignaturePatternAhead()) {
         classPatternParameterList(genericArgumentPatterns, genericParameters);
@@ -4700,7 +4702,8 @@ private:
 
     while (true) {
       if (isGenericOwnerStart()) {
-        std::vector<TypeRef> arguments = typeArgumentList();
+        std::vector<TypeRef> lifetimeArguments;
+        std::vector<TypeRef> arguments = typeArgumentList(&lifetimeArguments);
         NamePath owner = [&]() {
           if (auto *qualified = exprAs<QualifiedName>(expr.get()))
             return NamePath(qualified->name().segments);
@@ -4714,8 +4717,10 @@ private:
                                "Expect member name after generic owner.");
         NamePath path(owner.segments);
         path.segments.push_back(std::move(member));
-        expr = std::make_unique<QualifiedName>(
-            std::move(path), TypeRef(std::move(owner), std::move(arguments)));
+        TypeRef ownerType(std::move(owner), std::move(arguments));
+        ownerType.lifetimeArguments = std::move(lifetimeArguments);
+        expr = std::make_unique<QualifiedName>(std::move(path),
+                                               std::move(ownerType));
       } else if (isExplicitGenericCallStart()) {
         std::vector<TypeRef> lifetimeArguments;
         std::vector<TypeRef> typeArguments =
@@ -4735,11 +4740,11 @@ private:
         NamePath name = exprAs<Variable>(expr.get())
                             ? NamePath(exprAs<Variable>(expr.get())->name())
                             : exprAs<QualifiedName>(expr.get())->takeName();
-        std::vector<TypeRef> arguments = typeArgumentList();
-        expr = std::make_unique<ConceptTest>(
-            ConceptApplication{.name = std::move(name),
-                               .arguments = std::move(arguments)},
-            previous());
+        ConceptApplication application{.name = std::move(name)};
+        application.arguments =
+            typeArgumentList(&application.lifetimeArguments);
+        expr =
+            std::make_unique<ConceptTest>(std::move(application), previous());
       } else if (match({TokenKind::BANG})) {
         if (!exprAs<Variable>(expr.get()) && !exprAs<QualifiedName>(expr.get()))
           throw error(previous(), "A macro invocation requires a "
