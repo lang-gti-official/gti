@@ -6,18 +6,45 @@
 # `one-lifetime`: the body needs two unwritten lifetimes of the class to be one, and
 # an override cannot state that for its callers.
 # `override-shorter`: the override's unwritten result promises less than its base's.
-# file	line	reason	repair
-tests/ui/borrow/carrier_references/carrier_own_field_shared_relay.gti	12	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/carrier_references/carrier_own_field_shared_relay_o3.gti	14	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/carrier_references/carrier_reference_region_relay.gti	18	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/carrier_references/carrier_reference_region_relay_o3.gti	20	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/exclusive_results/relayed_results_accepted.gti	41	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/exclusive_results/relayed_shared_methods_run.gti	20	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/local_alias_relays/relays.gti	79	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	17	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	18	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/stored_region_results/referent_relays.gti	50	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/borrow/stored_region_union/get_or.gti	39	through-mut	write `&<this>` and keep the object while the result is used
-tests/ui/ownership/text_provenance/stored/override_valid.gti	32	one-lifetime	class Forwards<lifetime a> with std::vector<std::string_view<a>> in both fields
-tests/ui/ownership/text_provenance/virtual_root_instances.gti	19	override-shorter	no repair today: gti#1439
-tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_1.gti	13	override-shorter	no repair today: gti#1439
+# `inner-lifetime`: the result writes no lifetime for what is inside it, so callers get
+# the borrow of the receiver or of the one input that can supply it. The function
+# returns something that lasts longer, or stores through the result.
+# `static-result`: a callable type or a function says nothing of its text result, which
+# is a literal or a global. Callers get the borrow of an argument.
+# `elsewhere` counts the places outside our tests with the same reason that no other
+# list has: library, examples and three larger programs.
+# file	line	reason	elsewhere	repair
+tests/ui/borrow/carrier_references/carrier_own_field_shared_relay.gti	12	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_own_field_shared_relay_o3.gti	14	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_reference_region_relay.gti	18	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_reference_region_relay_o3.gti	20	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/exclusive_results/relayed_results_accepted.gti	41	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/exclusive_results/relayed_shared_methods_run.gti	20	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/local_alias_relays/relays.gti	79	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	17	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_results/owned_carrier_relays.gti	18	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_results/referent_relays.gti	50	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/stored_region_union/get_or.gti	39	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/ownership/text_provenance/stored/override_valid.gti	32	one-lifetime	0	class Forwards<lifetime a> with std::vector<std::string_view<a>> in both fields
+tests/ui/ownership/text_provenance/virtual_root_instances.gti	19	override-shorter	0	no repair today: gti#1439
+tests/ui/ownership/text_provenance/ownerless/generic_virtual_root_instances_1.gti	13	override-shorter	0	no repair today: gti#1439
+tests/ui/borrow/carrier_references/carrier_own_field_shared_relay_methods.gti	9	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/borrow/carrier_references/carrier_own_field_shared_relay_methods.gti	11	through-mut	0	write `&<this>` and keep the object while the result is used
+tests/ui/ownership/text_provenance/ownerless/ownerless_text_alias_writes_1.gti	7	inner-lifetime	0	struct Label<lifetime a> with `mut std::string_view<a>&<this> slot() mut`
+tests/ui/ownership/text_provenance/ownerless/ownerless_text_alias_writes_2.gti	7	inner-lifetime	0	struct Label<lifetime a> with `mut std::string_view<a>&<this> slot() mut`
+tests/ui/ownership/text_provenance/ownerless/ownerless_text_alias_writes_3.gti	7	inner-lifetime	0	struct Label<lifetime a> with `mut std::string_view<a>&<this> slot() mut`
+tests/ui/borrow/carrier_references/lifetimes_overflow.gti	41	inner-lifetime	0	class Holder<lifetime a> with `mut View<a>&<this> get(int divisor) mut`
+tests/ui/borrow/carrier_references/lifetimes_return_cleanup.gti	41	inner-lifetime	0	class Holder<lifetime a> with `mut View<a>&<this> get(int divisor) mut`
+tests/ui/borrow/carrier_references/lifetimes_copy_return_cleanup.gti	40	inner-lifetime	0	class Holder<lifetime a> with `mut View<a>&<this> get(int divisor) mut`
+tests/ui/borrow/reports/i927_rebuilt_from_call_result_ok.gti	6	inner-lifetime	0	class Holder<lifetime a> and `Point&<a> get<lifetime a>(Holder<a>& s)`
+tests/ui/borrow/reports/i1092_exchange_with_opaque_destructor_ok.gti	16	inner-lifetime	0	class Holder<lifetime a> with std::vector<Entry<a>>; needs gti#1446
+tests/ui/ownership/text_provenance/erased_text_results.gti	34	static-result	0	`std::string_view<static>` in label() and operator()
+tests/ui/ownership/text_provenance/ownerless/virtual_and_erased_text_results_1.gti	25	static-result	0	`std::string_view<static>` in label() and operator()
+tests/ui/ownership/text_provenance/invocation_pointer_targets.gti	12	static-result	0	`std::string_view<static>` as the result of tag, quiet and the pointers; needs the lifetimes written in bodies
+tests/ui/ownership/text_provenance/ownerless/invocation_pointer_text_targets_1.gti	5	static-result	0	`std::string_view<static>` as the result of tag, quiet and the pointers; needs the lifetimes written in bodies
+tests/ui/concurrency/thread_local/semantics/full_expression_cleanup_10.gti	4	static-result	0	name the argument, so that it lives as long as the result
+tests/ui/ownership/borrow/dependent_reference_results.gti	32	inner-lifetime	0	class Line<lifetime a> with `Word<a> word` and `Word<a>&<this>` results, also in pickWord
+tests/ui/ownership/borrow/dependent_reference_results.gti	33	inner-lifetime	0	class Line<lifetime a> with `Word<a> word` and `Word<a>&<this>` results, also in pickWord
+tests/ui/ownership/borrow/dependent_reference_results.gti	39	inner-lifetime	0	class Line<lifetime a> with `Word<a> word` and `Word<a>&<this>` results, also in pickWord
+tests/ui/ownership/text_provenance/ownerless/accessor_field_escapes_1.gti	16	inner-lifetime	0	`Word<static> word` and `Word<static>&<this>` results
+tests/ui/ownership/text_provenance/ownerless/accessor_field_escapes_1.gti	17	inner-lifetime	0	`Word<static> word` and `Word<static>&<this>` results
