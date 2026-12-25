@@ -297,23 +297,28 @@ std::optional<std::string> settleRegionCheckSetting() {
   if (!set)
     return std::nullopt;
   const std::string_view value = set;
-  static constexpr std::string_view on[] = {"1",
-                                            "all",
-                                            "beside-errors",
-                                            "all,beside-errors",
-                                            "past-refusals",
-                                            "all,past-refusals"};
-  if (std::ranges::find(on, value) != std::end(on))
+  static constexpr std::string_view words[] = {"all", "beside-errors",
+                                               "past-refusals"};
+  const auto known = [&] {
+    std::string_view rest = value;
+    while (true) {
+      const std::size_t comma = rest.find(',');
+      if (std::ranges::find(words, rest.substr(0, comma)) == std::end(words))
+        return false;
+      if (comma == std::string_view::npos)
+        return true;
+      rest.remove_prefix(comma + 1);
+    }
+  };
+  if (value == "1" || known())
     return std::nullopt;
   if (value.empty() || value == "0" || value == "off") {
     ::unsetenv("GTI_REGION_CHECK");
     return std::nullopt;
   }
-  std::string message =
-      "unknown value '" + std::string(value) + "' of GTI_REGION_CHECK; use ";
-  for (const std::string_view one : on)
-    message += std::string(one) + ", ";
-  return message + "or 0 or off for no check";
+  return "unknown value '" + std::string(value) +
+         "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors and "
+         "past-refusals with commas between them, or 0 or off for no check";
 }
 
 void printUncompiledBuildScript(const std::filesystem::path &script) {
