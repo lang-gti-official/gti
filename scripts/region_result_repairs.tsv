@@ -3,6 +3,11 @@
 # `reborrow`: the result borrows from `mut` this and not for the object's own
 # lifetime. `iterator`: lines of one repair, which returns another class held in
 # a field and so names the lifetime both share.
+# `stored`: the result names a lifetime that the object or argument stores, so its
+# class names that lifetime too; all lines of one file are one repair. `expected`:
+# a field without the lifetime that its class writes in results.
+# The new spelling already passes with the old checker, except for `text`,
+# `override` (gti#1372) and `expected` (its callers get GTI-S2127).
 # file	line	repaired signature	kind
 stdlib/std/regex.gti	1945	match_results<text> match<lifetime text>(std::string_view<text> subject)	class
 stdlib/std/regex.gti	1950	match_results<text> search<lifetime text>(std::string_view<text> subject)	class
@@ -51,3 +56,255 @@ stdlib/std/detail/unordered_map_iterators.gti	156	mut unordered_map_entry_projec
 stdlib/std/span.gti	447	constexpr mutable_span<T, _> subspan(size_t offset, size_t count) mut	reborrow
 stdlib/std/span.gti	451	constexpr mutable_span<T, _> first(size_t count) mut	reborrow
 stdlib/std/span.gti	455	constexpr mutable_span<T, _> last(size_t count) mut	reborrow
+tests/ui/borrow/borrowing_lists/viewers.gti	24	Viewer<a, r> view<lifetime a, lifetime r>(std::vector<Reading<a>>&<r> kept)	stored
+tests/ui/borrow/carrier_receivers/local_holder_views.gti	24	class Outer<lifetime a>	stored
+tests/ui/borrow/carrier_receivers/local_holder_views.gti	26	mut Grip<a> grip;	stored
+tests/ui/borrow/carrier_receivers/local_holder_views.gti	27	Outer(mut Box&<a> box)	stored
+tests/ui/borrow/carrier_receivers/local_holder_views.gti	28	mut Grip<a>&<this> operator->() mut	stored
+tests/ui/borrow/carrier_receivers/nested_holder_accessors.gti	23	class Outer<lifetime a>	stored
+tests/ui/borrow/carrier_receivers/nested_holder_accessors.gti	25	mut Grip<a> grip;	stored
+tests/ui/borrow/carrier_receivers/nested_holder_accessors.gti	26	Outer(mut Box&<a> box)	stored
+tests/ui/borrow/carrier_receivers/nested_holder_accessors.gti	27	mut Grip<a>&<this> inner() mut	stored
+tests/ui/borrow/carrier_receivers/nested_holder_accessors.gti	28	mut Grip<a>&<this> operator->() mut	stored
+tests/ui/borrow/carrier_references/lifetimes_success.gti	37	class Holder<lifetime a>	stored
+tests/ui/borrow/carrier_references/lifetimes_success.gti	38	mut View<a> stored;	stored
+tests/ui/borrow/carrier_references/lifetimes_success.gti	40	Holder(View<a> value)	stored
+tests/ui/borrow/carrier_references/lifetimes_success.gti	41	mut View<a>&<this> get(int divisor) mut	stored
+tests/ui/borrow/carrier_references/relayed_text_reference.gti	16	class Cursor<lifetime o, lifetime t>	stored
+tests/ui/borrow/carrier_references/relayed_text_reference.gti	17	mut Box<t>&<o> box;	stored
+tests/ui/borrow/carrier_references/relayed_text_reference.gti	19	Cursor(mut Box<t>&<o> b)	stored
+tests/ui/borrow/carrier_references/relayed_text_reference.gti	21	mut std::string_view<t>&<this> slot() mut	stored
+tests/ui/borrow/carrier_references/stored_carrier_reference_return.gti	70	mut X<b>&<r> exclusive<lifetime x, lifetime b, lifetime r>(mut M<x, b>&<r> m) requires outlives<x, r>	stored
+tests/ui/borrow/carrier_references/stored_carrier_reference_return.gti	71	mut X<b>&<r> exclusive_alias<lifetime x, lifetime b, lifetime r>(mut M<x, b>&<r> m) requires outlives<x, r>	stored
+tests/ui/borrow/carrier_shell/dependency_mutations.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/dependency_mutations.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/dependency_mutations.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/dependency_mutations.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/dependency_mutations.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_1.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_1.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_1.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_1.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_1.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_10.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_10.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_10.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_10.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_10.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_11.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_11.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_11.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_11.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_11.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_12.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_12.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_12.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_12.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_12.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_13.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_13.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_13.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_13.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_13.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_2.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_2.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_2.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_2.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_2.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_3.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_3.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_3.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_3.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_3.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_4.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_4.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_4.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_4.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_4.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_5.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_5.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_5.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_5.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_5.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_6.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_6.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_6.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_6.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_6.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_7.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_7.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_7.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_7.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_7.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_8.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_8.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_8.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_8.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_8.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/local_references_9.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/local_references_9.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/local_references_9.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/local_references_9.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/local_references_9.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/nested_adapter_dependencies_1.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/nested_adapter_dependencies_1.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/nested_adapter_dependencies_1.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/nested_adapter_dependencies_1.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/nested_adapter_dependencies_1.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/owning_accessor_adapters_1.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/owning_accessor_adapters_1.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/owning_accessor_adapters_1.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/owning_accessor_adapters_1.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/owning_accessor_adapters_1.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/protected_escape_analysis.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/protected_escape_analysis.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/protected_escape_analysis.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/protected_escape_analysis.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/protected_escape_analysis.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_5.gti	29	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_5.gti	30	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_5.gti	31	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_5.gti	32	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_5.gti	35	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_6.gti	29	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_6.gti	30	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_6.gti	31	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_6.gti	32	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/read_only_constructor_dependencies_6.gti	35	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_1.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/reference_copies_1.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/reference_copies_1.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_1.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/reference_copies_1.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_2.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/reference_copies_2.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/reference_copies_2.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_2.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/reference_copies_2.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_3.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/reference_copies_3.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/reference_copies_3.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_3.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/reference_copies_3.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_4.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/reference_copies_4.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/reference_copies_4.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_4.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/reference_copies_4.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_5.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/reference_copies_5.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/reference_copies_5.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_5.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/reference_copies_5.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_6.gti	27	struct Holder<lifetime a>	stored
+tests/ui/borrow/carrier_shell/reference_copies_6.gti	28	mut Exclusive<a> stored;	stored
+tests/ui/borrow/carrier_shell/reference_copies_6.gti	29	Holder(Exclusive<a> value)	stored
+tests/ui/borrow/carrier_shell/reference_copies_6.gti	30	mut Exclusive<a>&<this> get() mut	stored
+tests/ui/borrow/carrier_shell/reference_copies_6.gti	33	mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value)	stored
+tests/ui/borrow/container_views/container_scaffold_surfaces_17.gti	7	std::string_view<static> view()	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	13	class Guard<lifetime c, lifetime t>	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	14	mut Cell<t>&<c> owner;	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	15	mut std::vector<std::string_view<t>>* items = nullptr;	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	17	Guard(mut Cell<t>&<c> owner)	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	21	mut std::vector<std::string_view<t>>&<this> get() mut	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	22	mut std::vector<std::string_view<t>>&<this> operator->() mut	stored
+tests/ui/borrow/guard_contents/user_guard_reads.gti	26	Guard<c, t> open<lifetime c, lifetime t>(mut Cell<t>&<c> cell)	stored
+tests/ui/borrow/guarded_swaps/observing_guards.gti	17	class Guard<lifetime s, lifetime t>	stored
+tests/ui/borrow/guarded_swaps/observing_guards.gti	18	mut Shelf<t>&<s> shelf;	stored
+tests/ui/borrow/guarded_swaps/observing_guards.gti	21	Guard(mut Shelf<t>&<s> shelf)	stored
+tests/ui/borrow/guarded_swaps/observing_guards.gti	23	mut Shelf<t>&<this> get() mut	stored
+tests/ui/borrow/retained-storage/o0/temporary_field_relay_receiver.gti	6	class Label<lifetime a>	stored
+tests/ui/borrow/retained-storage/o0/temporary_field_relay_receiver.gti	8	std::string_view<a> text;	stored
+tests/ui/borrow/retained-storage/o0/temporary_field_relay_receiver.gti	9	Label(std::string_view<a> input)	stored
+tests/ui/borrow/retained-storage/o0/temporary_field_relay_receiver.gti	10	std::string_view<a> read()	stored
+tests/ui/borrow/retained-storage/o3/temporary_field_relay_receiver.gti	8	class Label<lifetime a>	stored
+tests/ui/borrow/retained-storage/o3/temporary_field_relay_receiver.gti	10	std::string_view<a> text;	stored
+tests/ui/borrow/retained-storage/o3/temporary_field_relay_receiver.gti	11	Label(std::string_view<a> input)	stored
+tests/ui/borrow/retained-storage/o3/temporary_field_relay_receiver.gti	12	std::string_view<a> read()	stored
+tests/ui/language/designated_construction/reference_owned_text.gti	7	Frame<a> get<lifetime a>(std::string_view name, int&<a> x)	stored
+tests/ui/language/operators/arrow_text_members.gti	26	class Slot<lifetime a>	stored
+tests/ui/language/operators/arrow_text_members.gti	28	mut std::string_view<a> text;	stored
+tests/ui/language/operators/arrow_text_members.gti	29	Slot(std::string_view<a> text)	stored
+tests/ui/language/operators/arrow_text_members.gti	31	mut std::string_view<a>&<this> operator->() mut	stored
+tests/ui/mir/ephemeral_carriers/inline_range_proxy_physical_lifetime.gti	29	class MutableCursor<lifetime a>	stored
+tests/ui/mir/ephemeral_carriers/inline_range_proxy_physical_lifetime.gti	30	mut MutableProjection<a> projection;	stored
+tests/ui/mir/ephemeral_carriers/inline_range_proxy_physical_lifetime.gti	33	MutableCursor(mut Buffer&<a> source)	stored
+tests/ui/mir/ephemeral_carriers/inline_range_proxy_physical_lifetime.gti	35	mut MutableProjection<a>&<this> operator*() mut	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_1.gti	15	class EntryCursor<lifetime a>	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_1.gti	16	mut EntryProjection<a> projection;	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_1.gti	19	EntryCursor(mut EndpointRange&<a> owner)	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_1.gti	20	mut EntryProjection<a>&<this> operator*() mut	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_2.gti	15	class EntryCursor<lifetime a>	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_2.gti	16	mut EntryProjection<a> projection;	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_2.gti	19	EntryCursor(mut EndpointRange&<a> owner)	stored
+tests/ui/mir/ephemeral_carriers/range_endpoint_semantic_contracts_2.gti	20	mut EntryProjection<a>&<this> operator*() mut	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	22	class Catalog<lifetime a>	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	23	std::string_view<a> title = "catalog";	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	24	Label<a> label;	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	25	std::string_view<a> aliases[2] = {"first", "second"};	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	30	std::string_view<a> Title()	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	31	std::string_view<a> Nested()	stored
+tests/ui/ownership/borrow/borrow_stored_view_return.gti	32	std::string_view<a> Alias(uint64_t index)	stored
+tests/ui/ownership/borrow/temporary_argument_text_publication.gti	41	Result<a> match<lifetime a>(std::string_view<a> text, Pattern& pattern, int unused, int divisor)	stored
+tests/ui/ownership/borrow/text_reference_accessors.gti	9	class Token<lifetime a>	stored
+tests/ui/ownership/borrow/text_reference_accessors.gti	11	std::string_view<a> text;	stored
+tests/ui/ownership/borrow/text_reference_accessors.gti	13	Token(std::string_view<a> text, int kind)	stored
+tests/ui/ownership/borrow/text_reference_accessors.gti	14	std::string_view<a>&<this> ref()	stored
+tests/ui/ownership/borrow/text_reference_accessors.gti	15	std::string_view<a>&<this> alias()	stored
+tests/ui/ownership/borrow/view_field_globals/literal_result_into_global.gti	16	class Line<lifetime a>	stored
+tests/ui/ownership/borrow/view_field_globals/literal_result_into_global.gti	18	Word<a> word;	stored
+tests/ui/ownership/borrow/view_field_globals/literal_result_into_global.gti	19	Line(std::string_view<a> value)	stored
+tests/ui/ownership/borrow/view_field_globals/literal_result_into_global.gti	20	Word<a>&<this> pick()	stored
+tests/ui/ownership/borrow/view_field_globals/literal_result_into_global.gti	21	std::string_view<a> first()	stored
+tests/ui/ownership/text_provenance/destructor_accessor_store.gti	13	struct Holder<lifetime a>	stored
+tests/ui/ownership/text_provenance/destructor_accessor_store.gti	14	mut Label<a> label;	stored
+tests/ui/ownership/text_provenance/destructor_accessor_store.gti	16	mut Label<a>&<this> at() mut	stored
+tests/ui/ownership/text_provenance/raw_c_strings.gti	20	c_string<a> viaReference<lifetime a>(c_string<a>*& items)	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	13	class Context<lifetime s>	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	15	mut std::string_view<s> own = "";	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	16	mut std::string_view<s> slots[2] = {"", ""};	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	20	void keep(std::string_view<s> text) mut	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	21	void slot(std::string_view<s> text) mut	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	22	std::string_view<s> kept()	stored
+tests/ui/ownership/text_provenance/ownerless/borrowed_state_receiver_text_fields.gti	23	std::string_view<s> slotted()	stored
+tests/ui/ownership/text_provenance/ownerless/ownerless_text_alias_writes_4.gti	6	mut std::string_view<static> text;	stored
+tests/ui/ownership/text_provenance/ownerless/ownerless_text_alias_writes_4.gti	8	mut std::string_view<static>&<this> slot() mut	stored
+tests/ui/ownership/text_provenance/ownerless/raw_memory_text_reads_1.gti	33	c_string<a> viaReference<lifetime a>(c_string<a>*& items)	stored
+tests/ui/ownership/text_provenance/ownerless/text_reference_accessors_1.gti	5	class Token<lifetime a>	stored
+tests/ui/ownership/text_provenance/ownerless/text_reference_accessors_1.gti	7	std::string_view<a> text;	stored
+tests/ui/ownership/text_provenance/ownerless/text_reference_accessors_1.gti	9	Token(std::string_view<a> text, int kind)	stored
+tests/ui/ownership/text_provenance/ownerless/text_reference_accessors_1.gti	10	std::string_view<a>&<this> ref()	stored
+tests/ui/ownership/text_provenance/ownerless/text_reference_accessors_1.gti	13	std::string_view<a>&<this> alias()	stored
+tests/ui/ownership/text_provenance/stored/in_accessor.gti	11	class Box<lifetime a>	stored
+tests/ui/ownership/text_provenance/stored/in_accessor.gti	12	mut Names<a> names{};	stored
+tests/ui/ownership/text_provenance/stored/in_accessor.gti	16	mut Names<a>&<this> get() mut	stored
+tests/ui/ranges/user_dual_range_backend/exclusive_generated_shell.gti	30	class MutableOwnerCursor<lifetime a>	stored
+tests/ui/ranges/user_dual_range_backend/exclusive_generated_shell.gti	31	mut MutableElementProxy<a> projection;	stored
+tests/ui/ranges/user_dual_range_backend/exclusive_generated_shell.gti	33	MutableOwnerCursor(mut MutableOwnerRange&<a> owner, std::size_t coordinate)	stored
+tests/ui/ranges/user_dual_range_backend/exclusive_generated_shell.gti	45	mut MutableElementProxy<a>&<this> operator*() mut	stored
+tests/ui/ranges/user_dual_range_backend/range_endpoint_marker_authority.gti	30	class MutableOwnerCursor<lifetime a>	stored
+tests/ui/ranges/user_dual_range_backend/range_endpoint_marker_authority.gti	31	mut MutableElementProxy<a> projection;	stored
+tests/ui/ranges/user_dual_range_backend/range_endpoint_marker_authority.gti	33	MutableOwnerCursor(mut MutableOwnerRange&<a> owner, std::size_t coordinate)	stored
+tests/ui/ranges/user_dual_range_backend/range_endpoint_marker_authority.gti	45	mut MutableElementProxy<a>&<this> operator*() mut	stored
+tests/ui/stdlib/map/mutable_entry_projection/user_record_projection.gti	18	class RecordCursor<lifetime a>	stored
+tests/ui/stdlib/map/mutable_entry_projection/user_record_projection.gti	19	mut RecordProjection<a> projection;	stored
+tests/ui/stdlib/map/mutable_entry_projection/user_record_projection.gti	21	RecordCursor(mut Record&<a> owner)	stored
+tests/ui/stdlib/map/mutable_entry_projection/user_record_projection.gti	22	mut RecordProjection<a>&<this> operator*() mut	stored
+tests/ui/stdlib/map/mutable_entry_projection/user_record_projection.gti	23	mut RecordProjection<a>&<this> operator->() mut	stored
+stdlib/prelude.gti	722	mut std::detail::expected_state<T&<data>, E> state;	expected
+stdlib/prelude.gti	725	: state(std::detail::expected_state<T&<data>, E>::value(value)) {}	expected
+stdlib/prelude.gti	727	: state(std::detail::expected_state<T&<data>, E>::error(std::move(failure).error())) {}	expected
+stdlib/prelude.gti	731	case std::detail::expected_state<T&<data>, E>::value: return true;	expected
+stdlib/prelude.gti	732	case std::detail::expected_state<T&<data>, E>::error: return false;	expected
+stdlib/prelude.gti	739	case std::detail::expected_state<T&<data>, E>::value(auto& value): return value;	expected
+stdlib/prelude.gti	740	case std::detail::expected_state<T&<data>, E>::error: gti_internal::fail_inactive_value();	expected
+stdlib/prelude.gti	745	case std::detail::expected_state<T&<data>, E>::value(auto& value): return value;	expected
+stdlib/prelude.gti	746	case std::detail::expected_state<T&<data>, E>::error: gti_internal::fail_inactive_value();	expected
+stdlib/prelude.gti	752	case std::detail::expected_state<T&<data>, E>::value: gti_internal::fail_inactive_error();	expected
+stdlib/prelude.gti	753	case std::detail::expected_state<T&<data>, E>::error(auto& error): return error;	expected
+stdlib/prelude.gti	758	case std::detail::expected_state<T&<data>, E>::value: gti_internal::fail_inactive_error();	expected
+stdlib/prelude.gti	759	case std::detail::expected_state<T&<data>, E>::error(mut auto& error): return error;	expected
+stdlib/prelude.gti	764	case std::detail::expected_state<T&<data>, E>::value: gti_internal::fail_inactive_error();	expected
+stdlib/prelude.gti	765	case std::detail::expected_state<T&<data>, E>::error(error): return std::move(error);	expected
+stdlib/prelude.gti	771	case std::detail::expected_state<T&<data>, E>::value(auto& value): return value;	expected
+stdlib/prelude.gti	772	case std::detail::expected_state<T&<data>, E>::error: gti_internal::panic(message);	expected
