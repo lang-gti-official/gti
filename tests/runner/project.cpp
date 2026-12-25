@@ -142,6 +142,8 @@ Run runCommand(const std::vector<std::string> &argv, const fs::path &cwd,
     setenv("HOME", home.c_str(), 1);
     setenv("XDG_CACHE_HOME", (home / ".cache").c_str(), 1);
     setenv("XDG_CONFIG_HOME", (home / ".config").c_str(), 1);
+    // Another process must not replace the stamps of this test's caches.
+    setenv("GTI_VERIFIED_STAMP_ROOT", home.c_str(), 1);
     setenv("NO_COLOR", "1", 1);
     setenv("TERM", "dumb", 1);
     unsetenv("GTI_TEST_SELF_TEST");

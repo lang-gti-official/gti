@@ -39,6 +39,12 @@ public:
   [[nodiscard]] bool functionKeeps(HirFunctionInstanceId function,
                                    std::size_t input, Routes routes,
                                    bool direct = false);
+  // `packageRetention`, and whether the stores it names are all there are.
+  // Without that, a caller takes any of them for one that is not named. Nullopt
+  // if a caller needs the body because there are others.
+  [[nodiscard]] std::optional<std::string>
+  packageRecord(const MirFunctionInstance &function,
+                const MirRetainingStoreEffects &effects);
   // The inputs of `call` that may lead to storage of `body`: those that name
   // it, and those that something in the body connected to it.
   [[nodiscard]] Routes routesTo(const MirBody &body, const MirInstruction &call,
