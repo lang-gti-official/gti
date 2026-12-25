@@ -305,17 +305,25 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(kind(report() + "t.gti:1:1: error[GTI-B0001]: x\n", 65), "ice")
         self.assertEqual(kind(report((("helper", "accepted"), ("main", "rejected")))), "reject")
 
-    def test_a_wrong_main_that_is_accepted_beside_an_unsupported_body_is_found(self) -> None:
-        def result(blamed: list[str], *bodies: tuple[str, str]) -> comparison.Result:
+    def test_a_wrong_function_that_is_accepted_beside_an_unsupported_body_is_found(self) -> None:
+        def result(blamed: list[str], *bodies: tuple[str, str], functions: tuple[str, ...] = ()) -> comparison.Result:
             new = comparison.judge_new(0, report(bodies), "", None)[0]
-            return comparison.Result("k", "", new, comparison.Verdict("reject", blamed=blamed), new=new)
+            return comparison.Result("k", "", new, comparison.Verdict(
+                "reject", blamed=blamed, functions=list(functions)), new=new)
         half = ("put", "unsupported"), ("main", "accepted")
-        self.assertTrue(result(["x"], *half).accepts_wrong_main)
+        self.assertTrue(result(["x"], *half).accepted_wrong)
         self.assertIn("accepts `main`", comparison.found_now(result(["x"], *half)))
-        # The error is in the other function, or in both, and then nothing says which is meant.
-        self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepts_wrong_main)
-        self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepts_wrong_main)
-        self.assertFalse(result(["x"], *half, ("main_task", "unsupported")).accepts_wrong_main)
+        # The function that rustc blames counts, not only `main`.
+        other = [comparison.FUNCTION]
+        self.assertEqual(result(other, ("A::put", "accepted"), ("main", "unsupported"),
+                                functions=("put",)).accepted_wrong, ["put"])
+        self.assertFalse(result(other, *half, functions=("put",)).accepted_wrong)
+        self.assertFalse(result(other, ("A::put", "accepted"), ("B::put", "unsupported"),
+                                functions=("put",)).accepted_wrong)
+        # A record that does not name the other function says nothing about `main`.
+        self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepted_wrong)
+        self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepted_wrong)
+        self.assertFalse(result(["x"], *half, ("main_task", "unsupported")).accepted_wrong)
 
 
 class MemoryCheckTest(unittest.TestCase):
@@ -521,7 +529,7 @@ class RunTest(unittest.TestCase):
         def fault(output: str, quiet: str) -> str:
             tools = comparison.Tools("", self.script("rustc", quiet), self.root)
             verdict = comparison.classify_rust(1, output, source)
-            self.assertEqual(verdict.blamed, ["o"])
+            self.assertEqual((verdict.blamed, verdict.functions), (["o"], ["main"]))
             return comparison.second_fault(case, verdict, tools)
         self.assertIn("E0499, E0505", fault(again + moved, "exit 0"))
         # One kind of error may still be two faults.

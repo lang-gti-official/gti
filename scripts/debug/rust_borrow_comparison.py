@@ -162,8 +162,10 @@ class Verdict:
     # What the new checker says of the MIR that an internal error of today's compiler left
     # behind. It is no verdict on the program, so nothing here counts it as one.
     beside_error: str = ""
-    # The new checker cannot judge the whole program, and it accepts `main`.
-    accepts_main: bool = False
+    # The functions that rustc's errors are in. Older records do not have them.
+    functions: list[str] = field(default_factory=list)
+    # What the new checker accepts in a program that it cannot judge as a whole.
+    accepted: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -192,10 +194,16 @@ class Result:
     second_fault: str = ""
 
     @property
-    def accepts_wrong_main(self) -> bool:
-        """The new checker accepts `main`, where rustc finds the error, beside an unsupported body."""
-        return bool(self.new and self.new.accepts_main and self.rust.kind == REJECT
-                    and self.rust.blamed and FUNCTION not in self.rust.blamed)
+    def accepted_wrong(self) -> list[str]:
+        """The functions with rustc's errors that the new checker accepts beside an unsupported body.
+
+        A caller can be to blame in GTI where rustc blames the callee, so each needs a look.
+        """
+        if not self.new or self.rust.kind != REJECT:
+            return []
+        blamed = self.rust.functions or (["main", "main_task"] if self.rust.blamed
+                                         and FUNCTION not in self.rust.blamed else [])
+        return sorted(set(blamed) & set(self.new.accepted))
 
     @property
     def misbehaves(self) -> bool:
@@ -270,14 +278,21 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     # needs no more, because the caller looks at its place or at rustc's verdict.
     if mir is None:
         kind = UNCONFIRMED_ACCEPT if kind == ACCEPT else f"{kind}, {UNCONFIRMED}"
-    return Verdict(kind, message=message, accepts_main=bool(
-        report.counts["unsupported"]) and accepts_main(report)), report
+    return Verdict(kind, message=message, accepted=accepted_functions(report)
+                   if report.counts["unsupported"] else []), report
 
 
-def accepts_main(report: region_check.Report) -> bool:
-    """Whether the body that holds the program's own statements is accepted: that of the task, if there is one."""
-    names = {name for name, _ in report.bodies.values()}
-    return region_check.accepts(report, "main_task" if "main_task" in names else "main")
+def accepted_functions(report: region_check.Report) -> list[str]:
+    """The names, without their class, of which every body is accepted.
+
+    `main` only starts the task, if there is one, and then says nothing.
+    """
+    verdicts: dict[str, set[str]] = {}
+    for name, verdict in report.bodies.values():
+        verdicts.setdefault(name.rsplit("::", 1)[-1], set()).add(verdict)
+    if "main_task" in verdicts:
+        verdicts.pop("main", None)
+    return sorted(name for name, found in verdicts.items() if found == {"accepted"})
 
 
 def classify_rust(status: int, output: str, source: str = "") -> Verdict:
@@ -303,12 +318,15 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
     start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
     before_main = source.count("\n", 0, start.start() if start else 0)
-    blamed = set()
+    blamed, functions = set(), set()
+    starts = [(source.count("\n", 0, found.start(1)) + 1, found[1])
+              for found in re.finditer(r"^ *(?:pub )?(?:async )?fn (\w+)", source, re.M)]
     for text, line in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):\d+$",
                                  output, re.M):
         name = re.search(r"`\*?(\w+)", text)
         blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
-    return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed),
+        functions.update([name for start, name in starts if start <= int(line)][-1:])
+    return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed), functions=sorted(functions),
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 
 
@@ -775,8 +793,9 @@ def found_now(result: Result) -> str:
     """What must not wait for the end of a long run, or ""."""
     found = [f"{checker} accepts it and rustc does not" for checker, kind in
              ((CURRENT, result.outcome), (NEW, result.new_outcome)) if kind in (UNSOUND, RELATION)]
-    if result.accepts_wrong_main:
-        found.append(f"{NEW} accepts `main` beside an unsupported body, and rustc's error is there")
+    if result.accepted_wrong:
+        found.append(f"{NEW} accepts `{'`, `'.join(result.accepted_wrong)}` beside an unsupported body, "
+                     "and rustc's error is there")
     if result.new_outcome == UNCHECKED:
         found.append(UNCHECKED)
     if result.new_outcome == TAKEN_BACK and result.rust.kind == REJECT:
@@ -1042,8 +1061,10 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
               if r.new_outcome in (UNSOUND, RELATION)]
     # The program is not accepted only because another body is not judged yet.
-    kinds += [f"{NEW} accepts the wrong `main` beside an unsupported body: {r.key}"
-              for r in results if r.accepts_wrong_main]
+    kinds += [f"{NEW} accepts the wrong `{'`, `'.join(r.accepted_wrong)}` beside an unsupported body: {r.key}"
+              for r in results if r.accepted_wrong]
+    kinds += [f"record rustc's verdict again, it does not name the function with the error: {r.key}"
+              for r in results if r.new and r.new.accepted and FUNCTION in r.rust.blamed and not r.rust.functions]
     kinds += [f"{NEW} accepts it but for today's error, and rustc does not: {r.key}"
               for r in results if r.new_outcome == TAKEN_BACK and r.rust.kind == REJECT]
     kinds += [f"required: {NEW} says {r.new.kind} and rustc {r.rust.kind}: {r.key}"
