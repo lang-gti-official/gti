@@ -685,6 +685,16 @@ class RunTest(unittest.TestCase):
         unsound = {**strict, "outcome": "UNSOUND?"}
         self.assertEqual(check([unsound], case, "unsound", self.builds, self.rust_reject), 0)
 
+    def test_a_refused_form_that_opens_is_named(self) -> None:
+        listed = json.loads(comparison.NOT_GENERATED.read_text(encoding="utf-8"))
+        self.assertTrue(listed["not_generated"] and listed["refused"])
+        one = {"refused": listed["refused"][:1]}
+        same = "".join(f"x.gti:1:1: error[{code}]: text\n" for code in one["refused"][0]["codes"])
+        for status, output, count in ((1, same, 0), (0, "", 1), (1, "error[GTI-P0001]: text", 1), (1, "", 1)):
+            with self.subTest(status=status, output=output), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(comparison, "invoke", return_value=(status, output)):
+                self.assertEqual(len(comparison.opened(one, "gti", Path(folder))), count)
+
     def test_no_definition_replaces_another(self) -> None:
         """A second group of the same name took four shapes out of the run without a word, and a
         second constant changed the programs of others."""

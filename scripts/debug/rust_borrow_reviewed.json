@@ -263,5 +263,11 @@
     "issue": 1499,
     "reason": "GTI doesn't find an `operator=` for another type if the target is a field or an element. The programs are valid once it does.",
     "until": "class Num {\npublic:\n  mut int n = 0;\n  Num() = default;\n  void operator=(int o) mut { this.n = o; }\n};\nclass Two {\npublic:\n  mut Num a{};\n  Two() = default;\n};\nint main() {\n  mut Two w{};\n  w.a = 5;\n  return w.a.n - 5;\n}\n"
+  },
+  {
+    "match": "*/own_storage_given.*_wrong_*/*",
+    "outcome": "relation?",
+    "issue": 1508,
+    "reason": "A function gives out its argument's own storage with the lifetime of a reference that the argument holds."
   }
 ]

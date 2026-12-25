@@ -38,6 +38,9 @@ or the second list is not exact. `rust_borrow_without_proof.json` lists the shap
 the new checker judges no wrong or no right program yet, and a full run compares it. Only
 programs that today's checker accepts can be built, so only those are run.
 
+`rust_borrow_not_generated.json` lists what no pair contains. A full run prints it below the
+numbers, and fails once GTI takes a form that it refused.
+
 A program GTI accepts and Rust rejects is also run at -O0 and -O3. A result other
 than 0 proves the problem; 0 proves nothing. A sample of the accepted programs, which
 includes every shape, also runs under `memory_check.py`; whatever that finds is an
@@ -94,6 +97,7 @@ from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, C
 
 ROOT = Path(__file__).resolve().parents[2]
 JUDGED = Path(__file__).resolve().parent / "rust_borrow_judged.json"
+NOT_GENERATED = Path(__file__).resolve().parent / "rust_borrow_not_generated.json"
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
 ONE_SIDED = Path(__file__).resolve().parent / "rust_borrow_one_sided.json"
 UNDETECTED = Path(__file__).resolve().parent / "rust_borrow_undetected.json"
@@ -735,6 +739,27 @@ def expired(entries: list[Entry], tools: Tools) -> list[Entry]:
     return found
 
 
+def opened(listed: dict, compiler: str, work: Path) -> list[str]:
+    """The refused forms that the compiler takes now, or refuses for another reason."""
+    found = []
+    for number, entry in enumerate(listed["refused"]):
+        file = work / f"refused-{number}.gti"
+        file.write_text(entry["program"], encoding="utf-8")
+        status, output = invoke([compiler, file.name, "--emit-mir", "-o", os.devnull], work)
+        codes = sorted(set(re.findall(r"error\[([^\]]+)\]", output)))
+        if status == 0 or codes != entry["codes"]:
+            found.append(f"no pair contains {entry['form']}, and GTI "
+                         + (f"refuses it for another reason now ({' '.join(codes) or 'no error'})" if status else "takes it now"))
+    return found
+
+
+def print_not_generated(listed: dict) -> None:
+    print("  no pair contains, so nothing above speaks for:")
+    for entry in listed["not_generated"]:
+        print(f"    {entry['form']}" + (f". {entry['known']}" if entry.get("known") else ""))
+    print("  GTI refuses, so there is nothing to compare: " + "; ".join(e["form"] for e in listed["refused"]))
+
+
 def excused(result: Result, entries: list[Entry]) -> bool:
     """Whether a reviewed reason, whose end is known, covers what the new checker accepts."""
     return any(entry.new and entry.outcome == result.new_outcome and fnmatchcase(result.key, entry.match)
@@ -1159,6 +1184,8 @@ def run(args: argparse.Namespace) -> int:
         checked = set(selected) if args.memory == "all" else sample(selected)
         listed = load_reviewed(REVIEWED) if REVIEWED.exists() else []
         over = expired(listed, tools)
+        unwritten = json.loads(NOT_GENERATED.read_text(encoding="utf-8"))
+        open_forms = opened(unwritten, tools.new or compiler, work) if args.only == ["*"] else []
         with ThreadPoolExecutor(args.jobs) as pool:
             progress = Progress(len(selected), args.json)
             results = list(pool.map(lambda c: progress(compare(c, tools, c in checked)), selected))
@@ -1184,6 +1211,8 @@ def run(args: argparse.Namespace) -> int:
         print(f"  programs rustc rejects that {checker} accepts: {acceptances(results, checker)}")
         print(f"  programs rustc accepts that {checker} rejects: "
               f"{rejections_by_rule(results, checker)}")
+    if args.only == ["*"]:
+        print_not_generated(unwritten)
     for checker in checkers:
         pairs = [(r.gti, r.flat) if checker == CURRENT else (r.new, r.new_flat)
                  for r in results if r.flat]
@@ -1298,7 +1327,7 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"ambiguous, one of the functions `{'`, `'.join(r.blamed_as(AMBIGUOUS))}` is accepted: {r.key}"
               for r in results if r.blamed_as(AMBIGUOUS)]
     kinds += [f"{found}: {r.key}" for r in results for found in crashes(r)]
-    kinds += not_gti(results, entries) + not_counted(results)
+    kinds += not_gti(results, entries) + not_counted(results) + open_forms
     if args.new and complete and not args.sample:
         kinds += check_proof(results) + check_judged(results, json.loads(JUDGED.read_text(encoding="utf-8")))
     kinds += [f"record rustc's verdict again, it does not name the function with the error: {r.key}"
