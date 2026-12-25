@@ -1,0 +1,563 @@
+{
+ "about": "What stands between RFC 0021's checker and becoming the only one. Provisional: measured on ec0e1667d, for the pairs that today's checks refuse, with those refusals overlooked (GTI_REGION_CHECK=past-refusals).",
+ "rule": "Whenever a type or a form below is opened, its wrong programs are judged first. Only then do its right programs count.",
+ "counts": "wrong: rustc rejects the pair. right: rustc accepts it, so the refusal is a wrong rejection for gate 4. Every pair is sorted by the LAST line of the setting; an earlier table used the first refusal and was wrong.",
+ "internal_errors": "None of the 360 crashes the compiler today: today's refusal comes first. They appear when that refusal goes. `same_message` lists open issues that quote the same verifier message. The message alone doesn't prove the same cause.",
+ "totals": {
+  "type rule": {
+   "wrong": 141,
+   "right": 181
+  },
+  "internal error": {
+   "wrong": 234,
+   "right": 126
+  }
+ },
+ "other_wrong_rejections": [
+  {
+   "what": "storing an object that holds text in a list",
+   "cause": "today's S2017",
+   "state": "open",
+   "issue": "#1474"
+  },
+  {
+   "what": "a lifetime written only in a type argument of the result",
+   "cause": "today's S2017 looks at the result's own lifetime list only",
+   "state": "open",
+   "issue": "#1472",
+   "programs": 38,
+   "note": "17 wrong and 21 right pairs get this message; past-refusals overlooks it, and an internal error stops them after that"
+  },
+  {
+   "what": "a lifetime that occurs only in the result",
+   "cause": "today's S2127 wants a parameter that supplies it; Rust lets the body decide",
+   "state": "goes at the switch",
+   "shape": "results_only"
+  },
+  {
+   "what": "a local wrapper calls a method of the caller's object",
+   "cause": "#1324 refuses it; the new checker doesn't judge the program yet",
+   "state": "open",
+   "issue": "#1473"
+  },
+  {
+   "what": "text or an object read through a raw pointer",
+   "cause": "the new checker counts the result as static; LC-6 says otherwise",
+   "state": "accepted on the merged head c5d86dd25",
+   "programs": [
+    "raw_pointer_text_returned_ok",
+    "raw_pointer_object_returned_ok",
+    "raw_pointer_text_of_object_ok"
+   ]
+  },
+  {
+   "what": "a parameter stored in a global",
+   "cause": "LC-7: the caller is judged, not the store",
+   "state": "unsupported on the merged head c5d86dd25, because main borrows a mutable global",
+   "programs": [
+    "global_store_of_literal_ok"
+   ]
+  },
+  {
+   "what": "a consumed object gives out what its `mut` reference refers to",
+   "cause": "the new checker refuses it without a destructor too",
+   "state": "K2b",
+   "programs": [
+    "i1438_no_destructor_ok"
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "kind": "type rule",
+   "sorted_by": "std::unique_ptr and make_unique refuse an object that borrows (S2018)",
+   "wrong": 48,
+   "right": 84,
+   "shapes": {
+    "container_variance": 55,
+    "stored_function": 25,
+    "interface_owner": 21,
+    "container": 18,
+    "drop_reads": 5,
+    "capture_reference": 4,
+    "wrapper": 4
+   },
+   "example": "int/enum_class/drop_reads.in_unique/loop/write/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "a type trait refuses the borrow: std::storage_element",
+   "wrong": 44,
+   "right": 60,
+   "shapes": {
+    "type_slot": 64,
+    "container_variance": 24,
+    "wrapper": 12,
+    "container": 4
+   },
+   "example": "int/nested/wrapper.ref_cell/loop/ends/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "a type trait refuses the borrow: std::relocatable",
+   "wrong": 14,
+   "right": 15,
+   "shapes": {
+    "exchanged": 29
+   },
+   "example": "int/class/exchanged.swap_in_callee/once/none/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "a type trait refuses the borrow: std::vector_element",
+   "wrong": 16,
+   "right": 12,
+   "shapes": {
+    "type_slot": 28
+   },
+   "example": "int/class/type_slot.reference_in_vector/once/none/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "an override's lifetimes must be those of the base (S2042)",
+   "wrong": 6,
+   "right": 0,
+   "shapes": {
+    "override_promises": 6
+   },
+   "example": "int/class/override_promises.returns_other/once/none/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "pointers to arrays are not supported; not a borrow rule",
+   "wrong": 3,
+   "right": 3,
+   "shapes": {
+    "type_slot": 6
+   },
+   "example": "int/class/type_slot.array_in_vector/once/none/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "the payload of an enum has no complete origin (S2045)",
+   "wrong": 3,
+   "right": 2,
+   "shapes": {
+    "wrapper": 5
+   },
+   "example": "field/nested/wrapper.optional_emplace/if/write/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "a consuming method of a class with a destructor that uses its references (S2022)",
+   "wrong": 4,
+   "right": 0,
+   "shapes": {
+    "consumed": 4
+   },
+   "example": "int/class/consumed.base_base_mut_temporary/once/none/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "inline storage refuses an object that borrows (S2019)",
+   "wrong": 2,
+   "right": 1,
+   "shapes": {
+    "stored_function": 2,
+    "interface_owner": 1
+   },
+   "example": "string/nested/stored_function.in_vector/loop/none/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "a class that borrows has no move assignment (S2003)",
+   "wrong": 0,
+   "right": 3,
+   "shapes": {
+    "wrapper": 2,
+    "container": 1
+   },
+   "example": "field/enum/wrapper.optional_assign/loop/read/value"
+  },
+  {
+   "kind": "type rule",
+   "sorted_by": "a type trait refuses the borrow: std::movable",
+   "wrong": 1,
+   "right": 1,
+   "shapes": {
+    "container": 2
+   },
+   "example": "int/enum/container.queue/if/ends/value"
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "failed to construct valid HIR",
+   "wrong": 63,
+   "right": 41,
+   "shapes": {
+    "type_slot": 98,
+    "container": 6
+   },
+   "example": "field/class/container.array_element/if/write_second/value",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "explicit return-borrow constraint has no resolved origin",
+   "wrong": 54,
+   "right": 3,
+   "shapes": {
+    "type_slot": 57
+   },
+   "example": "int/class/type_slot.mut_reference/once/none/value",
+   "same_message": [
+    "#1480",
+    "#1459"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "body lowering rejected its checked HIR before program initialization",
+   "wrong": 14,
+   "right": 11,
+   "shapes": {
+    "drop_stores": 11,
+    "type_slot": 5,
+    "reborrow_chain": 3,
+    "ending_holder": 3,
+    "temporary": 2,
+    "construct": 1
+   },
+   "example": "element/enum/drop_stores.same/loop/write_after_use/value",
+   "same_message": [
+    "#1468",
+    "#1432",
+    "#1405",
+    "#1375",
+    "#1295",
+    "#902"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "instruction has an invalid shape or reference",
+   "wrong": 12,
+   "right": 12,
+   "shapes": {
+    "ending_holder": 16,
+    "temporary": 4,
+    "from_temporary": 4
+   },
+   "example": "int/enum/temporary.argument_used/once/none/value",
+   "same_message": [
+    "#1445",
+    "#1434",
+    "#1430",
+    "#1403",
+    "#1361",
+    "#1171"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "derived loan N must be produced through its declared parent loan",
+   "wrong": 16,
+   "right": 4,
+   "shapes": {
+    "ending_holder": 19,
+    "wrapper": 1
+   },
+   "example": "element/enum_class/wrapper.optional_assign/if/move/value",
+   "same_message": [
+    "#1478",
+    "#1410",
+    "#1397",
+    "#1355",
+    "#1319"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "borrow instruction does not match the loan's parent",
+   "wrong": 12,
+   "right": 8,
+   "shapes": {
+    "ending_holder": 20
+   },
+   "example": "field/class/ending_holder.temporary_none_mut/once/move/whole",
+   "same_message": [
+    "#1425",
+    "#1420",
+    "#1410",
+    "#1343"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "class value-move relocation does not match its relocation traits and borrow-carrier state",
+   "wrong": 16,
+   "right": 0,
+   "shapes": {
+    "type_slot": 16
+   },
+   "example": "int/class/type_slot.mutex_unrelated/once/none/value",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "source HIR body has no collected lexical facts",
+   "wrong": 5,
+   "right": 10,
+   "shapes": {
+    "one_of_two": 12,
+    "construct": 2,
+    "wrapper": 1
+   },
+   "example": "int/enum/one_of_two.function/loop/write_after_use/whole",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "contextual construction HIR value differs from its semantic construction",
+   "wrong": 0,
+   "right": 12,
+   "shapes": {
+    "container_variance": 9,
+    "wrapper": 3
+   },
+   "example": "element/nested/wrapper.expected/once/read/value",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "constructor initializer stages do not exactly cover their cleanup-free or owning field initializers",
+   "wrong": 4,
+   "right": 6,
+   "shapes": {
+    "callable_variance": 10
+   },
+   "example": "int/class/callable_variance.function_ref_in_field_parameter_longer/once/none/value",
+   "same_message": [
+    "#1418"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "argument return dependency does not identify one exact access-compatible reference, stored-reference carrier, or dynamic text-borrow parameter",
+   "wrong": 2,
+   "right": 7,
+   "shapes": {
+    "type_slot": 5,
+    "unguarded_returned": 4
+   },
+   "example": "element/enum/unguarded_returned/once/none/value",
+   "same_message": [
+    "#1354"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "raw borrow loses its typed address, explicit owner witness, access or loan identity",
+   "wrong": 1,
+   "right": 7,
+   "shapes": {
+    "async_result": 5,
+    "two_phase": 2,
+    "own_unrelated": 1
+   },
+   "example": "int/enum/two_phase.own_element/loop/write_after_use/whole",
+   "same_message": [
+    "#1430"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "loan N is used after its borrow has ended in an instruction operand",
+   "wrong": 8,
+   "right": 0,
+   "shapes": {
+    "reborrow_chain": 8
+   },
+   "example": "int/class/reborrow_chain.mut_2_of_local/once/none/value",
+   "same_message": [
+    "#1328",
+    "#1223",
+    "#1193"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "derived loan endpoint refers to inactive loan N after statement N",
+   "wrong": 7,
+   "right": 0,
+   "shapes": {
+    "held_or_own": 2,
+    "async_result": 2,
+    "method_result": 1,
+    "flow": 1,
+    "construct": 1
+   },
+   "example": "object/enum/method_result.parameter_unwritten/loop/none/value",
+   "same_message": [
+    "#1404",
+    "#1383"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "returned carrier reference does not export its exact caller-owned shell and stored authority",
+   "wrong": 6,
+   "right": 0,
+   "shapes": {
+    "type_slot": 6
+   },
+   "example": "int/class/type_slot.forward_list_unrelated/once/none/value",
+   "same_message": [
+    "#1436"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "overlapping call-duration reference operands include a mutable borrow",
+   "wrong": 4,
+   "right": 0,
+   "shapes": {
+    "in_object": 2,
+    "late_receiver": 2
+   },
+   "example": "int/class/in_object.arguments_same/once/none/value",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "conditional loan N lacks its exact typed entry or executable origin group",
+   "wrong": 2,
+   "right": 1,
+   "shapes": {
+    "ending_holder": 2,
+    "drop_reads": 1
+   },
+   "example": "field/enum/drop_reads.in_field/once/write_sibling/whole",
+   "same_message": [
+    "#1368",
+    "#1365",
+    "#1325",
+    "#1305",
+    "#1297",
+    "#1296",
+    "#1295",
+    "#1294"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "loan N is ended while it is inactive",
+   "wrong": 3,
+   "right": 0,
+   "shapes": {
+    "drop_nested": 1,
+    "two_phase": 1,
+    "async_result": 1
+   },
+   "example": "element/class/drop_nested.24_deep_reads/if/write/value",
+   "same_message": [
+    "#1467",
+    "#1435",
+    "#1398",
+    "#1396",
+    "#1334",
+    "#1319"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "composed loan dependency lacks a live input authority with the required access",
+   "wrong": 1,
+   "right": 2,
+   "shapes": {
+    "initialized_capture": 3
+   },
+   "example": "element/enum/initialized_capture.mixed/once/write_after_use/value",
+   "same_message": [
+    "#896"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "payload-enum instruction differs from its verified variant table",
+   "wrong": 2,
+   "right": 0,
+   "shapes": {
+    "temporary": 2
+   },
+   "example": "string/enum/temporary.argument_kept/once/write_after_use/value",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "call-result loan does not preserve the selected receiver or argument source identity (expected N, found N)",
+   "wrong": 1,
+   "right": 0,
+   "shapes": {
+    "own_unrelated": 1
+   },
+   "example": "object/class/own_unrelated.local_link/once/none/value",
+   "same_message": [
+    "#1469",
+    "#1462",
+    "#1434",
+    "#1344",
+    "#1319",
+    "#1307",
+    "#1230",
+    "#1223",
+    "#1214",
+    "#1203",
+    "#1112",
+    "#1103"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "complete result dependency summary lacks independent evidence for every reachable normal return",
+   "wrong": 1,
+   "right": 0,
+   "shapes": {
+    "held_or_own": 1
+   },
+   "example": "object/class/held_or_own.receiver_own_as_held/once/none/value",
+   "same_message": []
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "loan N is ended before its child reborrow",
+   "wrong": 0,
+   "right": 1,
+   "shapes": {
+    "async_result": 1
+   },
+   "example": "element/enum/async_result.parameter/once/read/value",
+   "same_message": [
+    "#1467",
+    "#1319",
+    "#1300",
+    "#1205",
+    "#900"
+   ]
+  },
+  {
+   "kind": "internal error",
+   "sorted_by": "stored shell dependency requires an exact carrier-reference construction or publication",
+   "wrong": 0,
+   "right": 1,
+   "shapes": {
+    "elided_result": 1
+   },
+   "example": "string/nested/elided_result.function_mut_written/loop/none/value",
+   "same_message": [
+    "#1453",
+    "#1422"
+   ]
+  }
+ ]
+}
