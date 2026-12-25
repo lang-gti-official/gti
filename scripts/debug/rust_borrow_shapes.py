@@ -4731,11 +4731,97 @@ def own_storage_lent() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# The same without a written lifetime (issue #1530). Such a result borrows the receiver of a method and the
+# reference parameter of a function. Rust calls some of these functions ambiguous, so its text names the lifetime.
+# How `get` is declared: is it a method, does it change the owner, and what else does it take.
+UNWRITTEN_GETTERS = {
+    "one": (False, False, ""), "mut_one": (False, True, ""), "extra": (False, False, "text"),
+    "generic": (False, False, "generic"), "method": (True, False, ""), "mut_method": (True, True, ""),
+    "method_extra": (True, False, "text"), "mut_method_extra": (True, True, "text")}
+
+
+def own_storage_unwritten() -> tuple[Route, ...]:
+    routes = []
+    more = {"": (("", ""), ("", ""), ("", "")),
+            "text": (("std::string_view q", "_q: &str"), ("zt", "zt"),
+                     ('std::string zo{"zz"};\n  std::string_view zt = zo.view();\n  ', 'let zo = String::from("zz");\n  let zt = zo.as_str();\n  ')),
+            "generic": (("T& other", "_other: &T"), ("z", "&z"), ("int z = 9;\n  ", "let z = 9;\n  "))}
+    for form, (method, changes, extra) in UNWRITTEN_GETTERS.items():
+        parameter, argument, before = more[extra]
+        # The text of an owner that borrows a text, and of one that borrows a number.
+        kinds_of = [(name, name, "Naming" if "text" in name else "Owning") for name in OWN_CARRIERS if name != "nested_enum"]
+        for label, carrier, owner in kinds_of + [(f"{name}_beside_number", name, "Owning") for name, _, of in kinds_of if of == "Naming"]:
+            gti, kind, value, read, rust, rust_kind, rust_value, rust_read = OWN_CARRIERS[carrier]
+            text = "text" in carrier
+            given = ('"abc"', '"abc"') if owner == "Naming" else ("n", "&n")
+            place = ("own.text.view()", "own.text") if text else OWN_SOURCES["element"]
+            bodies = value.replace("$", place[0]), rust_value.replace("$", place[1])
+            kinds = kind.replace("<a>", ""), rust_kind.replace("'a", "'b")
+            change, rust_change = " mut" if changes else "", "&'b mut" if changes else "&'b"
+            classes = OWN_CLASSES
+            if text and owner == "Owning":
+                classes = (classes[0].replace("  Owning(", '  mut std::string text = std::string("abc");\n  Owning('),
+                           classes[1].replace("base: Lowest }\n", "base: Lowest, text: String }\n")
+                           .replace("base: Lowest { low: 3 } }", 'base: Lowest { low: 3 }, text: String::from("abc") }'))
+            if method:
+                own = [body.replace("own.", here) for body, here in zip(bodies, ("this.", "self."))]
+                constructor = f"  {owner}("
+                text_ = [f"  {kinds[0]} get({parameter[0]}){change} {{ return {own[0]}; }}\n",
+                         f"impl<'a> {owner}<'a> {{ fn get<'b>({rust_change} self{', ' + parameter[1] if extra else ''}) -> {kinds[1]} {{ {own[1]} }} }}\n"]
+                # The class of the result comes before the owner, whose method names it.
+                at = classes[0].index(f"class {owner}<")
+                inside = classes[0].index(constructor, at)
+                functions = [classes[0][:at] + gti + classes[0][at:inside] + text_[0] + classes[0][inside:], classes[1] + rust + text_[1]]
+                call = f"own.get({argument[0]})", f"own.get({argument[1]})"
+            else:
+                generic = ("<T>", ", T") if extra == "generic" else ("", "")
+                functions = [f"{classes[0]}{gti}{kinds[0]} get{generic[0]}({change[1:] + ' ' if changes else ''}{owner}& own"
+                             f"{', ' + parameter[0] if extra else ''}) {{ return {bodies[0]}; }}\n",
+                             f"{classes[1]}{rust}fn get<'b{generic[1]}>(own: {rust_change} {owner}<'_>"
+                             f"{', ' + parameter[1] if extra else ''}) -> {kinds[1]} {{ {bodies[1]} }}\n"]
+                more_ = [", " + one if extra else "" for one in argument]
+                call = f"get(own{more_[0]})", f"get({'&mut' if changes else '&'}{' ' if changes else ''}own{more_[1]})"
+            functions = functions[0] + f"void take({owner}<_> own) {{}}\n", functions[1] + f"fn take(_own: {owner}) {{}}\n"
+            hold = "int& r" if carrier == "reference" else "auto r"
+            reads = f"int m = {read};", f"let m = {rust_read};"
+            made = f"mut {owner}<_> own{{{given[0]}}};", f"let mut own = {owner}::new({given[1]});"
+            start = f"{before[0]}int n = 1;", f"{before[1]}let n = 1;"
+            result = f"{hold} = {call[0]};", f"let r = {call[1]};"
+            ends = {"changed": ('own.text = std::string("another text that is long enough to be on the heap");',
+                                'own.text = String::from("another text that is long enough to be on the heap");') if text else
+                    ("for (mut int i = 0; i < 99; ++i) { own.nums.push_back(5); }", "for _ in 0..99 { own.nums.push(5); }"),
+                    "moved": ("take(std::move(own));", "take(own);")}
+            for event, ending in ends.items():
+                for early in (False, True):
+                    use = tuple("\n  ".join((one, first, first_ending) if early else (one, first_ending, first))
+                                for one, first, first_ending in zip(result, reads, ending))
+                    routes.append(declared(f"{form}_{label}_{event}_{'early_right' if early else 'wrong'}", functions,
+                                           tuple("\n  ".join(pair) for pair in zip(start, made)), use, not early,
+                                           f"{form}_{label}_{event}_early_right", "own_storage_unwritten"))
+            if carrier in ("reference", "enum"):  # It can't be given a new value.
+                continue
+            first = value.replace("$", '"x"' if text else "n"), rust_value.replace("&$", '"x"' if text else "&n")
+            kept = f"mut {kind.replace('<a>', '<_>')} r = {first[0]};", f"let mut r = {first[1]};"
+            inner = [f"{{\n    {one}\n    r = {call_};" for one, call_ in zip(made, call)]
+            for early in (False, True):
+                use = tuple(f"{one}\n    {last}\n  }}" if early else f"{one}\n  }}\n  {last}" for one, last in zip(inner, reads))
+                if early:
+                    use = use[0].replace("int m = ", "m = "), use[1].replace("let m = ", "m = ")
+                    kept_ = f"{kept[0]}\n  mut int m = 0;", f"{kept[1]}\n  let mut m = 0;"
+                else:
+                    kept_ = kept
+                routes.append(declared(f"{form}_{label}_ended_{'early_right' if early else 'wrong'}", functions,
+                                       tuple("\n  ".join(pair) for pair in zip(start, kept_)), use, not early,
+                                       f"{form}_{label}_ended_early_right", "own_storage_unwritten"))
+    return tuple(routes)
+
+
 GIVEN_STORAGE = Group(
     "A function that gives out the storage of an owner with the lifetime of what the owner borrows is wrong, "
     "whatever carries the reference out. With the lifetime of the borrow of the owner it is right, and its callers must "
     "keep the owner as it is.",
-    (Shape("own_storage_given", own_storage_given()), Shape("own_storage_lent", own_storage_lent())))
+    (Shape("own_storage_given", own_storage_given()), Shape("own_storage_lent", own_storage_lent()),
+     Shape("own_storage_unwritten", own_storage_unwritten())))
 
 
 # What is borrowed, by what ends it. Each place is an owner `$` with a part inside it.

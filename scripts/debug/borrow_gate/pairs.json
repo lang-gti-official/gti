@@ -8,6 +8,7 @@
  {"name": "owed_relation", "match": "*/owed_relation.*", "pairs": 128},
  {"name": "own_storage_given", "match": "*/own_storage_given.*/once/none/*", "pairs": 96},
  {"name": "own_storage_lent", "match": "*/own_storage_lent.*/once/none/*", "pairs": 148},
+ {"name": "own_storage_unwritten", "match": "*/own_storage_unwritten.*/once/none/*", "pairs": 448},
  {"name": "place_end", "match": "*/place_end.*/once/none/*", "pairs": 232},
  {"name": "lost_need", "match": "*/lost_need.*/once/none/*", "pairs": 102},
  {"name": "statement_end", "match": "*/statement_end.*_kept_*", "pairs": 540},
