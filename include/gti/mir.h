@@ -2311,6 +2311,9 @@ public:
   hiddenImplementations() const {
     return hiddenImplementations_;
   }
+  void setHiddenImplementations(HirProgram::HiddenImplementations hidden) {
+    hiddenImplementations_ = std::move(hidden);
+  }
   // See HirProgram::assumedPointerTargets.
   [[nodiscard]] const HirProgram::AssumedPointerTargets &
   assumedPointerTargets() const {

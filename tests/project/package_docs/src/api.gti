@@ -17,6 +17,7 @@ public:
 };
 
 /// Make a value for a `Widget`.
+/// See [missing::name], not [prose].
 export int make(int value) { return value; }
 
 export namespace extra {

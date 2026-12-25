@@ -1,0 +1,9 @@
+import std.functional;
+import std.memory;
+import deplambda;
+
+int invoke(std::function_ptr<int(int)> callback) { return callback(3); }
+int main() {
+  auto shared = std::make_shared<int>(1);
+  return invoke(dep::live_callback()) + *shared;
+}

@@ -1,9 +1,12 @@
 #include "mir_borrow_audits.h"
 
+#include "gti/lowered_program.h"
 #include "mir_carrier_flow.h"
 
 #include <algorithm>
+#include <functional>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -591,11 +594,9 @@ struct OwnershipFlow {
 // normal return of a consuming member whose receiver may still own a task.
 void auditBody(const MirProgram &program, const MirBody &body,
                MirBodyAddress address,
-               std::vector<MirBorrowAuditFinding> &findings, bool firstOnly) {
-  OwnershipFlow flow(program, body, [&](const SemanticType &type) {
-    std::vector<SemanticType> visiting;
-    return ownsTask(program, type, visiting);
-  });
+               std::vector<MirBorrowAuditFinding> &findings, bool firstOnly,
+               MirTaskOwners &owners) {
+  OwnershipFlow flow(program, body, std::ref(owners));
   const MirClassInstance *receiverClass = nullptr;
   flow.units = receiverTaskUnits(program, address, receiverClass);
   if ((!flow.any && flow.units.empty()) || body.entry == 0 ||
@@ -1215,11 +1216,51 @@ std::optional<MirBorrowAuditFinding> firstMirBorrowedUnborrowedArgument(
   return borrowedUnborrowedArgument(program, body, address);
 }
 
+std::size_t
+MirTaskOwners::TypeHash::operator()(const SemanticType &type) const {
+  std::size_t hash = static_cast<std::size_t>(type.kind);
+  const auto mix = [&](std::size_t value) {
+    hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+  };
+  mix(type.classId);
+  mix(type.enumId);
+  mix(type.lambdaId);
+  mix(type.functionId);
+  mix(type.arguments.size());
+  for (const auto &argument : type.arguments)
+    mix((*this)(argument));
+  return hash;
+}
+
+bool MirTaskOwners::operator()(const SemanticType &type) {
+  // Only a whole answer is kept: one derived inside another type's search
+  // leaves out the types that search is already in.
+  const auto derive = [&] {
+    std::vector<SemanticType> visiting;
+    return ownsTask(*program_, type, visiting);
+  };
+  if (const auto found = answers_.find(type); found != answers_.end()) {
+    if (loweredProgramSealValidation() && derive() != found->second)
+      throw std::logic_error("repeated MIR task ownership answer changed");
+    return found->second;
+  }
+  const bool owns = derive();
+  answers_.emplace(type, owns);
+  return owns;
+}
+
 std::optional<MirBorrowAuditFinding>
 firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
                      MirBodyAddress address) {
+  MirTaskOwners owners(program);
+  return firstMirLiveTaskDrop(program, body, address, owners);
+}
+
+std::optional<MirBorrowAuditFinding>
+firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
+                     MirBodyAddress address, MirTaskOwners &owners) {
   std::vector<MirBorrowAuditFinding> findings;
-  auditBody(program, body, address, findings, true);
+  auditBody(program, body, address, findings, true, owners);
   if (findings.empty())
     return std::nullopt;
   return std::move(findings.front());
@@ -1228,9 +1269,10 @@ firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
 std::vector<MirBorrowAuditFinding>
 auditMirTaskConsumption(const MirProgram &program) {
   std::vector<MirBorrowAuditFinding> findings;
+  MirTaskOwners owners(program);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(program))
     if (const MirBody *body = findMirBody(program, address))
-      auditBody(program, *body, address, findings, false);
+      auditBody(program, *body, address, findings, false, owners);
   return findings;
 }
 

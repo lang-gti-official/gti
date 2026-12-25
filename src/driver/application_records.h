@@ -159,6 +159,7 @@ private:
   bool diagnosticSuffixPresent_ = false;
   // Stable trace from the complete producer; read alone grants no reuse.
   std::optional<ApplicationDemandGraph> demandGraph_;
+  bool demandGraphTooLarge_ = false;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
   std::optional<DiagnosticPointerReceipt> diagnosticPointers_;

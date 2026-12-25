@@ -217,6 +217,13 @@ paths = [
   "src/compiler/documentation.cpp",
   "src/driver/package_documentation.cpp",
   "src/driver/documentation_html.cpp",
+  "src/driver/doc_site_assets.*",
+  "src/driver/doc_site_model.*",
+  "src/driver/doc_site_paths.*",
+  "src/driver/doc_markdown.cpp",
+  "include/gti/driver/doc_markdown.h",
+  "src/compiler/token_classification.cpp",
+  "include/gti/token_classification.h",
   "include/gti/driver/package_documentation.h",
   "include/gti/driver/documentation_html.h",
   "include/gti/language_queries.h",
@@ -1608,7 +1615,7 @@ consumers = []
 
 [[area]]
 area = "unit-test-cases"
-paths = ["tests/unit/*.cpp"]
+paths = ["tests/unit/*.cpp", "tests/unit/*.h"]
 owners = ["gti_unit_tests"]
 consumers = []
 
