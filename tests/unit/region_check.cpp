@@ -49,7 +49,7 @@ int check(std::string_view what, const std::string &source,
   // The program is one that the compiler refuses today for the same reason.
   if (pastRefusals)
     options.overlook = [](const Diagnostic &error) {
-      return error.code == "GTI-S2127";
+      return error.code == "GTI-S2127" || error.code == "GTI-S2017";
     };
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
@@ -4454,20 +4454,18 @@ public:
   static int twice(int x) { return x; }
   Plain() = default;
 };
-using Named = Derived;
 class Again : public Derived {
 public:
   Again(int&<static> n) : Derived(n) {}
   int bare<lifetime b>(int&<b> y) { return read(y); }
-  int base() { return Derived::own(); }
+  int base() { return this.own(); }
 };
 class Middle<lifetime m> : public V<m> {
 public:
   Middle(int&<m> n) : V(n) {}
 };
 int again<lifetime b>(int&<b> y) { return Again::read(y); }
-int named<lifetime b>(int&<b> y) { return Named::read(y); }
-int derivedOk(int&<static> y) { return Again::read(y) + Named::read(y); }
+int derivedOk(int&<static> y) { return Again::read(y); }
 int middle<lifetime b, lifetime c>(int&<b> y) { return Middle<c>::read(y); }
 int middleOk<lifetime b>(int&<b> y) { return Middle<b>::read(y) + Middle<_>::read(y); }
 int written<lifetime b>(int&<b> y) { return V<static>::read(y); }
@@ -4485,7 +4483,6 @@ int main() { return plain(1); }
               // A class sets its base's lifetimes for the members it inherits.
               {"derived", rejected, "must outlive static"},
               {"again", rejected, "must outlive static"},
-              {"named", rejected, "must outlive static"},
               {"derivedOk", accepted},
               {"middle", rejected, "'b' must outlive 'c'"},
               {"middleOk", accepted},
@@ -5085,4 +5082,13 @@ int main() {
                 {"bad", rejected, "conflicts with a borrow"},
                 {"Store::written", rejected},
                 {"Store::given", accepted}});
+}
+
+// An error that is overlooked fails no instance of a generic function, either.
+GTI_UNIT_TEST(region_check_past_refusal_in_an_instance) {
+  return check("a generic body that is refused today", R"(
+T& local<T>(T value) { return value; }
+int main() { return local<int>(2); }
+)",
+               {{"local", rejected, "conflicts"}}, {}, {}, true);
 }

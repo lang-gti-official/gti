@@ -2815,10 +2815,12 @@ private:
   static constexpr const char *libraryInstanceNote =
       "Reported inside this library instance.";
 
-  void appendInstanceDiagnostics(std::vector<Diagnostic> diagnostics,
+  // Whether an error remains that `overlook` does not cover.
+  bool appendInstanceDiagnostics(std::vector<Diagnostic> diagnostics,
                                  const std::optional<SourceSpan> &site,
                                  const RequestOrigin &provenance) {
     const auto &origin = provenance.first;
+    bool failed = false;
     for (Diagnostic &diagnostic : diagnostics) {
       const auto &request = origin ? origin : site;
       // A failed library assertion is an explicit contract at the library
@@ -2866,9 +2868,11 @@ private:
       }
       if (overlook && overlook(diagnostic))
         continue;
+      failed |= diagnostic.severity == DiagnosticSeverity::Error;
       if (!reanchored || !mergeLibraryReport(diagnostic))
         output.diagnostics.push_back(std::move(diagnostic));
     }
+    return failed;
   }
 
   // Re-anchoring moves each internal failure of a library request to the site
@@ -2953,14 +2957,10 @@ private:
     lifecycleValid =
         lifecycleValid && analysis->model.verifySourceDebug().empty();
     retainInstanceSymbols(analysis->model);
-    if (std::any_of(analysis->diagnostics.begin(), analysis->diagnostics.end(),
-                    [](const Diagnostic &diagnostic) {
-                      return diagnostic.severity == DiagnosticSeverity::Error;
-                    }))
+    if (appendInstanceDiagnostics(std::move(analysis->diagnostics),
+                                  snapshot.instantiationSite,
+                                  functionDiscoveryDepths[id - 1].origin))
       failedFunctionAnalyses.insert(id);
-    appendInstanceDiagnostics(std::move(analysis->diagnostics),
-                              snapshot.instantiationSite,
-                              functionDiscoveryDepths[id - 1].origin);
     SemanticInstanceAnalysis *result = analysis.get();
     functionAnalyses.emplace(id, std::move(analysis));
     return result;
