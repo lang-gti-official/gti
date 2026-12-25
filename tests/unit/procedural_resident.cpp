@@ -371,6 +371,28 @@ GTI_UNIT_TEST(procedural_resident) {
   return 0;
 }
 
+// The pid of the resident worker that serves this request; the request runs
+// to its reply and the worker is kept.
+int residentWorkerPid(const std::shared_ptr<const VerifiedMacroUnit> &unit,
+                      const Outcome &expected) {
+  int served = 0;
+  holdResidentForTest([&](int pid) {
+    served = pid;
+    return false;
+  });
+  require(run(unit, "{a}") == expected && served > 0);
+  return served;
+}
+
+// Until the child has ended, without reaping it: the resident host's own
+// waitpid still finds it.
+void awaitEnded(int pid) {
+  siginfo_t info{};
+  while (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOWAIT))
+    require(errno == EINTR);
+  require(info.si_pid == pid);
+}
+
 // R5-3: an image evicted while another request executes on a worker that
 // holds it is unloaded only after that request's reply; a worker killed
 // during a request is replaced, and the request reruns once from its start.
@@ -417,13 +439,17 @@ GTI_UNIT_TEST(procedural_resident_in_flight) {
           after.retries == base.retries);
   require(run(inspectMacro, "{a}") == inspected);
 
-  // A worker killed while it executes: the request reruns on a fresh
-  // one-shot worker with the same outcome; the image stays in the table.
+  // A worker killed while it holds a request: the request reruns on a fresh
+  // one-shot worker with the same outcome; the image stays in the table. The
+  // worker is stopped while idle, so once the request is sent it cannot
+  // answer before the kill lands (a running worker can, and then its reply is
+  // used and nothing is retried: procedural_resident_died_after_reply).
   configureResidentForTest(1, 1, 64);
-  require(run(inspectMacro, "{a}") == inspected);
+  const int idle = residentWorkerPid(inspectMacro, inspected);
+  require(!::kill(idle, SIGSTOP));
   base = residentCounters();
-  holdResidentForTest([](int pid) {
-    require(pid > 0 && !::kill(pid, SIGKILL));
+  holdResidentForTest([idle](int pid) {
+    require(pid == idle && !::kill(pid, SIGKILL));
     return true;
   });
   require(run(inspectMacro, "{a}") == inspected);
@@ -435,6 +461,36 @@ GTI_UNIT_TEST(procedural_resident_in_flight) {
   const auto last = residentCounters();
   require(last.starts - after.starts == 1 && last.loads - after.loads == 1 &&
           last.produced == base.produced && last.retries == after.retries);
+  configureResidentForTest(1, 1, 64);
+  return 0;
+}
+
+// A worker that dies after its reply was read (killed from outside between
+// requests): that request's result stands, nothing is retried or reported,
+// and the next request finds the worker ended, retires it and runs on a fresh
+// worker with the same outcome.
+GTI_UNIT_TEST(procedural_resident_died_after_reply) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto inspectMacro = macroOf(root, "main.gti");
+  configureResidentForTest(0, 1, 64);
+  const auto inspected = run(inspectMacro, "{a}");
+  configureResidentForTest(1, 1, 64);
+  require(run(inspectMacro, "{a}") == inspected);
+  const auto base = residentCounters();
+  const int served = residentWorkerPid(inspectMacro, inspected);
+  auto after = residentCounters();
+  requireCount("retries", after.retries - base.retries, 0);
+  requireCount("retirements", after.retirements - base.retirements, 0);
+  require(!::kill(served, SIGKILL));
+  awaitEnded(served);
+  require(run(inspectMacro, "{a}") == inspected);
+  const auto next = residentCounters();
+  requireCount("retries", next.retries - after.retries, 0);
+  requireCount("retirements", next.retirements - after.retirements, 1);
+  requireCount("starts", next.starts - after.starts, 1);
+  requireCount("loads", next.loads - after.loads, 1);
+  requireCount("produced", next.produced - base.produced, 0);
   configureResidentForTest(1, 1, 64);
   return 0;
 }

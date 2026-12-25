@@ -2774,8 +2774,10 @@ public:
   void restoreNativeObjectLayoutMark(bool marked) const {
     nativeObjectLayout_ = marked;
   }
+  // A lent function has no source of its own to debug, and what runs it needs
+  // no such facts of the functions it calls.
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
-    return sourceDebugProfile_;
+    return lentFunction ? SourceDebugProfile::None : sourceDebugProfile_;
   }
   [[nodiscard]] const std::vector<SemanticSourceDebugBody> &
   sourceDebugBodies() const {
@@ -3083,6 +3085,8 @@ public:
   }
   [[nodiscard]] bool hasAnalyzedFunctionBody(const FunctionDecl &body) const {
     return analyzedFunctionBodies.contains(&body) ||
+           (lentFunction != nullptr &&
+            lentFunction->info.declaration == &body) ||
            (base != nullptr && base->hasAnalyzedFunctionBody(body));
   }
   // An unreachable trusted body may have been checked speculatively while
@@ -3117,6 +3121,31 @@ public:
   setFunctionDemandSink(std::unordered_set<FunctionId> *sink) const {
     auto *previous = functionDemandSink;
     functionDemandSink = sink;
+    return previous;
+  }
+  // Whether a lookup through this model can be observed only by its own demand
+  // sink. An instance delta can also mark the models it extends, and a reuse
+  // journal records many more kinds of read.
+  [[nodiscard]] bool onlyDemandObservesReads() const {
+    return base == nullptr && !reuseJournal;
+  }
+  // Function lookups this delta passes on to its base no longer record a
+  // demand there: the delta belongs to a staged constant, whose reads are not
+  // the enclosing analysis's.
+  void silenceBaseDemand() { baseDemandSilenced = true; }
+
+  // A function synthesised over facts this model already holds, together with
+  // the one full expression of its body. While it is lent, readers of the
+  // model find it as if it were recorded; no table of the model changes.
+  struct LentFunction {
+    FunctionInfo info;
+    const Stmt *statement = nullptr;
+    std::vector<SemanticFullExpression> fullExpressions;
+  };
+  // Lends `function`, or nothing for null, and returns the previous loan.
+  const LentFunction *lendFunction(const LentFunction *function) const {
+    const auto *previous = lentFunction;
+    lentFunction = function;
     return previous;
   }
   // Whether the current sink recorded a lookup of `id`.
@@ -3874,6 +3903,13 @@ private:
   std::unordered_set<const FunctionDecl *> analyzedFunctionBodies;
   std::unordered_map<SymbolId, const FunctionDecl *> preambleRecoveryLocals;
   mutable std::unordered_set<FunctionId> *functionDemandSink = nullptr;
+  mutable const LentFunction *lentFunction = nullptr;
+  bool baseDemandSilenced = false;
+  // findFunction, recording a demand only if `demand`.
+  [[nodiscard]] const FunctionInfo *
+  lookupFunction(const FunctionDecl &declaration, bool demand) const;
+  [[nodiscard]] const FunctionInfo *lookupFunction(FunctionId id,
+                                                   bool demand) const;
   std::unordered_set<const Call *> *callJournal = nullptr;
   struct InstanceReuseJournal {
     std::unordered_set<LambdaId> lambdas;

@@ -1723,12 +1723,22 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         hits = 1;
       }
       t.ready = micros(startup);
+      // The validation kill hook at the reply: the worker is stopped before
+      // the request is sent, so it cannot answer before the kill lands (a
+      // reply read whole is used, and the kill would then reach the next
+      // request instead). The request frame must fit the socket buffer: a
+      // stopped worker reads nothing, so a larger frame would wait for the
+      // pipe's timeout. The hook's requests are a few hundred bytes.
+      const bool killAtReply =
+          ResidentHost::stopAt(execution, KillPoint::Reply);
+      if (killAtReply)
+        kill(worker->proc.pid, SIGSTOP);
       pipe.write("E\n" + raw);
       t.sent = micros(startup);
       t.sentBytes = raw.size() + 2;
       if (auto hold = takeResidentHold())
         injected = hold(worker->proc.pid);
-      if (ResidentHost::stopAt(execution, KillPoint::Reply)) {
+      if (killAtReply) {
         injected = true;
         kill(worker->proc.pid, SIGKILL);
       }

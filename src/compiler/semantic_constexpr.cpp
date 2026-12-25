@@ -188,6 +188,9 @@ public:
   // Staging never completes a primary body mid-lowering: it records the
   // need, and the enclosing attempt completes the body and repeats.
   std::function<void(const FunctionDecl &)> needPrimaryBody;
+  // The open scope through which the lowering reads the enclosing analyzer's
+  // model, if it does.
+  const StagedModelReading *reading = nullptr;
   bool analyzeDemandedPrimaryBody(const FunctionDecl &body) override {
     if (needPrimaryBody)
       needPrimaryBody(body);
@@ -206,14 +209,18 @@ public:
   std::size_t genericInstanceLimit() const override {
     return facts.genericInstanceLimit();
   }
+  // These facts come from the enclosing analyzer, which reads its own model.
   SemanticTypeTraits traitsFor(const SemanticType &type) const override {
+    const StagedModelReading::Suspended own(reading);
     return facts.traitsFor(type);
   }
   bool requiresActiveCleanupFor(const SemanticType &type) const override {
+    const StagedModelReading::Suspended own(reading);
     return facts.requiresActiveCleanupFor(type);
   }
   std::optional<EnumTypeInfo>
   enumTypeFor(const SemanticType &type) const override {
+    const StagedModelReading::Suspended own(reading);
     return facts.enumTypeFor(type);
   }
   SemanticInstanceAnalysis analyzeFunctionInstance(
@@ -1451,7 +1458,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   noteConstexprAvailabilityObserved();
 
   std::optional<FunctionDecl> expressionEntry;
+  // A model that nothing but its demand sink observes is read in place and
+  // lent the entry: a copy of a whole program's facts costs far more than the
+  // evaluation. The partial delta of an open reanalysis is small, and reading
+  // it can mark its base and journal, so its reader keeps a private copy.
   std::optional<SemanticModel> expressionModel;
+  std::optional<SemanticModel::LentFunction> expressionFunction;
   if (expressionRoot) {
     // Keep the already checked expression at its original lexical and
     // ownership context. Only the private staged entry and its outer
@@ -1470,12 +1482,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         ReceiverMutability::ReadOnly, Mutability::Immutable, std::nullopt,
         std::nullopt, std::nullopt, std::nullopt, std::nullopt,
         LanguageLinkage::Gti, keyword);
-    expressionModel.emplace(semanticModel);
-    expressionModel->setFunctionDemandSink(nullptr);
-    expressionModel->setCallJournal(nullptr);
-    // The function made here has no source of its own to debug, and running it
-    // needs no such facts.
-    expressionModel->setSourceDebugProfile(SourceDebugProfile::None);
     const auto type =
         constexprType(semanticModel.typeOf(*expressionRoot), context);
     // A published borrow must pass the ordinary MIR proof of a static
@@ -1483,23 +1489,48 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const bool staticResult =
         (type.kind == SemanticType::Class || type.kind == SemanticType::Enum) &&
         containsBorrowedState(type);
-    expressionModel->record(
-        *expressionEntry,
-        {.id = nextFunctionId,
-         .sourceUnit = currentSourceUnit,
-         .declaration = &*expressionEntry,
-         .qualifiedName = name.lexeme,
-         .returnType = type,
-         .constexprFunction = true,
-         .returnBorrowOrigin =
-             staticResult ? BorrowOriginKind::Global : BorrowOriginKind::None});
-    expressionModel->recordAnalyzedFunctionBody(*expressionEntry);
-    expressionModel->recordFullExpression(*statement, *expressionRoot);
+    FunctionInfo entryInfo{.id = nextFunctionId,
+                           .sourceUnit = currentSourceUnit,
+                           .declaration = &*expressionEntry,
+                           .qualifiedName = name.lexeme,
+                           .returnType = type,
+                           .constexprFunction = true,
+                           .returnBorrowOrigin = staticResult
+                                                     ? BorrowOriginKind::Global
+                                                     : BorrowOriginKind::None};
+    if (semanticModel.onlyDemandObservesReads()) {
+      expressionFunction.emplace(SemanticModel::LentFunction{
+          .info = std::move(entryInfo),
+          .statement = statement.get(),
+          .fullExpressions = {
+              {.order = semanticModel.fullExpressions().size() + 1,
+               .statement = statement.get(),
+               .roots = {expressionRoot}}}});
+    } else {
+      expressionModel.emplace(semanticModel);
+      if (workMetrics)
+        ++workMetrics->constexprStagedModelCopies;
+      expressionModel->setFunctionDemandSink(nullptr);
+      expressionModel->setCallJournal(nullptr);
+      // As for a lent function, which has no source of its own to debug.
+      expressionModel->setSourceDebugProfile(SourceDebugProfile::None);
+      expressionModel->record(*expressionEntry, std::move(entryInfo));
+      expressionModel->recordAnalyzedFunctionBody(*expressionEntry);
+      expressionModel->recordFullExpression(*statement, *expressionRoot);
+    }
   }
-  const SemanticModel &stagingModel =
-      expressionModel ? *expressionModel : canonicalModel;
+  const SemanticModel &stagingModel = expressionModel  ? *expressionModel
+                                      : expressionRoot ? semanticModel
+                                                       : canonicalModel;
+  // Open around every direct read of `stagingModel`. It is inert unless this
+  // evaluation lends the analyzer's own model an entry.
+  const SemanticModel *const lendingModel =
+      expressionFunction ? &semanticModel : nullptr;
+  const SemanticModel::LentFunction *const lentEntry =
+      expressionFunction ? &*expressionFunction : nullptr;
   const auto *info =
-      expressionEntry         ? stagingModel.findFunction(*expressionEntry)
+      expressionFunction      ? &expressionFunction->info
+      : expressionEntry       ? stagingModel.findFunction(*expressionEntry)
       : function && *function ? stagingModel.findFunction(**function)
                               : nullptr;
   // A private procedural declaration in another file of the same logical
@@ -2081,21 +2112,28 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         *this,
         [&](const StagedInstanceProvider::InstanceRequest &analyze) {
           auto &worker = stagedWorkerFor(context.work);
-          const SemanticModel *base = &canonicalModel;
-          // HIR can keep reading a delta after this callback returns. Give
-          // it a private base if those reads could affect an enclosing probe
-          // or instance-reuse journal.
-          if (canonicalModel.base || canonicalModel.reuseJournal ||
-              canonicalModel.functionDemandSink) {
-            if (!stageBaseSnapshot) {
-              stageBaseSnapshot =
-                  std::make_unique<SemanticModel>(canonicalModel);
-              stageBaseSnapshot->setFunctionDemandSink(nullptr);
-              stageBaseSnapshot->setCallJournal(nullptr);
-            }
-            base = stageBaseSnapshot.get();
+          // Neither the worker nor HIR, which keeps reading the delta after
+          // this callback returns, may mark the enclosing analysis or the
+          // proof's record of what the closure consulted. A demand sink is
+          // paused for the worker and passed over by its delta; the
+          // canonical model does not change before HIR has consumed the
+          // delta. A model with a base or a reuse journal has marks this does
+          // not cover, so it gives the delta a private copy.
+          if (canonicalModel.onlyDemandObservesReads()) {
+            const StagedModelReading reading(&canonicalModel, nullptr);
+            const StagedBaseScope scope(worker, canonicalModel);
+            auto analysis = analyze(worker);
+            analysis.model.silenceBaseDemand();
+            return analysis;
           }
-          const StagedBaseScope scope(worker, *base);
+          if (!stageBaseSnapshot) {
+            stageBaseSnapshot = std::make_unique<SemanticModel>(canonicalModel);
+            stageBaseSnapshot->setFunctionDemandSink(nullptr);
+            stageBaseSnapshot->setCallJournal(nullptr);
+            if (workMetrics)
+              ++workMetrics->constexprStagedModelCopies;
+          }
+          const StagedBaseScope scope(worker, *stageBaseSnapshot);
           return analyze(worker);
         },
         [&](const StagedInstanceKeyView &request,
@@ -2125,13 +2163,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     HirLowerer lowerer(target);
     auto hir = [&] {
       const PhaseTimeScope lowerScope("constexpr-staged-hir");
-      return construction ? lowerer.lowerConstantConstructor(
-                                stagingModel, provider, *construction,
-                                completed, constructors, storageDependencies)
-                          : lowerer.lowerConstantFunction(
-                                stagingModel, provider, info->id, completed,
-                                substitution, constructors, expressionRoot,
-                                storageDependencies);
+      const StagedModelReading reading(lendingModel, lentEntry);
+      provider.reading = &reading;
+      auto lowered =
+          construction
+              ? lowerer.lowerConstantConstructor(
+                    stagingModel, provider, *construction, completed,
+                    constructors, storageDependencies)
+              : lowerer.lowerConstantFunction(
+                    stagingModel, provider, info->id, completed, substitution,
+                    constructors, expressionRoot, storageDependencies);
+      provider.reading = nullptr;
+      return lowered;
     }();
     // The closure lowers a callee whose constexpr body is still pending as a
     // declaration only (it is outside `completed`). When the closure cannot
@@ -2141,6 +2184,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // executed instead, and an executed pending callee is a need there
     // (RuntimeOnlyCall below).
     const auto needPendingCallees = [&] {
+      const StagedModelReading reading(lendingModel, lentEntry);
       for (const HirFunctionInstance &instance :
            hir.program.functionInstances())
         if (const FunctionInfo *callee =
@@ -2249,6 +2293,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const auto prepare = [&](mir_detail::VerificationSession *reuse = nullptr,
                              MirVerificationCache *cache = nullptr,
                              bool retry = false) {
+      const StagedModelReading reading(lendingModel, lentEntry);
       const StagedMirInput input{hir.program,  metadata.metadata,
                                  *sourceGraph, stagingModel,
                                  mirErrors,    reuse,
@@ -2259,7 +2304,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       lowered->macro = VerifiedMacroUnit::extract(
           input, root.owner, context.procedural->types,
-          [this](const SemanticType &type) {
+          [this, &reading](const SemanticType &type) {
+            const StagedModelReading::Suspended own(&reading);
             const auto layout = evaluateLayout(type);
             VerifiedMacroUnit::Layout fact{.type = type};
             if (layout) {
@@ -2557,6 +2603,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // does, for the request's resource-limit diagnostic.
     std::string executing;
     if (result.body.kind == MirBodyKind::Function) {
+      const StagedModelReading reading(lendingModel, lentEntry);
       if (closure->macro)
         executing = closure->macro->functionName(result.body.owner);
       else if (const auto *instance =
@@ -2715,9 +2762,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   if (result.failure == ConstantEvaluationFailure::RuntimeOnlyCall) {
     const auto *callee = mirProgram.findFunctionInstance(result.runtimeCallee);
-    const FunctionInfo *target =
-        callee != nullptr ? stagingModel.findFunction(callee->declaration)
-                          : nullptr;
+    const FunctionInfo *target = [&]() -> const FunctionInfo * {
+      const StagedModelReading reading(lendingModel, lentEntry);
+      return callee != nullptr ? stagingModel.findFunction(callee->declaration)
+                               : nullptr;
+    }();
     // A constexpr callee whose body is still pending is a need, not a
     // runtime-only call.
     if (target != nullptr && target->constexprFunction)

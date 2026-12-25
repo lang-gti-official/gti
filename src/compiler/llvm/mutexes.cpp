@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <llvm/IR/Intrinsics.h>
+#include <stdexcept>
 
 namespace lang::native_llvm {
 
@@ -62,6 +63,10 @@ mutexComposition(const MirProgram &program, const AdmissionTypeIndex &types,
                  const std::function<bool(const SemanticType &)> &leaf) {
   if (program.executionProfile() != ExecutionProfile::Concurrent ||
       !program.target().runtimeCapabilities.threads)
+    return {};
+  // Almost no type holds a mutex, and the walk below repeats whole type trees.
+  const bool reachable = types.mayHoldMutex(type);
+  if (!reachable && !types.validates())
     return {};
   std::vector<SemanticType> visiting;
   bool mutex = false;
@@ -133,7 +138,10 @@ mutexComposition(const MirProgram &program, const AdmissionTypeIndex &types,
     visiting.pop_back();
     return valid;
   };
-  if (!represented(represented, type) || !mutex)
+  const bool composed = represented(represented, type) && mutex;
+  if (composed && !reachable)
+    throw std::logic_error("LLVM admission type index missed a mutex");
+  if (!composed)
     return {};
   return result;
 }

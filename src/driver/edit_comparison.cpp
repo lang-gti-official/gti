@@ -274,6 +274,9 @@ void compareAcceptedEdit(
     editDiffers("the test catalog");
   if (diagnosticText(diagnostics) != diagnosticText(all.diagnostics))
     editDiffers("the diagnostics");
+  // A view or an implementation that only the edit has. It checks each edited
+  // body, also one that the whole program no longer reaches.
+  std::string extra;
   {
     const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
     const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
@@ -314,8 +317,10 @@ void compareAcceptedEdit(
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);
-        if (found == allInventory->implementations.end())
-          editDiffers("the presence of view " + view);
+        if (found == allInventory->implementations.end()) {
+          extra = "the presence of view " + view;
+          continue;
+        }
         const bool known = recorded && recorded->contains(view);
         for (const auto &[type, borrowFree] : found->second)
           if (const auto same = entries.find(type); same == entries.end()) {
@@ -328,8 +333,7 @@ void compareAcceptedEdit(
         for (const auto &row : entries)
           if (!found->second.contains(row.first) &&
               !assumed.contains({view, row.first}))
-            editDiffers("the edit adds implementation " + row.first +
-                        " of view " + view);
+            extra = "the implementation " + row.first + " of view " + view;
       }
   }
   // The verified MIR of each compiled body. Program-wide numbering differs
@@ -464,6 +468,8 @@ void compareAcceptedEdit(
     }
     ++compared;
   }
+  if (!extra.empty() && unreached == 0)
+    editDiffers(extra);
   // The edit kept the recorded data. Compare it with the whole program's,
   // not with the edit's own view of it.
   auto data = programData(all, wholeIds, functionAt);

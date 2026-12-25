@@ -1615,7 +1615,7 @@ consumers = []
 
 [[area]]
 area = "unit-test-cases"
-paths = ["tests/unit/*.cpp"]
+paths = ["tests/unit/*.cpp", "tests/unit/*.h"]
 owners = ["gti_unit_tests"]
 consumers = []
 
