@@ -852,19 +852,21 @@ private:
       follow(missing.path);
     const auto errors = [&](const std::set<Key> &changed) {
       const Solution other = solve(corrected(body, generated, changed));
-      return other.conflicts.size() + other.missing.size();
+      // An operation stays wrong as long as it conflicts with anything.
+      std::set<MirInstructionId> wrong;
+      for (const Conflict &conflict : other.conflicts)
+        wrong.insert(generated.accesses[conflict.access].instruction);
+      return wrong.size() + other.missing.size();
     };
     std::vector<Key> result;
-    if (!callees.empty()) {
-      const std::size_t least = errors(callees);
-      if (least < solution.conflicts.size() + solution.missing.size())
-        for (const Key &callee : std::set<Key>(callees)) {
-          callees.erase(callee);
-          if (errors(callees) == least)
-            continue;
-          callees.insert(callee);
-          result.push_back(callee);
-        }
+    // Without those that change nothing, the rest are the reason.
+    const std::size_t least = callees.empty() ? 0 : errors(callees);
+    for (const Key &callee : std::set<Key>(callees)) {
+      callees.erase(callee);
+      if (errors(callees) == least)
+        continue;
+      callees.insert(callee);
+      result.push_back(callee);
     }
     for (const Key &callee : stores)
       for (const Key &other : blamed(callee, seen))

@@ -227,6 +227,17 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
         "struct Frame<lifetime a>", "int&<a> count"},
        {},
        "get"},
+      {"a caller of a method that promises less on purpose",
+       "class Text {\n  mut int size = 1;\npublic:\n  Text() {}\n"
+       "  std::string_view<this> view() { return \"a\"; }\n"
+       "  void clear() mut { this.size = 0; }\n};\n"
+       "int main() { mut Text text{}; std::string_view view = text.view();\n"
+       "  text.clear(); return int(view.size()); }\n",
+       {},
+       {},
+       {},
+       {},
+       true},
       {"a caller that is wrong whatever the callee's signature says",
        "class Part<lifetime v> {\n  int&<v> value;\npublic:\n"
        "  Part(int&<v> value) : value(value) {}\n"

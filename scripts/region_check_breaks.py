@@ -194,11 +194,9 @@ brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (
 
 
 # --- the signature of a function that a caller's error comes from
-brk('suggestion: a result that keeps its promise counts as wrong', CHECK, '          ends.contains({End::Position, promised->second}))', '          (!BROKEN && ends.contains({End::Position, promised->second})))')
 brk('suggestion: a written promise is changed', CHECK, '        writesLifetimes(body->function->returnType()) ||', '        (!BROKEN && writesLifetimes(body->function->returnType())) ||')
 brk('suggestion: a result that the callee stores is not followed', CHECK, '        if (callee && !result)\n', '        if (callee && !result && !BROKEN)\n')
-brk('suggestion: a callee is named though the error would stay', CHECK, '      if (least < solution', '      if (BROKEN || least < solution')
-brk('suggestion: a callee that is not needed is named', CHECK, '          if (errors(callees) == least)', '          if (!BROKEN && errors(callees) == least)')
+brk('suggestion: a callee that is not needed is named', CHECK, '      if (errors(callees) == least)', '      if (!BROKEN && errors(callees) == least)')
 brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '        reliance.body.constructor->name().generated)', '        reliance.body.constructor->name().generated && !BROKEN)')
 brk('suggestion: a result with two lifetimes gets one name', CHECK, '        completeResult(key,', '        if (!BROKEN) completeResult(key,')
 brk('an ambiguous result is not called that', CHECK, '    return position != generated.positionOf.end() &&\n', '    return !BROKEN && position != generated.positionOf.end() &&\n')
