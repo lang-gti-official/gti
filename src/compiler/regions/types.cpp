@@ -34,7 +34,9 @@ std::size_t firstCapture(const SemanticType &closure) {
 }
 
 // Nesting past this depth belongs to a type that keeps growing (`Node<T>`
-// holding `Node<Two<T>>`); the answer then assumes the worst.
+// holding `Node<Two<T>>`); the answer then assumes the worst. A class
+// with a destructor of its own is answered before the limit is asked, so such
+// a chain may be one class longer than one without.
 constexpr std::size_t depthLimit = 24;
 
 } // namespace
@@ -286,8 +288,79 @@ void TypeTable::flatten(const RegionType &type,
     flatten(type.arguments[i], regions);
 }
 
-std::optional<Typed> TypeTable::concrete(const RegionType &type,
-                                         const SemanticType &actual) {
+namespace {
+
+std::unordered_set<Region> boundRegions(const RegionType &type) {
+  std::unordered_set<Region> found;
+  const std::function<void(const RegionType &)> visit =
+      [&](const RegionType &part) {
+        const auto &regions = part.binder.printable().regions;
+        found.insert(regions.begin(), regions.end());
+        for (const RegionType &argument : part.arguments)
+          visit(argument);
+      };
+  visit(type);
+  return found;
+}
+
+} // namespace
+
+void TypeTable::checkSignatures(const RegionType &type,
+                                const std::unordered_set<Region> &fresh) {
+  if (type.erased.kind == Kind::Lambda || !isSignature(type.erased.kind)) {
+    // The scheme of a closure states its call.
+    const std::size_t first =
+        type.erased.kind == Kind::Lambda ? firstCapture(type.erased) : 0;
+    for (std::size_t i = first; i < type.arguments.size(); ++i)
+      checkSignatures(type.arguments[i], fresh);
+    return;
+  }
+  // The same type with nothing written. Its signatures bind every lifetime
+  // that they name, except those that are `static` there as well.
+  Region next = 0;
+  const RegionTypes plain =
+      schemes.freshRegionType(type.erased, [&] { return ++next; });
+  if (plain.incomplete || plain.types.size() != 1) {
+    fail("a signature without lifetimes" +
+         (plain.incomplete ? ": " + *plain.incomplete : std::string()));
+    return;
+  }
+  bool same = true;
+  const std::function<void(const RegionType &, const RegionType &,
+                           std::unordered_set<Region>)>
+      visit = [&](const RegionType &own, const RegionType &other,
+                  std::unordered_set<Region> bound) {
+        if (own.regions.size() != other.regions.size() ||
+            own.arguments.size() != other.arguments.size()) {
+          same = false;
+          return;
+        }
+        if (isSignature(own.erased.kind)) {
+          const auto &regions = own.binder.printable().regions;
+          bound.insert(regions.begin(), regions.end());
+        }
+        for (std::size_t i = 0; i < own.regions.size(); ++i)
+          if (own.regions[i] == staticRegion ? other.regions[i] != staticRegion
+                                             : !bound.contains(own.regions[i]))
+            same = false;
+        for (std::size_t i = 0; i < own.arguments.size(); ++i)
+          visit(own.arguments[i], other.arguments[i], bound);
+      };
+  visit(type, plain.types.front(), fresh);
+  // What a signature says about the lifetimes that it binds itself.
+  std::vector<std::pair<Region, Region>> differing;
+  if (!type.binder.empty() &&
+      !pairRegions(type, plain.types.front(), differing))
+    same = false;
+  if (!same)
+    fail("a callable's signature that names a lifetime from outside or relates "
+         "its own");
+}
+
+std::optional<Typed>
+TypeTable::concrete(const RegionType &type, const SemanticType &actual,
+                    const std::unordered_set<Region> &fresh) {
+  checkSignatures(type, fresh);
   Typed result{.type = actual};
   flatten(type, result.regions);
   if (!sameShape(type.erased, actual) ||
@@ -335,9 +408,15 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
     fail("a class argument whose signature relates its own lifetimes");
     return result;
   }
-  // A region only a signature mentions belongs to no slot.
+  // The type's own signatures bind these, and its members may name them.
+  const std::unordered_set<Region> bound = boundRegions(actual.types.front());
+  // A region that a member's signature binds belongs to no slot.
   for (SchemeRegion region = 1; region < scheme->regions.size(); ++region)
-    substitution.regions.try_emplace(region, staticRegion);
+    if (!substitution.regions.contains(region)) {
+      if (scheme->regions[region].kind != SchemeRegionKind::Bound)
+        defect("a class lifetime that its own type does not list");
+      substitution.regions.emplace(region, fresh());
+    }
   std::vector<Region> slotOf;
   const auto toSlots = [&](Typed &value) {
     for (Region &region : value.regions)
@@ -351,6 +430,7 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
            (applied.incomplete ? ": " + *applied.incomplete : std::string()));
       continue;
     }
+    checkSignatures(applied.types.front(), bound);
     Typed value{.type = applied.types.front().erased};
     flatten(applied.types.front(), value.regions);
     if (value.regions.size() != slots(value.type)) {
@@ -377,15 +457,20 @@ std::vector<std::pair<Region, Region>> TypeTable::bounds(const Typed &object) {
   Region next = 0;
   const RegionTypes actual =
       schemes.freshRegionType(object.type, [&] { return ++next; });
-  if (actual.incomplete)
+  if (actual.incomplete) {
+    defect("a type without lifetimes: " + *actual.incomplete);
     return result;
+  }
   std::vector<Region> numbers;
   flatten(actual.types.front(), numbers);
   RegionSubstitution use;
   RegionBindingRemainder remainder;
   if (numbers.size() != object.regions.size() ||
-      !bindRegionType(*scheme->receiver, actual.types.front(), use, remainder))
+      !bindRegionType(*scheme->receiver, actual.types.front(), use,
+                      remainder)) {
+    defect("a class scheme that does not describe its application");
     return result;
+  }
   // Slots of the object by their number, and those of a term.
   const auto slot = [&](Region number) -> std::optional<Region> {
     const auto found = std::find(numbers.begin(), numbers.end(), number);
@@ -478,6 +563,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
   RegionSubstitution substitution;
+  // Lifetimes that are new at each call, because a signature in the object's
+  // type binds them.
+  std::unordered_set<Region> perCall;
   // What binding the object's type leaves: slots that have to be one, and
   // what callable signatures inside it require.
   std::vector<std::pair<Region, Region>> bounds;
@@ -499,6 +587,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         fail("a type without lifetimes: " + *self.incomplete);
         return std::nullopt;
       }
+      perCall = boundRegions(self.types.front());
       RegionBindingRemainder remainder;
       if (!open ||
           !bindRegionType(*open, self.types.front(), substitution, remainder)) {
@@ -546,7 +635,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   for (SchemeRegion region = 1; region < scheme.regions.size(); ++region) {
     const SchemeRegionInfo &info = scheme.regions[region];
     if (info.kind == SchemeRegionKind::Bound) {
-      substitution.regions[region] = staticRegion;
+      substitution.regions[region] = fresh();
       continue;
     }
     const auto known = substitution.regions.find(region);
@@ -701,7 +790,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const auto types = apply(*scheme.receiver);
     if (!types || types->size() != 1)
       return std::nullopt;
-    shape.receiver = concrete(types->front(), *receiver);
+    shape.receiver = concrete(types->front(), *receiver, perCall);
     if (!shape.receiver)
       return std::nullopt;
   }
@@ -716,7 +805,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         fail("a scheme with a different number of parameters");
         return std::nullopt;
       }
-      auto value = concrete(type, parameters[shape.parameters.size()]);
+      auto value = concrete(type, parameters[shape.parameters.size()], perCall);
       if (!value)
         return std::nullopt;
       shape.parameters.push_back(std::move(*value));
@@ -730,7 +819,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const auto types = apply(*scheme.result);
     if (!types || types->size() != 1)
       return std::nullopt;
-    shape.result = concrete(types->front(), *result);
+    shape.result = concrete(types->front(), *result, perCall);
     if (!shape.result)
       return std::nullopt;
   }
@@ -806,6 +895,18 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     if (closure && !inputs.contains(relation.shorter) &&
         scheme.regions[relation.shorter].kind == SchemeRegionKind::Elided)
       continue;
+    // One that a signature binds is related at its calls.
+    const auto *longerRegion = std::get_if<SchemeRegion>(&relation.longer);
+    const auto bound = [&](SchemeRegion region) {
+      return scheme.regions[region].kind == SchemeRegionKind::Bound;
+    };
+    const bool longerBound = longerRegion && bound(*longerRegion);
+    if (bound(relation.shorter) || longerBound) {
+      if (longerRegion && longerBound != bound(relation.shorter))
+        defect("a relation between a lifetime that a signature binds and one "
+               "from outside");
+      continue;
+    }
     const auto regionsOf = [&](SchemeRegion region) -> std::vector<Region> {
       if (const auto lanes = laneRegions.find(region);
           lanes != laneRegions.end())

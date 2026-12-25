@@ -46,6 +46,19 @@ for flow in ('a store', 'an argument', 'the result of a call', 'a return', 'a fi
     brk(f'no flow: {flow}', BODY, FLOW, f'    if (BROKEN && what == "{flow}")\n      return;\n{FLOW}')
 brk('no flow: a join', BODY, FLOW, f'    if (BROKEN && what == "a join")\n      return;\n{FLOW}')
 
+# --- what the slots of a callable leave out (LC-10)
+brk('signature: a lifetime from outside is lost', TYPES, '  if (!same)\n    fail("a callable', '  if (!same && !BROKEN)\n    fail("a callable')
+
+brk("a computed type drops its input's lifetimes", 'src/compiler/semantic_region_schemes.cpp',
+    '  if (isClass && isComputed(id) &&\n', '  if (isClass && isComputed(id) && !BROKEN &&\n')
+
+brk('signature: a class member binds nothing', TYPES,
+    '      substitution.regions.emplace(region, fresh());', '      substitution.regions.emplace(region, BROKEN ? staticRegion : fresh());')
+brk('signature: a parameter binds nothing', TYPES,
+    '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
+brk("a base's slot that nothing names is `static`", 'src/compiler/region_intrinsic_flow.cpp',
+    'std::ranges::find(unnamed, *region) != unnamed.end())', '!BROKEN && std::ranges::find(unnamed, *region) != unnamed.end())')
+
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
     'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')

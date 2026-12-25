@@ -34,6 +34,18 @@ GTI_UNIT_TEST(region_check_not_judged) {
   result.hirValid = false;
   expect(&report, false, "only an abandoned attempt reached the check");
   result.hirValid = true;
+  if (!regionInternalErrors(report).empty()) {
+    std::cerr << "a clean report has an internal error\n";
+    ++failures;
+  }
+  RegionCheckReport broken = report;
+  broken.bodies.front().unsupported[std::string(internalErrorReason) + "why"] =
+      1;
+  if (!formatRegionCheck(result, &broken, false)
+           .contains("region-check internal error: : why\n")) {
+    std::cerr << "an internal error is reported as an ordinary reason\n";
+    ++failures;
+  }
   RegionCheckReport omitted;
   omitted.programBodies = omitted.skipped["omitted"] = 3;
   expect(&omitted, false, "every body was left out");
@@ -46,6 +58,18 @@ GTI_UNIT_TEST(region_check_not_judged) {
   error.phase = DiagnosticPhase::Backend;
   result.diagnostics.push_back(error);
   expect(&report, false, "an internal error after the check");
+  const auto beside = [&](const RegionCheckReport *checked,
+                          std::string_view wanted, std::string_view what) {
+    const std::string text = formatRegionCheck(result, checked, false, true);
+    if (!text.contains("NOT JUDGED: internal error: ") ||
+        !text.contains(wanted) || text.contains("region-check total") ||
+        text.contains("region-check summary")) {
+      std::cerr << what << ": " << text;
+      ++failures;
+    }
+  };
+  beside(&report, "beside-error total: ", "a report beside an internal error");
+  beside(nullptr, "beside-error NO MIR", "an internal error before the check");
   return failures;
 }
 

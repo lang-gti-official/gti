@@ -882,10 +882,18 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
 
 std::string regionInternalErrors(const RegionCheckReport &report) {
   std::string out;
-  for (const RegionBodyReport &body : report.bodies)
+  const auto add = [&](const RegionBodyReport &body, std::string_view what) {
+    out += "region-check internal error: " + body.name + ": ";
+    out += what;
+    out += '\n';
+  };
+  for (const RegionBodyReport &body : report.bodies) {
     if (body.verification)
-      out += "region-check internal error: " + body.name + ": " +
-             *body.verification + '\n';
+      add(body, *body.verification);
+    for (const auto &[reason, count] : body.unsupported)
+      if (reason.starts_with(internalErrorReason))
+        add(body, std::string_view(reason).substr(internalErrorReason.size()));
+  }
   return out;
 }
 
@@ -900,7 +908,8 @@ std::string checkedMirText() {
 }
 
 std::string formatRegionCheck(const FrontendResult &result,
-                              const RegionCheckReport *report, bool everyBody) {
+                              const RegionCheckReport *report, bool everyBody,
+                              bool besideErrors) {
   // After an internal error nobody knows whether the check read the program's
   // real MIR. After an ordinary one, lowering marks what it left incomplete.
   const Diagnostic *internal = nullptr, *first = nullptr;
@@ -914,13 +923,29 @@ std::string formatRegionCheck(const FrontendResult &result,
   }
   std::string reason;
   if (internal)
-    reason = internal->message;
+    reason = "internal error: " + internal->message;
   else if (!report || !result.hirValid) // Or only an abandoned attempt did.
-    reason = first ? first->message : "the analysis ended before the check";
+    reason = first ? "refused today: " + first->message
+                   : "the analysis ended before the check";
   else if (report->bodies.empty() && report->skipped.contains("omitted"))
     reason = "every body that the program needs was left out";
-  if (!reason.empty())
-    return "region-check NOT JUDGED: " + reason + '\n';
+  if (!reason.empty()) {
+    std::string text = "region-check NOT JUDGED: " + reason + '\n';
+    if (!besideErrors || !internal)
+      return text;
+    if (!report || !result.hirValid)
+      return text + "beside-error NO MIR\n";
+    // No line may look like one that a tool counts as a verdict.
+    std::string beside =
+        formatRegionReport(*report, everyBody, &result.sources);
+    constexpr std::string_view counted = "region-check ";
+    constexpr std::string_view marked = "beside-error ";
+    for (std::size_t at = 0;
+         (at = beside.find(counted, at)) != std::string::npos;
+         at += marked.size())
+      beside.replace(at, counted.size(), marked);
+    return text + beside;
+  }
   return formatRegionReport(*report, everyBody, &result.sources);
 }
 
@@ -967,8 +992,10 @@ std::optional<std::set<std::string>> printRegionCheck(
     checkedMir = std::move(text);
   }
   const RegionCheckReport *checked = report ? &*report : nullptr;
+  const std::string_view wanted = requested;
   const std::string message =
-      formatRegionCheck(result, checked, std::string_view(requested) == "all");
+      formatRegionCheck(result, checked, wanted.starts_with("all"),
+                        wanted.ends_with("beside-errors"));
   std::cerr << message;
   return accountedRegionBodies(
       result,
