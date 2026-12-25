@@ -7,4 +7,6 @@ receiver may change while the text is in use.
 
 An override that returns text or an object borrowed from another parameter than
 its base method names is now rejected with GTI-S2042 instead of an internal
-compiler error.
+compiler error. So is a method
+that writes `std::string_view<this>` over a base whose unwritten text borrows a
+parameter or nothing.
