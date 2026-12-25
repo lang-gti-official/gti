@@ -1,0 +1,70 @@
+// A wrapper of the caller's object, made as a temporary, stores one of that object's own borrows in it.
+// Changing or clearing the owner first is refused.
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class Watch<lifetime a> {
+public:
+  int&<a> value;
+  Watch(int&<a> value) : value(value) {}
+  ~Watch() {}
+};
+
+class Sink<lifetime a> {
+public:
+  int&<a> source;
+  mut std::vector<Watch<a>> list;
+  Sink(int&<a> source) : source(source) {}
+  void fill() mut {
+    this.list.push_back(Watch<a>(this.source));
+  }
+};
+
+class Wrapper {
+public:
+  mut Sink& sink;
+  Wrapper(mut Sink& sink) : sink(sink) {}
+  int flush() mut {
+    this.sink.fill();
+    return 0;
+  }
+};
+
+int run(mut Sink<_>& sink) {
+  return Wrapper(sink).flush();
+}
+
+int local_owner() {
+  mut int owner = 4;
+  mut Sink<_> sink{owner};
+  [[discard]] run(sink);
+  owner = 9;  //~ ERROR GTI-S2017
+  return sink.list[0u64].value - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  mut Sink<_> sink{owner[0u64]};
+  [[discard]] run(sink);
+  owner.clear();  //~ ERROR GTI-S2017
+  return sink.list[0u64].value - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};
+  mut Sink<_> sink{owner.value};
+  [[discard]] run(sink);
+  owner.value = 9;  //~ ERROR GTI-S2017
+  return sink.list[0u64].value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}
