@@ -2774,10 +2774,8 @@ public:
   void restoreNativeObjectLayoutMark(bool marked) const {
     nativeObjectLayout_ = marked;
   }
-  // A lent function has no source of its own to debug, and what runs it needs
-  // no such facts of the functions it calls.
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
-    return lentFunction ? SourceDebugProfile::None : sourceDebugProfile_;
+    return sourceDebugProfile_;
   }
   [[nodiscard]] const std::vector<SemanticSourceDebugBody> &
   sourceDebugBodies() const {

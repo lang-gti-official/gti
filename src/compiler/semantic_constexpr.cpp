@@ -1512,8 +1512,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         ++workMetrics->constexprStagedModelCopies;
       expressionModel->setFunctionDemandSink(nullptr);
       expressionModel->setCallJournal(nullptr);
-      // As for a lent function, which has no source of its own to debug.
-      expressionModel->setSourceDebugProfile(SourceDebugProfile::None);
       expressionModel->record(*expressionEntry, std::move(entryInfo));
       expressionModel->recordAnalyzedFunctionBody(*expressionEntry);
       expressionModel->recordFullExpression(*statement, *expressionRoot);

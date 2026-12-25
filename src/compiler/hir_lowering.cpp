@@ -59,7 +59,7 @@ public:
                                         SemanticInstanceProvider &provider,
                                         FunctionId root,
                                         const BlockStmt &changed) {
-    initialize(model, provider);
+    initialize(model, provider, model.sourceDebugProfile());
     // This closure has no claim to the complete program's statement inventory.
     output.program.semanticAnalysisSeal = {
         .programSnapshot = model.analysisSeal().programSnapshot,
@@ -185,7 +185,7 @@ public:
   [[nodiscard]] HirLoweringResult lower(const Program &source,
                                         const SemanticModel &semantics,
                                         SemanticInstanceProvider &provider) {
-    initialize(semantics, provider);
+    initialize(semantics, provider, semantics.sourceDebugProfile());
     if (!baseModel->analysisSeal().matchesProgram(source, target)) {
       output.program.valid_ = false;
       return std::move(output);
@@ -485,7 +485,10 @@ private:
                      SemanticInstanceProvider &provider,
                      const std::vector<FunctionId> &completedFunctions,
                      const std::vector<ConstructorId> &completedConstructors) {
-    initialize(semantics, provider);
+    // A constant is evaluated, never debugged, and often in the middle of a
+    // body whose facts are still being collected. So this request neither
+    // carries the model's debug facts nor looks at them.
+    initialize(semantics, provider, SourceDebugProfile::None);
     constantFunctions = completedFunctions;
     constantConstructors = completedConstructors;
     constantClosure = true;
@@ -557,7 +560,8 @@ private:
   }
 
   void initialize(const SemanticModel &semantics,
-                  SemanticInstanceProvider &provider) {
+                  SemanticInstanceProvider &provider,
+                  SourceDebugProfile sourceDebug) {
     instanceProvider = &provider;
     maximumDiscoveredInstances = provider.genericInstanceLimit();
     packageKeys.reset();
@@ -573,7 +577,7 @@ private:
     incompleteDemands = false;
     output.program.nativeObjectLayout_ = semantics.requiresNativeObjectLayout();
     output.program.executionProfile_ = target.executionProfile;
-    output.program.sourceDebugProfile_ = baseModel->sourceDebugProfile();
+    output.program.sourceDebugProfile_ = sourceDebug;
     output.program.programKind_ = baseModel->programKind();
     output.program.semanticAnalysisSeal = baseModel->analysisSeal();
     constantClosure = false;
@@ -588,7 +592,8 @@ private:
     nextStatementId = 1;
     placeSnapshotId = baseModel->placeSnapshot();
     nextPlaceBodyId = 1;
-    lifecycleValid = semantics.verifySourceDebug().empty();
+    lifecycleValid = sourceDebug != semantics.sourceDebugProfile() ||
+                     semantics.verifySourceDebug().empty();
     processedClasses = 0;
     processedFunctions = 0;
     scannedVirtualContractFunctions = 0;
@@ -2638,7 +2643,8 @@ private:
                            ? packageGraph->findUnit(declaration->sourceUnit)
                            : nullptr;
     const bool checkedLibrary =
-        home && baseModel->sourceDebugProfile() == SourceDebugProfile::None &&
+        home &&
+        output.program.sourceDebugProfile_ == SourceDebugProfile::None &&
         (home->verifiedPackageBodies ||
          packageGraph->isCompilerTrusted(home->id)) &&
         executableRootsOnly;
