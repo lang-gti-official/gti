@@ -2581,57 +2581,7 @@ MODULES = {"expected": "utility", "pair": "utility", "unique_ptr": "memory", "sh
 HINT = "$H(_) hint = $M($O;_);\n  ", "let hint = $M($O;_);\n  "
 
 
-def shortened(name: str) -> tuple[Route, ...]:
-    """A function returns the container with a shorter lifetime for what it holds."""
-    gti, rust, begin, rust_begin, *first = OWNING[name]
-    long, short = ((gti.replace("@", f"$H({r})"), rust.replace("@", f"$H({r})")) for r in "ab")
-    kept = (f"class Kept<lifetime a> {{\npublic:\n  mut {long[0]} item;\n"
-            f"  Kept({long[0]} item) : item(std::move(item)) {{}}\n}};\n",
-            f"struct Kept<'a> {{ item: {long[1]} }}\n")
-
-    def form(way: str, types: tuple[str, str, str, str], call: tuple[str, str],
-             read: tuple[str, str], hint: bool, before=("", ""), declares=("", ""), imports=(),
-             **options) -> Route:
-        extra = (", $H(a)&<b> hint", ", hint: &'b $H(a)") if hint else ("", "")
-        return variant(f"{name}_{way}", T(
-            f"{declares[0]}{types[1]} shorten<lifetime a, lifetime b>({types[0]} x{extra[0]}) "
-            "{ return x; }",
-            f"{declares[1]}fn shorten<'a, 'b>(x: {types[2]}{extra[1]}) -> {types[3]} {{ x }}"),
-            NONE, T((HINT[0] if hint else "") + begin + before[0] + "\n  " + call[0],
-                    (HINT[1] if hint else "") + rust_begin + before[1] + "\n  " + call[1]),
-            Pair(*(text.replace("@", at) for text, at in zip(first, read))), None,
-            repeatable=False, owners=("int", "string"), holders=ONE,
-            imports=(f"std.{MODULES.get(name, name)}", "std.utility", *imports), **options)
-
-    wrong = dict(never=True, unrelated=True, twin=f"container_variance.{name}_read_only")
-    cells = [form(
-        way, (f"{cell}<{long[0]}>&<b>", f"{cell}<{short[0]}>&<b>", f"&'b {rust_cell}<{long[1]}>",
-              f"&'b {rust_cell}<{short[1]}>"),
-        ("auto& out = shorten(cell);", "let out = shorten(&cell);"), look, False,
-        (f"\n  mut {cell}<{gti.replace('@', '$H(_)')}> cell{{std::move(c)}};",
-         f"\n  let cell = {rust_cell}::new(c);"), imports=(f"std.{module}",), **wrong)
-        for way, module, cell, rust_cell, look in (
-            ("in_ref_cell", "ref_cell", "std::ref_cell", "std::cell::RefCell",
-             ("(*out.borrow())", "(*out.borrow())")),
-            ("in_mutex", "mutex", "std::mutex", "std::sync::Mutex",
-             ("(*out.lock())", "(*out.lock().unwrap())")))]
-    return (
-        form("by_value", (long[0], short[0], long[1], short[1]),
-             ("auto out = shorten(std::move(c), hint);", "let out = shorten(c, &hint);"),
-             ("out", "out"), True),
-        form("read_only", (f"{long[0]}&<b>", f"{short[0]}&<b>", f"&'b {long[1]}", f"&'b {short[1]}"),
-             ("auto& out = shorten(c);", "let out = shorten(&c);"), ("out", "out"), False),
-        form("in_class", ("Kept<a>", "Kept<b>", "Kept<'a>", "Kept<'b>"),
-             ("Kept<_> out = shorten(Kept<_>(std::move(c)), hint);",
-              "let out = shorten(Kept { item: c }, &hint);"), ("out.item", "out.item"), True,
-             declares=kept),
-        form("mut", (f"mut {long[0]}&<b>", f"mut {short[0]}&<b>", f"&'b mut {long[1]}",
-                     f"&'b mut {short[1]}"),
-             ("mut auto& out = shorten(c);", "let out = shorten(&mut c);"), ("out", "out"), False,
-             **wrong), *cells)
-
-
-# In the next two shapes the fault is in a function that nothing calls. `main` is the same in all.
+# The fault is in a function that nothing calls. `main` is the same in all.
 UNCALLED = dict(repeatable=False, holders=ONE)
 
 
@@ -2640,6 +2590,54 @@ def uncalled(name: str, functions, imports, wrong: str = "", owners=("int", "str
     return variant(name, functions, NONE, T("$H(_) out = $M($O;_);", "let out = $M($O;_);"),
                    Pair("read(out)", "read(&out)"), None, imports=imports, owners=owners,
                    never=bool(wrong), unrelated=bool(wrong), twin=wrong, **UNCALLED)
+
+
+def shortened(name: str) -> tuple[Route, ...]:
+    """A function returns the container with a shorter lifetime for what it holds."""
+    gti, rust, begin, rust_begin, *first = OWNING[name]
+    long, short = ((gti.replace("@", f"$H({r})"), rust.replace("@", f"$H({r})")) for r in "ab")
+    kept = (f"class Kept<lifetime a> {{\npublic:\n  mut {long[0]} item;\n"
+            f"  Kept({long[0]} item) : item(std::move(item)) {{}}\n}};\n",
+            f"struct Kept<'a> {{ item: {long[1]} }}\n")
+
+    modules = f"std.{MODULES.get(name, name)}", "std.utility"
+
+    def function(types: tuple[str, str, str, str], hint: bool, declares=("", "")):
+        extra = (", $H(a)&<b> hint", ", hint: &'b $H(a)") if hint else ("", "")
+        return T(f"{declares[0]}{types[1]} shorten<lifetime a, lifetime b>({types[0]} x{extra[0]}) "
+                 "{ return x; }",
+                 f"{declares[1]}fn shorten<'a, 'b>(x: {types[2]}{extra[1]}) -> {types[3]} {{ x }}")
+
+    def called(way: str, functions, call: tuple[str, str], at: str, hint: bool) -> Route:
+        return variant(f"{name}_{way}", functions, NONE, T(
+            (HINT[0] if hint else "") + begin + "\n  " + call[0],
+            (HINT[1] if hint else "") + rust_begin + "\n  " + call[1]),
+            Pair(*(text.replace("@", at) for text in first)), None, repeatable=False,
+            owners=("int", "string"), holders=ONE, imports=modules)
+
+    # `main` would have to build the container, which today's compiler often refuses.
+    def alone(way: str, mark: str, rust_mark: str, outer: str, rust_outer: str, module: str = "",
+              wrong: bool = True) -> Route:
+        types = (f"{mark}{outer.replace('@', long[0])}&<b>", f"{mark}{outer.replace('@', short[0])}&<b>",
+                 f"&'b {rust_mark}{rust_outer.replace('@', long[1])}",
+                 f"&'b {rust_mark}{rust_outer.replace('@', short[1])}")
+        return uncalled(f"{name}_{way}", function(types, False),
+                        modules + ((f"std.{module}",) if module else ()),
+                        f"container_variance.{name}_read_only_uncalled" if wrong else "")
+
+    return (
+        called("by_value", function((long[0], short[0], long[1], short[1]), True),
+               ("auto out = shorten(std::move(c), hint);", "let out = shorten(c, &hint);"), "out", True),
+        called("read_only", function((f"{long[0]}&<b>", f"{short[0]}&<b>", f"&'b {long[1]}",
+                                      f"&'b {short[1]}"), False),
+               ("auto& out = shorten(c);", "let out = shorten(&c);"), "out", False),
+        called("in_class", function(("Kept<a>", "Kept<b>", "Kept<'a>", "Kept<'b>"), True, kept),
+               ("Kept<_> out = shorten(Kept<_>(std::move(c)), hint);",
+                "let out = shorten(Kept { item: c }, &hint);"), "out.item", True),
+        alone("read_only_uncalled", "", "", "@", "@", wrong=False),
+        alone("mut", "mut ", "mut ", "@", "@"),
+        alone("in_ref_cell", "", "", "std::ref_cell<@>", "std::cell::RefCell<@>", "ref_cell"),
+        alone("in_mutex", "", "", "std::mutex<@>", "std::sync::Mutex<@>", "mutex"))
 
 
 CALLABLES = "function_ref", "function", "move_only_function", "transfer_function"
