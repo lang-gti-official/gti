@@ -1176,6 +1176,10 @@ def run(args: argparse.Namespace) -> int:
     first = args.first or []
     selected.sort(key=lambda case: next((n for n, pattern in enumerate(first)
                                          if fnmatchcase(case.key, pattern)), len(first)))
+    if args.wrong_first:
+        if recorded is None:
+            raise ValueError("--wrong-first needs --rust-verdicts")
+        selected.sort(key=lambda case: recorded[digest(render(case).rust)].kind != REJECT)
     keep = Path(args.keep).resolve() if args.keep else None
     if keep:
         keep.mkdir(parents=True, exist_ok=True)
@@ -1383,6 +1387,8 @@ def main() -> int:
     runner.add_argument("--only", action="append", help="glob over case keys; repeatable")
     runner.add_argument("--first", action="append",
                         help="glob over case keys to run before the others; repeatable, in order")
+    runner.add_argument("--wrong-first", action="store_true",
+                        help="run what rustc rejects before the others, by --rust-verdicts")
     runner.add_argument("--sample", action="store_true",
                         help="of the first set only the cases that cover each pair of choices")
     runner.add_argument("--kinds", action="store_true",
