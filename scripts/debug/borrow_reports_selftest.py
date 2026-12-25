@@ -234,8 +234,9 @@ class RunTest(unittest.TestCase):
 
 
 SOURCE = "int helper(int x) {\n  return x;\n}\nint main() {\n  return helper(0);\n}\n"
-MIR = ("body kind=3 owner=1 x\n    i1 op\nbody kind=3 owner=2 x\n    term 1 value=v1 a\n"
-       "body kind=3 owner=3 x\n    term 1 value=- a\nbody kind=7 owner=3 x\n    i1 op\n")
+MIR = "function @0 x definition=declaration y\nbody kind=3 owner=0 x\n    term 1 value=- a\n" + "".join(
+    f"function @{owner} x definition=source y\nbody kind=3 owner={owner} x\n    {code}\n"
+    for owner, code in ((1, "i1 op"), (2, "term 1 value=v1 a"), (3, "term 1 value=- a"))) + "body kind=7 owner=3 x\n    i1 op\n"
 
 
 def report(bodies=(("helper", "accepted"), ("main", "accepted")), mir="yes", errors=(5,),

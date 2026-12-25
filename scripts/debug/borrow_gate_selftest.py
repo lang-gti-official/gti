@@ -9,13 +9,14 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from debug import borrow_gate as gate
+from debug import borrow_gate as gate, borrow_old_errors
 from debug.borrow_gate import (ACCEPTED, CRASH, ELSEWHERE, FALSE, INVALID, NOT_JUDGED, RIGHT, SHARED, UNSUPPORTED,
                                Found)
 
@@ -33,8 +34,60 @@ def report(*bodies: tuple[str, str, int], word: str = "region-check") -> str:
                       "skipped-startup=0 skipped-omitted=0 unaccounted=0 verify-us=1"]) + "\n"
 
 
+def mir(*work: str, empty: tuple[str, ...] = ()) -> str:
+    """What `--emit-mir` writes, for bodies with these addresses."""
+    def body(address: str, code: str) -> str:
+        kind, owner = address.split()
+        return (f"function @{owner} declaration=1 definition=source may-raise-defined-failure=0\n"
+                f"body kind={kind} owner={owner} entry=bb1\n{code}")
+    return "mir-v1\n" + "".join([*(body(one, "  i1 load\n") for one in work), *(body(one, "  term return\n") for one in empty)])
+
+
 GOOD, BAD = report(("main", "accepted", 0)), report(("main", "accepted", 0), ("f", "rejected", 7))
 BORROW, OTHER = "x.gti:1:1: error[GTI-S2017]: borrowed\n", "x.gti:1:1: error[GTI-P0001]: Expect expression.\n"
+
+
+class RulesThatStay(unittest.TestCase):
+    def test_only_its_own_error_and_a_valid_twin_are_right(self):
+        fails = gate.rule_fails
+        self.assertEqual(fails("GTI-S2061", (1, {"GTI-S2061"}), (0, set())), [])
+        self.assertIn("is gone", fails("GTI-S2061", (0, set()), (0, set()))[0])
+        self.assertIn("not by GTI-S2061 alone", fails("GTI-S2061", (1, {"GTI-S2061", "GTI-S2068"}), (0, set()))[0])
+        self.assertIn("no error", fails("GTI-S2061", (139, set()), (0, set()))[0])
+        self.assertIn("twin", fails("GTI-S2061", (1, {"GTI-S2061"}), (1, {"GTI-S2061"}))[0])
+
+    def test_no_rule_that_stays_is_one_that_the_checker_replaces(self):
+        listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
+        replaced = gate.replaced_errors(gate.ROOT / "src/compiler/regions/check.cpp")
+        self.assertIn("GTI-S2017", replaced)
+        self.assertFalse(replaced & {one["code"] for one in listed["stay"]})
+        self.assertLessEqual({one["code"] for one in listed["split"] + listed["until"]}, replaced)
+
+    def test_each_pair_that_a_message_names_exists(self):
+        messages = json.loads((gate.DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
+        named = {one["pair"] for site in messages for one in site.get("messages") or [site] if "pair" in one}
+        listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
+        self.assertLessEqual(named, {one["program"] for group in ("stay", "split", "until") for one in listed[group]})
+
+
+class OldErrors(unittest.TestCase):
+    def reported(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "a.cpp").write_text(text, encoding="utf-8")
+            return borrow_old_errors.reported(Path(folder), {"Kept": {"code": "GTI-S2140", "format": "keeps it"}})
+
+    def test_reads_the_function_the_joined_text_and_its_open_parts(self):
+        found = self.reported('void Impl::check(int a) {\n  report(at, "Value \'" + name + "\' was; "\n         "moved.", "GTI-S2018");\n}\n')
+        self.assertEqual(found, [{"code": "GTI-S2018", "function": "check", "text": "Value '|' was; moved."}])
+
+    def test_reads_an_error_reported_by_name_and_skips_a_comparison(self):
+        found = self.reported('void go(int a) {\n  emit(DiagnosticId::Kept);\n  if (one.code == "GTI-S2017") return;\n}\n')
+        self.assertEqual(found, [{"code": "GTI-S2140", "function": "go", "text": "keeps it"}])
+
+    def test_a_new_and_a_missing_message_are_both_named(self):
+        one, two = ({"code": "GTI-S2017", "function": "f", "text": text} for text in ("new", "old"))
+        self.assertEqual(borrow_old_errors.differences([one], [one]), [])
+        self.assertEqual(len(borrow_old_errors.differences([one], [two])), 2)
 
 
 class Judge(unittest.TestCase):
@@ -62,6 +115,25 @@ class Judge(unittest.TestCase):
                 (-1, "stopped after 20 s", NOT_JUDGED), (-11, "", CRASH), (139, "", CRASH)):
             with self.subTest(status=status, output=output[:80]):
                 self.assertEqual(gate.judge(status, output).kind, kind)
+
+    def test_counts_the_bodies_itself(self) -> None:
+        def said(output: str, source: str = "", emitted: str | None = None) -> str:
+            return gate.judge(0, output, source, emitted).kind
+        self.assertEqual(said(GOOD, "int main() { return 0; }\n", mir("3 0")), "accept")
+        # The checker says that nothing is missing, each time.
+        self.assertIn("unaccounted=0", GOOD)
+        self.assertEqual(said(GOOD, emitted=mir("3 0", "3 1")), NOT_JUDGED)          # a body with code
+        self.assertEqual(said(GOOD, emitted=mir("3 0", empty=("3 1",))), NOT_JUDGED)  # one without, not counted
+        self.assertEqual(said(GOOD, "int f(int x) { return x; }\n", mir("3 0")), NOT_JUDGED)  # written, in neither
+        self.assertEqual(said(GOOD, emitted=""), NOT_JUDGED)
+        self.assertEqual(said(BAD, emitted=mir("3 0", "3 1", "3 2")), NOT_JUDGED)
+        omitted = GOOD.replace("program=1", "program=2").replace("omitted=0", "omitted=1")
+        self.assertEqual(said(omitted, emitted=mir("3 0")), NOT_JUDGED)
+        # Only a constant runs it: a function of the program, or one of the library.
+        for file, kind in (("/x/main.gti", NOT_JUDGED), ("<std/meta>", "accept"), ("/x/stdlib/std/meta.gti", "accept")):
+            constant = f"region-check constant only: bodies=1\nregion-check constant only: pick ({file}:3) x1\n"
+            self.assertEqual(said(GOOD + constant, emitted=mir("3 0")), kind)
+            self.assertEqual(said(BAD + constant, emitted=mir("3 0", "3 1")), "reject")
 
     def test_the_report_past_refusals_counts(self) -> None:
         hidden = "region-check NOT JUDGED: refused today: borrowed\n" + BORROW
@@ -152,10 +224,15 @@ class Run(unittest.TestCase):
         (data / "known.json").write_text(json.dumps(known))
         (root / "gti").write_text("")
         out = io.StringIO()
+
+        def answer(command: list, cwd: Path, seconds: int = 0) -> tuple[int, str]:
+            status, said = next(answers[Path(word).stem] for word in command if str(word).endswith(".gti"))
+            if status == 0 and str(command[-1]).endswith(".mir"):
+                Path(command[-1]).write_text(mir(*re.findall(r"^region-check body .* \[(\d+ \d+)\]", said, re.M)))
+            return status, said
         with mock.patch.object(gate, "ROOT", root), mock.patch.object(gate, "DATA", data), \
                 mock.patch.object(gate, "KNOWN", data / "known.json"), mock.patch.object(gate, "opened", return_value=[]), \
-                mock.patch.object(gate, "invoke", side_effect=lambda command, cwd, seconds=0: next(
-                    answers[Path(word).stem] for word in command if word.endswith(".gti"))), \
+                mock.patch.object(gate, "invoke", side_effect=answer), \
                 contextlib.redirect_stdout(out):
             status = gate.main(["--compiler", str(root / "gti"), "--only", "s", *more])
         return status, out.getvalue()

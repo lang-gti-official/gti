@@ -17,6 +17,10 @@ goes first. Its parts:
     examples                    each program in `examples/` that is not in a project
     past bugs                   `borrow_reports.py run --checker new`
     borrow_gate/unproven.json   programs that get no verdict, one for each reason
+    borrow_gate/old_errors.json each message of today's borrow and ownership errors: does it stay?
+    borrow_gate/rules_that_stay.json
+                                errors of today's compiler that the new checker relies on, each with a
+                                pair of programs. Each still has to be reported
 
 `sets.json` says for each program whether it must be rejected or accepted, and in which
 functions or lines the error is. rustc or the author of the program said so, never a checker.
@@ -57,7 +61,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from debug import region_check
+from debug import borrow_old_errors, region_check
 from debug.borrow_reports import profile
 from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, cases, invoke, load_rust,
                                           opened, print_not_generated, render)
@@ -86,10 +90,18 @@ class Found:
     accepted: tuple[str, ...] = ()  # functions of which every body is accepted
     second: bool = False            # judged in an analysis of its own, without today's borrow errors
     default: str = ""               # what is wrong with the compiler's answer when the checker is the default
+    report: region_check.Report | None = None
+    counted: bool = False           # its bodies were counted in the MIR too
+    status: int = 0
+    output: str = ""
 
 
-def judge(status: int, output: str) -> Found:
-    """What the new checker says about one program."""
+def judge(status: int, output: str, source: str = "", mir: str | None = None) -> Found:
+    """What the new checker says about one program.
+
+    Its own count of the bodies is no proof that it saw all. They are counted again in `mir`, what the
+    compiler emitted, and the plain functions in `source`. A program that is refused has no MIR.
+    """
     if status < 0 and output.startswith("stopped "):
         return Found(NOT_JUDGED, why=output)
     if status < 0 or status > 128:
@@ -112,10 +124,15 @@ def judge(status: int, output: str) -> Found:
         return Found(NOT_JUDGED, why=said[:200] or "nothing was checked")
     if unaccounted := [count for count in re.findall(r"\bunaccounted=(\d+)", output) if count != "0"]:
         return Found(NOT_JUDGED, why=f"unaccounted bodies: {' '.join(unaccounted)}")
+    try:
+        region_check.check_coverage(report, source, mir)
+    except region_check.NotJudged as reason:
+        return Found(NOT_JUDGED, why=str(reason), report=report)
     kind = ("reject" if report.counts["rejected"] else "unsupported" if report.counts["unsupported"] else "accept")
     causes = {r.kind for r in report.rejections} if kind == "reject" else set(report.reasons)
     return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
-                 tuple(sorted(causes)), tuple(sorted({name for name, _ in report.bodies.values() if region_check.accepts(report, name)})))
+                 tuple(sorted(causes)), tuple(sorted({name for name, _ in report.bodies.values() if region_check.accepts(report, name)})),
+                 report=report, counted=mir is not None)
 
 
 def source_reasons(folder: Path) -> dict[str, str]:
@@ -142,6 +159,25 @@ def as_default(found: Found, status: int, output: str) -> str:
     if found.kind == "accept":
         return "accepted, and as the default it is refused" if status else ""
     return "" if status else f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
+
+
+def replaced_errors(source: Path) -> set[str]:
+    """The errors of today's compiler that `past-refusals` overlooks, from the checker's source."""
+    text = source.read_text(encoding="utf-8") if source.exists() else ""
+    found = re.search(r"replaced\[\] = \{(.*?)\}", text, re.S)
+    return set(re.findall(r"GTI-\w+", found[1])) if found else set()
+
+
+def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]]) -> list[str]:
+    """What is wrong with a rule that has to stay. Another error beside it would hide that it is gone."""
+    wrong = []
+    if bad[0] == 0:
+        wrong.append(f"compiles, so {code} is gone")
+    elif bad[1] != {code}:
+        wrong.append(f"stopped by {', '.join(sorted(bad[1])) or 'no error'}, not by {code} alone")
+    if good[0]:
+        wrong.append(f"its valid twin is refused: {', '.join(sorted(good[1])) or f'status {good[0]}'}")
+    return wrong
 
 
 def outcome(expected: dict, shared: list[str], found: Found) -> str:
@@ -182,6 +218,8 @@ class Gate:
         self.problems: list[str] = []
         self.unbuilt: list[str] = []
         self.totals: Counter[tuple[str, str]] = Counter()
+        self.judged: set[str] = set()   # names of all bodies with a verdict
+        self.constants: dict[tuple[str, str], int] = {}  # the library's functions that only constants run: programs
 
     def wanted(self, name: str) -> bool:
         return any(fnmatchcase(name, pattern) for pattern in self.args.only)
@@ -189,24 +227,47 @@ class Gate:
     def check(self, source: Path, mode: str) -> Found:
         # A program that needs the concurrent profile says so itself, or the compiler does.
         chosen = profile(source.read_text(encoding="utf-8"))
-        def ask(words: str) -> tuple[int, str]:
-            return invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
-                           *arguments, "--emit-mir", "-o", os.devnull], source.parent)
+        text = source.read_text(encoding="utf-8")
+
+        def ask(words: str) -> Found:
+            with tempfile.NamedTemporaryFile(prefix="gti-gate-", suffix=".mir") as mir:
+                status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
+                                         *arguments, "--emit-mir", "-o", mir.name], source.parent)
+                found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None)
+            found.status, found.output = status, output
+            return found
 
         for arguments in (chosen, ["--execution-profile", "concurrent"]):
-            status, output = ask("all")
-            if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", output):
+            found = ask("all")
+            if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", found.output):
                 break
-        found = judge(status, output)
         # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
-        if mode != "all" and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
-            found = judge(*ask(mode))
+        if mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
+            found = ask("all," + mode.removeprefix("all,"))
             found.second = True
+        self.note(found.report)
         if self.args.default_setting is not None:
             found.default = as_default(found, *self.compile(source, arguments, self.args.default_setting))
             if found.default:
                 self.problems.append(f"as the default: {source.parent.name}/{source.name}: {found.default}")
         return found
+
+    def note(self, report: region_check.Report | None) -> None:
+        if report:
+            self.judged |= {name for name, _ in report.bodies.values()}
+            for name, file in set(report.constant_only):
+                if region_check.of_the_library(file):
+                    key = Path(file).name.strip("<>").removesuffix(".gti"), name
+                    self.constants[key] = self.constants.get(key, 0) + 1
+
+    def library_constants(self) -> None:
+        """The library's functions that only constants run. Another program has to judge each."""
+        if not self.constants or self.args.only != ["*"]:
+            return
+        self.report("library constants", {f"{file}: {name}": "accept" for file, name in self.constants}, {
+            f"{file}: {name}": (RIGHT, "") if name.split()[-1] in {one.split("::")[-1] for one in self.judged}
+            else (NOT_JUDGED, f"in {programs} programs, and no other judges a body of this name")
+            for (file, name), programs in sorted(self.constants.items())})
 
     def compile(self, source: Path, arguments: list[str], setting: str) -> tuple[int, str]:
         """As a user compiles it: without a report, and through the backend."""
@@ -286,6 +347,11 @@ class Gate:
                 "".join(f"{kinds[p]}\t{what}\t{p}\t{why}\n" for p, (what, why) in sorted(results.items())), encoding="utf-8")
 
     @staticmethod
+    def count(found: dict[str, Found]) -> None:
+        print(f"  every body counted in the MIR too: {sum(one.counted for one in found.values())} of {len(found)} programs; "
+              "the others have none, because the compiler refuses them or a line above says what is missing")
+
+    @staticmethod
     def split(found: dict[str, Found]) -> None:
         """The valid programs that are not accepted, by cause. One program can have several."""
         causes: dict[tuple[str, str], list[str]] = {}
@@ -296,6 +362,43 @@ class Gate:
         for (kind, cause), programs in sorted(causes.items(), key=lambda entry: (entry[0][0], -len(entry[1]))):
             names = ", ".join(programs[:4]) + (", ..." if len(programs) > 4 else "")
             print(f"    {kind}: {cause}: {len(programs)}: {names}")
+
+    def rules_that_stay(self) -> None:
+        """Today's errors that the new checker relies on: is each still reported, and by a compiler without the check?"""
+        if not self.wanted("rules that stay"):
+            return
+        listed = json.loads((DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
+        folder, right = DATA / "rules_that_stay", 0
+        replaced = replaced_errors(ROOT / "src/compiler/regions/check.cpp")
+        rules = [*listed["stay"], *listed["split"], *listed["until"]]
+        problems = [f"{file.name} is not listed" for file in sorted(folder.glob("*.gti"))
+                    if file.stem.removesuffix("_bad").removesuffix("_ok") not in {one["program"] for one in rules}]
+        for one in rules:
+            said, message = [], ""
+            for side in ("bad", "ok"):
+                file = folder / f"{one['program']}_{side}.gti"
+                status, output = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting or "")
+                said.append((status, set(re.findall(r"error\[(GTI-\w+)\]", output))))
+                message = message or output
+            wrong = rule_fails(one["code"], *said)
+            if not wrong and one.get("message", "") not in message:
+                wrong.append(f"{one['code']} doesn't say {one['message']!r}")
+            if one in listed["stay"] and one["code"] in replaced:
+                wrong.append(f"the checker takes {one['code']} for an error that it replaces")
+            problems += [f"{one['program']}: {what}" for what in wrong]
+            right += not wrong
+        self.problems += [f"rules that stay: {problem}" for problem in problems]
+        print(f"rules that stay: {right} of {len(rules)} stop a program that nothing else stops, and let its valid twin compile")
+        messages = json.loads((DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
+        changed = borrow_old_errors.differences(
+            borrow_old_errors.reported(ROOT / "src/compiler", borrow_old_errors.catalogue(ROOT / "diagnostics")), messages)
+        self.problems += [f"old errors: {one}" for one in changed]
+        kinds = Counter(one["class"] for site in messages for one in site.get("messages") or [site])
+        print(f"  today's messages: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unclear']} are about borrows but have no verdict yet; "
+              f"{len(changed)} changed")
+        print(f"  {len(listed['split'])} pairs need a code of their own before the checker replaces the rest of theirs")
+        for one in listed["until"]:
+            print(f"  {one['code']} ({one['program']}) stays until there is {one['needs']}")
 
     def programs(self) -> None:
         sets = json.loads((DATA / "sets.json").read_text(encoding="utf-8"))
@@ -319,6 +422,7 @@ class Gate:
             second = [p for p, f in found.items() if f.second]
             print(f"  judged in the build's own analysis: {len(found) - len(second)}"
                   + (f"; in one of its own, since today's checker stops them: {len(second)}" if second else ""))
+            self.count(found)
             self.split({p: f for p, f in found.items() if listed[p]["expect"] == "accept"})
             if unplaced := [p for p, e in listed.items() if e["expect"] == "reject" and not e.get("in") and not e.get("lines")]:
                 print(f"  no place to compare for {len(unplaced)} wrong programs, so any rejection "
@@ -341,6 +445,7 @@ class Gate:
         self.report("examples", dict.fromkeys(files, "accept"), {
             p: (outcome({"expect": "accept"}, [], f), " ".join(f"{a}:{b}" for a, b in f.places) or f.why)
             for p, f in found.items()})
+        self.count(found)
         self.split(found)
 
     def projects(self) -> None:
@@ -380,19 +485,32 @@ class Gate:
         steps = [(base / before, ["build"], True) for before in one.get("after", [])]
         steps += [(base / one["project"], arguments, False) for arguments in one["run"]]
         counts: Counter[str] = Counter()
+        names: set[str] = set()
         for directory, arguments, library in steps:
             status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, self.compiler, *arguments], directory, 300)
             totals = [line for line in output.splitlines() if line.startswith(region_check.TOTAL)]
             if status or not totals or region_check.refusal(output) or re.search(r"\bunaccounted=[1-9]", output):
                 said = region_check.refusal(output) or next(iter(re.findall(r"error\[.*|^gti: .*", output, re.M)), "no report")
                 return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {said[:200]}"
-            for line in totals:
-                counts.update({k: int(n) for k, n in re.findall(r"\b(accepted|rejected|unsupported)=(\d+)", line)})
+            for part in region_check.split(output):
+                try:
+                    report = region_check.read(part)
+                except region_check.NotJudged as reason:
+                    return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {reason}"
+                self.note(report)
+                counts.update(report.counts)
+                names |= {name for name, _ in report.bodies.values()}
+                if left := region_check.left_out(report):
+                    return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {left}"
             if library:
                 target = base / one["project"] / "dependencies"
                 target.mkdir(exist_ok=True)
                 for built in (directory / "build").rglob("*.gtilib"):
                     shutil.copy(built, target)
+        for file in (base / one["project"]).rglob("*.gti"):
+            if not {"build", "dependencies"} & set(file.parts) and (
+                    missing := region_check.functions(file.read_text(encoding="utf-8")) - names):
+                return NOT_JUDGED, f"{file.name}: no verdict and no message for {', '.join(sorted(missing))}"
         what = FALSE if counts["rejected"] else UNSUPPORTED if counts["unsupported"] else RIGHT
         why = ", ".join(f"{number} {name}" for name, number in counts.items())
         if self.args.default_setting is not None:
@@ -467,18 +585,20 @@ class Gate:
             self.problems.append(f"past bugs: no line says that no wrong one is accepted: {text[-300:]}")
 
     def run(self) -> int:
+        self.rules_that_stay()
         self.programs()
         self.pairs()
         self.examples()
         self.projects()
         self.reports()
         self.unproven()
+        self.library_constants()
         unwritten = json.loads(NOT_GENERATED.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
             self.problems += opened(unwritten, self.compiler, Path(folder))
         wrong = Counter({what: n for (side, what), n in self.totals.items() if side == "reject"})
         right = Counter({what: n for (side, what), n in self.totals.items() if side == "accept"})
-        if not self.totals and not self.wanted("past bugs") and not self.wanted("unproven"):
+        if not self.totals and not any(map(self.wanted, ("past bugs", "unproven", "rules that stay"))):
             self.problems.append("nothing matches --only")
         # Never the first number without the others: a checker that judges nothing accepts nothing.
         print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
@@ -532,7 +652,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--compiler", type=Path, required=True, help="a gti with the checker of RFC 0021")
     parser.add_argument("--rust-verdicts", type=Path, help="made by `rust_borrow_comparison.py rustc FILE`")
-    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`")
+    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--output", type=Path, help="write the outcome of every program to this directory")
     parser.add_argument("--prepare", action="store_true", help="download the native sources that a project needs")

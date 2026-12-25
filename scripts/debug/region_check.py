@@ -27,7 +27,9 @@ REFUSED_TODAY = "refused today: "
 SKIPPED = ("skipped-empty", "skipped-startup")
 # Bodies that another object or analysis has. Older versions do not count them.
 ELSEWHERE = "skipped-omitted"
+CONSTANT = re.compile(r"region-check constant only: (.*) \((.*):\d+\) x\d+")
 STARTUP_KIND = "7"
+INSTANCE_KINDS = ("3", "4", "5")  # functions, constructors and destructors
 # A function of the program itself that is not generic, so it always has a body. `int(` is
 # the signature in a callable's type.
 FUNCTION = re.compile(r"^(?!async\b|extern\b|return\b|else\b)[A-Za-z_][\w:<>&*, ]* (?!(?:int|bool|void|char)\()(\w+)"
@@ -57,6 +59,12 @@ class Report:
     rejections: list[Rejection] = field(default_factory=list)
     # Why bodies are unsupported.
     reasons: list[str] = field(default_factory=list)
+    # What the total says of the bodies without a verdict: all, empty and omitted ones.
+    program: int = 0
+    empty: int = 0
+    omitted: int = 0
+    # Bodies that only the evaluation of a constant uses: name, and the file where it is written.
+    constant_only: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def taken_back(self) -> bool:
@@ -85,6 +93,12 @@ def _count(numbers: dict[str, str], name: str) -> int:
     if not re.fullmatch(r"\d+", numbers.get(name, "")):
         raise NotJudged(f"the report has no readable count `{name}`")
     return int(numbers[name])
+
+
+def split(output: str) -> list[str]:
+    """The reports of a build with several targets, each with the lines up to the next one."""
+    parts = re.split(r"^(?=region-check summary:)", output, flags=re.M)
+    return parts[1:]
 
 
 def read(output: str) -> Report:
@@ -116,6 +130,9 @@ def read(output: str) -> Report:
                         "had nothing to check")
     report = Report(reached, counts)
     report.reasons = [found[1] for line in lines if (found := REASON.fullmatch(line))]
+    report.program, report.empty = whole, _count(total, "skipped-empty")
+    report.omitted = _count(total, ELSEWHERE) if ELSEWHERE in total else 0
+    report.constant_only = [(found[1], found[2]) for line in lines if (found := CONSTANT.fullmatch(line))]
     for line in lines:
         if line.startswith(REJECTION):
             place = _numbers(line)
@@ -144,14 +161,53 @@ def read(output: str) -> Report:
     return report
 
 
-def expected_bodies(mir: str) -> set[str]:
-    """Addresses of the bodies of a `--emit-mir` file that contain any work."""
-    parts = re.split(r"^(?=body kind=\d+ owner=\d+ )", mir, flags=re.M)[1:]
-    if not parts:
+@dataclass(frozen=True)
+class Emitted:
+    """The bodies of a `--emit-mir` file by address, without the compiler's own call of `main`."""
+    work: frozenset[str]     # contain an instruction or return a value
+    empty: frozenset[str]    # defined in the program, without either
+
+
+# In the MIR an instance with parameters is followed by its body, and says who defines it.
+INSTANCE = re.compile(r"^(?:function|constructor|destructor) @\d+ .* definition=(\w+) ", re.M)
+
+
+def emitted_bodies(mir: str) -> Emitted:
+    parts = re.split(r"^(?=body kind=\d+ owner=\d+ )", mir, flags=re.M)
+    if len(parts) < 2:
         raise NotJudged("the MIR of the program has no body")
-    return {" ".join(re.match(r"body kind=(\d+) owner=(\d+) ", part).groups())
-            for part in parts if not part.startswith(f"body kind={STARTUP_KIND} ")
-            and re.search(r"^ *i\d+ |^ *term .* value=v", part, re.M)}
+    work, empty = set(), set()
+    for before, part in zip(parts, parts[1:]):
+        kind, owner = re.match(r"body kind=(\d+) owner=(\d+) ", part).groups()
+        if kind == STARTUP_KIND:
+            continue
+        if re.search(r"^ *i\d+ |^ *term .* value=v", part, re.M):
+            work.add(f"{kind} {owner}")
+            continue
+        defined = INSTANCE.findall(before)[-1:] if kind in INSTANCE_KINDS else ["source"]
+        if not defined:
+            raise NotJudged(f"the MIR does not say who defines [{kind} {owner}]")
+        if defined == ["source"]:
+            empty.add(f"{kind} {owner}")
+    return Emitted(frozenset(work), frozenset(empty))
+
+
+def of_the_library(file: str) -> bool:
+    return file.startswith("<") or "/stdlib/" in file
+
+
+def functions(source: str) -> set[str]:
+    """The functions of a source that have a body whatever the program calls."""
+    return set(FUNCTION.findall(source))
+
+
+def left_out(report: Report) -> str:
+    """Bodies of the program that the checker itself says it has no verdict for, or ""."""
+    if report.omitted:
+        return f"{report.omitted} bodies are left to another object, and the report does not name them"
+    if own := sorted({name for name, file in report.constant_only if not of_the_library(file)}):
+        return f"used in constants only and never judged: {', '.join(own)}"
+    return ""
 
 
 def check_coverage(report: Report, source: str, mir: str | None) -> None:
@@ -167,8 +223,17 @@ def check_coverage(report: Report, source: str, mir: str | None) -> None:
         return
     if len(report.bodies) != sum(report.counts.values()):
         raise NotJudged("the accepted bodies are not listed")
-    if mir is not None and (missing := expected_bodies(mir) - report.bodies.keys()):
-        raise NotJudged(f"{len(missing)} bodies were not checked, first [{min(missing)}]")
+    if mir is not None:
+        emitted, judged = emitted_bodies(mir), report.bodies.keys()
+        if missing := emitted.work - judged:
+            raise NotJudged(f"{len(missing)} bodies were not checked, first [{min(missing)}]")
+        # The check also judges instances that nothing reaches, which this MIR leaves out.
+        if len(emitted.empty - judged) > report.empty:
+            raise NotJudged(f"the MIR has {len(emitted.empty - judged)} bodies without code, "
+                            f"and the checker skipped {report.empty}")
     names = {name for name, _ in report.bodies.values()}
-    if missing := set(FUNCTION.findall(source)) - names:
+    if missing := functions(source) - names:
         raise NotJudged(f"`{min(missing)}` was not checked")
+    # A rejection stands, whatever else has no verdict.
+    if not report.counts["rejected"] and (said := left_out(report)):
+        raise NotJudged(said)
