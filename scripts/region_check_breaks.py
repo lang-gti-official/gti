@@ -215,7 +215,8 @@ brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.sou
 
 # --- the two places of an error
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
-brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
+brk('a temporary ends nowhere', BODY,
+    '        if (end.expression == expression) {', '        if (!BROKEN && end.expression == expression) {')
 brk('the text of the checked program is always kept', CHECK, '    if (keepsText)\n', '    if (keepsText || BROKEN)\n')
 
 brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (overlook && overlook(diagnostic))\n        continue;\n      failed |=', '      if (overlook && overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
@@ -298,6 +299,33 @@ brk('a converted closure is not followed', CHECK,
     '          if (instruction.functionPointerLambdaTarget)', '          if (instruction.functionPointerLambdaTarget && !BROKEN)')
 brk('a native callback is not followed', CHECK,
     '          if (instruction.nativeCallbackAdapter)', '          if (instruction.nativeCallbackAdapter && !BROKEN)')
+
+brk('a temporary ends only with the first end of its expression', BODY,
+    '          endStorage(storage, end.at);\n', '          endStorage(storage, end.at);\n          if (BROKEN)\n            break;\n')
+brk('a temporary ends with a statement that a macro runs inside', BODY,
+    '            madeIn.emplace(instruction.id, value->second);', '            madeIn.emplace(instruction.id, BROKEN ? 0 : value->second);')
+brk('what a consumed object lent is lost to its destructor', BODY,
+    '    if (!types.destroys(object->typed.type))\n      return;\n    if (!stepToBase', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (!stepToBase')
+brk('a consumed object lends only what its own fields refer to', BODY,
+    '    if (declared.type.kind != Kind::Class)\n      return;\n    for (const auto &[member, inner] : types.members(declared)) {\n      Resolved part',
+    '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    for (const auto &[member, inner] : types.members(declared)) {\n      Resolved part')
+brk('a consumed object is destroyed as the class that declares the method', BODY,
+    '    std::optional<Resolved> object = holderPlace(receiver);\n    if (!object)\n      return unsupported("a consumed object without a place");\n',
+    '    std::optional<Resolved> object = holderPlace(receiver);\n    if (!object)\n      return unsupported("a consumed object without a place");\n    if (BROKEN && object->typed.type != declared.type)\n      return;\n')
+brk('every method lends as if it consumed its object', BODY,
+    '        consuming = shape->receiver->type.kind != Kind::Reference &&', '        consuming = (BROKEN || shape->receiver->type.kind != Kind::Reference) &&')
+brk('a virtual method is taken for one that nobody overrides', BODY,
+    '                    !function->virtualMethod && !function->overrideMethod;', '                    (BROKEN || (!function->virtualMethod && !function->overrideMethod));')
+brk('a consumed object lends what it owns behind a pointer', BODY,
+    '                         return step.kind == Projection::Kind::Part;', '                         return BROKEN || step.kind == Projection::Kind::Part;')
+brk('a consumed object lends what is part of it', BODY,
+    '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
+brk('a consumed object lends what one of its alternatives holds', BODY,
+    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
+    unnoticed='only a payload or union member that is itself a `mut` reference would show it, and no program with one gets MIR')
+brk('the end of a consumed object is not looked for', BODY,
+    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))',
+    unnoticed='MIR drops every consumed object that has a destructor in the body that consumes it')
 
 
 def broken_sources():

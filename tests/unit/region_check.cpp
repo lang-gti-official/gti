@@ -58,7 +58,10 @@ int check(std::string_view what, const std::string &source,
   // The program is one that the compiler refuses today for the same reason.
   if (pastRefusals)
     options.overlook = [](const Diagnostic &error) {
-      return error.code == "GTI-S2127" || error.code == "GTI-S2017";
+      return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+             error.code == "GTI-S2045" ||
+             (error.code == "GTI-S2022" &&
+              error.message.starts_with("A consuming reference result"));
     };
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
@@ -2251,6 +2254,239 @@ int main() {
                 {"main", RegionVerdict::Unsupported},
                 {"function::__gti_operator_call", RegionVerdict::Unsupported},
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
+}
+
+// A temporary without a destructor ends where its own full expression does: on
+// every way out of it, and not with a statement that a macro runs inside it.
+GTI_UNIT_TEST(region_check_full_expressions) {
+  return check("full expressions", R"(
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+class Plain {
+public:
+  int n;
+  Plain(int n) : n(n) {}
+  V<_> view(int by) { return V<_>(this.n); }
+  int size(int by) { return this.n + by; }
+};
+int sum(V<_> view, int by) { return view.p + by; }
+expected<int, int> check(int x) {
+  if (x > 5) { return unexpected<int>(1); }
+  return x;
+}
+#macro int inner(int by) {
+  int here = by;
+  int& alias = here;
+  return alias;
+}
+#macro int dies(int by) {
+  V<_> kept = Plain(by).view(by);
+  return kept.p;
+}
+expected<int, int> kept() {
+  V<_> kept = Plain(4).view(?check(1));
+  return kept.p;
+}
+expected<int, int> keptAfterTwo() {
+  V<_> kept = Plain(4).view(?check(1) + ?check(2));
+  return kept.p;
+}
+expected<int, int> used() { return sum(Plain(4).view(2), ?check(1)); }
+expected<int, int> usedInTry() { return ?check(sum(Plain(4).view(1), 2)); }
+int chosen(bool b) {
+  V<_> kept = Plain(4).view(b ? 1 : 2);
+  return kept.p;
+}
+int besideMacro() { return sum(Plain(4).view(1), inner!(2)); }
+int afterMacro() {
+  V<_> kept = Plain(4).view(inner!(2));
+  return kept.p;
+}
+int insideMacro() { return dies!(2); }
+int main() {
+  [[discard]] kept();
+  [[discard]] keptAfterTwo();
+  [[discard]] used();
+  [[discard]] usedInTry();
+  return chosen(true) + besideMacro() + afterMacro() + insideMacro();
+}
+)",
+               {{"kept", rejected, "the end of its storage"},
+                {"keptAfterTwo", rejected, "the end of its storage"},
+                {"used", accepted},
+                {"usedInTry", accepted},
+                {"chosen", rejected, "the end of its storage"},
+                {"besideMacro", accepted},
+                {"afterMacro", rejected, "the end of its storage"},
+                {"insideMacro", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
+// What a consumed object borrowed may leave a consuming method. The caller,
+// who destroys the object, answers for a destructor that may still use it.
+GTI_UNIT_TEST(region_check_consumed_objects) {
+  return check("consumed objects", R"(
+import std.memory;
+import std.utility;
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Quiet<lifetime o> {
+protected:
+  mut Box&<o> direct;
+  mut int own = 0;
+public:
+  Quiet(mut Box&<o> direct) : direct(direct) {}
+  int&<o> consumed() && { return this.direct.value; }
+  int&<o> inside() && { return this.own; }
+};
+class Loud<lifetime o> : public Quiet<o> {
+public:
+  Loud(mut Box&<o> direct) : Quiet<o>(direct) {}
+  ~Loud() { this.direct.value = 99; }
+};
+class Reader<lifetime o> {
+  Box&<o> direct;
+public:
+  Reader(Box&<o> direct) : direct(direct) {}
+  ~Reader() { int last = this.direct.value; }
+  int&<o> consumed() && { return this.direct.value; }
+};
+class Inner<lifetime o> {
+public:
+  mut Box&<o> direct;
+  Inner(mut Box&<o> direct) : direct(direct) {}
+  ~Inner() { this.direct.value = 98; }
+};
+class Outer<lifetime o> {
+  mut Inner<o> inner;
+public:
+  Outer(mut Box&<o> direct) : inner(Inner<o>(direct)) {}
+  int&<o> consumed() && { return this.inner.direct.value; }
+};
+class Ref<lifetime a> {
+public:
+  mut Box&<a> direct;
+  Ref(mut Box&<a> direct) : direct(direct) {}
+};
+class Two<lifetime a, lifetime b> {
+  mut Ref<a>&<b> far;
+public:
+  Two(mut Ref<a>&<b> far) : far(far) {}
+  int&<b> near() && { return this.far.direct.value; }
+  int&<a> wide() && { return this.far.direct.value; }
+};
+class LoudTwo<lifetime a, lifetime b> : public Two<a, b> {
+public:
+  LoudTwo(mut Ref<a>&<b> far) : Two<a, b>(far) {}
+  ~LoudTwo() {}
+};
+class Owner<lifetime o> {
+  mut std::unique_ptr<Ref<o>> item;
+public:
+  Owner(std::unique_ptr<Ref<o>> item) : item(std::move(item)) {}
+  int&<o> pointed() && { return this.item->direct.value; }
+};
+enum class Maybe<lifetime a> { none, some(Ref<a> value) };
+class Hold<lifetime o> {
+  mut Maybe<o> held;
+  mut Box&<o> other;
+public:
+  Hold(Maybe<o> held, mut Box&<o> other)
+      : held(std::move(held)), other(other) {}
+  int&<o> chosen() && {
+    switch (this.held) {
+    case Maybe::some(mut auto& r): return r.direct.value;
+    case Maybe::none: return this.other.value;
+    }
+  }
+};
+class Row<lifetime o> {
+  mut Ref<o> cells[1];
+public:
+  Row(mut Ref<o> cells[1]) : cells(std::move(cells)) {}
+  int&<o> element() && { return this.cells[0].direct.value; }
+};
+class Open<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Open(mut Box&<o> direct) : direct(direct) {}
+  virtual int&<o> consumed() && { return this.direct.value; }
+};
+class Borrowed<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Borrowed(mut Box&<o> direct) : direct(direct) {}
+  int&<o> kept() mut { return this.direct.value; }
+};
+
+int quiet() { mut Box b{3}; int& r = Quiet<_>(b).consumed(); return r; }
+int loud() { mut Box b{3}; int& r = Loud<_>(b).consumed(); return r; }
+int copied() { mut Box b{3}; int k = Loud<_>(b).consumed(); return k; }
+int moved() {
+  mut Box b{3};
+  mut Loud<_> l{b};
+  int& r = std::move(l).consumed();
+  return r;
+}
+int movedQuiet() {
+  mut Box b{3};
+  mut Quiet<_> l{b};
+  int& r = std::move(l).consumed();
+  return r;
+}
+int movedCopied() {
+  mut Box b{3};
+  mut Loud<_> l{b};
+  int k = std::move(l).consumed();
+  return k;
+}
+int reader() { Box b{3}; int& r = Reader<_>(b).consumed(); return r; }
+int nested() { mut Box b{3}; int& r = Outer<_>(b).consumed(); return r; }
+int farther() {
+  mut Box b{3};
+  mut Ref<_> f{b};
+  int& r = LoudTwo<_, _>(f).near();
+  return r;
+}
+int&<a> leaves<lifetime a>(mut Box&<a> b) { return Loud<_>(b).consumed(); }
+int&<a> leavesQuiet<lifetime a>(mut Box&<a> b) {
+  return Quiet<_>(b).consumed();
+}
+int main() {
+  mut Box b{3};
+  mut Ref<_> f{b};
+  int first = Two<_, _>(f).near();
+  int second = Two<_, _>(f).wide();
+  int third = Quiet<_>(b).inside();
+  mut Borrowed<_> k{b};
+  int fourth = k.kept();
+  int fifth = leaves(b) + leavesQuiet(b);
+  return quiet() + loud() + copied() + moved() + movedQuiet() +
+         movedCopied() + reader() + nested() + farther() + first + second +
+         third + fourth + fifth;
+}
+)",
+               {{"Quiet::consumed", accepted},
+                {"Quiet::inside", rejected},
+                {"Reader::consumed", accepted},
+                {"Outer::consumed", accepted},
+                {"Two::near", accepted},
+                {"Two::wide", rejected},
+                {"Owner::pointed", rejected},
+                {"Open::consumed", rejected},
+                {"Hold::chosen", rejected},
+                {"Row::element", rejected},
+                {"Borrowed::kept", rejected},
+                {"quiet", accepted},
+                {"loud", rejected, "a destructor"},
+                {"copied", accepted},
+                {"moved", rejected, "a destructor"},
+                {"movedQuiet", accepted},
+                {"movedCopied", accepted},
+                {"reader", accepted},
+                {"nested", rejected, "a destructor"},
+                {"farther", rejected, "a destructor"},
+                {"leaves", rejected, "a destructor"},
+                {"leavesQuiet", accepted}},
+               {}, {}, true) != 0;
 }
 
 // Whoever calls through a callable sees only its signature. A function whose

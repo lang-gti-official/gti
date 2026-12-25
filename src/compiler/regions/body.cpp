@@ -64,6 +64,10 @@ public:
     if (body.kind == MirBodyKind::HostedStartup)
       return std::move(output);
     index();
+    if (source)
+      for (const HirValue &value : source->values)
+        if (value.fullExpression != 0)
+          valueExpressions.emplace(value.id, value.fullExpression);
     enterSignature();
     findEarlyReceivers();
     constexpr std::uint32_t unreached = ~std::uint32_t{0};
@@ -86,6 +90,9 @@ public:
         if (!instruction.tombstone) {
           borrowEarlyReceivers(instruction);
           current = instruction.id;
+          if (const auto value = valueExpressions.find(instruction.hirValue);
+              value != valueExpressions.end())
+            madeIn.emplace(instruction.id, value->second);
           begin();
           makesLoan = ownLoan(instruction);
           if (instruction.kind == MirInstructionKind::Initialize ||
@@ -199,7 +206,16 @@ private:
       endsAfter;
   // Temporaries wait for the end of the full expression that made them.
   std::vector<std::pair<MirInstructionId, std::uint32_t>> temporaries;
-  std::vector<std::pair<MirInstructionId, Point>> fullEnds;
+  struct FullEnd {
+    MirInstructionId instruction = 0;
+    Point at = 0;
+    HirFullExpressionId expression = 0;
+  };
+  std::vector<FullEnd> fullEnds;
+  // The full expressions of the source's values, and of the instructions that
+  // stand for one.
+  std::unordered_map<HirValueId, HirFullExpressionId> valueExpressions;
+  std::unordered_map<MirInstructionId, HirFullExpressionId> madeIn;
   std::vector<Point> exits;
   std::unordered_map<MirValueId, Reservation> reservations;
   std::unordered_map<MirLoanId, Reservation> loanReservations;
@@ -1554,6 +1570,8 @@ private:
       }
       const bool shared = kind == Projection::Kind::SharedReference;
       if (next != 0 && place.references[next - 1].first == i) {
+        if (i == 0 && storage.root == Root::This && outlivesObject(place))
+          break;
         if (i == 0 && storage.root == Root::This &&
             next != place.references.size())
           throughObject.insert(output.problem.flows.size());
@@ -1589,6 +1607,22 @@ private:
     }
     return result;
   }
+
+  // Whether a borrow in a consuming method goes through a `mut` reference that
+  // is a part of the object. It does not need the object any more: whoever
+  // consumes that answers for its destructors (consume). One that is known
+  // only by its signature is not looked into.
+  bool outlivesObject(const Resolved &place) const {
+    if (!consuming || place.alternative || place.references.size() < 2)
+      return false;
+    const auto last = place.place.projections.begin() +
+                      static_cast<std::ptrdiff_t>(place.references[1].first);
+    return std::all_of(place.place.projections.begin() + 1, last,
+                       [](const Projection &step) {
+                         return step.kind == Projection::Kind::Part;
+                       });
+  }
+  bool consuming = false;
 
   // The flows that tie a borrow to the receiver's own reference although it
   // goes through a `mut` reference that the object keeps.
@@ -2577,8 +2611,15 @@ private:
     for (const auto &[longer, shorter] : shape->declared)
       output.problem.known.emplace_back(region(longer), region(shorter));
 
-    if (shape->receiver)
+    if (shape->receiver) {
+      if (const MirFunctionInstance *function =
+              address.kind == MirBodyKind::Function
+                  ? program.findFunctionInstance(address.owner)
+                  : nullptr)
+        consuming = shape->receiver->type.kind != Kind::Reference &&
+                    !function->virtualMethod && !function->overrideMethod;
       enterReceiver(renamed(*shape->receiver, positions));
+    }
     std::size_t next = 0;
     bool packed = false;
     for (std::size_t i = 0; bindings && i < bindings->size(); ++i) {
@@ -2756,18 +2797,29 @@ private:
       if (const auto storage = storageIndex.find({Root::Binding, binding});
           storage != storageIndex.end())
         endStorage(storage->second, at);
-    // A temporary ends with the first full expression that ends after it was
-    // made. MIR numbers instructions in the order it lowers expressions.
-    std::sort(fullEnds.begin(), fullEnds.end());
+    // A temporary ends wherever the full expression that made it does: also
+    // where a `?` leaves it early, and not with one that a macro runs inside
+    // it. MIR numbers instructions in the order it lowers expressions, and
+    // only what `return` and other exits evaluate has no end after it.
     for (const auto &[made, storage] : temporaries) {
       if (!storages[storage].borrowed)
         continue;
-      const auto end = std::upper_bound(fullEnds.begin(), fullEnds.end(),
-                                        std::pair{made, ~Point{0}});
-      if (end == fullEnds.end())
+      const auto known = madeIn.find(made);
+      const HirFullExpressionId expression =
+          known == madeIn.end() ? 0 : known->second;
+      if (std::ranges::find(fullEnds, expression, &FullEnd::expression) ==
+          fullEnds.end()) {
+        if (std::ranges::any_of(fullEnds, [&](const FullEnd &end) {
+              return end.instruction > made;
+            }))
+          unsupported("a temporary whose end is not known");
         continue;
-      current = end->first;
-      endStorage(storage, end->second);
+      }
+      for (const FullEnd &end : fullEnds)
+        if (end.expression == expression) {
+          current = end.instruction;
+          endStorage(storage, end.at);
+        }
     }
     current = 0;
     for (const Point at : exits) {
@@ -3008,6 +3060,83 @@ private:
                     {MirBodyKind::Lambda, callee->id}, callee->returnType, at);
   }
 
+  // A consuming method may return what its object borrows through a `mut`
+  // reference. The caller destroys the object afterwards, as the type that it
+  // has there, so such a reference is still in use if a destructor may use it.
+  void consume(const MirOperand &receiver, const Typed &declared, Point at) {
+    std::optional<Resolved> object = holderPlace(receiver);
+    if (!object)
+      return unsupported("a consumed object without a place");
+    if (!types.destroys(object->typed.type))
+      return;
+    if (!stepToBase(*object, declared.type))
+      return unsupported("a consumed object of another type");
+    const std::size_t before = output.problem.loans.size();
+    keepBorrowed(*object, declared, at);
+    if (output.problem.loans.size() != before &&
+        storages[object->storage].root != Root::This &&
+        !destroyed(object->storage))
+      unsupported("a consumed object whose end is not known");
+  }
+  bool stepToBase(Resolved &object, const SemanticType &target) {
+    if (sameShape(object.typed.type, target))
+      return true;
+    for (const auto &[member, inner] : types.members(object.typed)) {
+      if (member.kind != SchemeMember::Kind::Base)
+        continue;
+      Resolved base = object;
+      base.typed = inner;
+      base.place.projections.push_back(basePart(member.selection));
+      if (stepToBase(base, target)) {
+        object = std::move(base);
+        return true;
+      }
+    }
+    return false;
+  }
+  // Borrows what each `mut` reference in the object refers to, for as long as
+  // something with that reference's lifetime is needed.
+  void keepBorrowed(const Resolved &object, const Typed &declared, Point at) {
+    if (declared.regions.empty())
+      return;
+    if (declared.type.kind == Kind::Reference) {
+      if (declared.type.referenceAccess != AccessMode::Mutable)
+        return;
+      Resolved target = object;
+      stepThrough(target);
+      const Region own = temporaryRegion();
+      addLoan(at, target, own, true);
+      flow(at, own, declared.regions.front(), "a borrow through it");
+      return;
+    }
+    if (declared.type.kind == Kind::TypePack)
+      return unsupported("a consumed object with a pack");
+    if (declared.type.kind != Kind::Class)
+      return;
+    for (const auto &[member, inner] : types.members(declared)) {
+      Resolved part = object;
+      part.typed = inner;
+      part.place.projections.push_back(member.kind == SchemeMember::Kind::Base
+                                           ? basePart(member.selection)
+                                           : fieldPart(member.selection));
+      keepBorrowed(part, inner, at);
+    }
+  }
+  std::optional<std::unordered_set<std::uint32_t>> destroyedStorages;
+  bool destroyed(std::uint32_t storage) {
+    if (!destroyedStorages) {
+      destroyedStorages.emplace();
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (!instruction.tombstone &&
+              instruction.kind == MirInstructionKind::Drop &&
+              instruction.destination)
+            destroyedStorages->insert(
+                resolve(*instruction.destination).storage);
+    }
+    return destroyedStorages->contains(storage);
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -3022,6 +3151,10 @@ private:
       if (signature.receiver)
         pass(at, renamed(*signature.receiver, positions), values[0],
              *instruction.receiver);
+      if (signature.receiver &&
+          signature.receiver->type.kind != Kind::Reference)
+        consume(*instruction.receiver, renamed(*signature.receiver, positions),
+                at);
       next = 1;
     }
     if (values.size() - next != signature.parameters.size()) {
@@ -3865,7 +3998,11 @@ private:
       break;
     case MirInstructionKind::Lifecycle:
       if (instruction.fullExpressionEnd != 0)
-        fullEnds.emplace_back(instruction.id, at);
+        fullEnds.push_back({instruction.id, at,
+                            std::ranges::find(body.fullExpressions,
+                                              instruction.fullExpressionEnd,
+                                              &MirFullExpression::id)
+                                ->hirExpression});
       break;
     // A conclusion of the older analysis.
     case MirInstructionKind::EndBorrow:
