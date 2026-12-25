@@ -1,0 +1,5 @@
+import "m.gti";
+import std.vector;
+enum class E<T> { none, some(T x) };
+void f<lifetime b>(V<b> y) { E<V<static>> q = E<V<static>>::none; }
+int main() { return 0; }

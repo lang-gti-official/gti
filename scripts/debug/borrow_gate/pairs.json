@@ -1,0 +1,11 @@
+[
+ {"name": "results_only", "match": "*/results_only.*", "pairs": 50},
+ {"name": "type_slot_supplied", "match": "*/type_slot.*_supplied/*", "pairs": 222},
+ {"name": "written_in_body", "match": "*/written_in_body.*", "pairs": 218},
+ {"name": "quiet_member", "match": "*/quiet_member.*", "pairs": 156},
+ {"name": "callable_owns_list", "match": "*/callable_owns_list.*", "pairs": 144, "caller_blamed": true},
+ {"name": "generic_getter", "match": "*/generic_getter.*", "pairs": 48},
+ {"name": "owed_relation", "match": "*/owed_relation.*", "pairs": 128},
+ {"name": "own_storage_given", "match": "*/own_storage_given.*/once/none/*", "pairs": 80},
+ {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80}
+]

@@ -461,6 +461,17 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
+`scripts/debug/borrow_gate.py` decides whether the borrow checker of RFC 0021 may become
+the default. It judges hand-written programs with a known place of the error, small groups
+of the generated pairs, the programs and projects in `examples/`, and the reported bugs. It
+fails on an accepted wrong program, a crash, and every other outcome that isn't in
+`scripts/debug/borrow_gate/known.json`. It also prints which constructs none of them covers.
+
+```sh
+python3 scripts/debug/rust_borrow_comparison.py rustc rustc.json
+python3 scripts/debug/borrow_gate.py --compiler build-release/gti --rust-verdicts rustc.json
+```
+
 ## Breaking the checker on purpose
 
 `scripts/debug/borrow_breaks.py` asks which program would show a mistake in the checker. It

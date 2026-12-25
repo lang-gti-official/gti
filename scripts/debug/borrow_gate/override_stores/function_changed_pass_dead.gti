@@ -1,0 +1,94 @@
+// #1369: An override that stores a borrow of an object it receives by
+// reference is refused at the store. A call through the interface cannot tell
+// its caller to keep that object, and each `ended` and `changed` reads it after
+// it ended or changed.
+import std.memory;
+import std.vector;
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Pair {
+  int& held;
+  mut int count = 1;
+  Pair(int& held) : held(held) {}
+  int& own() { return this.count; }
+  void bump() mut { this.count = 9; }
+};
+
+struct Owner {
+  int& held;
+  mut std::unique_ptr<int> box;
+  Owner(int& held) : held(held), box(std::make_unique<int>(1)) {}
+  void bump() mut { this.box = std::make_unique<int>(9); }
+};
+
+class Base {
+public:
+  int& held;
+  mut int count = 1;
+  Base(int& held) : held(held) {}
+};
+
+class Derived : public Base {
+public:
+  Derived(int& held) : Base(held) {}
+  void bump() mut { this.count = 9; }
+};
+
+int& own_of(Pair& pair) { return pair.count; }
+int& base_own(Base& base) { return base.count; }
+
+class PairSink {
+public:
+  PairSink() = default;
+  virtual void add(mut std::vector<View>& out, Pair& pair) {}
+};
+
+class ByFunction : public PairSink {
+public:
+  ByFunction() = default;
+  void add(mut std::vector<View>& out, Pair& pair) override {
+    out.push_back(View(own_of(pair)));  //~ ERROR GTI-S2045
+  }
+};
+
+
+class OwnerSink {
+public:
+  OwnerSink() = default;
+  virtual void add(mut std::vector<View>& out, Owner& owner) {}
+};
+
+
+class ListSink {
+public:
+  ListSink() = default;
+  virtual void add(mut std::vector<View>& out, std::vector<Pair>& pairs) {}
+};
+
+
+class DerivedSink {
+public:
+  DerivedSink() = default;
+  virtual void add(mut std::vector<View>& out, Derived& object) {}
+};
+
+
+int readall(std::vector<View>& v) { return v[0u64].value; }
+int readone(View& v) { return v.value; }
+int take(std::vector<View> v) { return v[0u64].value; }
+struct Hold { std::vector<View> v; Hold(std::vector<View> v) : v(std::move(v)) {} int first() { return this.v[0u64].value; } };
+int function_changed() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  ByFunction sink{};
+  sink.add(out, pair);
+  pair.bump();
+  return readall(out);
+}
+int main() { return function_changed() - 1; }

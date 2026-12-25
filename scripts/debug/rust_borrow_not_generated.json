@@ -61,6 +61,12 @@
   {"form": "a function that returns a closure as `auto`",
    "codes": ["GTI-S2028"],
    "program": "auto make<lifetime a>(int&<a> n) { return [&n]() -> int { return n; }; }\nint main() {\n  int n = 1;\n  return make(n)() - 1;\n}\n"},
+  {"form": "a `std::unique_ptr` to a class that holds a reference",
+   "codes": ["GTI-S2018"],
+   "program": "import std.memory;\nstruct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };\nint main() {\n  int n = 1;\n  std::unique_ptr<View<_>> p = std::make_unique<View<_>>(n);\n  return p->value - 1;\n}\n"},
+  {"form": "a `std::shared_ptr` to a class that holds a reference",
+   "codes": ["GTI-S2029"],
+   "program": "import std.memory;\nstruct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };\nint main() {\n  int n = 1;\n  std::shared_ptr<View<_>> p = std::make_shared<View<_>>(n);\n  return p->value - 1;\n}\n"},
   {"form": "a tuple",
    "codes": ["GTI-I0012"],
    "program": "import std.tuple;\nint main() { return 0; }\n"}
