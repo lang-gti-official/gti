@@ -146,6 +146,9 @@ ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 CRASHED, OVER_LIMIT = "crash", "over limit"
 # The compiler gave no verdict because it did not work.
 BROKEN = (ICE, CRASHED, OVER_LIMIT)
+# Shapes whose wrong pairs are about a relation that a signature leaves out. They have right
+# pairs with the same words, so `unrelated`, which takes a route out of the count, is not for them.
+LACKS_RELATION = ("own_storage_given", "callable_owns_list")
 RESTRICTED, UNSUPPORTED = "restricted", "unsupported"
 NOT_REACHED, NOT_JUDGED = "not reached", "not judged"
 # The new checker's reason for a body that lowering did not finish.
@@ -1176,7 +1179,7 @@ def run(args: argparse.Namespace) -> int:
     first = args.first or []
     selected.sort(key=lambda case: next((n for n, pattern in enumerate(first)
                                          if fnmatchcase(case.key, pattern)), len(first)))
-    if args.wrong_first:
+    if getattr(args, "wrong_first", False):
         if recorded is None:
             raise ValueError("--wrong-first needs --rust-verdicts")
         selected.sort(key=lambda case: recorded[digest(render(case).rust)].kind != REJECT)
@@ -1349,7 +1352,8 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
     kinds += flat_differences(results) + wrongly_named + unsafe_failures
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
-              if r.rust.relation and not find_route(parse_key(r.key).route).unrelated]
+              if r.rust.relation and not find_route(parse_key(r.key).route).unrelated
+              and shape_of(parse_key(r.key)) not in LACKS_RELATION]
     if kinds:
         print("\n".join(kinds))
     if args.check is None:
