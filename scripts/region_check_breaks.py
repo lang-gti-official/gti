@@ -192,6 +192,11 @@ brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.sou
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
 brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
 
+# --- what a suggested name must keep
+brk('suggestion: a new name forgets what the result held', CHECK, '    if (renamed.empty())', '    if (BROKEN || renamed.empty())')
+brk('suggestion: a longer lifetime counts too', CHECK, 'renamed.contains(*slot) && !implied)', 'renamed.contains(*slot) && (BROKEN || !implied))')
+brk("suggestion: the result's own slots count", CHECK, ' || longer->kind == shorter->kind)', ' || (!BROKEN && longer->kind == shorter->kind))')
+
 
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
 
@@ -245,7 +250,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place|suggestion)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
