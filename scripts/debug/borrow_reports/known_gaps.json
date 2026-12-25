@@ -1589,6 +1589,16 @@
    "name": "rule_need_static_from_unjudged_ok",
    "got": "reject",
    "report": "today's checker does not see that the text is static"
+  },
+  {
+   "name": "i1496_part_in_list_owner_dies",
+   "got": "accept",
+   "report": "#1496"
+  },
+  {
+   "name": "i1496_part_in_list_owner_changed",
+   "got": "accept",
+   "report": "#1496"
   }
  ],
  "new": [
