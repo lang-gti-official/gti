@@ -1,0 +1,143 @@
+// An enum holds what a function returns from an object passed as an interface, directly or in a view. The owner that the object refers to stays borrowed as long as the enum is used, and nothing else does.
+//@ check-pass
+// The backend doesn't support an object with an interface that stores a reference yet (GTI-B0003, #1541).
+import std.vector;
+
+struct Box {
+  mut int n = 1;
+  mut int m = 5;
+  Box() = default;
+};
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+
+int read(Slot& slot) {
+  switch (slot) {
+  case Slot::none:
+    return 9;
+  case Slot::some(auto& value):
+    return value;
+  }
+}
+
+int read(Wrap& wrap) {
+  switch (wrap) {
+  case Wrap::none:
+    return 9;
+  case Wrap::some(auto& view):
+    return view.value;
+  }
+}
+
+interface Source { int& pick(int& hint); };
+
+class Fixed<lifetime a> : public Source {
+  int&<a> own;
+
+public:
+  Fixed(int&<a> own) : own(own) {}
+  int& pick(int& hint) override { return this.own; }
+};
+
+int&<s> ask<lifetime s>(Source&<s> source, int& hint) { return source.pick(hint); }
+
+int elementReferenceOwnerChangesAfter() {
+  mut std::vector<int> p{};
+  p.push_back(1);
+  mut std::vector<int> o{};
+  o.push_back(1);
+  Fixed<_> f{o[0u64]};
+  Slot<_> c = Slot<_>::some(ask(f, p[0u64]));
+  int seen = read(c);
+  o.reserve(4096u64);
+  o[0u64] = 2;
+  return seen - 1;
+}
+
+int localViewOwnerChangesAfter() {
+  mut int p = 1;  //~ WARN GTI-S2096
+  mut int o = 1;
+  Fixed<_> f{o};
+  Wrap<_> c = Wrap<_>::some(View<_>(ask(f, p)));
+  int seen = read(c);
+  o = 2;
+  return seen - 1;
+}
+
+int fieldReference() {
+  mut Box p{};  //~ WARN GTI-S2096
+  mut Box o{};  //~ WARN GTI-S2096
+  Fixed<_> f{o.n};
+  Slot<_> c = Slot<_>::some(ask(f, p.n));
+  int seen = read(c);
+  return seen - 1;
+}
+
+int fieldViewHintChanges() {
+  mut Box p{};
+  mut Box o{};  //~ WARN GTI-S2096
+  Fixed<_> f{o.n};
+  Wrap<_> c = Wrap<_>::some(View<_>(ask(f, p.n)));
+  p.n = 2;
+  int seen = read(c);
+  return seen - 1;
+}
+
+int elementViewOwnerRead() {
+  mut std::vector<int> p{};
+  p.push_back(1);
+  mut std::vector<int> o{};
+  o.push_back(1);
+  Fixed<_> f{o[0u64]};
+  Wrap<_> c = Wrap<_>::some(View<_>(ask(f, p[0u64])));
+  int peek = o[0u64];
+  int seen = read(c);
+  return seen - 1;
+}
+
+int localReferenceHintChanges() {
+  mut int p = 1;
+  mut int o = 1;  //~ WARN GTI-S2096
+  Fixed<_> f{o};
+  Slot<_> c = Slot<_>::some(ask(f, p));
+  p = 2;
+  int seen = read(c);
+  return seen - 1;
+}
+
+int localView() {
+  mut int p = 1;  //~ WARN GTI-S2096
+  mut int o = 1;  //~ WARN GTI-S2096
+  Fixed<_> f{o};
+  Wrap<_> c = Wrap<_>::some(View<_>(ask(f, p)));
+  int seen = read(c);
+  return seen - 1;
+}
+
+int fieldReferenceSiblingChanges() {
+  mut Box p{};  //~ WARN GTI-S2096
+  mut Box o{};
+  Fixed<_> f{o.n};
+  Slot<_> c = Slot<_>::some(ask(f, p.n));
+  o.m = 6;
+  int seen = read(c);
+  return seen - 1;
+}
+
+int fieldViewSiblingChanges() {
+  mut Box p{};  //~ WARN GTI-S2096
+  mut Box o{};
+  Fixed<_> f{o.n};
+  Wrap<_> c = Wrap<_>::some(View<_>(ask(f, p.n)));
+  o.m = 6;
+  int seen = read(c);
+  return seen - 1;
+}
+
+int main() { return 0; }

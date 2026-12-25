@@ -1,0 +1,55 @@
+// An enum keeps the object that its payload was read from borrowed, and what that object refers to.
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+
+int read(Wrap& wrap) {
+  switch (wrap) {
+  case Wrap::none:
+    return 9;
+  case Wrap::some(auto& view):
+    return view.value;
+  }
+}
+
+interface Source { int& pick(int& hint); };
+
+class Fixed<lifetime a> : public Source {
+  int&<a> item;
+  mut int own = 2;
+
+public:
+  Fixed(int&<a> item) : item(item) {}
+  int& pick(int& hint) override { return this.own; }
+};
+
+int&<s> ask<lifetime s>(Source&<s> source, int& hint) { return source.pick(hint); }
+
+void take(Fixed fixed) {}
+
+int objectMoves() {
+  int hint = 0;
+  mut std::vector<int> list{};
+  list.push_back(1);
+  Fixed<_> fixed = Fixed<_>(list[0u64]);
+  Wrap<_> wrap = Wrap<_>::some(View<_>(ask(fixed, hint)));
+  take(std::move(fixed));  //~ ERROR GTI-S2017
+  return read(wrap);
+}
+
+int ownerChanges() {
+  int hint = 0;
+  mut int owner = 1;
+  Fixed<_> fixed{owner};
+  Wrap<_> wrap = Wrap<_>::some(View<_>(ask(fixed, hint)));
+  owner = 5;  //~ ERROR GTI-S2017
+  return read(wrap);
+}
+
+int main() { return 0; }
