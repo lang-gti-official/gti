@@ -85,7 +85,8 @@ using Inspect = std::function<void(RegionSchemeProvider &, const HirProgram &,
 FrontendResult analyze(const std::filesystem::path &root,
                        std::shared_ptr<const CheckedPackageEntries> entries,
                        Inspect inspect = {},
-                       const std::string &text = application) {
+                       const std::string &text = application,
+                       bool inspectionOnly = true) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
   auto graph = loader.load(root / "main.gti", text, {},
@@ -102,6 +103,7 @@ FrontendResult analyze(const std::filesystem::path &root,
   FrontendOptions options;
   options.lowerReachableOnly = true;
   options.inspectMir = std::move(inspect);
+  options.inspectionOnly = inspectionOnly;
   return Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
                                          loader.sources());
 }
@@ -215,8 +217,8 @@ GTI_UNIT_TEST(region_relations_rows) {
   return failures;
 }
 
-// The check does not apply rows yet, so none may stand in for a body: what
-// `put` stores must show in its callers' verdicts, whatever its row says.
+// An analysis for the check alone has every body, so no row stands in for one:
+// what `put` stores must show in its callers' verdicts, whatever its row says.
 GTI_UNIT_TEST(region_relations_bindings) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
@@ -308,6 +310,115 @@ GTI_UNIT_TEST(region_relations_bindings) {
   const auto *put = function(today.hir, "put");
   if (!put || !today.mir.checkedPackageDefinition(put->id))
     fail("without the check", "a function was lowered from source");
+  return failures;
+}
+
+// Where a build's own analysis lacks a body, its row answers for it, if it can.
+GTI_UNIT_TEST(region_check_recorded_callees) {
+  const auto root = gti_test::temporaryDirectory();
+  const Producer producer(root);
+  int failures = 0;
+  const auto fail = [&](std::string_view what, std::string_view why) {
+    std::cerr << what << ": " << why << '\n';
+    ++failures;
+  };
+  // The compiler refuses `wrong` already; the check judges it all the same.
+  const std::string text = R"(import "kit.gti";
+void right<lifetime a>(mut kit::Slot<a>& slot, kit::View<a> next) {
+  kit::put(slot, next);
+}
+void wrong<lifetime a, lifetime b>(mut kit::Slot<a>& slot, kit::View<b> next) {
+  kit::put(slot, next);
+}
+struct Two { mut int first; mut int second; };
+int parts() {
+  mut Two two{.first = 1, .second = 2};
+  int& kept = two.first;
+  two.second = 3;
+  return kept;
+}
+int main() {
+  int x = parts();
+  mut kit::Slot<_> slot{kit::View<_>(x)};
+  right(slot, kit::View<_>(x));
+  wrong(slot, kit::View<_>(x));
+  return slot.get();
+}
+)";
+  using Verdicts = std::map<std::string, RegionVerdict>;
+  const auto judge = [&](std::shared_ptr<const CheckedPackageEntries> entries) {
+    std::pair<Verdicts, RegionCheckReport> judged;
+    (void)analyze(
+        root, entries,
+        [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+            const MirProgram &mir) {
+          const auto *put = function(hir, "put");
+          if (!put ||
+              bool(mir.checkedPackageDefinition(put->id)) != bool(entries))
+            fail("put", "is not where it should be");
+          judged = {{}, checkRegions(hir, mir, schemes, true)};
+          for (const RegionBodyReport &body : judged.second.bodies)
+            judged.first[body.name] = body.verdict;
+        },
+        text, false);
+    return judged;
+  };
+  const auto [whole, report] = judge(nullptr);
+  RegionRelations stored;
+  std::map<std::string, std::string> constraints;
+  for (const RegionBodyReport &body : report.bodies) {
+    constraints[body.name] = body.constraints;
+    if (body.row.determined != (body.verdict == RegionVerdict::Accepted))
+      fail(body.name, "has a row that does not fit its verdict");
+    if (body.name == "put")
+      stored = body.row;
+  }
+  if (!stored.determined || stored.pairs != RegionRelationPairs{{2, 1}} ||
+      whole.at("right") != RegionVerdict::Accepted ||
+      whole.at("wrong") != RegionVerdict::Rejected)
+    fail("whole", "wrong verdicts or no row");
+
+  const auto check = [&](std::string_view what, const RegionRelations &row,
+                         RegionVerdict right, RegionVerdict wrong) {
+    auto entries = std::make_shared<CheckedPackageEntries>(*producer.entries);
+    // Only `put` is left out.
+    entries->symbols = {producer.put};
+    entries->relations = {{producer.put, row}};
+    const auto [part, partial] = judge(entries);
+    if (!part.contains("right") || !part.contains("wrong"))
+      return fail(what, "a caller was not judged");
+    if (part.at("right") != right || part.at("wrong") != wrong)
+      fail(what, "gives other verdicts");
+    if (right == RegionVerdict::Accepted && wrong == RegionVerdict::Rejected)
+      for (const RegionBodyReport &body : partial.bodies)
+        if (body.constraints.empty() ||
+            constraints[body.name] != body.constraints)
+          fail(body.name, "was given other constraints");
+  };
+  // The numbers of symbols change with a declaration that nothing else uses.
+  const std::string first = "import \"kit.gti\";\n";
+  const std::string moved = first + "struct Unused { int one; int two; };\n" +
+                            text.substr(first.size());
+  (void)analyze(
+      root, nullptr,
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        for (const RegionBodyReport &body :
+             checkRegions(hir, mir, schemes, true).bodies)
+          if (const auto known = constraints.find(body.name);
+              known != constraints.end() && known->second != body.constraints)
+            fail(body.name, "has constraints that depend on its program");
+      },
+      moved, false);
+  using enum RegionVerdict;
+  check("stored", stored, Accepted, Rejected);
+  RegionRelations changed = stored;
+  changed.pairs.clear();
+  check("without its pair", changed, Accepted, Accepted);
+  changed = stored;
+  changed.positions = determinedRegionRelations(numbering, {}).positions;
+  check("numbered another way", changed, Unsupported, Unsupported);
+  check("undetermined", {}, Unsupported, Unsupported);
   return failures;
 }
 

@@ -299,13 +299,63 @@ std::string formatLinkedBodies(const FrontendResult &built,
   return out.str();
 }
 
+std::string recordRegionRows(FrontendResult &result,
+                             const RegionCheckReport &report, bool part) {
+  const BodyNames names(
+      result.hir, persistentInstanceIdentities(result.semantics, result.hir));
+  // A name that two bodies share says nothing about either.
+  std::map<std::string, const RegionBodyReport *> judged;
+  for (const RegionBodyReport &body : report.bodies)
+    if (const auto name =
+            report.names.find({body.address.kind, body.address.owner});
+        name != report.names.end() && !name->second.instance.empty())
+      if (const auto [known, first] =
+              judged.emplace(name->second.instance, &body);
+          !first)
+        known->second = nullptr;
+  static constexpr std::string_view verdicts[] = {"accepted", "rejected",
+                                                  "unsupported"};
+  std::ostringstream out;
+  std::set<std::string> met;
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(result.mir)) {
+    const std::string name = names.instance(address);
+    if (name.empty() || !met.insert(name).second)
+      continue;
+    // A part has only some of the module's initializers. An edit changes none
+    // of them.
+    if (part && address.kind == MirBodyKind::Module)
+      continue;
+    if (omitted(result.hir, address)) {
+      const RegionRelations *row = result.mir.regionRelations(address);
+      out << "region-check reused: " << names.declaration(address)
+          << " row=" << encodeRegionRelations(row ? *row : RegionRelations{})
+          << " name=" << name << '\n';
+      continue;
+    }
+    const auto found = judged.find(name);
+    if (found == judged.end() || !found->second)
+      continue;
+    const RegionBodyReport &body = *found->second;
+    if (address.kind == MirBodyKind::Function ||
+        address.kind == MirBodyKind::Constructor ||
+        address.kind == MirBodyKind::Destructor)
+      result.mir.recordRegionRelations(address, body.row);
+    out << (part ? "region-check part record: " : "region-check record: ")
+        << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
+        << names.declaration(address)
+        << " row=" << encodeRegionRelations(body.row)
+        << " constraints=" << body.constraints << " name=" << name << '\n';
+  }
+  return out.str();
+}
+
 std::optional<std::string> settleRegionCheckSetting() {
   const char *const set = std::getenv("GTI_REGION_CHECK");
   if (!set)
     return std::nullopt;
   const std::string_view value = set;
-  static constexpr std::string_view words[] = {"all", "beside-errors",
-                                               "past-refusals", "second"};
+  static constexpr std::string_view words[] = {
+      "all", "beside-errors", "past-refusals", "records", "second"};
   const auto known = [&] {
     std::string_view rest = value;
     while (true) {
@@ -325,7 +375,8 @@ std::optional<std::string> settleRegionCheckSetting() {
   }
   return "unknown value '" + std::string(value) +
          "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, "
-         "past-refusals and second with commas between them, or 0 or off for "
+         "past-refusals, records and second with commas between them, or 0 or "
+         "off for "
          "no check";
 }
 

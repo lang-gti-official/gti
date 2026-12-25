@@ -110,6 +110,12 @@ struct SignatureShape {
            unwritten.end();
   }
 
+  // Whether a caller has to know that the body was accepted. A pointer in the
+  // result can hide what a body does with it, too.
+  [[nodiscard]] bool mayBeDoubted() const {
+    return mayRelate() || (result && !result->regions.empty());
+  }
+
   // LC-7: whether a body could need a relation that this does not write. An
   // input whose lifetime is not written can be stored in another one's object
   // or in a global, and then it has to be `static`.
@@ -371,6 +377,9 @@ private:
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
 };
+
+// All of a signature that relations between its positions depend on, as text.
+[[nodiscard]] std::string numbering(const SignatureShape &signature);
 
 [[nodiscard]] bool sameShape(const SemanticType &a, const SemanticType &b);
 [[nodiscard]] Typed renamed(const Typed &shape,

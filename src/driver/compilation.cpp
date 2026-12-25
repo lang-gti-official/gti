@@ -165,6 +165,11 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
           request.entry(), inputs.sourceGraph, inputs.sources,
           inputs.diagnostics, inputs.sourceValid);
     });
+  // What a package or an earlier build defines is judged above, with everything
+  // else. Here its rows stand in for it.
+  const bool recordsPart = artifact && !judgesBuild &&
+                           regionRecordsRequested() &&
+                           buildCheck.attach(options);
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -243,6 +248,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   if (judgesBuild)
     judged = buildCheck.print(result);
+  if (judgesBuild || recordsPart)
+    buildCheck.record(result, recordsPart);
   if (judged && artifact && result.canGenerateCode())
     std::cerr << formatLinkedBodies(result, *judged);
   if (auditDiagnostics && result.canGenerateCode())

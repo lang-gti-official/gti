@@ -1,0 +1,43 @@
+import std.format;
+import std.vector;
+
+concept mark<T> { int of(T& value); };
+struct Plain { int n; };
+for concept mark<Plain> { int of(Plain& value) { return value.n; } };
+class View<lifetime a> {
+  int&<a> x;
+
+public:
+  View(int&<a> x) : x(x) {}
+  int read() { return this.x; }
+};
+struct Slots {
+  mut std::vector<std::string_view> items;
+  Slots() : items(std::vector<std::string_view>()) {}
+  ~Slots() {}
+};
+
+void keep(mut std::vector<View>& all, View one) {
+  if (all.size() == 9) { std::println("{}", one.read()); }
+}
+void relay(mut std::vector<View>& all, View one) { keep(all, one); }
+void store(mut std::vector<View>& all, View one) { all.push_back(one); }
+int one = 1;
+int near(int v) {
+  int a = v;
+  mut std::vector<View<static>> all{};
+  store(all, View(one));
+  return a + int(all.size());
+}
+int far(int v) {
+  int a = v;
+  mut std::vector<View> all{};
+  relay(all, View(a));
+  return int(all.size());
+}
+int slots() { Slots s{}; return int(s.items.size()); }
+int other(int v) { return v + 1; }
+int main() {
+  std::println("{} {} {} {}", near(1), far(2), slots(), other(3));
+  return 0;
+}

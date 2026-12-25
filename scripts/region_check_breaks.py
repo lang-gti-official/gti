@@ -140,7 +140,7 @@ brk('callers through a base are not in doubt', CHECK, '      if (key.first == Mi
 brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
 brk('inferred relations are not published', CHECK, '      inferred[key] = report.inferred;', '      if (!BROKEN) inferred[key] = report.inferred;')
 brk('one round of inference', CHECK, '        if (queued.insert(caller).second)', '        if (!(BROKEN && reports[caller].rounds != 0) && queued.insert(caller).second)')
-brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    Region', '    if (!BROKEN) doubtCallers();\n    Region')
+brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    for', '    if (!BROKEN) doubtCallers();\n    for')
 brk('overrides are not compared', CHECK, '    checkOverrides(listed);', '    if (!BROKEN) checkOverrides(listed);')
 brk('override: only the first method counts', OVERRIDE, '              (!roots.contains(method.declaration) &&\n', '              (!roots.contains(method.declaration) && !BROKEN &&\n')
 brk('override: what it takes for granted is not asked', OVERRIDE, '      flow(mine[longer], mine[shorter]);', '      if (!BROKEN) flow(mine[longer], mine[shorter]);')
@@ -242,7 +242,7 @@ brk('an element borrows the range outside loops too', BODY,
     '    if (!loopElements.contains(instruction.id) ||', '    if ((!BROKEN && !loopElements.contains(instruction.id)) ||')
 brk('a cursor without the attribute lends the range', BODY,
     '      if (!range.disjointElements ||\n', '      if ((!range.disjointElements && !BROKEN) ||\n')
-brk('a cursor lends its own parts for longer', BODY, '!lending.contains(callee) ||', '(!lending.contains(callee) && !BROKEN) ||')
+brk('a cursor lends its own parts for longer', BODY, '!lends(callee) ||', '(!lends(callee) && !BROKEN) ||')
 brk('a cursor that keeps an address lends the range', BODY, '    if (!keepsMutable(cursor))', '    if (!keepsMutable(cursor) && !BROKEN)')
 brk('steps over an array borrow the same element', BODY, '    if (loaned && !walked) {', '    if (loaned && (!walked || BROKEN)) {')
 brk('any `mut` borrow through a reference is a step', BODY,
@@ -254,7 +254,7 @@ brk('a cursor lends nothing that it refers to', BODY,
 brk('a written lifetime excuses a part of the cursor', BODY,
     '      output.lends = next != object->first;', '      output.lends = BROKEN || next != object->first;')
 brk('the attribute grants a written lifetime by hand', BODY,
-    '      if (loopElements.contains(instruction.id) || lending', '      if (BROKEN || loopElements.contains(instruction.id) || lending')
+    '      if (loopElements.contains(instruction.id) || lends', '      if (BROKEN || loopElements.contains(instruction.id) || lends')
 brk('an overridable operator lends what one body lends', BODY,
     '           !function.virtualMethod && !function.overrideMethod;', '           (BROKEN || (!function.virtualMethod && !function.overrideMethod));')
 brk('operands of one instruction share a point', BODY,
@@ -282,7 +282,7 @@ brk('a native callback hides what its function needs', BODY,
     '      if (instruction.operation == MirOperation::NativeCallback) {',
     '      if (!BROKEN && instruction.operation == MirOperation::NativeCallback) {')
 brk('a callable hides what the body of its function needs', BODY,
-    '    const auto found = inferred.find(key);\n    if (!types', '    const auto found = BROKEN ? inferred.end() : inferred.find(key);\n    if (!types')
+    '    const InferredRelations *const needs = needsOf(key);', '    const InferredRelations *const needs = BROKEN ? nullptr : needsOf(key);')
 brk('a callable hides an input that is `static`', TYPES,
     '      if (region == staticRegion || !named', '      if ((!BROKEN && region == staticRegion) || !named')
 brk('a callable hides a lifetime that two inputs share', TYPES,
@@ -357,6 +357,20 @@ brk('the MIR of the build has no scopes', FRONTEND,
     '  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);', '  lowerer.recordScopeEnds = !BROKEN && options.inspectMir;')
 brk('only one variable of a scope ends with it', LOWERING,
     '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
+
+# --- rows of an earlier build
+brk('a stored row relates nothing', BODY,
+    '        recorded.insert_or_assign(key, std::move(*needs));',
+    '        recorded.insert_or_assign(key, BROKEN ? RegionRelationPairs{} : std::move(*needs));')
+brk('a body without a usable row is taken for an accepted one', BODY,
+    '    if (!shape.canInfer() && !doubted)', '    if (BROKEN || (!shape.canInfer() && !doubted))')
+brk('a body that was not accepted gets a row', CHECKED,
+    '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
+    '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
+brk("a row says nothing about its signature's numbering", TYPES,
+    "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
+brk('the constraints of a body depend on numbers of the whole program', CHECKED,
+    '          step.id != 0 && (step.kind', '          !BROKEN && step.id != 0 && (step.kind')
 
 
 def broken_sources():

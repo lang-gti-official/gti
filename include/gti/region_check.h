@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
+#include "gti/region_relations.h"
 #include "gti/region_scheme.h"
 
 #include <cstdint>
@@ -55,6 +56,12 @@ struct RegionBodyReport {
   // signature's list of slots.
   // The second is `staticSlotPosition` when a type argument must be static.
   std::vector<std::pair<std::size_t, std::size_t>> inferred;
+  // What a later build can know of a body that it does not lower again. Not
+  // determined unless the body was accepted.
+  RegionRelations row;
+  // Digest of all that the solver was given, with program-wide numbers replaced
+  // by their order of appearance. Only if asked for.
+  std::string constraints;
 
   std::size_t instructions = 0;
   std::size_t points = 0;
@@ -120,7 +127,8 @@ private:
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
                                              const MirProgram &mir,
-                                             RegionSchemeProvider &schemes);
+                                             RegionSchemeProvider &schemes,
+                                             bool digests = false);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
@@ -196,6 +204,21 @@ accountedRegionBodies(const RegionCheckReport *report);
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Enters the rows of `report` in the program of `result`, which may number its
+// instances differently, and lists them, one line for each body that has a name
+// of its own:
+//
+//   region-check record: VERDICT WHAT row=ROW constraints=DIGEST name=NAME
+//
+// The lines of a `part` of a program start with "region-check part record", and
+//
+//   region-check reused: WHAT row=ROW name=NAME
+//
+// lists the bodies it lacks, with the row that came with each.
+[[nodiscard]] std::string recordRegionRows(FrontendResult &result,
+                                           const RegionCheckReport &report,
+                                           bool part);
+
 // Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
 // An empty value, `0` and `off` mean no check and remove the variable, so that
 // from then on it is set exactly when the check is on, here and in the
@@ -206,6 +229,15 @@ formatLinkedBodies(const FrontendResult &built,
 // Whether GTI_REGION_CHECK is set. A build then analyses every target: the
 // cache does not say whether this check judged what it holds.
 [[nodiscard]] bool regionCheckRequested();
+
+// Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
+// a row for each accepted body, uses the rows for what an edit leaves alone,
+// and prints both, so that they can be compared with a check of everything.
+// Its cache has keys of its own. The verdicts of a build still come from a
+// check of the whole program.
+[[nodiscard]] bool regionRecordsRequested();
+// Part of those keys. Raise it with every change of a verdict or of a row.
+inline constexpr std::string_view regionRulesVersion = "1";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
@@ -241,6 +273,10 @@ public:
 
   [[nodiscard]] bool attach(FrontendOptions &options);
   std::set<std::string> print(const FrontendResult &result);
+  // For the word `records`: gives the program of the last analysis its rows
+  // and prints them. A `part` of a program lacks the bodies that packages or
+  // an earlier build supply; it is not reported otherwise.
+  void record(FrontendResult &result, bool part);
 
 private:
   struct State;

@@ -1472,6 +1472,36 @@ TypeTable::writingParts(const SemanticType &type) {
   });
 }
 
+std::string numbering(const SignatureShape &signature) {
+  std::string text;
+  const auto number = [&](std::size_t value) {
+    text += std::to_string(value) + ' ';
+  };
+  const auto part = [&](const auto &list, char name) {
+    text += name;
+    number(list.size());
+    for (const auto item : list)
+      number(static_cast<std::size_t>(item));
+  };
+  if (signature.receiver)
+    part(signature.receiver->regions, 'r');
+  for (const Typed &parameter : signature.parameters)
+    part(parameter.regions, 'p');
+  if (signature.result)
+    part(signature.result->regions, 'o');
+  part(signature.unwritten, 'u');
+  part(signature.ofClass, 'c');
+  part(signature.input, 'i');
+  text += 'n';
+  number(signature.names.size());
+  for (const auto &[longer, shorter] : signature.declared) {
+    text += 'd';
+    number(longer);
+    number(shorter);
+  }
+  return text;
+}
+
 bool sameShape(const SemanticType &a, const SemanticType &b) {
   if (a.kind != b.kind || a.classId != b.classId || a.enumId != b.enumId ||
       a.lambdaId != b.lambdaId || a.arguments.size() != b.arguments.size())

@@ -2402,15 +2402,15 @@ private:
           callee.first == MirBodyKind::Function
               ? program.findFunctionInstance(callee.second)
               : nullptr;
-      if (loopElements.contains(instruction.id) || lending.contains(callee) ||
-          !function || !elementOperator(*function) || !disjoint(*function))
+      if (loopElements.contains(instruction.id) || lends(callee) || !function ||
+          !elementOperator(*function) || !disjoint(*function))
         return std::nullopt;
       const Region element = temporaryRegion();
       flow(at, result.regions.front(), element, "an element of a cursor");
       flow(at, receiver.regions.front(), element, "an element of a cursor");
       return element;
     }
-    if (!loopElements.contains(instruction.id) || !lending.contains(callee) ||
+    if (!loopElements.contains(instruction.id) || !lends(callee) ||
         std::count(signature.result->regions.begin(),
                    signature.result->regions.end(),
                    signature.result->regions.front()) != 1)
@@ -2905,10 +2905,37 @@ private:
   // write is unknown, not absent.
   void needBody(bool source, const MirBody &callee, const SignatureShape &shape,
                 std::pair<MirBodyKind, std::size_t> key) {
-    if ((source && !callee.blocks.empty()) || !shape.canInfer())
+    if (source && !callee.blocks.empty())
+      return;
+    const RegionRelations *const row =
+        program.regionRelations({.kind = key.first, .owner = key.second});
+    if (row && row->determined)
+      if (auto needs = regionRelationsForCall(row, numbering(shape),
+                                              shape.unwritten.size())) {
+        recorded.insert_or_assign(key, std::move(*needs));
+        if (row->lends)
+          recordedLending.insert(key);
+        return;
+      }
+    // An earlier build judged the body and did not accept it.
+    const bool doubted = row && shape.mayBeDoubted();
+    if (!shape.canInfer() && !doubted)
       return;
     unsupported(std::string(missingCalleeBody));
     output.missingNeeds.insert_or_assign(key, shape.everyNeed());
+  }
+
+  // What an earlier build recorded about callees without a body here.
+  InferredTable recorded;
+  std::set<CalleeKey> recordedLending;
+  [[nodiscard]] const InferredRelations *needsOf(const CalleeKey &callee) {
+    if (const auto known = recorded.find(callee); known != recorded.end())
+      return &known->second;
+    const auto found = inferred.find(callee);
+    return found == inferred.end() ? nullptr : &found->second;
+  }
+  [[nodiscard]] bool lends(const CalleeKey &callee) const {
+    return lending.contains(callee) || recordedLending.contains(callee);
   }
 
   // Fresh lifetimes for one call, with what the callee requires of them.
@@ -2924,8 +2951,8 @@ private:
     for (const auto &[longer, shorter] : shape.declared)
       flow(at, region(longer), region(shorter),
            "a relation the callee declares");
-    if (const auto found = inferred.find(callee); found != inferred.end())
-      for (const auto &[longer, shorter] : found->second)
+    if (const InferredRelations *needs = needsOf(callee))
+      for (const auto &[longer, shorter] : *needs)
         flow(at, positions[longer],
              shorter == staticSlotPosition ? staticRegion : positions[shorter],
              "a store in the callee");
@@ -2940,9 +2967,8 @@ private:
                std::pair<MirBodyKind, std::size_t> key) {
     if (!signature)
       return;
-    const auto found = inferred.find(key);
-    if (!types.asksOfCallers(*signature) &&
-        (found == inferred.end() || found->second.empty()))
+    const InferredRelations *const needs = needsOf(key);
+    if (!types.asksOfCallers(*signature) && (!needs || needs->empty()))
       return;
     unsupported("a conversion to a callable that cannot say what the function "
                 "needs");
