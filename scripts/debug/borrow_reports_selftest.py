@@ -159,6 +159,8 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(problems("accept", "accept"), [])
         self.assertIn("changed from ice", problems("accept", "ice")[0])
         self.assertIn("is right now", problems("reject", "accept")[0])
+        # Only a false error elsewhere rejects it, and the list says so.
+        self.assertEqual(problems("reject", "reject"), [])
 
 
 class RunTest(unittest.TestCase):

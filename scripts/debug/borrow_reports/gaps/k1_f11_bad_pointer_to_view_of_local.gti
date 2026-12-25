@@ -1,0 +1,3 @@
+// RFC 0021: A view of an inner scope's local is written through a pointer.
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+int main() { int outer = 1; mut View<_> keep{outer}; { int local = 2; mut View<_>* p = &keep; unsafe { *p = View<_>(local); } } return keep.get() - 2; }

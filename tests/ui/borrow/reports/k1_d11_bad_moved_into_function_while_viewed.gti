@@ -1,0 +1,8 @@
+// RFC 0021: The owner of a viewed text is moved into a function.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+void sink(std::string s) {}
+int main() { mut std::string s = long_text(); std::string_view v = s.view(); sink(std::move(s)); return int(v.size()) - 36; }  //~ ERROR GTI-S2017

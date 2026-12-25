@@ -1,0 +1,9 @@
+// RFC 0021: The right side of `&&` puts a view made through a temporary guard in the list.
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<a>> list{}; list.push_back(View<a>(x)); return list; }
+bool keep<lifetime a>(mut std::vector<View<a>>& into, int&<a> x) { into.push_back(View<a>(x)); return true; }
+std::vector<View<a>> f<lifetime a>(mut int&<a> x, int&<a> y) { mut std::vector<View<a>> l = list_of(y); bool b = yes() && keep(l, Guard<a>(x).owner); return l; }
+int main() { mut int x = 1; int y = 2; return f(x, y)[0u64].get(); }

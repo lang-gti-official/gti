@@ -784,6 +784,101 @@
    "name": "i1092_erased_named_swap_beside_unsafe",
    "got": "accept",
    "report": "#1092"
+  },
+  {
+   "name": "k1_b10_bad_text_base_other_lifetime",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c01_bad_own_destructor_uses_other",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c11_bad_loop_return",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c12_rust_rejects_empty_destructor",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c17_bad_guard_member_of_class_method",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c18_bad_two_level_nested_guard",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c19_bad_moved_guard_then_field",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_f11_bad_pointer_to_view_of_local",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h07_ok_reads_arms",
+   "got": "reject",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h08_ok_guard_only_in_condition",
+   "got": "reject",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h01_bad_plain_temporary_guard",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h02_bad_nested_arms",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h03_bad_branches",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h04_bad_arm_into_local_then_returned",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h05_bad_two_calls",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h06_bad_arm_inside_argument_of_arm",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h09_bad_short_circuit_arm",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h13_bad_switch_arms",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h14_bad_loop_with_join",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
   }
  ],
  "new": [

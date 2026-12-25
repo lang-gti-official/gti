@@ -24,7 +24,8 @@ a forged compiler state, with the test that covers each.
 `borrow_reports/known_gaps.json` lists, for each checker, the entries it gets wrong
 and what it does instead. `run` fails on a wrong verdict that is not listed, on a
 listed one that has changed, and on a listed one that is now right. In the last case
-remove the line; for today's checker also move the program to `tests/ui`.
+remove the line; for today's checker also move the program to `tests/ui`. A line that
+says `reject` for a wrong program means that only a false error elsewhere rejects it.
 
 While the new checker only reports beside today's, its verdict is its own report and
 never the outcome of the compilation, which is today's. `unsupported` means that it
@@ -276,7 +277,8 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict])
         elif got == TAKEN_BACK and entry.expect == ACCEPT:
             continue  # the new checker is right, and it cannot say so yet
         elif got == entry.expect:
-            if gap:
+            # Today's rejection can be a false one of another function; then it proves nothing.
+            if gap and gap["got"] != got:
                 findings.append(Finding(entry, got, "is right now: update known_gaps.json"))
         elif not gap:
             findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"))
@@ -400,7 +402,8 @@ def run(args: argparse.Namespace) -> int:
         results |= dict.fromkeys(both, WITH_PAIR)
     findings = judge(entries, results, known)
     wrong = [e for e in entries if results[e.name] != e.expect
-             and (results[e.name], e.expect) != (TAKEN_BACK, ACCEPT)]
+             and (results[e.name], e.expect) != (TAKEN_BACK, ACCEPT)
+             or known.get(e.name, {}).get("got") == e.expect]
     print(f"{len(entries)} programs, {len({e.report for e in entries})} reports; "
           f"checker: {args.checker}")
     for expect in (REJECT, ACCEPT):

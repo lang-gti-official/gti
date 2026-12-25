@@ -1,0 +1,8 @@
+// RFC 0021: One iteration replaces the text that the loop still reads through a view.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int main() { mut std::string s = long_text(); mut std::string_view v = s.view(); mut int i = 0; while (i < 2) { if (i == 1) { s = other_text(); } i = i + int(v.size()); } return i; }  //~ ERROR GTI-S2017

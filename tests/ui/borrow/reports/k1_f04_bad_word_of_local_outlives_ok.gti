@@ -1,0 +1,9 @@
+// RFC 0021: The owner outlives what keeps the borrow.
+//@ check-pass
+import std.string;
+import std.string_view;
+enum Word { text(std::string_view t), none };
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+int size(Word w) { switch (w) { case Word::text(auto& t): return int(t.size()); case Word::none: return 0; } return 0; }
+int main() { mut Word w = Word::none; std::string local = long_text(); { w = Word::text(local.view()); } return size(w) - 36; }
