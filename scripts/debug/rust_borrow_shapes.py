@@ -3765,6 +3765,27 @@ GROUPS: dict[str, Group] = {
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
     "decided differences": DIFFERENCES}
-SHAPES: tuple[Shape, ...] = tuple(shape for group in GROUPS.values() for shape in group.shapes)
+# A program ends well if its last read gives 1. These routes read another number.
+VALUES = {
+    "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,
+    "global_alias.field": 5, "global_alias.method": 5, "global_alias.reborrowed": 5,
+    "payload_position.fourth_kept": 2, "payload_position.fourth_other_changed": 2,
+    "two_steps.called": 3, "two_steps.called_middle": 3,
+    "library_view.set_mut_iterator": 2, "library_view.unordered_set_mut_iterator": 2,
+    **{f"disjoint_cursor.{kind}_{name}": value for kind in WALKED for name, value in (
+        ("kept", 3), ("read_then_changed", 3), ("read_in_later_step", 2), ("all_kept", 2))}}
+
+
+def with_value(shape: Shape) -> Shape:
+    def changed(route: Route) -> Route:
+        value = VALUES.get(f"{shape.name}.{route.name}", VALUES.get(shape.name))
+        if value is None or route.never:
+            return route
+        read = Pair(*(f"{text} - {value - 1}" for text in (route.read.gti, route.read.rust)))
+        return replace(route, read=read, direct=route.direct and replace(route.direct, read=read))
+    return replace(shape, variants=tuple(map(changed, shape.variants)))
+
+
+SHAPES: tuple[Shape, ...] = tuple(with_value(shape) for group in GROUPS.values() for shape in group.shapes)
 VARIANTS: dict[str, Route] = {f"{shape.name}.{route.name}": route
                               for shape in SHAPES for route in shape.variants}

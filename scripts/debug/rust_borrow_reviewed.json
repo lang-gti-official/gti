@@ -150,5 +150,23 @@
     "match": "*/written_in_body.mut_container_longer/*",
     "outcome": "relation?",
     "reason": "Nor that a `mut` reference to a container needs exactly the lifetime it writes. Storing through it is still rejected."
+  },
+  {
+    "match": "*/*/payload_position.*_mixed_up/*",
+    "outcome": "relation?",
+    "issue": 1303,
+    "reason": "Two lifetimes swapped inside a payload enum are not compared, whichever field holds them."
+  },
+  {
+    "match": "*/*/from_temporary.field*/*",
+    "outcome": "ICE",
+    "issue": 1445,
+    "reason": "A local is bound to a reference field of a temporary object."
+  },
+  {
+    "match": "*/*/from_temporary.nested_argument/*",
+    "outcome": "ICE",
+    "issue": 1445,
+    "reason": "The field of a temporary's field is passed on."
   }
 ]
