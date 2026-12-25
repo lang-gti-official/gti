@@ -2240,7 +2240,7 @@ def quiet_member(reach: str, length: int, writes: bool) -> Route:
     item = {"element": Pair("mut std::array<Cell<a>, 1> cells;", "cells: [Cell<'a>; 1]"),
             "payload": Pair("mut Slot<a> cell;", "cell: Slot<'a>")}.get(
                 reach, Pair("mut Cell<a> quiet;", "quiet: Cell<'a>"))
-    made = {"element": Pair("cells({Cell<a>(x)})", "cells: [Cell::new(x)]"),
+    made = {"element": Pair("cells(std::array<Cell<a>, 1>({Cell<a>(x)}))", "cells: [Cell::new(x)]"),
             "payload": Pair("cell(Slot<a>::some(Cell<a>(x)))", "cell: Slot::Some(Cell::new(x))")}.get(
                 reach, Pair("quiet(Cell<a>(x))", "quiet: Cell::new(x)"))
     owner = ".base.owner" if reach == "base" else ".owner"
@@ -2282,7 +2282,7 @@ def quiet_member(reach: str, length: int, writes: bool) -> Route:
                         f"let cell = &mut late{place.rust};\n  {leaf(1, 'cell.owner')}")
         elif reach == "payload":
             body = Pair(f"switch (late{place.gti}) {{\n    case Slot::some(mut auto& cell): return {leaf(0, 'cell.owner')};\n"
-                        "    case Slot::none: break;\n  }\n  panic(\"no value\");",
+                        "    case Slot::none: break;\n  }\n  std::panic(\"no value\");",
                         f"match &mut late{place.rust} {{ Slot::Some(cell) => {leaf(1, 'cell.owner')}, Slot::None => panic!() }}")
         return T(f"{gti}$P escape<lifetime a>($X x) {{\n  mut Late<_> late = Late<_>(x);\n  {body.gti}\n}}",
                  f"{rust}fn escape<'a>(x: $X) -> $P {{\n  let mut late = Late::new(x);\n  {body.rust}\n}}")(c)
@@ -2290,7 +2290,7 @@ def quiet_member(reach: str, length: int, writes: bool) -> Route:
     never = writes or reach in ("reference", "payload")
     return variant(f"{reach}_{length}" + "_writes" * writes, functions, NONE, T("$E r = escape($W);", "let r = escape($W);"),
                    T("$R(r)", "$R(r)"), repeatable=False, exclusive=True, holders=ONE, never=never, inner=never,
-                   imports=("std.array",) if reach == "element" else (),
+                   imports={"element": ("std.array",), "payload": ("std.panic",)}.get(reach, ()),
                    twin=f"quiet_member.{'direct' if reach in ('reference', 'payload') else reach}_{length}"
                    if never else "")
 
@@ -3093,13 +3093,17 @@ SOURCE = ("class Source<lifetime a> {\n  std::process_resource process{};\n  int
           "struct Source<'a> { n: &'a i32 }\n")
 
 
+# What no `std::vector` holds, whatever its lifetimes are.
+NO_ELEMENT = "reference", "mut_reference", "array", "mutex", "task"
+
+
 def slots() -> tuple[Route, ...]:
     """Each kind of type is returned with a lifetime that nothing relates to its own."""
     routes = []
     for name, (gti, rust, way, modules) in KIND_ROWS.items():
         for nested, outer, rust_outer in (("", "@", "@"), ("_in_generic", "Wrap<@>", "Wrap<@>"),
                                           ("_in_vector", "std::vector<@>", "Vec<@>")):
-            if nested and gti.endswith("&<c>"):
+            if nested and gti.endswith("&<c>") or nested == "_in_vector" and name in NO_ELEMENT:
                 continue
             def written(region: str) -> tuple[str, str]:
                 return (outer.replace("@", gti.replace("@", region)),

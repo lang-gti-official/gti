@@ -683,6 +683,40 @@ class RunTest(unittest.TestCase):
         unsound = {**strict, "outcome": "UNSOUND?"}
         self.assertEqual(check([unsound], case, "unsound", self.builds, self.rust_reject), 0)
 
+    def test_no_column_is_only_a_number(self) -> None:
+        def result(new: str, rust: str, key: str = "int/class/disjoint_cursor.vector_kept/once/none/value", **more) -> comparison.Result:
+            return comparison.Result(key, "", comparison.Verdict("reject"), comparison.Verdict(rust),
+                                     new=comparison.Verdict(new), new_outcome=more.pop("new_outcome", ""), **more)
+
+        self.assertEqual(comparison.not_counted([result("reject", "reject"), result("unsupported", "accept")]), [])
+        self.assertEqual(len(comparison.not_counted([result("reject", "other")])), 1)
+        self.assertEqual(len(comparison.not_counted([result("not judged", "reject")])), 1)
+        self.assertEqual(len(comparison.not_counted([result("accept", "accept", runs={"-O0": 1})])), 1)
+        self.assertEqual(comparison.not_counted([result("accept", "accept", runs={"-O0": 0})]), [])
+
+        recorded = {"commit": "c", "shapes": {"disjoint_cursor": [1, 2, 1, 1]}, "too_strict": []}
+        run = [result("reject", "reject"), result("unsupported", "reject"), result("accept", "accept")]
+        self.assertEqual(comparison.check_judged(run, recorded), [])
+        self.assertEqual(comparison.pairs_since(comparison.judged_by_shape(run + run[:1]), recorded), "3 on c, +1 disjoint_cursor")
+        self.assertEqual(len(comparison.check_judged(run[1:], recorded)), 1)
+        self.assertEqual(len(comparison.check_judged(run[:2], recorded)), 1)
+        strict = result("reject", "accept", new_outcome="too strict")
+        self.assertEqual(len(comparison.check_judged(run + [strict], recorded)), 1)
+        listed = {**recorded, "too_strict": [{"match": "*/disjoint_cursor.*", "reason": "why"}]}
+        self.assertEqual(comparison.check_judged(run + [strict], listed), [])
+        self.assertEqual(len(comparison.check_judged(run, listed)), 1)
+
+    def test_a_program_that_is_not_valid_gti_is_named(self) -> None:
+        def found(message: str, *entries: comparison.Entry, outcome: str = "invalid") -> int:
+            verdict = comparison.classify_gti(65, f"t.gti:1:1: error[GTI-S2001]: {message}\nt.gti:2:1: error[GTI-S2017]: x")
+            return len(comparison.not_gti([comparison.Result("int/x", outcome, verdict, comparison.Verdict("reject"))],
+                                          list(entries)))
+
+        self.assertEqual(found("Undefined name 'panic'."), 1)
+        self.assertEqual(found("Override reference lifetime must use the same borrow origin as the base."), 0)
+        self.assertEqual(found("Undefined name 'panic'.", comparison.Entry("int/*", "invalid", "why")), 0)
+        self.assertEqual(found("Undefined name 'panic'.", comparison.Entry("long/*", "invalid", "why")), 1)
+
     def test_an_entry_ends_with_the_repair_that_it_waits_for(self) -> None:
         original = comparison.REVIEWED
         self.addCleanup(setattr, comparison, "REVIEWED", original)

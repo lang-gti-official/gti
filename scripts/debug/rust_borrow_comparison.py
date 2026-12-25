@@ -32,9 +32,11 @@ one of its programs fails the run too.
 and stand beside today's; neither replaces the other. A run fails if the new checker
 accepts a program that Rust rejects or that misbehaves, if either compiler crashes, or if a
 function with rustc's error is accepted in a program that cannot be judged as a whole.
-`rust_borrow_without_proof.json` lists the shapes of which the new checker judges no wrong or
-no right program yet, and a full run compares it. Only programs that today's checker
-accepts can be built, so only those are run.
+`rust_borrow_judged.json` says how many pairs of each shape it judged as rustc does on a
+named commit, and which right pairs it rejects; a full run fails if the first number falls
+or the second list is not exact. `rust_borrow_without_proof.json` lists the shapes of which
+the new checker judges no wrong or no right program yet, and a full run compares it. Only
+programs that today's checker accepts can be built, so only those are run.
 
 A program GTI accepts and Rust rejects is also run at -O0 and -O3. A result other
 than 0 proves the problem; 0 proves nothing. A sample of the accepted programs, which
@@ -91,6 +93,7 @@ from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, C
                                      render, render_raw, sample, shape_of, shapes)
 
 ROOT = Path(__file__).resolve().parents[2]
+JUDGED = Path(__file__).resolve().parent / "rust_borrow_judged.json"
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
 ONE_SIDED = Path(__file__).resolve().parent / "rust_borrow_one_sided.json"
 UNDETECTED = Path(__file__).resolve().parent / "rust_borrow_undetected.json"
@@ -126,6 +129,14 @@ RESTRICTIONS = re.compile(
     r"|Raw construction cannot store checked borrowed state"
     r"|std::move requires a movable value, but type 'unknown'"
     r"|Type '.*' does not satisfy concept 'std::(relocatable|storage_element|movable)<")
+
+# Refusals with other codes that are about borrows as well, or about the backend. Any other
+# refusal means that the program is not valid GTI, so it compares nothing.
+NOT_OURS = re.compile(
+    r"Override reference lifetime must use the same borrow origin"
+    r"|A consuming method of a class whose cleanup uses its stored references cannot return a borrow"
+    r"|This task may still be owned where its owner is destroyed"
+    r"|The selected backend does not yet support this valid GTI program")
 
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
 CRASHED, OVER_LIMIT = "crash", "over limit"
@@ -643,13 +654,71 @@ class Entry:
 def load_reviewed(path: Path) -> list[Entry]:
     entries = [Entry(**item) for item in json.loads(path.read_text(encoding="utf-8"))]
     for entry in entries:
-        if entry.outcome not in (UNSOUND, RELATION, STRICT, CRASH):
+        if entry.outcome not in (UNSOUND, RELATION, STRICT, CRASH, INVALID):
             raise ValueError(f"{entry.match}: unknown outcome {entry.outcome!r}")
         if not entry.reason.strip():
             raise ValueError(f"{entry.match}: a reviewed difference needs a reason")
         if entry.new and not entry.until:
             raise ValueError(f"{entry.match}: what the new checker accepts needs the program that ends the excuse")
     return entries
+
+
+def judged_by_shape(results: list[Result]) -> dict[str, list[int]]:
+    """By shape: wrong pairs that the new checker rejects, of how many; right ones that it accepts, of how many."""
+    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    for result in results:
+        if result.rust.kind in (REJECT, ACCEPT):
+            at = 0 if result.rust.kind == REJECT else 2
+            row = counts[shape_of(parse_key(result.key))]
+            row[at] += bool(result.new) and result.new.kind == result.rust.kind
+            row[at + 1] += 1
+    return dict(counts)
+
+
+def pairs_since(counts: dict[str, list[int]], recorded: dict) -> str:
+    """How the pairs of this run differ from those of the recorded one."""
+    before, now = ({shape: row[1] + row[3] for shape, row in rows.items()} for rows in (recorded["shapes"], counts))
+    changed = [f"{now.get(s, 0) - before.get(s, 0):+} {s}" for s in sorted({*before, *now})
+               if now.get(s, 0) != before.get(s, 0)]
+    return f"{sum(before.values())} on {recorded['commit']}" + "".join(f", {text}" for text in changed)
+
+
+def check_judged(results: list[Result], recorded: dict) -> list[str]:
+    """What the new checker judged as rustc does on the recorded commit and no longer does, and new wrong rejections."""
+    counts, failures = judged_by_shape(results), []
+    for shape, row in recorded["shapes"].items():
+        now = counts.get(shape, [0, 0, 0, 0])
+        for at, what in ((0, "rejected wrong"), (2, "accepted right")):
+            if now[at] < row[at]:
+                failures.append(f"fewer {what} pairs of {shape}: {now[at]} of {now[at + 1]}, "
+                                f"and on {recorded['commit']} {row[at]} of {row[at + 1]}")
+    rejected = [r.key for r in results if r.new_outcome == STRICT and not find_route(parse_key(r.key).route).difference]
+    listed = recorded["too_strict"]
+    if any(not entry["reason"] for entry in listed):
+        raise ValueError("a listed wrong rejection needs a reason")
+    failures += [f"{NEW} rejects a right pair that is not on the list: {key}" for key in rejected
+                 if not any(fnmatchcase(key, entry["match"]) for entry in listed)]
+    failures += [f"stale entry of a wrong rejection: {entry['match']}" for entry in listed
+                 if not any(fnmatchcase(key, entry["match"]) for key in rejected)]
+    return failures
+
+
+def not_counted(results: list[Result]) -> list[str]:
+    """What would otherwise only be a number in a column."""
+    found = [f"rustc refuses it for a reason that is not about borrows: {r.key}: {r.rust.message[:110]}"
+             for r in results if r.rust.kind == OTHER]
+    found += [f"the report of {NEW} contradicts itself or the program: {r.key}: {r.new.message[:110]}"
+              for r in results if r.new and NOT_JUDGED in (r.new.kind, r.new.beside_error)]
+    # A right program that misbehaves is compiled wrongly, or both checkers and rustc's twin miss its fault.
+    return found + [f"rustc accepts it, and the program misbehaves: {r.key}" for r in results
+                    if r.rust.kind == ACCEPT and r.misbehaves]
+
+
+def not_gti(results: list[Result], entries: list[Entry]) -> list[str]:
+    """The pairs whose program GTI refuses for a reason of its own: a mistake in the generator."""
+    return [f"not valid GTI, so it compares nothing: {r.key}: {r.gti.message[:110]}" for r in results
+            if r.gti.kind == OTHER and not NOT_OURS.match(r.gti.message)
+            and not (r.outcome == INVALID and explain(r, entries))]
 
 
 def expired(entries: list[Entry], tools: Tools) -> list[Entry]:
@@ -1100,6 +1169,8 @@ def run(args: argparse.Namespace) -> int:
     unexplained = [r for r in differences if explained[id(r)] is None]
     counts = Counter(r.outcome for r in results)
     print(f"{len(results)} pairs; {version or invoke([rustc, '--version'], ROOT)[1].strip()}")
+    if args.new and args.only == ["*"]:
+        print("  " + pairs_since(judged_by_shape(results), json.loads(JUDGED.read_text(encoding="utf-8"))))
     print(f"  {'':<14}" + "".join(f"{checker:>18}" for checker in checkers))
     for name in OUTCOMES:
         print(f"  {name:<14}" + "".join(
@@ -1227,8 +1298,9 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"ambiguous, one of the functions `{'`, `'.join(r.blamed_as(AMBIGUOUS))}` is accepted: {r.key}"
               for r in results if r.blamed_as(AMBIGUOUS)]
     kinds += [f"{found}: {r.key}" for r in results for found in crashes(r)]
+    kinds += not_gti(results, entries) + not_counted(results)
     if args.new and complete and not args.sample:
-        kinds += check_proof(results)
+        kinds += check_proof(results) + check_judged(results, json.loads(JUDGED.read_text(encoding="utf-8")))
     kinds += [f"record rustc's verdict again, it does not name the function with the error: {r.key}"
               for r in results if r.new and r.new.accepted and FUNCTION in r.rust.blamed and not r.rust.functions]
     kinds += [f"{NEW} accepts it but for today's error, and rustc does not: {r.key}"

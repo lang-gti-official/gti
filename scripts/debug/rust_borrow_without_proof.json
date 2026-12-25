@@ -1,6 +1,6 @@
 {
  "commit": "9e8f1b7c8",
- "about": "Measured on 9e8f1b7c8 over 15,200 pairs. `first` is what must be covered before a pair can be judged. The messages have the numbers of #1495. What is behind today's refusal comes from an older run with past-refusals.",
+ "about": "Measured on 9e8f1b7c8 over 15,200 pairs. `first` is what must be covered before a pair can be judged. The messages have the numbers of #1495. What is behind today's refusal comes from a run with past-refusals on the same commit, for results_only, quiet_member and callable_owns_list; the rest is from an older one.",
  "types with lifetimes": "a lifetime written in the body, a member whose lifetimes are not kept, a name that can bring a lifetime",
  "no_wrong_pair_rejected": [
   {
@@ -108,7 +108,7 @@
    "first": [
     "today's S2127"
    ],
-   "refused_today": "20, never run with past-refusals"
+   "refused_today": "20: 16 rejected behind it, 4 `explicit return-borrow` errors"
   }
  ],
  "no_right_pair_accepted": [
@@ -189,7 +189,7 @@
    "first": [
     "types with lifetimes"
    ],
-   "refused_today": "13, never run with past-refusals"
+   "refused_today": "13: 3 unsupported behind it, 10 stop at a second refusal"
   },
   {
    "shape": "from_temporary",
@@ -288,7 +288,7 @@
    "first": [
     "closures"
    ],
-   "refused_today": "16 by S2018 and S2019, never run with past-refusals"
+   "refused_today": "48 by S2018 and S2019; no setting overlooks these two"
   },
   {
    "shape": "stored_function",
@@ -369,7 +369,7 @@
    "first": [
     "today's S2127"
    ],
-   "refused_today": "30, never run with past-refusals"
+   "refused_today": "30: 6 accepted behind it, 12 unsupported, 12 `explicit return-borrow` errors"
   },
   {
    "shape": "disjoint_cursor",

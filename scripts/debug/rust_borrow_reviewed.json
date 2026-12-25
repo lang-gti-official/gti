@@ -242,5 +242,26 @@
     "reason": "GTI copies the object instead of calling the declared `operator=`, and a copy onto itself is right. The entry ends with the repair: a compiler that calls the operator must reject these pairs. `until` is an assignment that only such a compiler accepts.",
     "new": true,
     "until": "class Num {\npublic:\n  mut int n = 0;\n  Num() = default;\n  void operator=(int o) mut { this.n = o; }\n};\nclass Two {\npublic:\n  mut Num a{};\n  Two() = default;\n};\nint main() {\n  mut Two w{};\n  w.a = 5;\n  return w.a.n - 5;\n}\n"
+  },
+  {
+    "match": "*/declared_operator.assign_*_part/*",
+    "outcome": "invalid",
+    "issue": 1499,
+    "reason": "GTI doesn't find an `operator=` that takes a reference. The programs are valid once it does.",
+    "until": "class Num {\npublic:\n  mut int n = 0;\n  Num() = default;\n  void operator=(int o) mut { this.n = o; }\n};\nclass Two {\npublic:\n  mut Num a{};\n  Two() = default;\n};\nint main() {\n  mut Two w{};\n  w.a = 5;\n  return w.a.n - 5;\n}\n"
+  },
+  {
+    "match": "*/declared_operator.keeps_assign_field_*/*",
+    "outcome": "invalid",
+    "issue": 1499,
+    "reason": "GTI doesn't find an `operator=` for another type if the target is a field or an element. The programs are valid once it does.",
+    "until": "class Num {\npublic:\n  mut int n = 0;\n  Num() = default;\n  void operator=(int o) mut { this.n = o; }\n};\nclass Two {\npublic:\n  mut Num a{};\n  Two() = default;\n};\nint main() {\n  mut Two w{};\n  w.a = 5;\n  return w.a.n - 5;\n}\n"
+  },
+  {
+    "match": "*/declared_operator.keeps_assign_element_*/*",
+    "outcome": "invalid",
+    "issue": 1499,
+    "reason": "GTI doesn't find an `operator=` for another type if the target is a field or an element. The programs are valid once it does.",
+    "until": "class Num {\npublic:\n  mut int n = 0;\n  Num() = default;\n  void operator=(int o) mut { this.n = o; }\n};\nclass Two {\npublic:\n  mut Num a{};\n  Two() = default;\n};\nint main() {\n  mut Two w{};\n  w.a = 5;\n  return w.a.n - 5;\n}\n"
   }
 ]
