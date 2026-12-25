@@ -912,7 +912,7 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
 # The shapes whose bodies are closures, stored callables, methods or overrides.
 BESIDE_UNSAFE = frozenset((
     "capture_copy", "capture_reference", "store_into_capture", "initialized_capture",
-    "stored_function", "called_through_value", "interface_owner", "erased_reference",
+    "stored_function", "called_through_value", "erased_swap", "interface_owner", "erased_reference",
     "virtual_store", "override_keeps", "override_returns", "method_result", "held_or_own",
     "own_name", "late_receiver", "in_object", "base_field", "construct"))
 UNRELATED = "unsafe { free(nullptr); }"

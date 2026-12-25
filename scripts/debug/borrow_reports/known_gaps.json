@@ -879,6 +879,36 @@
    "name": "k1_h14_bad_loop_with_join",
    "got": "reject",
    "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
+  },
+  {
+   "name": "i1092_erased_assigned_beside_unsafe",
+   "got": "accept",
+   "report": "#1092"
   }
  ],
  "new": [

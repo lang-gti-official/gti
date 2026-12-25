@@ -847,8 +847,12 @@ def run(args: argparse.Namespace) -> int:
         if any(r.beside for r in results):
             line, changed = unsafe_blocks(results, checker)
             print(f"  the same verdict beside an unrelated unsafe block from {checker}: {line}")
-            unsafe_failures += [f"an unrelated unsafe block changes the verdict of {checker}: "
-                                f"{key}" for key in changed]
+            told = [f"an unrelated unsafe block changes the verdict of {checker}: {key}"
+                    for key in changed]
+            if checker == checkers[-1]:  # beside a new checker, today's only gets a list
+                unsafe_failures = told
+            elif told:
+                print("    " + "\n    ".join(told))
     proven = sum(r.misbehaves for r in results)
     print(f"  {proven} accepted programs misbehave when they run")
     for checker in checkers:

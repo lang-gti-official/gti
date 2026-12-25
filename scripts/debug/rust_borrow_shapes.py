@@ -205,6 +205,23 @@ def makes(name: str, store: str, rust: str, functions=NONE, read=Pair("call()", 
     """Not repeatable: the borrow and what keeps it are made in the same scope."""
     return variant(name, functions, NONE, T(store, rust), read, repeatable=False, **options)
 
+# A stored callable that swaps its two arguments. Nothing in its type says that it does.
+LISTS = ("(mut std::vector<$H(e)>&, mut std::vector<$H(e)>&)",
+         "(&mut Vec<$H(x)>, &mut Vec<$H(x)>) -> i32")
+SWAPS = ("[](mut std::vector<$H(e)>& a, mut std::vector<$H(e)>& b) -> int { a.swap(b); return 1; }",
+         "Box::new(|a, b| { std::mem::swap(a, b); 1 })")
+FUNCTION = (f"std::function<int{LISTS[0]}>", f"Box<dyn for<'x> Fn{LISTS[1]}>")
+MOVE_ONLY = (f"std::move_only_function<int{LISTS[0]} mut>", f"Box<dyn for<'x> FnMut{LISTS[1]}>")
+FILL = ("mut std::vector<$H(_)> from{}; from.push_back($M($O;_));",
+        "let mut from = Vec::new(); from.push($M($O;_));")
+
+
+def swapped(name: str, functions: tuple[str, str], gti: str, rust: str) -> Route:
+    """The borrow gets into `out` only by a call of a stored callable."""
+    return variant(name, T(*functions), vector("$H(_)"),
+                   T(f"{{ {gti} }}", f"{{ {rust} }}"), FIRST, OUT,
+                   imports=("std.functional", "std.utility"))
+
 
 CLOSURES = Group(
     "`[c]` is a `move` closure over a copy, `[&o]` and `[mut &o]` are closures that borrow. "
@@ -279,6 +296,49 @@ CLOSURES = Group(
                       "{ $L let c = $M($l;_);\n    out.push(Box::new(move || read(&c))); }"),
                     CALL_FIRST, OUT, never=True, inner=True, holders=COPYABLE,
                     imports=("std.functional",)))),
+        Shape("erased_swap", (
+            swapped("result", ("", ""),
+                    f"mut {MOVE_ONLY[0]} call{{{SWAPS[0]}}}; {FILL[0]} int done = call(out, from);",
+                    f"let mut call: {MOVE_ONLY[1]} = {SWAPS[1]}; {FILL[1]} call(&mut out, &mut from);"),
+            swapped("field", (
+                f"class Keeper {{\npublic:\n  mut {MOVE_ONLY[0]} call;\n"
+                f"  Keeper(mut {MOVE_ONLY[0]} call) : call(std::move(call)) {{}}\n}};\n",
+                f"struct Keeper {{ call: {MOVE_ONLY[1]} }}\n"),
+                    f"mut Keeper keeper{{{MOVE_ONLY[0]}({SWAPS[0]})}}; {FILL[0]} "
+                    "int done = keeper.call(out, from);",
+                    f"let mut keeper = Keeper {{ call: {SWAPS[1]} }}; {FILL[1]} "
+                    "(keeper.call)(&mut out, &mut from);"),
+            swapped("in_vector", ("", ""),
+                    f"mut std::vector<{FUNCTION[0]}> calls{{}}; "
+                    f"calls.push_back({FUNCTION[0]}({SWAPS[0]})); {FILL[0]} "
+                    "int done = calls[0u64](out, from);",
+                    f"let calls: Vec<{FUNCTION[1]}> = vec![{SWAPS[1]}]; {FILL[1]} "
+                    "calls[0](&mut out, &mut from);"),
+            swapped("captured", ("", ""),
+                    f"mut {FUNCTION[0]} first{{{SWAPS[0]}}};\n    mut {MOVE_ONLY[0]} call{{"
+                    "[first = std::move(first)](mut std::vector<$H(e)>& a, mut std::vector<$H(e)>& b) -> int "
+                    f"{{ return first(a, b); }}}}; {FILL[0]} int done = call(out, from);",
+                    f"let first: {FUNCTION[1]} = {SWAPS[1]};\n    let call: {FUNCTION[1]} = "
+                    f"Box::new(move |a, b| first(a, b)); {FILL[1]} call(&mut out, &mut from);"),
+            swapped("called_by_function", (
+                f"int run({FUNCTION[0]}& call, mut std::vector<$H(e)>& a, mut std::vector<$H(e)>& b) "
+                "{ return call(a, b); }\n",
+                f"fn run<'a>(call: &{FUNCTION[1]}, a: &mut Vec<$H(a)>, b: &mut Vec<$H(a)>) -> i32 "
+                "{ call(a, b) }\n"),
+                    f"{FUNCTION[0]} call{{{SWAPS[0]}}}; {FILL[0]} int done = run(call, out, from);",
+                    f"let call: {FUNCTION[1]} = {SWAPS[1]}; {FILL[1]} run(&call, &mut out, &mut from);"),
+            swapped("through_function", (
+                f"{FUNCTION[0]} same({FUNCTION[0]} call) {{ return call; }}\n",
+                f"fn same(call: {FUNCTION[1]}) -> {FUNCTION[1]} {{ call }}\n"),
+                    f"{FUNCTION[0]} call = same({FUNCTION[0]}({SWAPS[0]})); {FILL[0]} "
+                    "int done = call(out, from);",
+                    f"let call = same({SWAPS[1]}); {FILL[1]} call(&mut out, &mut from);"),
+            swapped("assigned", ("", ""),
+                    f"mut {FUNCTION[0]} call{{[](mut std::vector<$H(e)>& a, mut std::vector<$H(e)>& b)"
+                    f" -> int {{ return 0; }}}};\n    call = {FUNCTION[0]}({SWAPS[0]}); {FILL[0]} "
+                    "int done = call(out, from);",
+                    f"let mut call: {FUNCTION[1]} = Box::new(|_, _| 0);\n    call = {SWAPS[1]}; "
+                    f"{FILL[1]} call(&mut out, &mut from);"))),
         Shape("called_through_value", (
             *(variant(name, T(*KEEP), vector("$H(_)"),
                       T(f"{{ {kind}<void(mut std::vector<$H(e)>&, $E)> call{{keep}}; call(out, $O); }}",
