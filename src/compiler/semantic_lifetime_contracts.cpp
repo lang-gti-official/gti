@@ -2054,9 +2054,6 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   const Expr *returned = value;
   while (const auto *group = exprAs<Grouping>(returned))
     returned = group->expression().get();
-  // A reference parameter is well formed only when every region its
-  // referent's type carries outlives the reference's own (Rust's implied
-  // bounds): `Pair<a>&<b>` implies that `a` outlives `b`.
   // A caller can store a borrow through a `mut` result, and does not see that
   // it reaches what the argument refers to. Such a result keeps needing a
   // declared relation when it can hold a borrow.
@@ -2076,6 +2073,9 @@ auto SemanticVisitor::Impl::validateRegionFlow(
     }
     return false;
   }();
+  // A reference parameter is well formed only when every region its
+  // referent's type carries outlives the reference's own (Rust's implied
+  // bounds): `Pair<a>&<b>` implies that `a` outlives `b`.
   const auto relations = [&] {
     auto relations = declaredOutlives(syntax.requiresClause());
     if (storesThroughResult)

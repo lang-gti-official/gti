@@ -14919,7 +14919,11 @@ private:
           if (const MirLoan *held =
                   output.findLoan(loanForValue(arguments[parameter]));
               held != nullptr && held->kind == MirLoanKind::Stored &&
-              !held->entry && held->source == source && !held->carriers.empty())
+              !held->entry && held->source == source &&
+              !held->carriers.empty() &&
+              // A container result copies what a plain shared group refers to
+              // and does not need the carrier that lent it.
+              !(opaqueBorrowResult(value) && plainSharedDependency(held->id)))
             through = held->id;
         if (source != 0 &&
             (source != origin ||
