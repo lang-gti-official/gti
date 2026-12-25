@@ -1,0 +1,46 @@
+// A constructor can build an enum around a borrowing object and store it in a
+// field (#1395). An enum with cleanup is still dropped when the body fails.
+//@ run-pass
+//@ stdout: drop 1
+import std.format;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+class Sink<lifetime a> {
+  mut std::vector<Wrap<a>> items{};
+public:
+  Sink(int&<a> x) { this.items.push_back(Wrap<a>::some(View<a>(x))); }
+  int count() { return int(this.items.size()); }
+};
+class Direct<lifetime a> {
+  Wrap<a> wrap;
+public:
+  Direct(int&<a> x) : wrap(Wrap<a>::some(View<a>(x))) {}
+};
+class Loud<lifetime a> {
+public:
+  int&<a> value;
+  Loud(int&<a> value) : value(value) {}
+  ~Loud() { std::println("drop {}", this.value); }
+};
+enum class Owner<lifetime a> { none, some(Loud<a> loud) };
+class Maker<lifetime a> {
+public:
+  mut int done = 0;
+  Maker(int&<a> x) {
+    Owner<a> owner = Owner<a>::some(Loud<a>(x));
+    this.done = 1;
+  }
+};
+
+int main() {
+  int number = 1;
+  Sink<_> sink{number};
+  Direct<_> direct{number};
+  Maker<_> maker{number};
+  return sink.count() == 1 && maker.done == 1 ? 0 : 1;
+}

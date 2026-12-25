@@ -13658,6 +13658,9 @@ bool mirBodyRoutesFailureEdges(const MirBody &body) {
                 instruction.constructorTarget &&
                 instruction.constructorKind == ConstructorKind::Ordinary)) &&
               instruction.callSite != 0) ||
+             // A payload construction hands them to the enum it makes, a value
+             // of this body whose own cleanup, if any, is tracked by itself.
+             stagedPayloadConstruction(instruction) ||
              // A base initializer hands its prepared parameters to the
              // selected base constructor as a construction does.
              (instruction.kind == MirInstructionKind::InitializeBase &&

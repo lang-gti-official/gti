@@ -1,0 +1,31 @@
+// The caller of a constructor that stores such an enum cannot change or drop the
+// borrowed value while the object is used (#1395).
+//@ check-fail
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+class Good<lifetime a> {
+  mut std::vector<Wrap<a>> items{};
+public:
+  Good(int&<a> x) { this.items.push_back(Wrap<a>::some(View<a>(x))); }
+  int count() { return int(this.items.size()); }
+};
+int changed() {
+  mut int number = 1;
+  Good<_> good{number};
+  number = 2;  //~ ERROR GTI-S2017
+  return good.count();
+}
+int ended() {
+  mut std::vector<Good<_>> kept{};
+  {
+    int number = 1;
+    kept.push_back(Good<_>(number));
+  }
+  return kept[0u64].count();  //~ ERROR GTI-S2017
+}
+int main() { return 0; }
