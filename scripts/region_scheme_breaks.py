@@ -264,8 +264,8 @@ brk('storage: a ref_cell is declared too','  return impl.isStorageLibraryUnit(in
     return true;
   return impl.isStorageLibraryUnit(info.sourceUnit) &&''')
 brk('storage: every raw pointer is declared','const bool owns = ownsPointees(*scheme);','const bool owns = BROKEN || ownsPointees(*scheme);')
-brk('storage: raw_buffer is not declared','         (info.name.lexeme == "raw_buffer" ||','         ((info.name.lexeme == "raw_buffer" && !BROKEN) ||')
-brk('storage: sparse_slots is not declared','          info.name.lexeme == "sparse_slots");','          (info.name.lexeme == "sparse_slots" && !BROKEN));')
+for one in ('raw_buffer', 'sparse_slots'):
+    brk(f'storage: {one} is not declared','         std::find(elementStorageClasses.begin(),',f'         !(BROKEN && info.name.lexeme == "{one}") &&\n         std::find(elementStorageClasses.begin(),')
 brk('storage: the name alone declares','''  return impl.isStorageLibraryUnit(info.sourceUnit) &&
          info.namespaceScope == std::vector<std::string>{"gti_internal"} &&''','''  return (BROKEN || impl.isStorageLibraryUnit(info.sourceUnit)) &&
          (BROKEN ||

@@ -62,7 +62,7 @@ brk('variance: behind a `mut` reference is covariant', TYPES,
 brk('variance: behind a writable pointer is covariant', TYPES,
     'type.pointerAccess == AccessMode::Mutable', 'type.pointerAccess == AccessMode::Mutable && !BROKEN')
 brk('variance: every type argument is covariant', TYPES,
-    'variance = parameter.variance;', 'variance = BROKEN ? RegionVariance::Covariant : parameter.variance;')
+    '                             : parameter.variance;', '                             : BROKEN ? RegionVariance::Covariant : parameter.variance;')
 brk('variance: the outer type does not count', TYPES,
     '  return outer == inner ? Covariant : Contravariant;', '  if (BROKEN) return inner;\n  return outer == inner ? Covariant : Contravariant;')
 

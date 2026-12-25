@@ -3106,9 +3106,12 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
 // The language has no static storage that depends on a type parameter: a static
 // member of a generic class (GTI-S2039), a static local in a generic body
 // (GTI-S2057) and a generic global are all refused. Whoever adds one must make
-// it count here. Another definition of the class for some arguments may store
-// something, so a class that has one is not counted. Nor is a type that the
-// compiler computes from its arguments: it stands for another type.
+// it count here. Also refused are a member type reached through a type
+// parameter and a class nested in a generic one. If either is ever allowed, it
+// is a type computed from an argument that may not change. Another definition
+// of the class for some arguments may store something, so a class that has one
+// is not counted. Nor is a type that the compiler computes from its arguments:
+// it stands for another type.
 bool SemanticVisitor::Impl::RegionSchemes::storesNothing(ClassId id) const {
   const ClassInfo &info = impl.classInfo(id);
   return info.compilerCapability == CompilerCapabilityTypeKind::None &&
@@ -3131,8 +3134,8 @@ bool SemanticVisitor::Impl::RegionSchemes::ownsPointees(
   const ClassInfo &info = impl.classInfo(scheme.owner.id);
   return impl.isStorageLibraryUnit(info.sourceUnit) &&
          info.namespaceScope == std::vector<std::string>{"gti_internal"} &&
-         (info.name.lexeme == "raw_buffer" ||
-          info.name.lexeme == "sparse_slots");
+         std::find(elementStorageClasses.begin(), elementStorageClasses.end(),
+                   info.name.lexeme) != elementStorageClasses.end();
 }
 
 void SemanticVisitor::Impl::RegionSchemes::solveVariance(

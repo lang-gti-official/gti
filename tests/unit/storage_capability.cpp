@@ -4,6 +4,7 @@
 // reference. This case reads the source of the two classes and pins that.
 #include "gti/driver/native_toolchain.h"
 #include "gti/lexer.h"
+#include "gti/region_scheme.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -139,8 +140,9 @@ GTI_UNIT_TEST(storage_capability_reads) {
   std::ifstream input(path);
   const std::string source{std::istreambuf_iterator<char>(input), {}};
   int failures = 0;
-  for (const std::string owner : {"raw_buffer", "sparse_slots"})
-    if (const std::string found = problems(source, owner); !found.empty()) {
+  for (const std::string_view owner : lang::elementStorageClasses)
+    if (const std::string found = problems(source, std::string(owner));
+        !found.empty()) {
       std::cerr << found;
       ++failures;
     }

@@ -13,10 +13,12 @@
 
 #include "gti/semantic_core.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -26,6 +28,11 @@
 namespace lang {
 
 enum class IntrinsicKind;
+
+// The classes of `gti_internal` that own the elements behind their raw pointer
+// (LC-4). tests/unit/storage_capability.cpp pins what that needs of them.
+inline constexpr std::array<std::string_view, 2> elementStorageClasses{
+    "raw_buffer", "sparse_slots"};
 
 // Indexes RegionScheme::regions. Region 0 of every scheme is `static`.
 using SchemeRegion = std::uint32_t;
