@@ -263,6 +263,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->onProgram = onConstantProgram;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -4065,6 +4066,8 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     validateOperatorDeclaration(stmt, methodDeclaration);
     if (functionInfo != nullptr && !instanceAnalysisActive)
       validateSignatureRegions(stmt, *functionInfo);
+    if (functionInfo != nullptr)
+      validateWrittenTextOverride(stmt, *functionInfo);
   }
   // RFC 0004: a signature whose elision yields a complete contract has one.
   const bool hasReturnBorrowSummary =

@@ -2982,8 +2982,12 @@ std::optional<std::filesystem::path>
 verifiedFunctionStamp(std::string_view key) {
 #if defined(__APPLE__) || defined(__linux__)
   const auto uid = ::geteuid();
-  const auto directory = std::filesystem::path("/tmp") /
-                         ("gti-verified-functions-" + std::to_string(uid));
+  // All projects of a user share these buckets, so one can cost another its
+  // saved results (#1450). A test sets a directory of its own.
+  const char *own = std::getenv("GTI_VERIFIED_STAMP_ROOT");
+  const auto directory =
+      std::filesystem::path(own && *own == '/' ? own : "/tmp") /
+      ("gti-verified-functions-" + std::to_string(uid));
   if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST)
     return std::nullopt;
   struct stat st{};
@@ -5657,7 +5661,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         // earlier entry valid. Compile the native inputs and link them again.
         const auto &native = request.nativeInputs();
         const bool relinks =
-            object && !library && !request.compilation().program().testSuite &&
+            !regionCheckRequested() && object && !library &&
+            !request.compilation().program().testSuite &&
             !request.compilation().optimizationOutputs().requested() &&
             (!native.cSources.empty() || !native.cppSources.empty() ||
              !native.libraryFiles.empty() || !native.libraries.empty() ||

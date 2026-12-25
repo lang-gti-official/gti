@@ -1,0 +1,12 @@
+// A build that only links again takes its GTI objects from an earlier one and
+// analyses nothing. With the RFC 0021 check it compiles, so that every linked
+// body is judged.
+env GTI_REGION_CHECK=all
+$ gti build --verbose
+stderr: region-check body main
+!stderr: NOT JUDGED
+$ cp changed.c answer.c
+$ gti build --verbose
+stderr: region-check body main
+!stderr: reused compiled GTI object
+!stderr: NOT JUDGED

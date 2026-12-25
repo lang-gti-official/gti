@@ -1,0 +1,19 @@
+// An override keeps the lifetime its root writes.
+import std.string;
+class Root {
+public:
+  Root() {}
+  virtual std::string_view<a> pick<lifetime a>(std::string_view<a> text) { return text; }
+};
+class Own : public Root {
+  std::string title;
+public:
+  Own() : Root(), title("ab") {}
+  std::string_view<a> pick<lifetime a>(std::string_view<a> text) override {
+    return this.title.view();  //~ ERROR GTI-S2045
+  }
+};
+int main() {
+  Own own{};
+  return int(own.pick("cd").size()) - 2;
+}

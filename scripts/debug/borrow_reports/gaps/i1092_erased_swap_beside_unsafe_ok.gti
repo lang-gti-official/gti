@@ -1,5 +1,4 @@
 // #1092: The owner outlives both lists.
-//@ check-pass
 import std.functional;
 import std.string;
 import std.vector;

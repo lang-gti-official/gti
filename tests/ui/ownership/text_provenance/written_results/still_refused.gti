@@ -1,0 +1,30 @@
+// The body check cannot tell a parameter's own storage from what it holds, so a
+// written lifetime on text needs inputs that are text or a read-only string.
+import std.string;
+class Holder<lifetime a> {
+  std::string own{"ab"};
+  std::string_view<a> text;
+public:
+  Holder(std::string_view<a> text) : text(text) {}
+  std::string_view<this> mine() { return this.own.view(); }
+};
+std::string_view<a> own_storage<lifetime a>(Holder<a>& holder) {
+  return holder.mine();  //~ ERROR GTI-S2045
+}
+std::string_view<a> by_value<lifetime a>(Holder<a> holder) {
+  return holder.mine();  //~ ERROR GTI-S2045
+}
+std::string_view<a> beside_text<lifetime a>(std::string_view<a> text, Holder<a>& holder) {
+  return text;  //~ ERROR GTI-S2045
+}
+std::string_view<a> referenced<lifetime a, lifetime b>(std::string_view<a>&<b> text) {
+  return text;  //~ ERROR GTI-S2045
+}
+std::string_view<a> exclusive<lifetime a>(mut std::string&<a> text) {
+  return text.view();  //~ ERROR GTI-S2045
+}
+std::string_view<a> longer<lifetime a, lifetime b>(std::string_view<a> text, Holder<b>& holder)
+    requires outlives<b, a> {
+  return text;  //~ ERROR GTI-S2045
+}
+int main() { return 0; }

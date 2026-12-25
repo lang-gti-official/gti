@@ -7,6 +7,8 @@
 #include "gti/semantic_model.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include <map>
 #include <sstream>
 
@@ -34,6 +36,11 @@ bool omitted(const HirProgram &hir, MirBodyAddress address) {
   default:
     return false;
   }
+}
+
+std::string at(const Token &token) {
+  return std::string(token.lexeme) + " (" + std::string(token.source.text()) +
+         ":" + std::to_string(token.position) + ")";
 }
 
 // One of several bodies that share a name. Which is which is not known, only
@@ -124,10 +131,6 @@ private:
     const auto &rows = hir.classInstances();
     return id && id <= rows.size() ? &rows[id - 1] : nullptr;
   }
-  static std::string at(const Token &token) {
-    return std::string(token.lexeme) + " (" + std::string(token.source.text()) +
-           ":" + std::to_string(token.position) + ")";
-  }
   template <class Row> static std::string named(const Row *row) {
     if constexpr (requires { row->source->name(); }) {
       if (row && row->source)
@@ -141,6 +144,76 @@ private:
 };
 
 } // namespace
+
+bool ConstantBodies::Row::sameBody(const Row &other) const {
+  return kind == other.kind && source == other.source && types == other.types &&
+         values == other.values;
+}
+
+std::vector<ConstantBodies::Row>
+ConstantBodies::rows(const HirProgram &program) {
+  std::vector<Row> found;
+  const auto add = [&](MirBodyKind kind, const auto &row, HirClassInstanceId of,
+                       std::string name) {
+    if (row.bodyOmitted || !row.source || !row.source->body())
+      return;
+    Row one{kind, row.source, {}, {}, std::move(name)};
+    const auto take = [&](const auto &arguments) {
+      one.types.insert(one.types.end(), arguments.typeArguments.begin(),
+                       arguments.typeArguments.end());
+      one.values.insert(one.values.end(), arguments.valueArguments.begin(),
+                        arguments.valueArguments.end());
+    };
+    if (of && of <= program.classInstances().size())
+      take(program.classInstances()[of - 1]);
+    if constexpr (requires { row.typeArguments; })
+      take(row);
+    found.push_back(std::move(one));
+  };
+  for (const auto &row : program.functionInstances())
+    if (row.source)
+      add(MirBodyKind::Function, row, row.owner.value_or(0),
+          at(row.source->name()));
+  for (const auto &row : program.constructorInstances())
+    if (row.source)
+      add(MirBodyKind::Constructor, row, row.owner,
+          "constructor " + at(row.source->name()));
+  for (const auto &row : program.destructorInstances())
+    if (row.source)
+      add(MirBodyKind::Destructor, row, row.owner,
+          "destructor " + at(row.source->name()));
+  // A closure in two instances of a generic function counts as one if its own
+  // types are the same. The function around it has a row of its own.
+  for (const auto &row : program.lambdaInstances())
+    if (row.source)
+      found.push_back({MirBodyKind::Lambda,
+                       row.source,
+                       row.parameterTypes,
+                       {},
+                       "closure " + at(row.source->bracket())});
+  return found;
+}
+
+void ConstantBodies::note(const HirProgram &constant,
+                          const FunctionDecl *entry) {
+  for (Row &row : rows(constant))
+    if (row.source != entry &&
+        std::ranges::none_of(
+            noted, [&](const Row &known) { return known.sameBody(row); }))
+      noted.push_back(std::move(row));
+}
+
+std::vector<std::string>
+ConstantBodies::notIn(const HirProgram &program) const {
+  const auto present = rows(program);
+  std::vector<std::string> names;
+  for (const Row &row : noted)
+    if (std::ranges::none_of(present,
+                             [&](const Row &one) { return one.sameBody(row); }))
+      names.push_back(row.name);
+  std::ranges::sort(names);
+  return names;
+}
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
                         RegionCheckReport &report) {
@@ -217,6 +290,37 @@ std::string formatLinkedBodies(const FrontendResult &built,
   for (const std::string &name : missing)
     out << "region-check NOT JUDGED: " << name << '\n';
   return out.str();
+}
+
+std::optional<std::string> settleRegionCheckSetting() {
+  const char *const set = std::getenv("GTI_REGION_CHECK");
+  if (!set)
+    return std::nullopt;
+  const std::string_view value = set;
+  static constexpr std::string_view on[] = {"1",
+                                            "all",
+                                            "beside-errors",
+                                            "all,beside-errors",
+                                            "past-refusals",
+                                            "all,past-refusals"};
+  if (std::ranges::find(on, value) != std::end(on))
+    return std::nullopt;
+  if (value.empty() || value == "0" || value == "off") {
+    ::unsetenv("GTI_REGION_CHECK");
+    return std::nullopt;
+  }
+  std::string message =
+      "unknown value '" + std::string(value) + "' of GTI_REGION_CHECK; use ";
+  for (const std::string_view one : on)
+    message += std::string(one) + ", ";
+  return message + "or 0 or off for no check";
+}
+
+void printUncompiledBuildScript(const std::filesystem::path &script) {
+  if (regionCheckRequested())
+    std::cerr << "region-check NOT JUDGED: this command does not compile the "
+                 "build script "
+              << script.string() << '\n';
 }
 
 } // namespace lang

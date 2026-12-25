@@ -3353,6 +3353,12 @@ projectBuildCompilation(const lang::driver::ProjectBuildPlan &plan,
       .withCompileLimits(plan.compileLimits());
 }
 
+void reportUncompiledBuildScripts(const lang::driver::ProjectBuildPlan &plan) {
+  for (const lang::driver::BuildScriptPlan &script : plan.buildScripts())
+    if (script.source)
+      lang::printUncompiledBuildScript(*script.source);
+}
+
 // Reports the targets a stopped build never analysed, unless it starts again
 // from source.
 class UnreachedTargets {
@@ -3449,6 +3455,9 @@ int buildProjectPlan(
       std::min(8u, std::max(1u, std::thread::hardware_concurrency())));
   const bool runsScripts =
       !plan.buildScripts().empty() && !plan.compiledLibrary();
+  // The plan that a library is built for has its scripts, too.
+  if (!runsScripts && !capturedLibrary)
+    reportUncompiledBuildScripts(plan);
   const auto startScripts = [&] {
     const std::string hostCppCompiler =
         lang::driver::targetTriple(plan.target()) ==
@@ -4136,6 +4145,7 @@ int runProjectAttempt(
         plan.profileName() + ", " + lang::driver::targetTriple(plan.target()),
         lang::cli::optimizationNumber(plan.optimization()), options.verbose,
         true, lang::cli::ProgressOperation::Check);
+    reportUncompiledBuildScripts(plan);
     const lang::driver::CheckResult result =
         plan.compiledLibrary() || !plan.compiledImports().empty()
             ? lang::driver::checkCompiledScalarProject(plan, toolchain,
@@ -5454,6 +5464,10 @@ int main(int argc, char *argv[]) {
     return *status;
   lang::cli::startCompilerHeap();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
+  if (const auto wrong = lang::settleRegionCheckSetting()) {
+    std::cerr << "gti: " << *wrong << '\n';
+    return exitCode(ExitStatus::Usage);
+  }
   // Permit presentation options before a subcommand, without scanning through
   // operands (e.g. an output file literally named --progress=never).
   int first = 1;

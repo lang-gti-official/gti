@@ -1,0 +1,17 @@
+// A class's lifetime names what the object holds, so a method that writes it on
+// a text result still borrows through the receiver, whatever its parameters name.
+import std.string;
+class Kept<lifetime a> {
+  std::string_view<a> text;
+public:
+  Kept(std::string_view<a> text) : text(text) {}
+  std::string_view<a> held(std::string_view<a> other) { return this.text; }
+};
+int main() {
+  mut std::string text{"ab"};
+  std::string other{"cd"};
+  Kept kept = Kept(text.view());
+  std::string_view seen = kept.held(other.view());
+  text.append("e");  //~ ERROR GTI-S2017
+  return int(seen.size());
+}

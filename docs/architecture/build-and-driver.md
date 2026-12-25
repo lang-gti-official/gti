@@ -61,6 +61,31 @@ introducing another store or a second set of invalidation rules.
   requires rechecking affected callers. Inlining and constant evaluation can
   depend on the body even when the signature stays the same.
 
+### Reuse and the borrow check of RFC 0021
+
+`GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+An empty value, `0` and `off` turn it off, and an unknown value is an error. A
+body that the run doesn't judge has to be named, so **with the check on, nothing
+saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
+takes an earlier result, and gets a test like
+`tests/project/region_check_relinked_objects`: the second build judges the same
+bodies as the first.
+
+| Earlier result | With the check on |
+| --- | --- |
+| Build cache, also when nothing changed | Not used |
+| Checked results of a library | Not used |
+| Objects of a library with unresolved names | Not used |
+| GTI objects of a build that would only link again | Compiled again |
+| Program of an unchanged build script | Compiled again |
+| Frontend, unit and macro caches | The check comes first and makes its own analysis from the sources, without any cache |
+| Package archive | Bodies are judged from the sources that every archive contains. The relations stored in it aren't read |
+| Target that a stopped build doesn't reach | Named as not reached |
+| Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
+
+A body that runs only while a constant is evaluated gets no verdict. The report
+names it under `constant only`.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache

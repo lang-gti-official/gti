@@ -3052,6 +3052,43 @@ int checkPlaces(const std::string &source, const Places &expected) {
   return 1;
 }
 
+// `->` and a subscript lend their receiver as the use around them needs it. A
+// use that only reads may overlap the borrow of the receiver of the call, and
+// one that changes the element may not.
+GTI_UNIT_TEST(region_check_accessor_in_argument) {
+  return check("accessors in an argument", R"(
+class Node {
+public:
+  mut int left = 0;
+  Node() = default;
+};
+class Slot {
+  mut Node node{};
+public:
+  Slot() = default;
+  Node& operator->() { return this.node; }
+  mut Node& operator->() mut { return this.node; }
+};
+int changed(mut int& value) { value += 1; return value; }
+class Table {
+  mut Slot slot{};
+public:
+  Table() = default;
+  Slot& operator[](int index) { return this.slot; }
+  mut Slot& operator[](int index) mut { return this.slot; }
+  int height(int value) { return value; }
+  int reads() mut { return this.height(this[0]->left); }
+  int changes() mut { return this.height(changed(this[0]->left)); }
+};
+int main() {
+  mut Table table{};
+  return table.reads() + table.changes() - 1;
+}
+)",
+               {{"Table::reads", RegionVerdict::Accepted},
+                {"Table::changes", RegionVerdict::Rejected}});
+}
+
 // What a temporary's end destroys and an operator that is not spelled as a
 // call have no place of their own. Both are on the line of their statement.
 GTI_UNIT_TEST(region_check_error_places) {
@@ -3156,7 +3193,8 @@ GTI_UNIT_TEST(region_check_summary) {
   report.bodies[2].verdict = RegionVerdict::Unsupported;
   report.bodies[2].errors.resize(1);
   report.bodies[2].unsupported["a body that was not lowered completely"] = 1;
-  if (!formatRegionReport(report, false).contains(" incomplete=1 ")) {
+  if (formatRegionReport(report, false).find(" incomplete=1 ") ==
+      std::string::npos) {
     std::cerr << "an incomplete body is not counted\n";
     return 1;
   }

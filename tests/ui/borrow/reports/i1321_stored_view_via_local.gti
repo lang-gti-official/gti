@@ -1,5 +1,5 @@
-// #1321: A view stored in the caller's list was made through a parameter whose
-// destructor changes the owner.
+// #1321: The view is a local first.
+//@ check-fail
 import std.vector;
 class View<lifetime a> {
   int&<a> value;
@@ -14,7 +14,8 @@ public:
   ~Growing() { this.values.reserve(4096u64); }
 };
 void first<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& out) {
-  out.push_back(View<_>(growing.values[0u64]));
+  View<_> view{growing.values[0u64]};
+  out.push_back(view);  //~ ERROR GTI-S2017
 }
 int main() {
   mut std::vector<int> values{};

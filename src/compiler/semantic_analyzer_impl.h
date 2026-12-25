@@ -395,6 +395,8 @@ public:
   bool reuseConstantEvaluations = true;
   // Whether specializedLambdaCalls is filled.
   bool recordsLambdaSchemes = false;
+  // Workers share the request's StagedConstantResults, which carries it.
+  SemanticVisitor::ConstantProgramObserver onConstantProgram;
   SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
@@ -2499,6 +2501,7 @@ private:
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
+    SemanticVisitor::ConstantProgramObserver onProgram;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -5786,6 +5789,15 @@ private:
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);
 
+  // The first lifetime name that `application` writes and that no lifetime
+  // parameter of the concept takes; `_` names none.
+  [[nodiscard]] static const Token *
+  surplusConceptLifetime(const ConceptApplication &application,
+                         const RegisteredConcept &conceptInfo);
+  [[nodiscard]] static std::string
+  surplusConceptLifetimeMessage(const Token &lifetime,
+                                const RegisteredConcept &conceptInfo);
+
   void resolveTypeAliasDependencies(const TypeRef &type,
                                     const std::vector<std::string> &scope);
 
@@ -6361,6 +6373,11 @@ private:
   std::size_t textBorrowReadDepth = std::numeric_limits<std::size_t>::max();
   // Whether a provisional summary grew in the current evaluation.
   bool provisionalTextBorrowGrew = false;
+
+  // Reports an override that writes `this` on its text result although the
+  // text of its root, which writes no lifetime, does not borrow the receiver.
+  void validateWrittenTextOverride(const FunctionDecl &stmt,
+                                   const FunctionInfo &function);
 
   // Whether `function`'s summary is still being computed: a call to it is
   // recursive and reads its current approximation.

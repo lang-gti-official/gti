@@ -13,6 +13,7 @@ import sys
 
 HOME = Path(pwd.getpwuid(os.geteuid()).pw_dir)
 STORES = [HOME / f".gti-macro-{kind}-v1" for kind in ("producers", "libraries", "expansions")]
+stamps = Path(os.environ.get("GTI_VERIFIED_STAMP_ROOT", "/tmp")) / f"gti-verified-functions-{os.geteuid()}"
 source = Path.cwd()
 work = source / "work"  # Records name absolute paths, so every mode builds here.
 # A file that gets one line for each case that passed and each repeat. No build sees its name.
@@ -464,7 +465,7 @@ def staged(build):
 def stamped(path):
     """Whether a stamp attests the record. Its place names all but one digit."""
     digest = hashlib.sha256(path.read_bytes()).hexdigest().encode()
-    slots = (Path(f"/tmp/gti-verified-functions-{os.geteuid()}", path.stem + digit + (path.suffix or ".macro")) for digit in "0123456789abcdef")
+    slots = (Path(stamps, path.stem + digit + (path.suffix or ".macro")) for digit in "0123456789abcdef")
     return any(slot.is_file() and slot.read_bytes()[64:] == digest for slot in slots)
 
 
@@ -472,7 +473,7 @@ def unstamped(build):
     """The evaluations and receipts a build cannot use, as it has no stamp for them."""
     lost = [path for path in (build / "gti/cache/verified-units-v1").glob("*.evaluations") if not stamped(path)]
     for path in (build / "gti/cache/frontend-v3").glob("*"):
-        slot = Path(f"/tmp/gti-verified-functions-{os.geteuid()}", path.name[:3])
+        slot = Path(stamps, path.name[:3])
         if not slot.is_file() or not slot.read_bytes().startswith(path.name.encode()):
             lost.append(path)
     return [(path.name, "no stamp") for path in lost]

@@ -17,6 +17,7 @@ class VerifiedMacroUnit;
 class SemanticPreamble;
 class SourceManager;
 class SemanticInstanceProvider;
+class HirProgram;
 
 struct EditedFunctionBody {
   const Program &program;
@@ -133,6 +134,10 @@ public:
   void setLambdaSchemeRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
+  using ConstantProgramObserver =
+      std::function<void(const HirProgram &, const FunctionDecl *)>;
+  // FrontendOptions::onConstantProgram. Set before check().
+  void setConstantProgramObserver(ConstantProgramObserver observer);
   using MacroUnitObserver =
       std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
   void setMacroUnitObserver(MacroUnitObserver observer);

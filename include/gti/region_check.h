@@ -9,6 +9,7 @@
 #include "gti/region_scheme.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
@@ -79,10 +80,34 @@ struct RegionCheckReport {
   // judged. A declaration without code here is no body.
   std::size_t programBodies = 0;
   std::map<std::string, std::size_t> skipped;
+  // The bodies that run only while a constant is evaluated, a macro among
+  // them. The program does not have them, so they are not judged.
+  std::vector<std::string> constantOnly;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
+};
+
+// Collects the written bodies that constants are evaluated from, to name those
+// that the program itself does not have.
+class ConstantBodies {
+public:
+  void note(const HirProgram &constant, const FunctionDecl *entry);
+  [[nodiscard]] std::vector<std::string> notIn(const HirProgram &program) const;
+
+private:
+  struct Row {
+    MirBodyKind kind;
+    const void *source;
+    std::vector<SemanticType> types;
+    std::vector<CompileTimeValue> values;
+    std::string name;
+
+    [[nodiscard]] bool sameBody(const Row &other) const;
+  };
+  static std::vector<Row> rows(const HirProgram &program);
+  std::vector<Row> noted;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
@@ -98,21 +123,24 @@ struct RegionCheckReport {
 // fields keep their names and order.
 [[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
 
-// The summary, then what was found. Two more kinds of line are read by tools:
+// The summary, then what was found. More kinds of line are read by tools:
 //
 //   region-check total: program=N bodies=N accepted=N rejected=N ...
 //       skipped-empty=N skipped-startup=N skipped-omitted=N unaccounted=N
 //       incomplete=N
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
+//   region-check constant only: bodies=N
+//   region-check constant only: NAME xN
 //
-// each on one line. `unaccounted` is 0 unless a body was neither judged nor
-// skipped for a named reason. `incomplete` counts the unsupported bodies that
-// lowering stopped in, most of them after an error of today's checker. A line
-// or column that is not known is 0. KIND is moved-while-borrowed,
-// destroyed-while-borrowed, written-while-borrowed,
-// borrowed-while-mutably-borrowed, mutably-borrowed-while-borrowed,
-// lifetime-too-short, not-static or relation-missing.
+// each on one line, the last two only if there are such bodies. `unaccounted`
+// is 0 unless a body was neither judged nor skipped for a named reason.
+// `incomplete` counts the unsupported bodies that lowering stopped in, most of
+// them after an error of today's checker. A line or column that is not known is
+// 0. KIND is moved-while-borrowed, destroyed-while-borrowed,
+// written-while-borrowed, borrowed-while-mutably-borrowed,
+// mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
+// relation-missing.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
                    const SourceManager *sources = nullptr);
@@ -159,12 +187,23 @@ accountedRegionBodies(const FrontendResult &result,
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
+// An empty value, `0` and `off` mean no check and remove the variable, so that
+// from then on it is set exactly when the check is on, here and in the
+// processes this one starts. Returns what is wrong with any other value that
+// `printRegionCheck` doesn't know.
+[[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
+
 // Whether GTI_REGION_CHECK is set. A build then analyses every target: the
 // cache does not say whether this check judged what it holds.
 [[nodiscard]] bool regionCheckRequested();
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
+
+// With the variable set, says that this command does not compile a package's
+// build script. `gti build` judges the script's program.
+void printUncompiledBuildScript(const std::filesystem::path &script);
 
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the
