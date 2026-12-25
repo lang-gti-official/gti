@@ -1,0 +1,61 @@
+// A call through the base borrows the object, whichever of the two results is
+// written. A base whose unwritten result borrows its parameter keeps that one.
+import std.string;
+class Unwritten {
+public:
+  mut std::string own;
+  Unwritten() : own("a base text that is on the heap") {}
+  virtual std::string_view beside(std::string_view other) {
+    return this.own.view();
+  }
+};
+class Written : public Unwritten {
+public:
+  Written() : Unwritten() {}
+  std::string_view<this> beside(std::string_view other) override {
+    return this.own.view();
+  }
+};
+class Root {
+public:
+  mut std::string own;
+  Root() : own("root text that is on the heap") {}
+  virtual std::string_view<this> name() { return this.own.view(); }
+};
+class Leaf : public Root {
+public:
+  Leaf() : Root() {}
+  std::string_view name() override { return this.own.view(); }
+};
+char throughUnwritten() {
+  mut std::string_view kept = "none";
+  {
+    Written object{};
+    Unwritten& base = object;
+    kept = base.beside("other");
+  }
+  return kept[0u64];  //~ ERROR GTI-S2017
+}
+char throughWritten() {
+  mut std::string_view kept = "none";
+  {
+    Leaf object{};
+    Root& base = object;
+    kept = base.name();
+  }
+  return kept[0u64];  //~ ERROR GTI-S2017
+}
+class Relay {
+public:
+  Relay() {}
+  virtual std::string_view beside(std::string_view other) { return other; }
+};
+char throughParameter(Relay& base) {
+  mut std::string_view kept = "none";
+  {
+    std::string other = "another text that is on the heap";
+    kept = base.beside(other.view());
+  }
+  return kept[0u64];  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

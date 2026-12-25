@@ -594,6 +594,27 @@ stores in that region, not storage of the receiver. In
 - a fresh temporary, as in `int& r = holder.window().get();` or
   `bytes.as_span().first(n)`.
 
+A text result can write its lifetime too. It then borrows the parameters that
+name it, and a method's receiver may change while the text is in use. Each of
+those parameters, and each whose lifetime `outlives` the written one, must be a
+text view passed by value or a read-only `std::string&`:
+
+```gti
+class Book {
+  mut std::string title{"title"};
+public:
+  Book() = default;
+  std::string_view<a> named<lifetime a>(std::string&<a> text) {
+    return text.view();
+  }
+};
+```
+
+Returning the receiver's text or another parameter's there is rejected
+(GTI-S2045). The body may return a call directly, as in
+`return trimmed(text.view());`, but not yet a call whose argument is a local
+`std::string_view` that holds the text.
+
 A carrier result in the class region (`Window<a> again()`) relays the same
 way. The result keeps that region's external owner borrowed, so mutating the
 owner while it is live is rejected. The temporary or carrier itself may end;

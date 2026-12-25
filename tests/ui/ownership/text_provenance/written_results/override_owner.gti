@@ -1,0 +1,67 @@
+// An override may write `this` on its text result where its base leaves the
+// result unwritten, and the other way round. Both borrow the object.
+//@ run-pass
+import std.string;
+class Unwritten {
+public:
+  mut std::string own;
+  Unwritten() : own("a base text that is on the heap") {}
+  virtual std::string_view name() { return this.own.view(); }
+  virtual std::string_view beside(std::string_view other) {
+    return this.own.view();
+  }
+  virtual std::string_view constant() { return this.own.view(); }
+};
+class Written : public Unwritten {
+public:
+  Written() : Unwritten() {}
+  std::string_view<this> name() override { return this.own.view(); }
+  std::string_view<this> beside(std::string_view other) override {
+    return this.own.view();
+  }
+  std::string_view<static> constant() override { return "constant"; }
+};
+class Again : public Written {
+public:
+  Again() : Written() {}
+  std::string_view name() override { return this.own.view(); }
+  std::string_view<this> constant() override { return this.own.view(); }
+};
+class Root {
+public:
+  mut std::string own;
+  Root() : own("root text that is on the heap") {}
+  virtual std::string_view<this> name() { return this.own.view(); }
+};
+class Middle : public Root {
+public:
+  Middle() : Root() {}
+  std::string_view<this> name() override { return this.own.view(); }
+};
+class Leaf : public Middle {
+public:
+  Leaf() : Middle() {}
+  std::string_view name() override { return this.own.view(); }
+};
+char first(Root& root) { return root.name()[0u64]; }
+// The result borrows only the object, so `other` may end first.
+char beside(Unwritten& object) {
+  mut std::string_view kept = "none";
+  {
+    std::string other = "another text that is on the heap";
+    kept = object.beside(other.view());
+  }
+  return kept[0u64];
+}
+int main() {
+  Written written{};
+  Again again{};
+  Leaf leaf{};
+  if (written.name()[0u64] != 'a' || again.name()[0u64] != 'a')
+    return 1;
+  if (written.constant()[0u64] != 'c' || again.constant()[0u64] != 'a')
+    return 2;
+  if (first(leaf) != 'r')
+    return 3;
+  return beside(written) == 'a' && beside(again) == 'a' ? 0 : 4;
+}

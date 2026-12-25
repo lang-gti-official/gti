@@ -1,0 +1,7 @@
+// A local's text ends with the function, whatever lifetime the result writes.
+import std.string;
+std::string_view<a> pick<lifetime a>(std::string&<a> text) {
+  std::string local{"ab"};
+  return local.view();  //~ ERROR GTI-S2045
+}
+int main() { std::string text{"cd"}; return int(pick(text).size()) - 2; }

@@ -1,0 +1,35 @@
+// A compiled package keeps the lifetimes that its text results write: callers may change what a result does not borrow, and nothing else.
+$ cd app
+$ gti run --verbose
+stdout: text
+$ gti run --verbose
+stdout: text
+stderr: cache hit
+$ cp src/main.gti valid.gti
+$ cp ../variants/function.gti src/main.gti
+$ gti build --verbose
+? 65
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: src/main.gti:9:
+stderr: GTI-S2017
+$ cp ../variants/second_parameter.gti src/main.gti
+$ gti build --verbose
+? 65
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: src/main.gti:9:
+stderr: GTI-S2017
+$ cp ../variants/method.gti src/main.gti
+$ gti build --verbose
+? 65
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: src/main.gti:10:
+stderr: GTI-S2017
+$ cp ../variants/interface.gti src/main.gti
+$ gti build --verbose
+? 65
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: src/main.gti:11:
+stderr: GTI-S2017
+$ cp valid.gti src/main.gti
+$ gti run --verbose
+stdout: text
