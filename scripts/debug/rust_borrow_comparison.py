@@ -146,6 +146,7 @@ NOT_OURS = re.compile(
     r"Override reference lifetime must use the same borrow origin"
     r"|A consuming method of a class whose cleanup uses its stored references cannot return a borrow"
     r"|This task may still be owned where its owner is destroyed"
+    r"|This argument may carry a borrow, but '[\w:]+' keeps it beyond the call"
     r"|The selected backend does not yet support this valid GTI program")
 
 ACCEPT, REJECT, ICE, OTHER = "accept", "reject", "ice", "other"
