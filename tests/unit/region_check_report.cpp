@@ -8,9 +8,16 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace lang;
+
+namespace {
+bool contains(std::string_view text, std::string_view part) {
+  return text.find(part) != std::string_view::npos;
+}
+} // namespace
 
 // The report counts only verdicts on a program that the compiler could build.
 GTI_UNIT_TEST(region_check_not_judged) {
@@ -23,8 +30,8 @@ GTI_UNIT_TEST(region_check_not_judged) {
   const auto expect = [&](const RegionCheckReport *checked, bool judged,
                           std::string_view what) {
     const std::string text = formatRegionCheck(result, checked, false);
-    if (text.contains("NOT JUDGED") == judged ||
-        text.contains("region-check total") != judged) {
+    if (contains(text, "NOT JUDGED") == judged ||
+        contains(text, "region-check total") != judged) {
       std::cerr << what << ": " << text;
       ++failures;
     }
@@ -41,8 +48,8 @@ GTI_UNIT_TEST(region_check_not_judged) {
   RegionCheckReport broken = report;
   broken.bodies.front().unsupported[std::string(internalErrorReason) + "why"] =
       1;
-  if (!formatRegionCheck(result, &broken, false)
-           .contains("region-check internal error: : why\n")) {
+  if (!contains(formatRegionCheck(result, &broken, false),
+                "region-check internal error: : why\n")) {
     std::cerr << "an internal error is reported as an ordinary reason\n";
     ++failures;
   }
@@ -61,9 +68,9 @@ GTI_UNIT_TEST(region_check_not_judged) {
   const auto beside = [&](const RegionCheckReport *checked,
                           std::string_view wanted, std::string_view what) {
     const std::string text = formatRegionCheck(result, checked, false, true);
-    if (!text.contains("NOT JUDGED: internal error: ") ||
-        !text.contains(wanted) || text.contains("region-check total") ||
-        text.contains("region-check summary")) {
+    if (!contains(text, "NOT JUDGED: internal error: ") ||
+        !contains(text, wanted) || contains(text, "region-check total") ||
+        contains(text, "region-check summary")) {
       std::cerr << what << ": " << text;
       ++failures;
     }
@@ -139,7 +146,7 @@ GTI_UNIT_TEST(region_check_uncalled_borrows) {
     const FrontendResult result = Frontend(options).analyze("main.gti", source);
     const std::string text =
         formatRegionCheck(result, report ? &*report : nullptr, false);
-    if (text.contains("NOT JUDGED")) {
+    if (contains(text, "NOT JUDGED")) {
       std::cerr << source << text;
       ++failures;
     }
@@ -172,12 +179,12 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
   const auto expect = [&](std::string_view missing, std::string_view what) {
     const std::string text =
         formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
-    const bool complete = text.contains(" unaccounted=0\n");
+    const bool complete = contains(text, " unaccounted=0\n");
     if (complete != missing.empty() ||
-        !text.contains("region-check linked: bodies=") ||
+        !contains(text, "region-check linked: bodies=") ||
         (!missing.empty() &&
-         (!text.contains(" unaccounted=1\n") ||
-          !text.contains("NOT JUDGED: " + std::string(missing))))) {
+         (!contains(text, " unaccounted=1\n") ||
+          !contains(text, "NOT JUDGED: " + std::string(missing))))) {
       std::cerr << what << ": " << text;
       ++failures;
     }
@@ -200,7 +207,7 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
     expect(name, "a program without a verdict");
     report->bodies = saved;
   }
-  if (!formatLinkedBodies(built, {}).contains("NOT JUDGED: main")) {
+  if (!contains(formatLinkedBodies(built, {}), "NOT JUDGED: main")) {
     std::cerr << "a program that was not judged at all looks clean\n";
     ++failures;
   }
@@ -242,8 +249,8 @@ GTI_UNIT_TEST(region_check_constant_only_bodies) {
   const std::vector<std::string> expected{"both", "constructor Box", "early",
                                           "get"};
   if (!checked.canGenerateCode() || names != expected ||
-      !formatRegionReport(*report, false)
-           .contains("region-check constant only: bodies=4\n")) {
+      !contains(formatRegionReport(*report, false),
+                "region-check constant only: bodies=4\n")) {
     for (const std::string &name : names)
       std::cerr << "constant only: " << name << '\n';
     return 1;
@@ -392,7 +399,7 @@ GTI_UNIT_TEST(region_check_shared_names) {
   }
   int failures = 0;
   const auto expect = [&](std::string_view counts, std::string_view what) {
-    if (const std::string text = linked(); !text.contains(counts)) {
+    if (const std::string text = linked(); !contains(text, counts)) {
       std::cerr << what << ": " << text;
       ++failures;
     }
