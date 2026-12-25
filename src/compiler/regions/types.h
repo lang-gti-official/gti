@@ -86,6 +86,20 @@ struct SignatureShape {
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
 
+  // LC-3: what the program can write for this signature, with numbers as
+  // above. The slots of the type arguments a call can write, in order; a pack
+  // takes all that are left. Then the lifetimes it can write, and the slots of
+  // the class before the `::` of a static member.
+  struct Argument {
+    std::vector<Region> regions;
+    bool pack = false;
+  };
+  std::vector<Argument> arguments;
+  std::vector<Region> lifetimes;
+  std::optional<std::vector<Region>> owner;
+  // What the scheme's lifetimes and type parameters are inside the body.
+  RegionSubstitution substitution;
+
   // Whether a body could relate an unwritten lifetime at all. A checked body
   // shows whether it does.
   [[nodiscard]] bool mayRelate() const {
@@ -216,6 +230,11 @@ public:
   [[nodiscard]] const IntrinsicShape &
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
+
+  // LC-3: a type written in a body with this signature, for its instance. Its
+  // own lifetimes have numbers beyond the signature's.
+  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
+                                             const RegionType &type);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {

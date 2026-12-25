@@ -354,8 +354,9 @@ WrittenTypes::~WrittenTypes() = default;
 
 class WrittenTypes::Search {
 public:
-  Search(const Names &names, const ClassDecl *owner, const HirBody &body)
-      : names(names) {
+  Search(const Names &names, const ClassDecl *owner, const HirBody &body,
+         const Judged &judged)
+      : names(names), judged(judged) {
     if (owner)
       scope.add(*owner);
     scope.owner = owner;
@@ -369,18 +370,21 @@ public:
         values.insert(binding.payloadPattern->lexeme);
     }
     options.type = [this](const TypeRef &type) {
-      note(this->names.harm(type, scope));
+      if (!this->judged.contains(&type))
+        note(this->names.harm(type, scope));
     };
     options.token = [this](const Token &token) {
       const Brings *known = this->names.find(token.lexeme, true, scope);
       if (known && *known == Brings::Unknown &&
+          !this->judged.contains(&token) &&
           !scope.parameters.contains(token.lexeme))
         note("a name in the body that can bring a lifetime: " + token.lexeme);
       return token;
     };
     options.expression = [this](const Expr &expression) -> ExprPtr {
       seen.insert(&expression);
-      if (const auto *name = exprAs<QualifiedName>(&expression)) {
+      const auto *name = exprAs<QualifiedName>(&expression);
+      if (name && !this->judged.contains(name)) {
         note(this->names.harm(name->name(), scope,
                               name->ownerType().has_value()));
         const std::vector<Token> &path = name->name().segments;
@@ -393,7 +397,8 @@ public:
         // itself. An alias that names a lifetime of its own class and a callee
         // that nothing declares are caught only here.
         if (const auto *name = exprAs<Variable>(call->callee().get());
-            name && !values.contains(name->name().lexeme))
+            name && !this->judged.contains(name) &&
+            !values.contains(name->name().lexeme))
           note(this->names.harm(NamePath({name->name()}), scope, false));
       return nullptr;
     };
@@ -450,6 +455,7 @@ private:
   }
 
   const Names &names;
+  const Judged &judged;
   Scope scope;
   NameSet values;
   AstCloneOptions options;
@@ -460,8 +466,9 @@ private:
 
 std::optional<std::string> WrittenTypes::reason(const FunctionDecl *source,
                                                 const ClassDecl *owner,
-                                                const HirBody &body) const {
-  Search search(*names, owner, body);
+                                                const HirBody &body,
+                                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
   if (source) {
     search.add(*source);
     if (source->body())
@@ -473,8 +480,9 @@ std::optional<std::string> WrittenTypes::reason(const FunctionDecl *source,
 
 std::optional<std::string> WrittenTypes::reason(const ConstructorDecl *source,
                                                 const ClassDecl *owner,
-                                                const HirBody &body) const {
-  Search search(*names, owner, body);
+                                                const HirBody &body,
+                                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
   if (source) {
     search.add(source->genericParameters());
     for (const ConstructorInitializer &initializer : source->initializers())
@@ -489,8 +497,9 @@ std::optional<std::string> WrittenTypes::reason(const ConstructorDecl *source,
 
 std::optional<std::string> WrittenTypes::reason(const DestructorDecl *source,
                                                 const ClassDecl *owner,
-                                                const HirBody &body) const {
-  Search search(*names, owner, body);
+                                                const HirBody &body,
+                                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
   if (source && source->body())
     search.visit(*source->body());
   search.visitRest(body, true);
@@ -500,9 +509,151 @@ std::optional<std::string> WrittenTypes::reason(const DestructorDecl *source,
 std::optional<std::string>
 WrittenTypes::initializerReason(const ClassDecl *owner,
                                 const HirBody &body) const {
-  Search search(*names, owner, body);
+  const Judged nothing;
+  Search search(*names, owner, body, nothing);
   search.visitRest(body, false);
   return search.result();
+}
+
+namespace {
+
+void addType(const TypeRef &type, std::unordered_set<const void *> &judged) {
+  judged.insert(&type);
+  for (const Token &segment : type.name.segments)
+    judged.insert(&segment);
+  for (const auto *arguments : {&type.arguments, &type.lifetimeArguments})
+    for (const TypeRef &argument : *arguments)
+      addType(argument, judged);
+  if (type.qualifiedOwner)
+    addType(*type.qualifiedOwner, judged);
+}
+
+// Whether a call decides every type parameter that has a default, by a written
+// argument or by an operand whose parameter is just that type.
+bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
+  const auto parameters = withoutLifetimeParameters(callee.genericParameters());
+  const auto decided = [&](const Token &name) {
+    for (std::size_t i = 0;
+         i < std::min(callee.parameters().size(), call.arguments().size());
+         ++i) {
+      const Parameter &parameter = callee.parameters()[i];
+      const TypeRef &type = parameter.type;
+      if (!parameter.pack && type.name.segments.size() == 1 &&
+          type.name.last().lexeme == name.lexeme && !type.qualifiedOwner &&
+          type.arguments.empty() && type.pointers.empty() &&
+          type.arrayExtents.empty() && !type.isFunctionSignature())
+        return true;
+    }
+    return false;
+  };
+  bool defaults = false;
+  for (std::size_t i = 0; i < parameters.size(); ++i) {
+    if (parameters[i].pack)
+      return false;
+    if (!parameters[i].defaultType)
+      continue;
+    defaults = true;
+    if (i >= call.typeArguments().size() && !decided(parameters[i].name))
+      return false;
+  }
+  // Without one, this is not the declaration that has them.
+  return defaults;
+}
+
+} // namespace
+
+BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
+                      const HirProgram &hir, RegionSchemeProvider &schemes) {
+  BodyWrites found;
+  SchemeRegion next = SchemeRegion{1} << 28;
+  const RegionSource fresh = [&next] { return next++; };
+  for (const HirBinding &binding : body.bindings) {
+    if (!binding.variable)
+      continue;
+    RegionTypes type =
+        schemes.writtenLocalType(owner, *binding.variable, fresh);
+    if (type.incomplete)
+      continue;
+    if (!type.types.empty())
+      found.locals.emplace(binding.variable, std::move(type.types.front()));
+    addType(binding.variable->type(), found.judged);
+  }
+  // A `for` over a range states the type of its variable a second time.
+  for (const HirStatement &statement : body.statements)
+    if (const auto *loop = stmtAs<RangeForStmt>(statement.source))
+      if (const auto *element = stmtAs<VariableDecl>(loop->elementBinding());
+          element && found.judged.contains(&element->type()))
+        addType(loop->bindingType(), found.judged);
+  // The name of a call's callee is a part of the call.
+  std::unordered_set<const Expr *> callees;
+  for (const HirValue &value : body.values)
+    if (const auto *call = exprAs<Call>(value.source))
+      callees.insert(call->callee().get());
+  std::unordered_set<const Expr *> asked;
+  for (const HirValue &value : body.values) {
+    const auto *call = exprAs<Call>(value.source);
+    const auto *cast = exprAs<Conversion>(value.source);
+    const auto *path = exprAs<QualifiedName>(value.source);
+    if ((!call && !cast && !path) || callees.contains(value.source) ||
+        !asked.insert(value.source).second)
+      continue;
+    WrittenRegions written =
+        schemes.writtenRegions(owner, *value.source, fresh);
+    if (written.incomplete)
+      continue;
+    if (written.type || !written.arguments.empty() ||
+        !written.lifetimes.empty())
+      found.expressions.emplace(value.source, std::move(written));
+    if (cast)
+      addType(cast->targetType(), found.judged);
+    const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
+    if (call) {
+      for (const auto *arguments :
+           {&call->typeArguments(), &call->lifetimeArguments()})
+        for (const TypeRef &argument : *arguments)
+          addType(argument, found.judged);
+      path = exprAs<QualifiedName>(call->callee().get());
+    }
+    // Nobody describes what the default type arguments of a function write.
+    // Its own name stays in question for those that the call relies on.
+    const HirFunctionInstance *callee =
+        call && value.functionTarget
+            ? hir.findFunctionInstance(*value.functionTarget)
+            : nullptr;
+    const bool function =
+        call && !value.constructorTarget && !value.enumVariant &&
+        !(callee && callee->source && leavesDefaults(*callee->source, *call));
+    if (path) {
+      if (path->ownerType())
+        addType(*path->ownerType(), found.judged);
+      const std::vector<Token> &segments = path->name().segments;
+      for (std::size_t i = 0; i + (function ? 1 : 0) < segments.size(); ++i)
+        found.judged.insert(&segments[i]);
+      found.judged.insert(path);
+    }
+    if (name && !function) {
+      found.judged.insert(&name->name());
+      found.judged.insert(name);
+    }
+  }
+  // A statement keeps the first token of its expression a second time.
+  std::unordered_map<const Expr *, const Token *> starts;
+  for (const HirStatement &statement : body.statements)
+    if (const auto *whole = stmtAs<ExpressionStmt>(statement.source))
+      starts.emplace(whole->expression().get(), &whole->expressionStart());
+  for (const auto &[expression, start] : starts) {
+    const auto *call = exprAs<Call>(expression);
+    const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
+    const auto *path =
+        call ? exprAs<QualifiedName>(call->callee().get()) : nullptr;
+    const Token *first = name ? &name->name()
+                         : path && !path->ownerType()
+                             ? &path->name().segments.front()
+                             : nullptr;
+    if (first && found.judged.contains(first) && first->lexeme == start->lexeme)
+      found.judged.insert(start);
+  }
+  return found;
 }
 
 } // namespace lang::regions

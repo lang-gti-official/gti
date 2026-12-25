@@ -9,6 +9,7 @@
 // read. Anything the switch cannot state is reported as unsupported.
 
 #include "types.h"
+#include "written.h"
 
 #include <map>
 #include <optional>
@@ -63,6 +64,7 @@ successors(const MirTerminator &terminator);
 
 [[nodiscard]] GeneratedBody
 generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
-             MirBodyAddress address, const InferredTable &inferred);
+             MirBodyAddress address, const InferredTable &inferred,
+             const HirBody *source, const BodyWrites &writes);
 
 } // namespace lang::regions

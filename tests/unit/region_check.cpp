@@ -813,15 +813,10 @@ int main() {
 // a body. An error of the caller stands if no need could make it right.
 GTI_UNIT_TEST(region_check_unjudged_callees) {
   return check("unjudged callees", classes + R"(
-int look(View<_> value) {
-  std::string_view<static> text = "text";
-  return value.get();
-}
+int only<T, U = View<static>>(T value) { return 1; }
+int look(View<_> value) { return only(1) + value.get(); }
 void take<T>(T value) {}
-int fixed<lifetime a>(View<a> value) {
-  std::string_view<static> text = "text";
-  return value.get();
-}
+int fixed<lifetime a>(View<a> value) { return only(1) + value.get(); }
 int conflict() {
   mut int x = 1; View<_> seen{x};
   int first = look(seen);
@@ -860,10 +855,10 @@ int main() {
                 {"Two::both", rejected, "'b' must outlive 'a'"},
                 // `fixed` writes all that it could need.
                 {"Two::judged", rejected, "must outlive 'a'"},
-                // Wrong, until the check reads what a body writes (K2b): the
-                // written `static` makes `next` one, and then the store is
-                // right. It has to be accepted, and `main` rejected.
-                {"Two::written", rejected, "must outlive 'a'"}});
+                // The written `static` makes `next` one, and then the store is
+                // right. The caller has to provide it.
+                {"Two::written", accepted},
+                {"main", rejected, "conflicts"}});
 }
 
 // LC-7: a global keeps only what is `static`. Where the lifetime of an input
@@ -4109,8 +4104,8 @@ int main() {
 // A closure's text is a part of the function around it. A lifetime written in
 // either one leaves both unjudged.
 GTI_UNIT_TEST(region_check_written_in_closures) {
-  constexpr std::string_view reason = "a lifetime written in the body";
-  return check("lifetimes written in closures", R"(
+  return check(
+      "lifetimes written in closures", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int take<T>(T x) { return 1; }
 int around<lifetime b>(V<b> y) {
@@ -4119,8 +4114,7 @@ int around<lifetime b>(V<b> y) {
 }
 int main() { return 0; }
 )",
-               {{"around", unsupported, reason},
-                {"closure 1", unsupported, reason}});
+      {{"around", rejected, "must outlive static"}, {"closure 1", accepted}});
 }
 
 // A callee that takes a closure as `F` sees only its captures' slots. What the
@@ -4266,8 +4260,7 @@ int main() { return 0; }
                 {"plain", accepted}});
 }
 
-// LC-3: a lifetime written in a body is the lifetime of that name. MIR does not
-// have it, so a body that writes one is not judged yet.
+// LC-3: a lifetime written in a body is the lifetime of that name.
 GTI_UNIT_TEST(region_check_written_lifetimes) {
   constexpr std::string_view reason = "written in the body";
   return check("written lifetimes", R"(
@@ -4311,21 +4304,22 @@ int unwritten<lifetime a>(V<a> x) {
 }
 int main() { return 0; }
 )",
-               {{"local", unsupported, reason},
-                {"shorter", unsupported, reason},
-                {"reference", unsupported, reason},
-                {"always", unsupported, reason},
-                {"typeArgument", unsupported, reason},
-                {"callArgument", unsupported, reason},
-                {"made", unsupported, reason},
-                {"madeStatic", unsupported, reason},
+               {{"local", accepted},
+                {"shorter", accepted},
+                {"reference", accepted},
+                {"always", accepted},
+                {"typeArgument", accepted},
+                {"callArgument", accepted},
+                {"made", accepted},
+                {"madeStatic", accepted},
                 {"madeFresh", accepted},
                 {"inClosure", unsupported, reason},
-                {"Box::constructor", unsupported, reason},
-                {"Box::read", unsupported, reason},
+                {"Box::constructor", accepted},
+                {"Box::read", accepted},
                 {"unwritten", accepted}}) +
-         // The forms of a lifetime that is wrong for the value. Whatever is
-         // not told apart here would be accepted.
+         // The forms of a lifetime that is wrong for the value. A list whose
+         // variable is `auto` can take a shorter element than its constructor
+         // names, as in Rust.
          check("wrong written lifetimes", R"(
 import std.vector;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -4388,24 +4382,23 @@ int throughDefault<lifetime a>(V<a> x) {
 int plainAlias<lifetime a>(V<a> x) { Named<_> y = x; return 1; }
 int main() { return Fields().k; }
 )",
-               {{"argumentUnrelated", unsupported, reason},
-                {"argumentShort", unsupported, reason},
-                {"argumentStatic", unsupported, reason},
-                {"elementUnrelated", unsupported, reason},
-                {"elementShort", unsupported, reason},
-                {"elementStatic", unsupported, reason},
-                {"containerReference", unsupported, reason},
-                {"throughAlias", unsupported, "can bring a lifetime: Always"},
-                {"throughAliases", unsupported, "can bring a lifetime: Again"},
-                {"genericAlias", unsupported, reason},
-                {"throughDefault", unsupported,
-                 "can bring a lifetime: Defaulted"},
-                {"Inside::own", unsupported, "can bring a lifetime: Mine"},
+               {{"argumentUnrelated", rejected, "'a' must outlive 'b'"},
+                {"argumentShort", rejected, "the end of its storage"},
+                {"argumentStatic", rejected, "must outlive static"},
+                {"elementUnrelated", accepted},
+                {"elementShort", accepted},
+                {"elementStatic", accepted},
+                {"containerReference", rejected, "'b' must outlive 'a'"},
+                {"throughAlias", rejected, "must outlive static"},
+                {"throughAliases", rejected, "must outlive static"},
+                {"genericAlias", rejected, "'a' must outlive 'b'"},
+                {"throughDefault", rejected, "must outlive static"},
+                {"Inside::own", rejected, "must outlive 'a'"},
                 {"Fields::fields", unsupported, reason},
                 {"module", unsupported, reason},
                 {"plainAlias", accepted}}) +
-         // A name that goes through a class. The parser does not keep the
-         // class's lifetimes there, so none of these is judged.
+         // A name that goes through a class (gti#1475). `V<static>::read`
+         // needs `static`; without a lifetime each call chooses its own.
          check("members of classes with lifetimes", R"(class V<lifetime a> {
 public:
   static constexpr int count = 1;
@@ -4441,16 +4434,15 @@ int field<lifetime b>(int&<b> y) { return V<static>::count; }
 int plain(int x) { return Plain::twice(x); }
 int main() { return plain(1); }
 )",
-               {{"written", unsupported, "a member of V"},
-                {"inferred", unsupported, "a member of V"},
-                {"nested", unsupported, "a member of In"},
-                {"field", unsupported, "a member of V"},
-                {"derived", unsupported, "a static call"},
-                {"V::through", unsupported, "a static call"},
+               {{"written", rejected, "must outlive static"},
+                {"inferred", accepted},
+                {"nested", rejected, "must outlive static"},
+                {"field", accepted},
+                {"derived", accepted},
+                {"V::through", accepted},
                 {"plain", accepted}}) +
          // An associated type, and what the program does not say by name.
-         check(
-             "written lifetimes of other declarations", R"(
+         check("written lifetimes of other declarations", R"(
 import std.meta;
 import std.utility;
 import std.vector;
@@ -4574,34 +4566,143 @@ int harmless<T>(T x) requires std::vector_element<T> {
 int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
   return harmless(1) + l.own(1) + c.own(1); }
 )",
-             {{"argument", unsupported, "can bring a lifetime: element"},
-              {"local", unsupported, "can bring a lifetime: element"},
-              {"element", unsupported, "can bring a lifetime: element"},
-              {"behind", unsupported, "can bring a lifetime: Behind"},
-              {"expanded", unsupported, reason},
-              {"defaulted", unsupported, "can bring a lifetime: put"},
-              {"ofClass", unsupported, "can bring a lifetime: iterator"},
-              {"ofGeneric", unsupported, "can bring a lifetime: Held"},
-              {"ofNested", unsupported, "can bring a lifetime: Deep"},
-              {"Fixed::own", unsupported, "can bring a lifetime: iterator"},
-              {"Owner::own", unsupported, "can bring a lifetime: iterator"},
-              {"chosen", unsupported, "can bring a lifetime: Chosen"},
-              {"List::own", accepted},
-              {"ChoiceOf::own", accepted},
-              {"Own::called", unsupported, "can bring a lifetime: Same"},
-              {"Own::calledTwice", unsupported, "can bring a lifetime: Twice"},
-              {"Own::typed", unsupported, "can bring a lifetime: Same"},
-              {"Own::asArgument", unsupported, "can bring a lifetime: Same"},
-              {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
-              {"Own::throughClass", unsupported, "can bring a lifetime: Same"},
-              {"Own::plain", accepted},
-              {"placeholder", unsupported, "__constexpr_for_element"},
-              {"elsewhere", accepted},
-              {"harmless", accepted}});
+               {{"argument", rejected, "must outlive static"},
+                {"local", rejected, "must outlive static"},
+                {"element", accepted},
+                {"behind", rejected, "must outlive static"},
+                {"expanded", rejected, "must outlive static"},
+                {"defaulted", accepted},
+                {"ofClass", rejected, "must outlive static"},
+                {"ofGeneric", rejected, "must outlive static"},
+                {"ofNested", rejected, "must outlive static"},
+                {"Fixed::own", rejected, "must outlive static"},
+                {"Owner::own", rejected, "'b' must outlive 'a'"},
+                {"chosen", rejected, "must outlive static"},
+                {"List::own", accepted},
+                {"ChoiceOf::own", accepted},
+                {"Own::called", rejected, "'b' must outlive 'a'"},
+                {"Own::calledTwice", rejected, "'b' must outlive 'a'"},
+                {"Own::typed", rejected, "'b' must outlive 'a'"},
+                {"Own::asArgument", rejected, "'b' must outlive 'a'"},
+                {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
+                {"Own::throughClass", accepted},
+                {"Own::plain", accepted},
+                {"placeholder", unsupported, "__constexpr_for_element"},
+                {"elsewhere", accepted},
+                {"harmless", accepted}});
 }
 
 // A case of an enum with lifetimes needs only what its payload's type says. A
 // lifetime written before the `::` is one like any other (LC-3, gti#1476).
+// What a written lifetime reaches: the type of a variable for as long as it
+// lives, every type argument, and the lifetimes of a class before a `::`.
+GTI_UNIT_TEST(region_check_written_reach) {
+  return check("reach of written lifetimes", R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {}
+  static void need(int&<a> kept) {}
+  int me(int&<_> other) { V<this>::need(other); return 1; }
+  int mine() { V<this>::need(this.n); return 1; }
+  T same<T>(T x) { return x; }
+};
+class Home<T> { public: using iterator = T; Home() = default; };
+class Both<lifetime a, lifetime b> {
+public:
+  int&<a> x;
+  int&<b> y;
+  Both(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+using Same<lifetime s> = Both<s, s>;
+void need<lifetime b>(int&<b> k) { V<static>::need(k); }
+void needCaller(int& k) { V<static>::need(k); }
+void needDead() { int k = 1; needCaller(k); }
+void needNamed<lifetime b, lifetime c>(int&<c> k) { V<b>::need(k); }
+void needOk<lifetime b>(int&<b> k) { V<b>::need(k); V<_>::need(k); }
+void later<lifetime b>(V<b> y) {
+  mut std::vector<V<static>> list{};
+  list.push_back(y);
+}
+void late<lifetime b>(V<static> x, V<b> y) { mut V<static> z = x; z = y; }
+void alias<lifetime b>(V<b> y) { Home<V<static>>::iterator z = y; }
+void aliasOk(V<static> y) { Home<V<static>>::iterator z = y; }
+V<a> pass<T, lifetime a>(V<a> view) { return view; }
+void lifetimeOk<lifetime b, lifetime c>(V<b> y, V<c> z) {
+  [[discard]] pass<int, b>(y);
+}
+void method<lifetime b>(V<b> y) { [[discard]] y.same<V<static>>(y); }
+void methodOk<lifetime b>(V<b> y) { [[discard]] y.same<V<b>>(y); }
+void loop<lifetime b>(std::vector<V<b>>& y) {
+  for (V<static>& z : y) { int n = z.n; }
+}
+void loopOk<lifetime b>(std::vector<V<b>>& y) { for (V<b>& z : y) { int n = z.n; } }
+int linked(int& x, mut int& y) {
+  Same<_> z = Same<_>(x, y); int& r = z.x; y = 2; return r;
+}
+int linkedValue(int& x, mut int& y) {
+  auto z = Same<_>(x, y); int& r = z.x; y = 2; return r;
+}
+int apart(int& x, mut int& y) {
+  Both<_, _> z = Both<_, _>(x, y); int& r = z.x; y = 2; return r;
+}
+int main() { int k = 1; V v{k}; return v.me(k) + v.mine(); }
+)",
+               {{"need", rejected, "must outlive static"},
+                {"needNamed", rejected, "'c' must outlive 'b'"},
+                {"needOk", accepted},
+                // An input that is not written makes the callers provide it.
+                {"V::me", accepted},
+                {"needCaller", accepted},
+                {"needDead", rejected, "the end of its storage"},
+                {"V::mine", accepted},
+                {"later", rejected, "must outlive static"},
+                {"late", rejected, "must outlive static"},
+                {"alias", rejected, "must outlive static"},
+                {"aliasOk", accepted},
+                {"lifetimeOk", accepted},
+                {"method", rejected, "must outlive static"},
+                {"methodOk", accepted},
+                {"loop", rejected, "must outlive static"},
+                {"loopOk", accepted},
+                {"linked", rejected, "conflicts"},
+                {"linkedValue", rejected, "conflicts"},
+                {"apart", accepted}});
+}
+
+// The analysis for the check evaluates constants as the ordinary one does. One
+// that it refused would leave the whole program without a verdict.
+GTI_UNIT_TEST(region_check_constant_address) {
+  return check("a constant that holds an address", R"(
+constexpr int one = 3;
+constexpr const int* where = &one;
+consteval int now() { unsafe { return *where; } }
+int main() { return now() - 3; }
+)",
+               {{"main", accepted}});
+}
+
+// A default type argument of a function can write a lifetime that the call does
+// not show. The check judges the call only if it does not rely on one.
+GTI_UNIT_TEST(region_check_default_type_arguments) {
+  constexpr std::string_view reason = "can bring a lifetime";
+  return check("default type arguments", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+void filled<T, U = V<static>>(T x, U y) {}
+int only<T, U = V<static>>(T x) { return 1; }
+int zero<U = V<static>>() { return 1; }
+void given<lifetime b>(V<b> y) { filled(1, y); }
+void wrong<lifetime b>(V<b> y) { filled<int, V<static>>(1, y); }
+int relies<lifetime b>(V<b> y) { return only(1); }
+int reliesAll<lifetime b>(V<b> y) { return zero(); }
+int allWritten<lifetime b>(V<b> y) { return only<int, V<b>>(1); }
+int main() { return 0; }
+)",
+               {{"given", accepted},
+                {"wrong", rejected, "must outlive static"},
+                {"relies", unsupported, reason},
+                {"reliesAll", unsupported, reason},
+                {"allWritten", accepted}});
+}
+
 GTI_UNIT_TEST(region_check_enum_cases) {
   return check("enum cases", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -4642,12 +4743,12 @@ int main() { return good(); }
                 {"Own::plain", accepted},
                 {"Own::empty", accepted},
                 {"bad", rejected, "the end of its storage"},
-                {"Own::written", unsupported, "written in the body"},
-                {"Own::aliased", unsupported, "can bring a lifetime: Same"},
-                {"always", unsupported, "written in the body"},
-                {"named", unsupported, "written in the body"},
-                {"argument", unsupported, "written in the body"},
-                {"aliased", unsupported, "can bring a lifetime: Always"}});
+                {"Own::written", rejected, "'b' must outlive 'a'"},
+                {"Own::aliased", rejected, "'b' must outlive 'a'"},
+                {"always", rejected, "must outlive static"},
+                {"named", rejected, "'b' must outlive 'c'"},
+                {"argument", rejected, "must outlive static"},
+                {"aliased", rejected, "must outlive static"}});
 }
 
 // A callable's slots leave out what its signature names. That is right for a

@@ -49,9 +49,10 @@ class Generator {
 public:
   Generator(const HirProgram &hir, const MirProgram &program, TypeTable &types,
             MirBodyAddress address, const MirBody &body,
-            const InferredTable &inferred)
+            const InferredTable &inferred, const HirBody *source,
+            const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
-        inferred(inferred) {
+        inferred(inferred), source(source), writes(writes) {
     types.setReport([this](std::string reason) { unsupported(reason); });
     output.problem.regions.push_back({.universal = true});
   }
@@ -91,8 +92,11 @@ public:
           const Point at = nextPoint();
           generate(instruction, at);
           makesLoan = false;
-          if (instruction.result)
+          if (instruction.result) {
             results.emplace_back(*instruction.result, at);
+            writeType(instruction, at,
+                      storages[valueStorage(*instruction.result)].typed);
+          }
           settle(instruction);
         }
         endBindings(block->id, instruction.id);
@@ -113,6 +117,7 @@ public:
       output.problem.blocks.push_back(std::move(made));
     }
     finish();
+    checkWrites();
     return std::move(output);
   }
 
@@ -159,6 +164,9 @@ private:
   MirBodyAddress address;
   const MirBody &body;
   const InferredTable &inferred;
+  // What the source has in this body, and the lifetimes it writes there.
+  const HirBody *source;
+  const BodyWrites &writes;
   GeneratedBody output;
   MirInstructionId current = 0;
 
@@ -335,6 +343,10 @@ private:
     const auto index = static_cast<std::uint32_t>(storages.size());
     Storage storage{.root = root, .id = id, .implicit = implicit};
     const TypeLayout layout = types.layout(type);
+    // LC-3: a slot whose lifetime the source writes is that lifetime.
+    std::vector<Region> written;
+    if (root == Root::Binding && !writes.locals.empty())
+      written = writtenSlots(id, type);
     if (layout.count != 0 && root == Root::Symbol) {
       storage.typed.regions.assign(layout.count, staticRegion);
     } else if (layout.count != 0) {
@@ -342,8 +354,22 @@ private:
           static_cast<VariableIndex>(output.problem.variables.size());
       Variable variable;
       const std::vector<bool> &observed = types.observed(type);
+      std::unordered_map<Region, Region> repeated;
       for (std::size_t i = 0; i < layout.count; ++i) {
         const auto region = static_cast<Region>(output.problem.regions.size());
+        if (i < written.size()) {
+          if (written[i] <= positions.size()) {
+            storage.typed.regions.push_back(callerPosition(written[i]));
+            continue;
+          }
+          // An alias can make two slots one.
+          if (const auto [first, added] = repeated.emplace(written[i], region);
+              !added) {
+            storage.typed.regions.push_back(first->second);
+            continue;
+          }
+        }
+        storage.typed.regions.push_back(region);
         output.problem.regions.push_back(
             {.variable = storage.variable,
              .writable = layout.variance[i] != RegionVariance::Covariant});
@@ -351,7 +377,6 @@ private:
         if (observed[i])
           variable.observed.push_back(region);
       }
-      storage.typed.regions = variable.regions;
       output.problem.variables.push_back(std::move(variable));
     }
     storage.typed.type = std::move(type);
@@ -360,6 +385,168 @@ private:
     if ((root == Root::Temporary || root == Root::Value) && current != 0)
       temporaries.emplace_back(current, index);
     return index;
+  }
+
+  // ---- Lifetimes that the source writes (LC-3) ----
+
+  Region callerPosition(Region number) const {
+    return number == staticRegion ? staticRegion : positions[number - 1];
+  }
+
+  std::unordered_set<HirBindingId> writtenLocals;
+  std::unordered_set<const Expr *> writtenExpressions;
+  std::unordered_map<Region, Region> openRegions;
+
+  // Those in the type of a local, for its slots.
+  std::vector<Region> writtenSlots(HirBindingId id, const SemanticType &type) {
+    const auto binding =
+        std::ranges::find(source->bindings, id, &HirBinding::id);
+    if (binding == source->bindings.end())
+      return {};
+    const auto local = writes.locals.find(binding->variable);
+    if (local == writes.locals.end() || !output.signature)
+      return {};
+    const std::optional<Typed> written =
+        types.written(*output.signature, local->second);
+    if (!written)
+      return {};
+    if (!sameShape(written->type, type) ||
+        written->regions.size() != types.slots(type)) {
+      unsupported("a local of another type than its declaration writes");
+      return {};
+    }
+    writtenLocals.insert(id);
+    return written->regions;
+  }
+
+  void equate(Point at, const std::vector<Region> &made,
+              const std::vector<Region> &written) {
+    for (std::size_t i = 0; i < made.size(); ++i) {
+      Region own;
+      if (written[i] <= positions.size())
+        own = callerPosition(written[i]);
+      else if (const auto known = openRegions.find(written[i]);
+               known != openRegions.end())
+        own = known->second;
+      else
+        own = openRegions.emplace(written[i], temporaryRegion()).first->second;
+      flow(at, made[i], own, "a written lifetime");
+      flow(at, own, made[i], "a written lifetime");
+    }
+  }
+
+  // What the expression of an instruction writes, and the expression.
+  const std::pair<const Expr *const, WrittenRegions> *
+  writtenBy(const MirInstruction &instruction) const {
+    if (writes.expressions.empty() || instruction.hirValue == 0 ||
+        !output.signature)
+      return nullptr;
+    const HirValue *value = source->findValue(instruction.hirValue);
+    if (!value || value->functionTarget != instruction.functionTarget)
+      return nullptr;
+    const auto found = writes.expressions.find(value->source);
+    return found == writes.expressions.end() ? nullptr : &*found;
+  }
+
+  // The type of a value: what it constructs, casts to or is a case of.
+  void writeType(const MirInstruction &instruction, Point at,
+                 const Typed &made) {
+    const auto *written =
+        instruction.functionTarget ? nullptr : writtenBy(instruction);
+    if (!written || !written->second.type || !written->second.arguments.empty())
+      return;
+    const std::optional<Typed> type =
+        types.written(*output.signature, *written->second.type);
+    if (!type || !sameShape(type->type, made.type) ||
+        type->regions.size() != made.regions.size())
+      return;
+    equate(at, made.regions, type->regions);
+    writtenExpressions.insert(written->first);
+  }
+
+  // The type and lifetime arguments of a call, and the class it goes through.
+  void writeCall(const MirInstruction &instruction,
+                 const SignatureShape &signature,
+                 const std::vector<Region> &fresh, Point at) {
+    const auto *written = writtenBy(instruction);
+    if (!written)
+      return;
+    const auto own = [&](const std::vector<Region> &numbers) {
+      std::vector<Region> regions;
+      for (const Region number : numbers)
+        regions.push_back(number == staticRegion ? staticRegion
+                                                 : fresh[number - 1]);
+      return regions;
+    };
+    const WrittenRegions &all = written->second;
+    if (all.type) {
+      const std::optional<Typed> type =
+          types.written(*output.signature, *all.type);
+      if (!type || !signature.owner ||
+          signature.owner->size() != type->regions.size())
+        return;
+      equate(at, own(*signature.owner), type->regions);
+    }
+    std::vector<std::vector<Region>> given(signature.arguments.size());
+    std::vector<bool> said(signature.arguments.size());
+    std::size_t next = 0;
+    for (const RegionType &argument : all.arguments) {
+      const std::optional<Typed> type =
+          types.written(*output.signature, argument);
+      if (!type || next >= given.size())
+        return;
+      said[next] = true;
+      given[next].insert(given[next].end(), type->regions.begin(),
+                         type->regions.end());
+      if (!signature.arguments[next].pack)
+        ++next;
+    }
+    for (std::size_t i = 0; i < given.size(); ++i)
+      if (said[i]) {
+        if (given[i].size() != signature.arguments[i].regions.size())
+          return;
+        equate(at, own(signature.arguments[i].regions), given[i]);
+      }
+    if (!all.lifetimes.empty()) {
+      if (all.lifetimes.size() != signature.lifetimes.size())
+        return;
+      std::vector<Region> lifetimes;
+      for (const SchemeRegion region : all.lifetimes) {
+        const auto known = output.signature->substitution.regions.find(region);
+        lifetimes.push_back(known ==
+                                    output.signature->substitution.regions.end()
+                                ? region
+                                : known->second);
+      }
+      equate(at, own(signature.lifetimes), lifetimes);
+    }
+    writtenExpressions.insert(written->first);
+  }
+
+  // The value of a static member such as `Buffer<static>::count`, which keeps
+  // nothing of the class that it is named through.
+  bool readsConstant(const Expr *expression) const {
+    return exprAs<QualifiedName>(expression) &&
+           std::ranges::all_of(source->values, [&](const HirValue &value) {
+             return value.source != expression ||
+                    (types.slots(value.info.type) == 0 &&
+                     value.info.type.kind != Kind::Function &&
+                     value.info.type.kind != Kind::FunctionItem);
+           });
+  }
+
+  // LC-10: MIR can do without a variable, a conversion or a call.
+  void checkWrites() {
+    if (!source)
+      return;
+    for (const HirBinding &binding : source->bindings)
+      if (binding.variable && writes.locals.contains(binding.variable) &&
+          !writtenLocals.contains(binding.id))
+        return unsupported("a lifetime written for a local without storage");
+    for (const auto &[expression, unused] : writes.expressions)
+      if (!writtenExpressions.contains(expression) &&
+          !readsConstant(expression))
+        return unsupported("a lifetime written where no operation shows it");
   }
 
   void use(std::uint32_t storage, Point at) {
@@ -1856,6 +2043,8 @@ private:
     }
   }
 
+  std::vector<Region> positions;
+
   void enterSignature() {
     SchemeOwner scheme;
     const SemanticType *owner = nullptr;
@@ -1938,7 +2127,6 @@ private:
     if (!shape)
       return;
     output.signature = shape;
-    std::vector<Region> positions;
     for (std::size_t i = 0; i < shape->unwritten.size(); ++i) {
       positions.push_back(callerRegion());
       output.positionOf.emplace(positions.back(), i);
@@ -2299,10 +2487,6 @@ private:
         callee->typeArguments, callee->parameterTypes, &callee->returnType);
     if (!signature)
       return;
-    // The class's own lifetimes come from the name it is called through, and
-    // MIR does not have that.
-    if (callee->staticMember && owner && types.slots(owner->type) != 0)
-      unsupported("a static call through a class with lifetimes");
     if (signature->callable) {
       unsupported("a call through a callable");
       return;
@@ -2347,6 +2531,8 @@ private:
                  std::pair<MirBodyKind, std::size_t> callee,
                  const SemanticType &returned, Point at) {
     const std::vector<Region> positions = applySignature(signature, callee, at);
+    if (callee.first == MirBodyKind::Function)
+      writeCall(instruction, signature, positions, at);
     std::size_t next = 0;
     if (instruction.receiver) {
       if (signature.receiver)
@@ -2438,6 +2624,8 @@ private:
   void finishResult(const MirInstruction &instruction, const Typed &value,
                     Point at) {
     defineResult(instruction, at, value, "the result of a call");
+    if (!instruction.result)
+      writeType(instruction, at, value);
     if (instruction.destination)
       store(*instruction.destination, value, at, false, "the result of a call");
     else if (instruction.successResultDestination)
@@ -2490,6 +2678,17 @@ private:
                             const std::vector<Typed> &values,
                             const std::vector<MirOperand> &operands,
                             const SemanticType &type, Point at) {
+    std::optional<Typed> made =
+        makeObject(instruction, values, operands, type, at);
+    if (made)
+      writeType(instruction, at, *made);
+    return made;
+  }
+
+  std::optional<Typed> makeObject(const MirInstruction &instruction,
+                                  const std::vector<Typed> &values,
+                                  const std::vector<MirOperand> &operands,
+                                  const SemanticType &type, Point at) {
     const MirConstructorInstance *callee =
         instruction.constructorTarget
             ? program.findConstructorInstance(*instruction.constructorTarget)
@@ -3323,14 +3522,17 @@ std::vector<MirBlockId> successors(const MirTerminator &terminator) {
 
 GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
                            TypeTable &types, MirBodyAddress address,
-                           const InferredTable &inferred) {
+                           const InferredTable &inferred, const HirBody *source,
+                           const BodyWrites &writes) {
   const MirBody *body = findMirBody(program, address);
   if (!body) {
     GeneratedBody missing;
     ++missing.unsupported["a body that does not exist"];
     return missing;
   }
-  return Generator(hir, program, types, address, *body, inferred).run();
+  return Generator(hir, program, types, address, *body, inferred, source,
+                   writes)
+      .run();
 }
 
 } // namespace lang::regions

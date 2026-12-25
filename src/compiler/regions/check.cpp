@@ -49,7 +49,7 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes)
-      : hir(hir), program(program), types(program, schemes),
+      : hir(hir), program(program), schemes(schemes), types(program, schemes),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -90,6 +90,7 @@ public:
 private:
   const HirProgram &hir;
   const MirProgram &program;
+  RegionSchemeProvider &schemes;
   TypeTable types;
   InferredTable inferred;
   std::map<Key, std::vector<Key>> callers;
@@ -104,6 +105,7 @@ private:
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
+  std::map<Key, BodyWrites> writes;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
@@ -532,8 +534,8 @@ private:
     report.errors.clear();
 
     auto start = Clock::now();
-    const GeneratedBody generated =
-        generateBody(hir, program, types, address, inferred);
+    const GeneratedBody generated = generateBody(
+        hir, program, types, address, inferred, sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
     const Problem &problem = generated.problem;
     report.points = problem.pointCount;
@@ -689,13 +691,15 @@ private:
   // body that `needs` does not list could need everything.
   std::set<Relation> mostProvable(const Key &key, const InferredTable &needs) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
-    GeneratedBody generated = generateBody(hir, program, types, address, needs);
+    GeneratedBody generated = generateBody(hir, program, types, address, needs,
+                                           sourceBody(key), writesOf(key));
     if (std::ranges::any_of(generated.missingNeeds, [&](const auto &callee) {
           return !needs.contains(callee.first);
         })) {
       InferredTable all = needs;
       all.insert(generated.missingNeeds.begin(), generated.missingNeeds.end());
-      generated = generateBody(hir, program, types, address, all);
+      generated = generateBody(hir, program, types, address, all,
+                               sourceBody(key), writesOf(key));
     }
     RegionBodyReport report;
     for (const MissingRelation &missing : solve(generated.problem).missing)
@@ -765,6 +769,61 @@ private:
     return "conflict";
   }
 
+  // The HIR of a body that has a signature.
+  const HirBody *sourceBody(const Key &key) const {
+    const auto body = [](const auto *instance) {
+      return instance ? &instance->body : nullptr;
+    };
+    switch (key.first) {
+    case MirBodyKind::Function:
+      return body(hir.findFunctionInstance(key.second));
+    case MirBodyKind::Constructor:
+      return body(hir.findConstructorInstance(key.second));
+    case MirBodyKind::Destructor:
+      return body(hir.findDestructorInstance(key.second));
+    case MirBodyKind::Lambda:
+      return body(hir.findLambda(key.second));
+    default:
+      return nullptr;
+    }
+  }
+
+  const BodyWrites &writesOf(const Key &key) {
+    if (const auto known = writes.find(key); known != writes.end())
+      return known->second;
+    using Owner = SchemeOwner::Kind;
+    std::optional<SchemeOwner> owner;
+    if (key.first == MirBodyKind::Function) {
+      if (const auto *function = hir.findFunctionInstance(key.second))
+        owner = {Owner::Function, function->declaration};
+    } else if (key.first == MirBodyKind::Constructor) {
+      const auto *made = hir.findConstructorInstance(key.second);
+      if (made && made->declaration != 0)
+        owner = {Owner::Constructor, made->declaration};
+    } else if (key.first == MirBodyKind::Destructor) {
+      if (const auto *destructor = program.findDestructorInstance(key.second))
+        if (const auto *type = program.findClassInstance(destructor->owner))
+          owner = {Owner::Destructor, type->declaration};
+    } else if (key.first == MirBodyKind::Lambda) {
+      if (const auto *closure = hir.findLambda(key.second))
+        owner = {Owner::Lambda, closure->declaration};
+    }
+    const HirBody *body = sourceBody(key);
+    return writes
+        .emplace(key, owner && body ? findWrites(*body, *owner, hir, schemes)
+                                    : BodyWrites{})
+        .first->second;
+  }
+
+  // What the analyzer describes in a body and in the closures of its text.
+  void addJudged(const Key &key, WrittenTypes::Judged &judged) {
+    const BodyWrites &own = writesOf(key);
+    judged.insert(own.judged.begin(), own.judged.end());
+    for (const auto &[closure, made] : makers)
+      if (std::ranges::find(made, key) != made.end())
+        addJudged({MirBodyKind::Lambda, closure}, judged);
+  }
+
   // A lifetime that the body's source writes (LC-3).
   // The declarations of functions and classes are the program's own or a
   // namespace-level macro's; both outlive the check, as the analyzer does that
@@ -783,9 +842,11 @@ private:
     };
     std::optional<std::string> result;
     const auto search = [&](const auto *instance) {
+      WrittenTypes::Judged judged;
+      addJudged(key, judged);
       if (instance)
         result = writtenTypes.reason(instance->source, owner(instance->owner),
-                                     instance->body);
+                                     instance->body, judged);
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
       result = writtenTypes.initializerReason(type, body);
