@@ -2442,6 +2442,8 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
           name = callee->name().last().lexeme;
         else if (const auto *callee = exprAs<Get>(call->callee().get()))
           name = callee->name().lexeme;
+      } else if (const auto *path = exprAs<QualifiedName>(value.source)) {
+        name = path->name().last().lexeme;
       }
       if (name.empty())
         continue;
@@ -2522,6 +2524,17 @@ void owned<T, lifetime a>(View<a> x, T value) {
   Box<T, a> bounded = Box<T>(value);
   [[discard]] View<a>::make(x.value);
 }
+enum class Slot<lifetime s> { none, some(View<s> view) };
+enum class Kept<T> { none, some(T value) };
+void fixed_case(View<_> x) { auto held = Slot<static>::some(x); }
+void named_case<lifetime a>(View<a> x) {
+  auto held = Slot<a>::some(x);
+  auto empty = Slot<a>::none;
+}
+void open_case(View<_> x) { auto held = Slot<_>::some(x); }
+void typed_case<lifetime a>(View<a> x) {
+  auto held = Kept<View<a>>::some(x);
+}
 class Holder<lifetime h> {
   View<h> held;
 public:
@@ -2557,6 +2570,10 @@ int main() {
   owned<int>(View(n), 2);
   [[discard]] longer(n);
   [[discard]] shorter(n);
+  fixed_case(View(n));
+  named_case(View(n));
+  open_case(View(n));
+  typed_case(View(n));
   Holder holder{View(n)};
   [[discard]] holder.get(View(n));
   [[discard]] holder.me();
@@ -2612,6 +2629,11 @@ int main() {
            {"owned call make", "View<'a>"},
            {"longer call read", "View<'static>"},
            {"shorter call read", "nothing"},
+           {"fixed_case call some", "Slot<'static>"},
+           {"named_case call some", "Slot<'a>"},
+           {"named_case call none", "Slot<'a>"},
+           {"open_case call some", "nothing"},
+           {"typed_case call some", "Kept<View<'a>>"},
            {"constructor local local", "View<'h>"},
            {"Holder::get local own", "View<'h>"},
            {"Holder::get local theirs", "View<'m>"},
