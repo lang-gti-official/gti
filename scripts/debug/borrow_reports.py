@@ -203,6 +203,14 @@ def declarations(source: str) -> dict[str, tuple[str, str]]:
                 scan(re.sub(r"\b(public|private|protected):", "", body), kind[1])
 
     scan(re.sub(r"^import .*", "", source, flags=re.M), "")
+    # The checker calls the closures of a program `closure-1` and so on.
+    closure = r"\[[^][]*\]\([^()]*\)[^{};]*\{"
+    for number, match in enumerate(re.finditer(closure, source), 1):
+        end, depth = match.end(), 1
+        while depth and end < len(source):
+            depth += {"{": 1, "}": -1}.get(source[end], 0)
+            end += 1
+        found[f"closure-{number}"] = (" ".join(match[0].split()), " ".join(source[match.end():end - 1].split()))
     return found
 
 

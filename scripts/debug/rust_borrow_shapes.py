@@ -342,8 +342,9 @@ CLOSURES = Group(
               also=("int/nested/capture_copy.read/once/write/value",
                     "int/class/capture_copy.copied/once/write/value")),
         Shape("capture_reference", (
+            # `[&o]` borrows all of `o`. A Rust closure would borrow only the field that it reads.
             makes("owner", "auto call = [&o]() -> int { return $R($O); };",
-                  "let call = || $R($O);", holders=ONE),
+                  "let call = || { let _all = &o; $R($O) };", holders=ONE),
             makes("holder", HOLD[0] + "auto call = [&c]() -> int { return read(c); };",
                   HOLD[1] + "let call = || read(&c);"),
             makes("function_ref",
@@ -352,7 +353,7 @@ CLOSURES = Group(
                   HOLD[1] + "let f = || read(&c);\n  let call: &dyn Fn() -> i32 = &f;",
                   imports=("std.functional",)),
             makes("changes", "mut auto change = [mut &o]() -> int { $S($W) return 1; };",
-                  "let mut change = || { $S($W) 1 };",
+                  "let mut change = || { let _all = &mut o; $S($W) 1 };",
                   read=Pair("change()", "change()"), holders=ONE),
             variant("escapes", NONE, FUNCTIONS,
                     T("{ int local = 1; out.push_back(std::function<int()>("
@@ -451,7 +452,7 @@ CLOSURES = Group(
                       "{ let call: &dyn for<'x> Fn(&mut Vec<$H(x)>, $x) = &keep; call(&mut out, $O); }"),
                     FIRST, OUT, imports=("std.functional",)),
             variant("generic",
-                    T(KEEP[0] + "void run<G, A, B>(G fn, mut A& a, B b) { fn(a, b); }",
+                    T(KEEP[0] + "void run<G, A, B>(G fn, mut A& a, B& b) { fn(a, b); }",
                       KEEP[1] + "fn run<G: Fn(&mut A, B), A, B>(f: G, a: &mut A, b: B) { f(a, b) }"),
                     vector("$H(_)"),
                     T("{ auto call = [](mut std::vector<$H(e)>& to, $E x) -> void { keep(to, x); };"
@@ -4605,7 +4606,7 @@ def own_storage_given() -> tuple[Route, ...]:
             suffix = f"wrong_{source}" if source else "right"
             routes.append(declared(
                 f"{name}_{suffix}", (OWN_CLASSES[0] + gti + made[0], OWN_CLASSES[1] + rust + made[1]),
-                (f"int n = 3;\n  {owner}<_> own{{{start[0]}}};", f"let n = 3;\n  let own = {owner}::new({start[1]});"),
+                (f"int n = 1;\n  {owner}<_> own{{{start[0]}}};", f"let n = 1;\n  let own = {owner}::new({start[1]});"),
                 use, bool(source), f"{name}_right", "own_storage_given"))
     for carrier, (*_, read, _, _, _, rust_read) in OWN_CARRIERS.items():
         sources = {"field": ("own.text.view()", "own.text")} if "text" in carrier else OWN_SOURCES
@@ -4655,7 +4656,7 @@ def own_storage_given() -> tuple[Route, ...]:
                 step = tuple(part.replace("$w", write) for part, write in zip(step, OWN_WRITES[source or "element"]))
                 routes.append(declared(
                     f"{event}_{carrier}_{f'wrong_{source}' if source else 'right'}", functions,
-                    (f"int n = 3;\n  {begin[0]}", f"let n = 3;\n  {begin[1]}"),
+                    (f"int n = 1;\n  {begin[0]}", f"let n = 1;\n  {begin[1]}"),
                     (f"{hold} = make(own);\n  {step[0]}\n  {reads[0]}", f"let r = make(&own);\n  {step[1]}\n  {reads[1]}"),
                     bool(source), f"{event}_{carrier}_right", "own_storage_given"))
     # Another function reads the owner, and its own signature is right.
@@ -4666,7 +4667,7 @@ def own_storage_given() -> tuple[Route, ...]:
                      f"{OWN_CLASSES[1]}fn look<'a, 'b>(own: &'b Owning<'a>) -> &'{near} i32 {{ &{rust_place} }}\n"
                      "fn make<'a>(own: &Owning<'a>) -> &'a i32 { look(own) }")
         routes.append(declared(f"relayed_{f'wrong_{source}' if source else 'right'}", functions,
-                               ("int n = 3;\n  Owning<_> own{n};", "let n = 3;\n  let own = Owning::new(&n);"),
+                               ("int n = 1;\n  Owning<_> own{n};", "let n = 1;\n  let own = Owning::new(&n);"),
                                ("int& r = make(own);\n  int m = r;", "let r = make(&own);\n  let m = *r;"), bool(source),
                                "relayed_right", "own_storage_given"))
     return tuple(routes)
@@ -4705,9 +4706,9 @@ def own_storage_lent() -> tuple[Route, ...]:
                     functions = (f"{functions[0]}{kind} leave<lifetime a>({parameter[0]}) {{ {inside[0]} return make(own); }}",
                                  f"{functions[1]}fn leave<'a>({parameter[1]}) -> {rust_kind} {{ {inside[1]} make(&own) }}")
                     use = f"{hold} = leave({given[0]});\n  {reads[0]}", f"let r = leave({given[1]});\n  {reads[1]}"
-                start = "int n = 3;", "let n = 3;"
+                start = "int n = 1;", "let n = 1;"
             else:
-                start = (f"int n = 3;\n  mut {owner}<_> own{{{given[0]}}};", f"let n = 3;\n  let mut own = {owner}::new({given[1]});")
+                start = (f"int n = 1;\n  mut {owner}<_> own{{{given[0]}}};", f"let n = 1;\n  let mut own = {owner}::new({given[1]});")
                 ending = ("take(std::move(own));", "take(own);") if event == "moved" else \
                     ('own.text = std::string("other");', 'own.text = String::from("other");') if text else \
                     ("own.nums.push_back(4);", "own.nums.push(4);") if event == "grown" else OWN_WRITES[source or "field"]
@@ -4795,7 +4796,7 @@ def place_ends() -> tuple[Route, ...]:
         outer = "Holds<_>(k)", "Holds { value: &k }"
         near = "Holds<_>(k)", "Holds { value: k }"
         functions = f"{PART_HOLDS[0]}{declares[0]}\nvoid take({kinds[0]} x) {{}}\n", f"{PART_HOLDS[1]}{declares[1]}\nfn take(_x: {kinds[1]}) {{}}\n"
-        start = "int n = 3;\n  int k = n;", "let n = 3;\n  let k = n;"
+        start = "int n = 1;\n  int k = n;", "let n = 1;\n  let k = n;"
 
         def add(end: str, wrong: tuple[str, str], right: tuple[str, str], more: tuple = (("", ""), ("", ""))) -> None:
             for side, steps, extra in (("wrong", wrong, more[0]), ("right", right, more[1])):

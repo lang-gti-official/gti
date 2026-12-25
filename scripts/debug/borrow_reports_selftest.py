@@ -34,6 +34,12 @@ if target != "/dev/null":
 
 
 class DataTest(unittest.TestCase):
+    def test_a_closure_has_a_name_as_in_the_report(self) -> None:
+        found = tool.declarations("int main() {\n  auto f = [mut &x](int a) -> int { if (a) { return x[0]; } return 1; };\n"
+                                     "  return y[1](2);\n}\n")
+        self.assertEqual(sorted(found), ["closure-1", "main"])
+        self.assertEqual(found["closure-1"][1], "if (a) { return x[0]; } return 1;")
+
     def test_every_file_belongs_to_an_entry(self):
         entries = tool.load()
         programs = {entry.program for entry in entries}

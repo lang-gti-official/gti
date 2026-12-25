@@ -31,7 +31,7 @@ STARTUP_KIND = "7"
 # A function of the program itself that is not generic, so it always has a body. `int(` is
 # the signature in a callable's type.
 FUNCTION = re.compile(r"^(?!async\b|extern\b|return\b|else\b)[A-Za-z_][\w:<>&*, ]* (?!(?:int|bool|void|char)\()(\w+)"
-                      r"\([^;{}]*\)(?: requires [^;{}]*)? \{", re.M)
+                      r"\([^;{}]*\)(?: requires [^;{}]*)? \{(?!\})", re.M)  # an empty body has nothing to check
 
 
 class NotJudged(Exception):
