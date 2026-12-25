@@ -75,6 +75,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
 import hashlib
+import functools
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,9 @@ from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, C
                                      render, render_raw, sample, shape_of, shapes)
 
 ROOT = Path(__file__).resolve().parents[2]
+# Where GTI's rule has the error in another function than rustc, with the reason. `rust` and `gti` are
+# those functions. A rejection there is the right one.
+PLACES = Path(__file__).resolve().parent / "rust_borrow_places.json"
 JUDGED = Path(__file__).resolve().parent / "rust_borrow_judged.json"
 NOT_GENERATED = Path(__file__).resolve().parent / "rust_borrow_not_generated.json"
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
@@ -243,6 +247,15 @@ class Result:
     @property
     def rejected_elsewhere(self) -> bool:
         """Both reject it, in different functions, so the new checker may have found something else."""
+        return self.other_place and self.agreed_place is None
+
+    @property
+    def agreed_place(self) -> dict | None:
+        return next((one for one in agreed_places() if self.other_place and fnmatchcase(self.key, one["match"])
+                     and self.new.functions == [one["gti"]] and self.rust.functions == [one["rust"]]), None)
+
+    @property
+    def other_place(self) -> bool:
         return bool(self.new and self.new.kind == self.rust.kind == REJECT and self.new.functions
                     and self.rust.functions and not any(same_function(ours, theirs) for ours in self.new.functions
                                                         for theirs in self.rust.functions))
@@ -271,6 +284,14 @@ def blame(name: str, new: Verdict) -> str:
     if last in {other.rsplit("::", 1)[-1] for other in new.accepted}:
         return AMBIGUOUS
     return UNJUDGED if last in {other.rsplit("::", 1)[-1] for other in new.unjudged} else NO_BODY
+
+
+@functools.cache
+def agreed_places() -> list[dict]:
+    listed = json.loads(PLACES.read_text(encoding="utf-8"))
+    if any(not one["reason"] for one in listed):
+        raise ValueError("an agreed place needs a reason")
+    return listed
 
 
 def same_function(one: str, other: str) -> bool:
@@ -351,7 +372,7 @@ def judge_new(status: int, output: str, source: str, mir: str | None
 
 
 # How the methods are called that Rust's traits have instead of GTI's own forms.
-RUST_NAMES = {"constructor": "new", "destructor": "drop"}
+RUST_NAMES = {"constructor": "new", "destructor": "drop", "use": "use_"}
 
 
 def rust_name(body: str) -> str:
@@ -1355,6 +1376,10 @@ def run(args: argparse.Namespace) -> int:
         if slow := [r.key for r in results if r.judged(checker)[1] == OVER_LIMIT]:
             print(f"\n{len(slow)} programs over the limit of time or memory with {checker}:")
             print("\n".join(f"  {key}" for key in slow))
+    if agreed := Counter(r.agreed_place["match"] for r in results if r.agreed_place):
+        print(f"\n{agreed.total()} wrong pairs that {NEW} rejects in another function than rustc, where GTI's rule has the error:")
+        for match, count in agreed.items():
+            print(f"  {count:>5}  {match}: {next(one['reason'] for one in agreed_places() if one['match'] == match)}")
     if elsewhere := [r for r in results if r.rejected_elsewhere]:
         print(f"\n{len(elsewhere)} wrong pairs that {NEW} rejects in another function than rustc, which proves nothing:")
         for r in elsewhere:
@@ -1384,6 +1409,8 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"{found}: {r.key}" for r in results for found in crashes(r)]
     kinds += not_gti(results, entries) + not_counted(results) + open_forms
     if args.new and complete and not args.sample:
+        kinds += [f"stale entry of an agreed place: {one['match']}" for one in agreed_places()
+                  if not any(r.agreed_place is one for r in results)]
         kinds += check_proof(results) + check_judged(results, json.loads(JUDGED.read_text(encoding="utf-8")))
     kinds += [f"record rustc's verdict again, it does not name the function with the error: {r.key}"
               for r in results if r.new and r.new.accepted and FUNCTION in r.rust.blamed and not r.rust.functions]

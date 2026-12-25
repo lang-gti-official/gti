@@ -810,7 +810,7 @@ def admissible(case: Case) -> bool:
     alone = route.inner or route.unrelated
     if route.exclusive and case.control == "loop" and case.event != "none":
         return False
-    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.")):
+    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")):
         return False  # many programs, and the event in `main` changes nothing for them
     return not alone or case.event in ("none", "write_after_use")
 

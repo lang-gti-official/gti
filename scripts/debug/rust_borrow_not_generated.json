@@ -5,7 +5,6 @@
   {"form": "formatting and hashing a type of the program"},
   {"form": "a call operator that consumes its object, `operator()() &&`", "known": "By hand on 9e8f1b7c8: the wrong program is rejected and the right one accepted."},
   {"form": "an initializer of a global, `static` or `thread_local` variable that calls a function"},
-  {"form": "storage of a static field, of a `static` local or of a `thread_local` variable that is borrowed while something ends it", "known": "Mutable globals come first: the checker does not support a borrow of one yet."},
   {"form": "`constexpr for`"},
   {"form": "a callback that C calls"},
   {"form": "a closure that carries a reference into its owner's own storage out of a function", "known": "No function can name that result, see below."}

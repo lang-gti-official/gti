@@ -4416,7 +4416,7 @@ WITH_FUNCTION = (
      "  Bad take_residual(Num o) { return Bad(1); }\n};\n"
      "Out tried() {\n  mut Num x{1};\n  mut int& hold = x.slot();\n  $1\n  $2\n  return Out(1);\n}\nint run() { return tried().n; }",
      "struct Num { n: i32 }\nimpl Num { fn slot(&mut self) -> &mut i32 { &mut self.n } fn act(&self) -> i32 { self.n } }\n"
-     "fn run() -> i32 {\n  let mut x = Num { n: 1 };\n  let hold = x.slot();\n  $1\n  $2\n  1\n}",
+     "fn tried() -> i32 {\n  let mut x = Num { n: 1 };\n  let hold = x.slot();\n  $1\n  $2\n  1\n}\nfn run() -> i32 { tried() }",
      (("hold = 1;", "*hold = 1;"), ("int m = ?x;", "let m = x.act();"))),
     ("question_expected", "expected<int, int> tried() {\n  mut expected<int, int> x = 1;\n  mut int& hold = x.value();\n"
      "  $1\n  $2\n  return 1;\n}\nint run() { return tried().value(); }",
@@ -4928,7 +4928,9 @@ def lost_needs() -> tuple[Route, ...]:
                         inside = [text.replace("keep.", "this.keep." if gti_side else "keep.") for gti_side, text in zip((1, 0), body)]
                         gti = (f"class Kit<lifetime a, lifetime b> {{\n  mut Keep<a>&<b> keep;\npublic:\n  Kit(mut Keep<a>&<b> keep) : keep(keep) {{}}\n"
                                f"  void operator(){parameters} mut {{ {inside[0]} }}\n}};\n")
-                        value = "Kit<_>(keep)", value[1]
+                        rust = (f"struct Kit<'a, 'b> {{ keep: &'b mut Keep<'a> }}\nimpl Kit<'_, '_> {{\n"
+                                f"  fn __gti_operator_call(&mut self, {types[1:]} {{ {inside[1].replace('keep.put', 'self.keep.put')} }}\n}}\n")
+                        value = "Kit<_>(keep)", "{ let mut kit = Kit { keep: &mut keep }; move |x: &str| kit.__gti_operator_call(x) }"
                     elif source == "object":
                         gti = f"class Kit {{\npublic:\n  Kit() = default;\n  {result} operator(){parameters} {{ {body[0]} }}\n}};\n"
                         value = "Kit()", value[1]
@@ -5533,6 +5535,238 @@ CONSTRUCTOR_LIFETIMES = Group(
     (Shape("constructor_lifetime", constructor_lifetimes()),))
 
 
+# Storage that lives as long as the program or its thread, and that every function can change. Rust
+# passes it as `s: &mut State`. The struct, the declaration and the place `$P` in GTI.
+STATE_CLASS = ("struct State {{\n  mut int n = 1;\n{}  State() = default;\n  int& look() {{ return this.n; }}\n"
+               "  mut int& slot() mut {{ return this.n; }}\n  void set() mut {{ this.n = 6; }}\n}};\n")
+LARGE = STATE_CLASS.format('  mut std::vector<int> list{};\n  mut std::string text = std::string("a");\n')
+STATE_KINDS = {
+    "global": (LARGE, "mut State state = State();\n", "state"),
+    "field": (LARGE, "class Home {\npublic:\n  static mut State at = State();\n};\n", "Home::at"),
+    "thread": (LARGE, "thread_local mut State state{};\n", "state"),
+    # GTI-S2061: a `static` local can't have a type that needs cleanup.
+    "local": (STATE_CLASS.format(""), "mut State& state() { static mut State s{}; return s; }\n", "state()"),
+    "local_thread": (LARGE, "mut State& state() { thread_local mut State s{}; return s; }\n", "state()")}
+STATE_RUST = (
+    "struct State { n: i32, list: Vec<i32>, text: String }\nimpl State {\n"
+    "  fn new() -> Self { State { n: 1, list: vec![], text: String::from(\"a\") } }\n  fn look(&self) -> &i32 { &self.n }\n"
+    "  fn slot(&mut self) -> &mut i32 { &mut self.n }\n  fn set(&mut self) { self.n = 6; }\n}\n"
+    "#[derive(Clone, Copy)]\nstruct V<'a> { value: &'a i32 }\nfn seen(v: &V) -> i32 { *v.value }\n")
+# A function can return only a whole global in GTI (GTI-S2017 for a field), so `returned` has one part.
+# What is borrowed, also for a change, and what ends the borrow.
+STATE_PARTS = {
+    "number": (("$P.n", "&s.n"), ("$P.n", "&mut s.n"), ("$P.n = 6;", "s.n = 6;")),
+    "method": (("$P.look()", "s.look()"), ("$P.slot()", "s.slot()"), ("$P.set();", "s.set();")),
+    "element": (("$P.list[0u64]", "&s.list[0]"), ("$P.list[0u64]", "&mut s.list[0]"), ("$P.list.push_back(6);", "s.list.push(6);")),
+    "replaced": (("$P.list[0u64]", "&s.list[0]"), ("$P.list[0u64]", "&mut s.list[0]"), ("$P = State();", "*s = State::new();")),
+    "text": (("$P.text.view()", "s.text.as_str()"), None, ('$P.text = std::string("b");', 's.text = String::from("b");'))}
+# How the borrow is kept in `run`, and its use.
+STATE_KEPT = {
+    "reference": ("int& r = $;", "let r = $;", "m = m + r;", "m += *r;"),
+    "exclusive": ("mut int& r = $;", "let r = $;", "r = 3;", "*r = 3;"),
+    "object": ("V<_> v = V<_>($);", "let v = V { value: $ };", "m = m + seen(v);", "m += seen(&v);"),
+    "list": ("mut std::vector<V<_>> h{}; h.push_back(V<_>($));", "let mut h = vec![]; h.push(V { value: $ });",
+             "m = m + seen(h[0u64]);", "m += seen(&h[0]);"),
+    "returned": ("State& r = give();", "let r = give(s);", "m = m + r.n;", "m += r.n;")}
+# Who changes the storage: what is declared around `$W`, and what stands in `run`.
+STATE_EVENTS = {
+    "function": ("void touch() { $W }\n", "fn touch(s: &mut State) { $W }\n", "touch();", "touch(s);"),
+    "direct": ("", "", "$W", "$W"),
+    "callee": ("void inner() { $W }\nvoid touch() { inner(); }\n",
+               "fn inner(s: &mut State) { $W }\nfn touch(s: &mut State) { inner(s); }\n", "touch();", "touch(s);"),
+    "closure": ("", "", "auto act = []() { $W }; act();", "let act = |s: &mut State| { $W }; act(s);"),
+    "destructor": ("class Guard {\npublic:\n  Guard() = default;\n  ~Guard() { $W }\n};\n",
+                   "struct Guard<'s> { s: &'s mut State }\nimpl Drop for Guard<'_> { fn drop(&mut self) { let s = &mut *self.s; $W } }\n",
+                   "{ Guard guard{}; }", "{ let _guard = Guard { s: &mut *s }; }"),
+    "interface": ("interface Action { void act(); };\nclass Setter : public Action {\npublic:\n  Setter() = default;\n  void act() override { $W }\n};\n",
+                  "trait Action { fn act(&self, s: &mut State); }\nstruct Setter;\nimpl Action for Setter { fn act(&self, s: &mut State) { $W } }\n",
+                  "Setter setter{}; Action& action = setter; action.act();", "let action: &dyn Action = &Setter; action.act(s);"),
+    "read": ("int peek() { return $P.n; }\n", "fn peek(s: &State) -> i32 { s.n }\n", "m = m + peek();", "m += peek(s);")}
+
+
+def static_storage() -> tuple[Route, ...]:
+    routes = []
+    dimensions = (STATE_KINDS, STATE_PARTS, STATE_KEPT, STATE_EVENTS)
+    first = tuple(next(iter(values)) for values in dimensions)
+
+    def add(name: str, texts: tuple[str, str], wrong: bool, twin: str) -> None:
+        routes.append(declared(name, texts, ("mut int n = 1;", "let mut n = 1; let mut state = State::new();"),
+                               ("int r = run();", "let r = run(&mut state);"), wrong, twin, "static_storage"))
+    for chosen in product(*dimensions):
+        kind, part, keeper, event = chosen
+        if sum(a != b for a, b in zip(chosen, first)) > 2 or kind == "local" and part in ("element", "replaced", "text") \
+                or part == "text" and keeper != "reference" or keeper == "returned" and (part != "number" or kind.startswith("local")):
+            continue
+        large, declares, place = STATE_KINDS[kind]
+        shared, changing, write = STATE_PARTS[part]
+        reference = changing if keeper == "exclusive" else shared
+        texts = []
+        for at in (0, 1):
+            take, use = STATE_KEPT[keeper][at], STATE_KEPT[keeper][at + 2]
+            if part == "text":
+                take, use = (("std::string_view r = $;", "let r = $;")[at], ("m = m + int(r.size());", "m += r.len() as i32;")[at])
+            around, happens = STATE_EVENTS[event][at], STATE_EVENTS[event][at + 2]
+            helper = ("State& give() { return $P; }\n", "fn give(s: &State) -> &State { s }\n")[at] if keeper == "returned" else ""
+            fill = ("$P.list.push_back(1); ", "s.list.push(1); ")[at] if part in ("element", "replaced") else ""
+            sides = {"wrong": f"{take} {happens} {use}", "right": f"{take} {use} {happens}"}
+            texts.append({side: ("".join((
+                (large + "struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\nint seen(V& v) { return v.value; }\n" + declares,
+                 STATE_RUST)[at], helper, around,
+                ("int run() { mut int m = 0; ", "fn run(s: &mut State) -> i32 { let mut m = 0; ")[at], fill, body,
+                (" return m; }\n", " m }\n")[at]))).replace("$W", write[at]).replace("$P", place).replace("$", reference[at].replace("$P", place))
+                for side, body in sides.items()})
+        name = f"{kind}_{part}_{keeper}_{event}"
+        together = event == "read" and keeper != "exclusive"
+        for side in ("wrong", "right"):
+            add(f"{name}_{'together' if together and side == 'wrong' else side}", (texts[0][side], texts[1][side]),
+                side == "wrong" and not together, "" if side == "right" or together else f"{name}_right")
+    # A function that got the borrow as an argument changes the storage itself.
+    for kind, (large, declares, place) in STATE_KINDS.items():
+        for side, given in (("wrong", (f"late({place}.n)", "late(&s.n, s)")), ("right", (f"late(1 + {place}.n)", "{ let k = 1 + s.n; late(&k, s) }"))):
+            add(f"{kind}_argument_{side}", (
+                f"{large}{declares}int late(int& x) {{ {place}.n = 6; return x; }}\nint run() {{ return {given[0]}; }}\n",
+                f"{STATE_RUST}fn late(x: &i32, s: &mut State) -> i32 {{ s.n = 6; *x }}\nfn run(s: &mut State) -> i32 {{ {given[1]} }}\n"),
+                side == "wrong", f"{kind}_argument_right" if side == "wrong" else "")
+    # A function borrows its own storage and is called again meanwhile.
+    for kind, word in (("static", "static"), ("thread", "thread_local")):
+        for side, body in (("wrong", ("int& r = n; go(false); return r;", "let r = &s.n; go(s, false); *r")),
+                           ("right", ("int& r = n; int k = r; go(false); return k;", "let r = &s.n; let k = *r; go(s, false); k"))):
+            add(f"recursion_{kind}_{side}", (
+                f"int go(bool again) {{ {word} mut int n = 1; if (!again) {{ n = 6; return 0; }} {body[0].replace("go(f", "[[discard]] go(f")} }}\nint run() {{ return go(true); }}\n",
+                f"{STATE_RUST}fn go(s: &mut State, again: bool) -> i32 {{ if !again {{ s.n = 6; return 0; }} {body[1]} }}\n"
+                "fn run(s: &mut State) -> i32 { go(s, true) }\n"), side == "wrong", f"recursion_{kind}_right" if side == "wrong" else "")
+    return tuple(routes)
+
+
+STATIC_STORAGE = Group(
+    "A mutable global, static field, `static` local or `thread_local` variable is like a hidden `mut` parameter of each function "
+    "that uses it. Safe Rust has none of them, so its program passes the storage as `&mut State` through the same functions.",
+    (Shape("static_storage", static_storage(), approximate="the storage is a parameter, which a GTI signature does not show"),))
+
+
+# A task runs on after its call. How it is kept, and what happens to the object that it borrows
+# before `await`, decide. `x` is the object, `o` another one.
+KEPT_TASKS = (
+    "import std.async;\n"
+    "class Num {\npublic:\n  mut int n = 1;\n  Num() = default;\n  void set() mut { this.n = 6; }\n"
+    "  async int get() { await std::async::yield_now(); return this.n; }\n"
+    "  async int bump() mut { await std::async::yield_now(); this.n = 5; return this.n; }\n};\n"
+    "class Sees<lifetime a> {\npublic:\n  Num&<a> at;\n  Sees(Num&<a> at) : at(at) {}\n};\n"
+    "class Guard<lifetime a> {\npublic:\n  mut Num&<a> at;\n  Guard(mut Num&<a> at) : at(at) {}\n  ~Guard() { this.at.n = 4; }\n};\n"
+    "async int tick() { await std::async::yield_now(); return 0; }\n"
+    "async int look(Num& x) { await std::async::yield_now(); return x.n; }\n"
+    "async int fill(mut Num& x) { await std::async::yield_now(); x.n = 3; return x.n; }\n"
+    "async int view(Sees v) { await std::async::yield_now(); return v.at.n; }\n"
+    "async int two(Num& o, Num& x) { await std::async::yield_now(); return o.n + x.n; }\n"
+    "async int guarded(mut Num& x) { Guard<_> guard{x}; await std::async::yield_now(); return 2; }\n"
+    "std::task<int> through(std::task<int> task) { return task; }\nvoid touch(mut Num& x) { x.n = 6; }\n"
+    "class Job {\npublic:\n  mut std::task<int> work;\n  Job(std::task<int> work) : work(std::move(work)) {}\n};\n",
+    "use std::future::Future;\nasync fn yield_now() {}\nstruct Num { n: i32 }\nimpl Num {\n  fn new() -> Self { Num { n: 1 } }\n"
+    "  fn set(&mut self) { self.n = 6; }\n  async fn get(&self) -> i32 { yield_now().await; self.n }\n"
+    "  async fn bump(&mut self) -> i32 { yield_now().await; self.n = 5; self.n }\n}\nstruct Sees<'a> { at: &'a Num }\n"
+    "struct Guard<'a> { at: &'a mut Num }\nimpl Drop for Guard<'_> { fn drop(&mut self) { self.at.n = 4; } }\n"
+    "async fn tick() -> i32 { yield_now().await; 0 }\nasync fn look(x: &Num) -> i32 { yield_now().await; x.n }\n"
+    "async fn fill(x: &mut Num) -> i32 { yield_now().await; x.n = 3; x.n }\nasync fn view(v: Sees<'_>) -> i32 { yield_now().await; v.at.n }\n"
+    "async fn two(o: &Num, x: &Num) -> i32 { yield_now().await; o.n + x.n }\n"
+    "async fn guarded(x: &mut Num) -> i32 { let _guard = Guard { at: x }; yield_now().await; 2 }\n"
+    "fn through<F: Future<Output = i32>>(task: F) -> F { task }\nfn cancel<F: Future<Output = i32>>(task: F) -> F { task }\n"
+    "async fn all<F: Future<Output = i32>, G: Future<Output = i32>>(f: F, g: G) -> (i32, i32) { (f.await, g.await) }\n"
+    "fn touch(x: &mut Num) { x.n = 6; }\nstruct Job<F> { work: F }\nimpl<F> Job<F> { fn take(self) -> F { self.work } }\n"
+    "fn check(n: i32) -> Result<i32, i32> { if n > 0 { Ok(n) } else { Err(n) } }\nfn run_task<F: Future<Output = i32>>(_f: F) -> i32 { 3 }\n")
+# What stands before the call, and the call. The first four only read.
+TASK_LENDS = {
+    "argument": ("", "look(x)", "", "look(&x)"),
+    "object": ("", "view(Sees<_>(x))", "", "view(Sees { at: &x })"),
+    "method": ("", "x.get()", "", "x.get()"),
+    "capture": ("auto f = async [&x]() -> int { await std::async::yield_now(); return x.n; };", "f()",
+                "let f = async || { yield_now().await; x.n };", "f()"),
+    "second": ("", "two(o, x)", "", "two(&o, &x)"),
+    "mut_argument": ("", "fill(x)", "", "fill(&mut x)"),
+    "mut_method": ("", "x.bump()", "", "x.bump()"),
+    "mut_capture": ("mut auto f = async [mut &x]() -> int { await std::async::yield_now(); x.n = 3; return x.n; };", "f()",
+                    "let mut f = async || { yield_now().await; x.n = 3; x.n };", "f()"),
+    # The task's own object writes when the task ends, also after a request to cancel it.
+    "destructor": ("", "guarded(x)", "", "guarded(&mut x)")}
+# How the task `$` is kept, and how it ends.
+TASK_KEEPS = {
+    "local": ("auto t = $;", "await t", "let t = $;", "t.await"),
+    "moved": ("auto u = $; auto t = std::move(u);", "await t", "let u = $; let t = u;", "t.await"),
+    "in_object": ("mut Job job{$};", "await std::move(job.work)", "let job = Job { work: $ };", "job.take().await"),
+    "cancelled": ("auto u = $; auto t = std::async::cancel(std::move(u));", "await t", "let u = $; let t = cancel(u);", "t.await"),
+    "relayed": ("auto t = through($);", "await t", "let t = through($);", "t.await"),
+    "combined": ("auto t = std::async::all($, look(o));", "(await t).first", "let t = all($, look(&o));", "t.await.0")}
+TASK_BETWEEN = {
+    "changed": ("x.n = 6;", "x.n = 6;"),
+    "method": ("x.set();", "x.set();"),
+    "function": ("touch(x);", "touch(&mut x);"),
+    "replaced": ("x = Num();", "x = Num::new();"),
+    "moved": ("Num y = std::move(x); m = m + y.n;", "let y = x; m += y.n;"),
+    "suspended": ("m = m + await tick(); x.n = 6;", "m += tick().await; x.n = 6;"),
+    "other_task": ("m = m + await fill(x);", "m += fill(&mut x).await;"),
+    "read": ("m = m + x.n;", "m += x.n;")}
+
+
+def kept_tasks() -> tuple[Route, ...]:
+    routes, dimensions = [], (TASK_LENDS, TASK_KEEPS, TASK_BETWEEN)
+    first = tuple(next(iter(values)) for values in dimensions)
+
+    def add(name: str, wrong: tuple[str, str], right: tuple[str, str], together: bool = False) -> None:
+        for side, texts in (("together" if together else "wrong", wrong), ("right", right)):
+            routes.append(declared(f"{name}_{side}", tuple(a + b for a, b in zip(KEPT_TASKS, texts)), ("int n = 1;", "let n = 1;"),
+                                   TASK_STEPS, side == "wrong", f"{name}_right" if side == "wrong" else "", "kept_task"))
+
+    def body(steps: tuple[str, str]) -> tuple[str, str]:
+        return (f"async int go() {{ mut Num x{{}}; Num o{{}}; mut int m = 0; {steps[0]} return m; }}\n",
+                f"async fn go() -> i32 {{ let mut x = Num::new(); let o = Num::new(); let mut m = 0; {steps[1]} m }}\n")
+    for lend, keep, event in product(*dimensions):
+        if sum(a != b for a, b in zip((lend, keep, event), first)) > 2:
+            continue
+        shared = list(TASK_LENDS).index(lend) < 5
+        starts = tuple(f"{TASK_LENDS[lend][at]} {TASK_KEEPS[keep][at].replace('$', TASK_LENDS[lend][at + 1])}" for at in (0, 2))
+        ends = (f"m = m + {TASK_KEEPS[keep][1]};", f"m += {TASK_KEEPS[keep][3]};")
+        between = TASK_BETWEEN[event]
+        add(f"{lend}_{keep}_{event}", body(tuple(" ".join(all_) for all_ in zip(starts, between, ends))),
+            body(tuple(" ".join(all_) for all_ in zip(starts, ends, between))), together=shared and event == "read")
+    # `?` leaves the function and waits for the task, which writes before it ends.
+    checks = "expected<int, int> check(int n) { if (n > 0) { return n; } return unexpected(n); }\n"
+    for lend in ("argument", "mut_argument", "destructor"):
+        starts = tuple(f"{TASK_LENDS[lend][at]} {TASK_KEEPS['local'][at].replace('$', TASK_LENDS[lend][at + 1])}" for at in (0, 2))
+        leave, wait = ("m = m + ?check(x.n);", "m += check(x.n)?;"), ("m = m + await t;", "m += t.await;")
+        def leaving(*steps: tuple[str, str]) -> tuple[str, str]:
+            gti, rust = (" ".join(one) for one in zip(*steps))
+            return (f"{checks}async expected<int, int> part() {{ mut Num x{{}}; mut int m = 0; {gti} return m; }}\n"
+                    "async int go() { auto r = await part(); return r.has_value() ? 1 : 0; }\n",
+                    f"async fn part() -> Result<i32, i32> {{ let mut x = Num::new(); let mut m = 0; {rust} Ok(m) }}\n"
+                    "async fn go() -> i32 { if part().await.is_ok() { 1 } else { 0 } }\n")
+        add(f"{lend}_question", leaving(starts, leave, wait), leaving(starts, wait, leave), together=lend == "argument")
+    # Any other task may run at an `await`, and it can change a global that this one still borrows.
+    state = ("mut Num state{};\nasync int writer() { await std::async::yield_now(); state.n = 6; return 0; }\n", "")
+    start = ("async int go() { auto w = writer(); int m = await reader(); return m + await w; }\n",
+             "async fn go() -> i32 { let mut state = Num::new(); reader(&mut state).await }\n")
+    for name, wait in (("yields", ("await std::async::yield_now();", "fill(state).await;")),
+                       ("calls", ("[[discard]] await tick();", "fill(state).await;"))):
+        for_both = [tuple(a + b + c for a, b, c in zip(state, (
+            f"async int reader() {{ {gti.replace('!', wait[0])} }}\n",
+            f"async fn reader(state: &mut Num) -> i32 {{ {rust.replace('!', wait[1])} }}\n"), start)) for gti, rust in (
+                ("int& r = state.n; ! return r;", "let r = &state.n; ! *r"),
+                ("int r = state.n; ! return r;", "let r = state.n; ! r"))]
+        add(f"global_{name}", *for_both)
+    # A group keeps its tasks beyond the call, so they may borrow nothing.
+    group = ("mut std::async::task_group<int> group{}; group.spawn($); m = m + (await group.next()).value(); await std::move(group);",
+             "let mut group = Group { tasks: vec![] }; group.spawn($); m += group.tasks.pop().unwrap().await;")
+    kind = ("import std.optional;\n", "use std::pin::Pin;\nstruct Group { tasks: Vec<Pin<Box<dyn Future<Output = i32>>>> }\n"
+            "impl Group { fn spawn(&mut self, task: impl Future<Output = i32> + 'static) { self.tasks.push(Box::pin(task)); } }\n")
+    for lend in ("argument", "object", "method", "mut_argument"):
+        calls = tuple((TASK_LENDS[lend][at], "tick()") for at in (1, 3))
+        texts = [body(tuple(group[at].replace("$", calls[at][side]) for at in (0, 1))) for side in (0, 1)]
+        # An import has to come before everything else, and the class text comes first here.
+        for side, text in zip(("wrong", "right"), texts):
+            routes.append(declared(f"{lend}_group_{side}", (kind[0] + KEPT_TASKS[0] + text[0], KEPT_TASKS[1] + kind[1] + text[1]),
+                                   ("int n = 1;", "let n = 1;"), TASK_STEPS, side == "wrong", f"{lend}_group_right" if side == "wrong" else "",
+                                   "kept_task"))
+    return tuple(routes)
+
+
 STATEMENT_ENDS = Group(
     "A temporary of Rust ends with its statement too, and a local with its block, on every way out. "
     "Rust has no macro that returns from itself; a labelled block stands for it.",
@@ -5562,7 +5796,12 @@ GROUPS: dict[str, Group] = {
     "places and ends": PLACES_AND_ENDS, "lost needs": LOST_NEEDS,
     "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS,
     "own beside reference": OWN_BESIDE_REFERENCE,
-    "constructor lifetime": CONSTRUCTOR_LIFETIMES}
+    "constructor lifetime": CONSTRUCTOR_LIFETIMES,
+    "static storage": STATIC_STORAGE,
+    "kept task": Group(
+        "A task that is kept borrows what its call borrowed until `await`. A Rust future does the same, although it starts later and a "
+        "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",
+        (Shape("kept_task", kept_tasks(), approximate="a Rust future starts later and may be dropped"),))}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

@@ -230,6 +230,22 @@
    ]
   },
   {
+   "reason": "a signature type without lifetimes",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/lost_need.static_function_function_ptr_right/once/none/value",
+    "int/class/lost_need.static_closure_function_ptr_right/once/none/value"
+   ]
+  },
+  {
+   "reason": "a conversion to a callable that cannot say what the function needs",
+   "kind": "unsupported",
+   "pairs": [
+    "int/class/lost_need.static_closure_function_ref_right/once/none/value",
+    "int/class/lost_need.static_capturing_function_ref_right/once/none/value"
+   ]
+  },
+  {
    "reason": "the intrinsic function-pointer-invoke",
    "kind": "unsupported",
    "pairs": [

@@ -364,6 +364,12 @@ class VerdictTest(unittest.TestCase):
         for rust, elsewhere in (("A::put", False), ("put", False), ("B::put", True)):
             self.assertEqual(result(other, ("A::put", "rejected"), ("main", "rejected"),
                                     functions=(rust,)).rejected_elsewhere, elsewhere)
+        # An agreed place holds for its own pairs and for exactly these functions.
+        for place, elsewhere in ((("main", "destroyed"), False), (("helper", "destroyed"), True)):
+            moved = result(other, (place[0], "rejected"), functions=("Loud::consumed",))
+            self.assertTrue(moved.rejected_elsewhere)
+            moved.key = "int/class/consumed.base_field_mut_moved/once/none/value"
+            self.assertEqual(moved.rejected_elsewhere, elsewhere)
         # A record that does not name the other function says nothing about `main`.
         self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepted_wrong)
         self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepted_wrong)
@@ -645,7 +651,7 @@ class RunTest(unittest.TestCase):
         for name, events in by_route.items():
             route = model.find_route(name)
             if route.inner or route.unrelated:  # its own fault is the only one
-                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.")) else {"none", "write_after_use"}, name)
+                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")) else {"none", "write_after_use"}, name)
                 continue
             self.assertEqual("write_second" in events, bool(route.second), name)
             self.assertEqual("ends_second" in events,

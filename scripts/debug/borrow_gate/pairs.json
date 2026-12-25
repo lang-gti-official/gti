@@ -13,6 +13,8 @@
  {"name": "statement_end", "match": "*/statement_end.*_kept_*", "pairs": 540},
  {"name": "task_borrow", "match": "*/task_borrow.*", "pairs": 40},
  {"name": "constructor_lifetime", "match": "*/constructor_lifetime.*", "pairs": 179},
+ {"name": "static_storage", "match": "*/static_storage.*", "pairs": 268},
+ {"name": "kept_task", "match": "*/kept_task.*", "pairs": 322},
  {"name": "own_beside", "match": "*/own_beside.*", "pairs": 420},
  {"name": "block_end", "match": "*/block_end.*", "pairs": 160},
  {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80}

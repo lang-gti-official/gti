@@ -66,7 +66,7 @@
    "macro_alias": {"expect": "reject", "in": ["f"]},
    "macro_associated": {"expect": "reject", "in": ["f"]},
    "macro_type": {"expect": "reject", "in": ["f"]},
-   "macro_writes_it": {"expect": "accept"},
+   "macro_writes_it": {"expect": "reject", "in": ["f"]},
    "module_alias": {"expect": "reject", "in": ["f"]},
    "module_alias_of_alias": {"expect": "reject", "in": ["f"]},
    "module_associated": {"expect": "reject", "in": ["f"]},
