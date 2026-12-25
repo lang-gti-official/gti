@@ -577,6 +577,99 @@ int main() {
                 {"Derived::other", rejected}});
 }
 
+// A container's elements are its own, so they are shortened like a field
+// (LC-4), and only while nothing can write a shorter one back.
+GTI_UNIT_TEST(region_check_owned_elements) {
+  int failures = check("owned elements", R"(
+import std.vector;
+import std.deque;
+import std.list;
+import std.map;
+import std.memory;
+import std.queue;
+import std.unordered_map;
+class V<lifetime a> { public: int&<a> r; V(int&<a> r) : r(r) {} };
+class Kept<lifetime a> {
+  mut std::vector<V<a>> items{};
+public:
+  Kept() {}
+  std::vector<V<this>>&<this> list() { return this.items; }
+};
+std::vector<V<b>> vectors<lifetime a, lifetime b>(std::vector<V<a>> x, V<a>&<b> y) { return x; }
+std::deque<V<b>> deques<lifetime a, lifetime b>(std::deque<V<a>> x, V<a>&<b> y) { return x; }
+std::list<V<b>> lists<lifetime a, lifetime b>(std::list<V<a>> x, V<a>&<b> y) { return x; }
+std::queue<V<b>> queues<lifetime a, lifetime b>(std::queue<V<a>> x, V<a>&<b> y) { return x; }
+std::map<int, V<b>> ordered<lifetime a, lifetime b>(std::map<int, V<a>> x, V<a>&<b> y) { return x; }
+std::unordered_map<int, std::string_view<b>> hashed<lifetime a, lifetime b>(std::unordered_map<int, std::string_view<a>> x, V<a>&<b> y) { return x; }
+std::pool<std::string_view<b>> pools<lifetime a, lifetime b>(std::pool<std::string_view<a>> x, V<a>&<b> y) { return x; }
+Kept<b> classes<lifetime a, lifetime b>(Kept<a> x, V<a>&<b> y) { return x; }
+int main() { return 0; }
+)",
+                       {{"Kept::list", RegionVerdict::Accepted, ""},
+                        {"vectors", RegionVerdict::Accepted, ""},
+                        {"deques", RegionVerdict::Accepted, ""},
+                        {"lists", RegionVerdict::Accepted, ""},
+                        {"queues", RegionVerdict::Accepted, ""},
+                        {"ordered", RegionVerdict::Accepted, ""},
+                        {"hashed", RegionVerdict::Accepted, ""},
+                        {"pools", RegionVerdict::Accepted, ""},
+                        {"classes", RegionVerdict::Accepted, ""}});
+  constexpr const char *fixed = "lifetime must outlive 'a'";
+  failures += check("elements that may be written", R"(
+import std.vector;
+import std.span;
+import std.ref_cell;
+import std.mutex;
+import std.unordered_map;
+import std.unordered_set;
+class V<lifetime a> { public: int&<a> r; V(int&<a> r) : r(r) {} };
+class Raw<T> { mut T* p = nullptr; public: Raw() {} };
+class Late<lifetime a> {
+  int&<a> r;
+public:
+  Late(int&<a> r) : r(r) {}
+  Late(Late<a>& other) = delete;
+  Late(Late<a>&& other) = default;
+  ~Late() { if (this.r == 3) { std::println("three"); } }
+};
+void grows<lifetime a, lifetime b>(mut std::vector<V<a>>& x, V<b> y) { x.push_back(y); }
+// The hasher names the key without storing one.
+std::unordered_set<std::string_view<b>> keys<lifetime a, lifetime b>(std::unordered_set<std::string_view<a>> x, V<a>&<b> y) { return x; }
+mut std::unordered_map<int, std::string_view<b>>&<b> hashes<lifetime a, lifetime b>(mut std::unordered_map<int, std::string_view<a>>&<b> x) { return x; }
+mut std::vector<V<b>>&<b> writes<lifetime a, lifetime b>(mut std::vector<V<a>>&<b> x) { return x; }
+std::mutable_span<V<b>, b> spans<lifetime a, lifetime b>(std::mutable_span<V<a>, b> x, V<a>&<b> y) { return x; }
+std::ref_cell<std::vector<V<b>>> cells<lifetime a, lifetime b>(std::ref_cell<std::vector<V<a>>> x, V<a>&<b> y) { return x; }
+std::vector<std::ref_cell<V<b>>> listed<lifetime a, lifetime b>(std::vector<std::ref_cell<V<a>>> x, V<a>&<b> y) { return x; }
+std::mutex<std::vector<V<b>>>&<b> locked<lifetime a, lifetime b>(std::mutex<std::vector<V<a>>>&<b> x) { return x; }
+Raw<V<b>> raws<lifetime a, lifetime b>(Raw<V<a>> x, V<a>&<b> y) { return x; }
+std::vector<Late<b>> shorter<lifetime a, lifetime b>(std::vector<Late<a>> x, Late<a>&<b> y) { return x; }
+void outlives() {
+  mut int outer = 1;
+  mut std::vector<Late> kept{};
+  kept.push_back(Late(outer));
+  mut std::vector<Late> last{};
+  {
+    Late inner = Late(outer);
+    last = shorter(std::move(kept), inner);
+  }
+}
+int main() { outlives(); return 0; }
+)",
+                    {{"shorter", RegionVerdict::Accepted, ""},
+                     {"grows", RegionVerdict::Rejected, "'b' must outlive 'a'"},
+                     {"keys", RegionVerdict::Rejected, fixed},
+                     {"hashes", RegionVerdict::Rejected, fixed},
+                     {"writes", RegionVerdict::Rejected, fixed},
+                     {"spans", RegionVerdict::Rejected, fixed},
+                     {"cells", RegionVerdict::Rejected, fixed},
+                     {"listed", RegionVerdict::Rejected, fixed},
+                     {"locked", RegionVerdict::Rejected, fixed},
+                     {"raws", RegionVerdict::Rejected, fixed},
+                     // The destructor of the shortened elements still reads.
+                     {"outlives", RegionVerdict::Rejected, "conflicts"}});
+  return failures;
+}
+
 // Matching an argument with its parameter's type is not a check of it: every
 // slot of the actual value must still flow into the parameter.
 GTI_UNIT_TEST(region_check_repeated_parameters) {

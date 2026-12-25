@@ -254,6 +254,23 @@ brk('variance: untyped storage is covariant', '    return {RegionVariance::Invar
 brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed);', '                    held && (captured || BROKEN), scheme, changed);')
 brk('held: a function pointer keeps what it mentions', '    return {RegionVariance::Covariant, false};', '    return {RegionVariance::Covariant, BROKEN};')
 brk('held: a stored value is not kept', 'parameter.held || (held && variance != RegionVariance::Unused);', 'parameter.held || (held && !BROKEN && variance != RegionVariance::Unused);')
+# --- owned element storage
+brk('storage: no owner is declared','''  if (scheme.owner.kind != Kind::Class)
+    return false;
+  const ClassInfo &info''','''  if (scheme.owner.kind != Kind::Class || BROKEN)
+    return false;
+  const ClassInfo &info''')
+brk('storage: a ref_cell is declared too','  return impl.isStorageLibraryUnit(info.sourceUnit) &&','''  if (BROKEN && info.name.lexeme.starts_with("ref_cell"))
+    return true;
+  return impl.isStorageLibraryUnit(info.sourceUnit) &&''')
+brk('storage: every raw pointer is declared','const bool owns = ownsPointees(*scheme);','const bool owns = BROKEN || ownsPointees(*scheme);')
+brk('storage: raw_buffer is not declared','         (info.name.lexeme == "raw_buffer" ||','         ((info.name.lexeme == "raw_buffer" && !BROKEN) ||')
+brk('storage: sparse_slots is not declared','          info.name.lexeme == "sparse_slots");','          (info.name.lexeme == "sparse_slots" && !BROKEN));')
+brk('storage: the name alone declares','''  return impl.isStorageLibraryUnit(info.sourceUnit) &&
+         info.namespaceScope == std::vector<std::string>{"gti_internal"} &&''','''  return (BROKEN || impl.isStorageLibraryUnit(info.sourceUnit)) &&
+         (BROKEN ||
+          info.namespaceScope == std::vector<std::string>{"gti_internal"}) &&''')
+brk('storage: its elements are not held','                        RegionVariance::Covariant, true, *scheme, changed);','                        RegionVariance::Covariant, !(BROKEN && owns), *scheme, changed);')
 # --- requirements and destructors
 brk('unborrowed: a declared parameter need not be static', '  for (const std::size_t index : syntax.unborrowedParameters())\n', '  if (!BROKEN) for (const std::size_t index : syntax.unborrowedParameters())\n')
 brk("unborrowed: a thread's task need not be static", 'function.intrinsic == IntrinsicKind::ThreadSpawn)', 'function.intrinsic == IntrinsicKind::ThreadSpawn && !BROKEN)')

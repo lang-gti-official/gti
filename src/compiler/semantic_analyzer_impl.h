@@ -6617,6 +6617,7 @@ private:
   [[nodiscard]] bool isMutexLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool isMemoryLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isStorageLibraryUnit(SourceUnitId sourceUnit) const;
   struct TextViewOverload {
     const CallableCandidate *candidate;
     std::vector<std::size_t> ephemeralBorrowArguments;

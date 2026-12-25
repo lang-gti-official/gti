@@ -579,6 +579,7 @@ private:
   void mentioned(const SemanticType &type, Mentions &mentions,
                  bool perCall = false) const;
   Mentions memberTypes(Key key) const;
+  [[nodiscard]] bool ownsPointees(const RegionScheme &scheme) const;
   void solveVariance(const std::vector<RegionScheme *> &schemes);
   void visitVariance(const RegionType &type, RegionVariance variance, bool held,
                      RegionScheme &scheme, bool &changed);
@@ -3073,6 +3074,23 @@ void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
 
 // ---- Variance -------------------------------------------------------------
 
+// The library's two owners of untyped element storage (LC-4): `raw_buffer`
+// under the sequences, `sparse_slots` under the hash tables, pools and arenas.
+// Only the owner reaches its elements, and it hands out a writable one only
+// through a `mut` borrow of itself. So its element pointer counts as the
+// elements would, not as a pointer that others may write through. They stay
+// held: destroying the owner destroys them.
+bool SemanticVisitor::Impl::RegionSchemes::ownsPointees(
+    const RegionScheme &scheme) const {
+  if (scheme.owner.kind != Kind::Class)
+    return false;
+  const ClassInfo &info = impl.classInfo(scheme.owner.id);
+  return impl.isStorageLibraryUnit(info.sourceUnit) &&
+         info.namespaceScope == std::vector<std::string>{"gti_internal"} &&
+         (info.name.lexeme == "raw_buffer" ||
+          info.name.lexeme == "sparse_slots");
+}
+
 void SemanticVisitor::Impl::RegionSchemes::solveVariance(
     const std::vector<RegionScheme *> &schemes) {
   // An override keeps the lifetimes its object was created with, in storage
@@ -3094,10 +3112,15 @@ void SemanticVisitor::Impl::RegionSchemes::solveVariance(
   const auto solve = [&] {
     for (bool changed = true; changed;) {
       changed = false;
-      for (RegionScheme *scheme : schemes)
+      for (RegionScheme *scheme : schemes) {
+        const bool owns = ownsPointees(*scheme);
         for (const SchemeMember &member : scheme->members)
-          visitVariance(member.type, RegionVariance::Covariant, true, *scheme,
-                        changed);
+          visitVariance(owns && member.type.erased.kind ==
+                                    SemanticType::RawPointer
+                            ? member.type.arguments.front()
+                            : member.type,
+                        RegionVariance::Covariant, true, *scheme, changed);
+      }
     }
   };
   // While the group is solved, a slot without a use yet adds nothing. One

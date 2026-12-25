@@ -247,6 +247,58 @@ int main() { return 0; }
        {"class Virtual", "types: T invariant"}});
 }
 
+// A class that holds a container keeps its elements as a field would. Only the
+// owner of the storage is declared, so all of this follows from it.
+GTI_UNIT_TEST(region_scheme_owned_storage) {
+  return check(
+      R"(
+import std.vector;
+import std.deque;
+import std.list;
+import std.memory;
+import std.map;
+import std.mutex;
+import std.ref_cell;
+import std.span;
+import std.unordered_map;
+class Vector<std::vector_element T> { std::vector<T> v; public: Vector(std::vector<T> v) : v(std::move(v)) {} };
+class Deque<std::vector_element T> { std::deque<T> v; public: Deque(std::deque<T> v) : v(std::move(v)) {} };
+class List<std::vector_element T> { std::list<T> v; public: List(std::list<T> v) : v(std::move(v)) {} };
+class Map<K, std::vector_element T> { std::map<K, T> v; public: Map(std::map<K, T> v) : v(std::move(v)) {} };
+class Hashed<K, std::storage_element T> { std::unordered_map<K, T> v; public: Hashed(std::unordered_map<K, T> v) : v(std::move(v)) {} };
+class HashedWritten<K, std::storage_element T> { mut std::unordered_map<K, T>& v; public: HashedWritten(mut std::unordered_map<K, T>& v) : v(v) {} };
+class Nested<std::vector_element T> { std::vector<std::vector<T>> v; public: Nested() {} };
+class Shared<std::vector_element T> { std::vector<T>& v; public: Shared(std::vector<T>& v) : v(v) {} };
+class Written<std::vector_element T> { mut std::vector<T>& v; public: Written(mut std::vector<T>& v) : v(v) {} };
+class Reads<std::vector_element T> { std::vector<T>::const_iterator v; public: Reads(std::vector<T>::const_iterator v) : v(v) {} };
+class Writes<std::vector_element T> { std::vector<T>::iterator v; public: Writes(std::vector<T>::iterator v) : v(std::move(v)) {} };
+class Span<std::vector_element T> { std::mutable_span<T> v; public: Span(std::mutable_span<T> v) : v(std::move(v)) {} };
+class CellIn<std::vector_element T> { std::vector<std::ref_cell<T>> v; public: CellIn() {} };
+class CellOf<std::vector_element T> { std::ref_cell<std::vector<T>> v; public: CellOf(std::ref_cell<std::vector<T>> v) : v(std::move(v)) {} };
+class MutexOf<std::vector_element T> { std::mutex<std::vector<T>>& v; public: MutexOf(std::mutex<std::vector<T>>& v) : v(v) {} };
+class raw_buffer<T> { mut T* objects = nullptr; public: raw_buffer() {} };
+int main() { return 0; }
+)",
+      {{"class Vector", "types: T covariant"},
+       {"class Deque", "types: T covariant"},
+       {"class List", "types: T covariant"},
+       // `std::less<K>` and the hasher store no key, so a key may not change.
+       {"class Map", "types: K invariant, T covariant"},
+       {"class Hashed", "types: K invariant, T covariant"},
+       {"class HashedWritten", "types: K invariant, T invariant"},
+       {"class Nested", "types: T covariant"},
+       {"class Shared", "types: T covariant"},
+       {"class Written", "types: T invariant"},
+       {"class Reads", "types: T covariant"},
+       {"class Writes", "types: T invariant"},
+       {"class Span", "types: T invariant"},
+       {"class CellIn", "types: T invariant"},
+       {"class CellOf", "types: T invariant"},
+       {"class MutexOf", "types: T invariant"},
+       // The name alone declares nothing.
+       {"class raw_buffer", "types: T invariant"}});
+}
+
 // A parameter that fields use in opposite directions allows no change, in
 // whatever order the fields come and however deep the uses are.
 GTI_UNIT_TEST(region_scheme_joined_variance) {
