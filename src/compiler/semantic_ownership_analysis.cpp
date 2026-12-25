@@ -7273,19 +7273,318 @@ auto SemanticVisitor::Impl::isBorrowReturningType(
          isDirectStoredReferenceType(type);
 }
 
+// RFC 0003 M6. A value holds an opaque borrow when it may retain a borrow in
+// storage that no stored-reference field path reaches: storage of a type
+// argument (the elements a source-defined container keeps behind a raw
+// pointer), a payload, or an owned field or base that does. The rule is
+// structural; it names no library type. It over-approximates: a type
+// argument that holds a borrow is assumed to be stored, as Rust assumes for
+// every type parameter (including a phantom one), unless the class has no
+// storage at all. An interface, a compile-time descriptor or an empty tag
+// keeps no value of its type arguments: they describe signatures or types.
+// What an implementation stores is its own type's, until erasure.
+auto SemanticVisitor::Impl::holdsOpaqueBorrows(const SemanticType &type) const
+    -> bool {
+  std::vector<SemanticType> visiting;
+  return holdsOpaqueBorrows(type, visiting);
+}
+
+namespace {
+
+// Whether `type` names more than `budget` types, counting repeats. Stops
+// counting there: a type that doubles at each nesting level is huge as a tree.
+bool typeExceeds(const SemanticType &type, std::size_t &budget) {
+  if (budget == 0)
+    return true;
+  --budget;
+  return std::ranges::any_of(type.arguments, [&](const SemanticType &argument) {
+    return typeExceeds(argument, budget);
+  });
+}
+
+} // namespace
+
+// A nominal type's answer is remembered in the sealed catalog, as its traits
+// are. A positive answer is complete unless the walk gave up. A negative one
+// is complete unless the walk was cut short at a type already being walked,
+// whose answer the walk around it then supplies.
+//
+// A generic type can own an instance of itself with other arguments, as
+// `Node<T>` with a `Node<Two<T>>` field does, so its nested types never repeat.
+// Such a walk meets ever larger instances of one declaration, or, with value
+// arguments, ever more of them. It then gives up and answers that the value may
+// hold a borrow. Where it gives up depends on where it began, so only the type
+// it began with remembers that answer.
+auto SemanticVisitor::Impl::holdsOpaqueBorrows(
+    const SemanticType &type, std::vector<SemanticType> &visiting,
+    std::optional<AccessMode> access) const -> bool {
+  using Facts = SemanticCatalog::TypeFacts;
+  const auto fact = !access ? &Facts::opaqueBorrows
+                    : *access == AccessMode::Mutable
+                        ? &Facts::opaqueMutableBorrows
+                        : &Facts::opaqueReadBorrows;
+  const bool nominal =
+      type.kind == SemanticType::Class || type.kind == SemanticType::Enum;
+  const bool remembered = catalog.typeFacts && nominal && closedType(type);
+  if (remembered)
+    if (const auto found = catalog.typeFacts->find(type);
+        found != catalog.typeFacts->end() && found->second.*fact) {
+      for (const SemanticType &enumeration : found->second.enums)
+        (void)enumTypeFor(enumeration);
+      return *(found->second.*fact);
+    }
+  if (std::find(visiting.begin(), visiting.end(), type) != visiting.end()) {
+    ++opaqueBorrowCycleCuts;
+    return false;
+  }
+  const bool outermost = visiting.empty();
+  if (outermost)
+    opaqueBorrowFreeTypes.clear();
+  if (nominal) {
+    // Finite types can nest a larger instance of a container a few times.
+    // Each growing level can double the reference paths its parts hold, so a
+    // walk must not follow many.
+    constexpr std::ptrdiff_t maximumGrowth = 6;
+    constexpr std::size_t maximumNesting =
+        4 * GenericInstantiationLimits::maximumDepth;
+    std::size_t budget = 4096;
+    const auto grows = [&, complexity = std::optional<std::size_t>{}](
+                           const SemanticType &active) mutable {
+      if (active.kind != type.kind || active.classId != type.classId ||
+          active.enumId != type.enumId)
+        return false;
+      if (!complexity)
+        complexity = semanticTypeComplexity(type);
+      return semanticTypeComplexity(active) < *complexity;
+    };
+    if (visiting.size() >= maximumNesting || typeExceeds(type, budget) ||
+        std::ranges::count_if(visiting, grows) >= maximumGrowth) {
+      ++opaqueBorrowLimitHits;
+      return true;
+    }
+  }
+  const auto cuts = opaqueBorrowCycleCuts;
+  if (!remembered) {
+    // An open type has no row, so only this walk remembers it. Without that, a
+    // type whose fields repeat an argument is walked twice at each level.
+    const auto free = std::pair{type, access};
+    if (nominal && std::ranges::find(opaqueBorrowFreeTypes, free) !=
+                       opaqueBorrowFreeTypes.end())
+      return false;
+    const bool result = computeHoldsOpaqueBorrows(type, visiting, access);
+    if (nominal && !result && cuts == opaqueBorrowCycleCuts)
+      opaqueBorrowFreeTypes.push_back(free);
+    return result;
+  }
+  const auto limits = opaqueBorrowLimitHits;
+  std::vector<SemanticType> asked;
+  auto *enclosing = std::exchange(enumsAsked, &asked);
+  const bool result = computeHoldsOpaqueBorrows(type, visiting, access);
+  enumsAsked = enclosing;
+  const bool complete = result ? outermost || limits == opaqueBorrowLimitHits
+                               : cuts == opaqueBorrowCycleCuts;
+  auto *row = complete ? &(*catalog.typeFacts)[type] : nullptr;
+  if (row)
+    row->*fact = result;
+  for (auto &enumeration : asked) {
+    if (enumsAsked &&
+        std::ranges::find(*enumsAsked, enumeration) == enumsAsked->end())
+      enumsAsked->push_back(enumeration);
+    if (row && std::ranges::find(row->enums, enumeration) == row->enums.end())
+      row->enums.push_back(std::move(enumeration));
+  }
+  return result;
+}
+
+auto SemanticVisitor::Impl::computeHoldsOpaqueBorrows(
+    const SemanticType &type, std::vector<SemanticType> &visiting,
+    std::optional<AccessMode> access) const -> bool {
+  // Whether borrowed state of this type holds a borrow of `access`.
+  const auto carrierBorrows = [&](const SemanticType &carrier) {
+    if (!access)
+      return true;
+    const auto paths = storedReferencePaths(carrier);
+    return borrowAccess(carrier) == *access ||
+           std::any_of(paths.begin(), paths.end(), [&](const auto &path) {
+             return path.reference.kind == SemanticType::Reference &&
+                    path.reference.referenceAccess == *access;
+           });
+  };
+  // A class with no storage of its own: no instance field, no concrete
+  // base, no compiler-provided storage.
+  const auto storageless = [&](const SemanticType &candidate) {
+    if (candidate.kind != SemanticType::Class || candidate.classId == 0 ||
+        candidate.classId > classes.size())
+      return false;
+    const ClassInfo &owner = classInfo(candidate.classId);
+    return owner.fields.empty() && concreteBase(owner) == nullptr &&
+           owner.compilerCapability == CompilerCapabilityTypeKind::None;
+  };
+  // A type argument holds a borrow when it is borrowed state itself (a
+  // reference, a carrier, a closure capturing one) or holds one opaquely (a
+  // nested container). A storageless argument holds none, whatever its own
+  // type arguments are, and neither does a signature: the references in
+  // `void(mut int&)` belong to each call, as in Rust's `dyn FnMut(&mut i32)`.
+  const auto borrowedArgument = [&](const SemanticType &argument) {
+    std::vector<SemanticType> expanded;
+    SemanticType::appendExpandedArgument(expanded, argument);
+    return std::any_of(
+        expanded.begin(), expanded.end(), [&](const SemanticType &element) {
+          switch (element.kind) {
+          case SemanticType::Reference:
+            return !access || element.referenceAccess == *access;
+          case SemanticType::Array:
+          case SemanticType::Class:
+          case SemanticType::Enum:
+          case SemanticType::Lambda:
+            break;
+          default:
+            return false;
+          }
+          return !storageless(element) &&
+                 ((containsBorrowedState(element) && carrierBorrows(element)) ||
+                  holdsOpaqueBorrows(element, visiting, access));
+        });
+  };
+  switch (type.kind) {
+  case SemanticType::Array:
+    return type.arguments.size() == 1 &&
+           holdsOpaqueBorrows(type.arguments.front(), visiting, access);
+  case SemanticType::Enum: {
+    visiting.push_back(type);
+    bool result = std::any_of(type.arguments.begin(), type.arguments.end(),
+                              borrowedArgument);
+    if (!result)
+      if (const auto concrete = enumTypeFor(type);
+          concrete && concrete->payload)
+        for (const auto &enumerator : concrete->enumerators)
+          for (const SemanticType &payload : enumerator.payloadTypes)
+            result = result || holdsOpaqueBorrows(payload, visiting, access);
+    visiting.pop_back();
+    return result;
+  }
+  case SemanticType::Class: {
+    if (type.classId == 0 || type.classId > classes.size())
+      return false;
+    if (storageless(type))
+      return false;
+    const ClassInfo &owner = classInfo(type.classId);
+    visiting.push_back(type);
+    bool result = std::any_of(type.arguments.begin(), type.arguments.end(),
+                              borrowedArgument);
+    const GenericSubstitution substitution = classSubstitution(type);
+    if (!result)
+      if (const ClassBaseTypeInfo *base = concreteBase(owner))
+        result = holdsOpaqueBorrows(substituteType(base->type, substitution),
+                                    visiting, access);
+    // An owned field holds what its own storage holds; a reference or raw
+    // pointer field is a stored-reference path or no borrow at all.
+    for (const FieldInfo &field : owner.fields) {
+      if (result)
+        break;
+      if (field.declaration == nullptr)
+        continue;
+      const auto member = owner.members.find(field.declaration->name().lexeme);
+      if (member == owner.members.end())
+        continue;
+      const SemanticType fieldType = substituteType(
+          field.typeForTraits(member->second.symbol.type), substitution);
+      if (fieldType.kind == SemanticType::Reference ||
+          fieldType.kind == SemanticType::RawPointer)
+        continue;
+      result = holdsOpaqueBorrows(fieldType, visiting, access);
+    }
+    visiting.pop_back();
+    return result;
+  }
+  default:
+    return false;
+  }
+}
+
+auto SemanticVisitor::Impl::isBorrowCarryingResult(
+    const SemanticType &type) const -> bool {
+  return isBorrowReturningType(type) ||
+         (type.kind != SemanticType::Reference && holdsOpaqueBorrows(type));
+}
+
+auto SemanticVisitor::Impl::resultBorrowAccess(const SemanticType &type) const
+    -> AccessMode {
+  std::vector<SemanticType> visiting;
+  if (type.kind != SemanticType::Reference && !containsBorrowedState(type) &&
+      holdsOpaqueBorrows(type, visiting, AccessMode::Mutable))
+    return AccessMode::Mutable;
+  return borrowAccess(type);
+}
+
+// RFC 0003 M6: an elided result holding borrows only opaquely relays what the
+// receiver holds, as Rust's `fn clone(&self) -> Vec<T>` relays T's regions
+// without borrowing `self`. It then never borrows the receiver's own storage,
+// which the program verifier rejects. Callers take its contents from the
+// callee's return relation; without one, they are unknown. A receiver whose
+// type holds no borrow has none to relay: the result borrows the receiver, as
+// Rust's `fn all(&self) -> Vec<View<'_>>` does. What a generic class holds is
+// unknown here. A virtual method and its overrides share one contract whatever
+// each class holds, so theirs borrows the receiver, which covers its contents.
+auto SemanticVisitor::Impl::elidedOpaqueBorrowsReceiver(ClassId owner) const
+    -> bool {
+  bool dispatched = false;
+  std::vector<ClassId> pending{owner};
+  std::unordered_set<ClassId> seen;
+  while (!pending.empty()) {
+    const ClassId id = pending.back();
+    pending.pop_back();
+    if (id == 0 || id > classes.size() || !seen.insert(id).second)
+      continue;
+    const ClassInfo &current = classInfo(id);
+    const bool declaresVirtual =
+        current.kind == ClassKind::Interface ||
+        (current.declaration != nullptr &&
+         std::any_of(current.declaration->members().begin(),
+                     current.declaration->members().end(),
+                     [](const StmtPtr &member) {
+                       const auto *method = stmtAs<FunctionDecl>(member.get());
+                       return method != nullptr && method->isVirtual();
+                     }));
+    if (declaresVirtual && !current.genericParameters.empty())
+      return false;
+    dispatched = dispatched || declaresVirtual;
+    for (const ClassBaseTypeInfo &base : current.bases)
+      pending.push_back(base.type.classId);
+  }
+  if (dispatched)
+    return true;
+  const SemanticType receiver = SemanticType::classType(owner);
+  return classInfo(owner).genericParameters.empty() &&
+         !containsBorrowedState(receiver) && !holdsOpaqueBorrows(receiver);
+}
+
 auto SemanticVisitor::Impl::functionReturnBorrowSummary(
     const SemanticType &returnType,
     const std::vector<SemanticType> &parameterTypes, ClassId ownerClass,
     bool staticMember, IntrinsicKind intrinsic,
     std::optional<std::size_t> exactReturnParameter,
-    bool allowReadOnlyReferenceReborrow) const -> FunctionReturnBorrowSummary {
+    bool allowReadOnlyReferenceReborrow, const FunctionDecl *declaration) const
+    -> FunctionReturnBorrowSummary {
   FunctionReturnBorrowSummary summary;
-  if (intrinsic != IntrinsicKind::None || !isBorrowReturningType(returnType)) {
+  if (intrinsic != IntrinsicKind::None || !isBorrowCarryingResult(returnType)) {
     return summary;
   }
 
-  summary.access = borrowAccess(returnType);
+  summary.access = resultBorrowAccess(returnType);
   if (ownerClass != 0 && !staticMember) {
+    if (returnType.kind != SemanticType::Reference &&
+        !containsBorrowedState(returnType) && holdsOpaqueBorrows(returnType)) {
+      // A result naming a region the class binds, as `std::vector<View<a>>
+      // take() mut` in `Take<lifetime a>` does, holds what the receiver
+      // holds there and never borrows the receiver, dispatched or not.
+      if (elidedOpaqueBorrowsReceiver(ownerClass) &&
+          (declaration == nullptr ||
+           !explicitLifetimeResult(*declaration, parameterTypes, ownerClass)
+                .classBinder))
+        summary.origin = BorrowOriginKind::Receiver;
+      return summary;
+    }
     summary.origin = BorrowOriginKind::Receiver;
     // RFC 0004: an elided carrier result borrows the whole receiver, so any
     // mutable stored reference in it borrows the receiver exclusively.
@@ -7332,11 +7631,59 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
                            sufficientReferenceAccess(parameter) &&
                            !erasedReferent(parameter);
                   });
+  const bool opaqueResult = returnType.kind != SemanticType::Reference &&
+                            !containsBorrowedState(returnType) &&
+                            holdsOpaqueBorrows(returnType);
+  // RFC 0003 M6: an opaque result's suppliers are counted over a concrete
+  // pack's expanded lanes, as its callers and MIR count them.
+  if (opaqueResult && std::any_of(parameterTypes.begin(), parameterTypes.end(),
+                                  [](const SemanticType &parameter) {
+                                    return parameter.kind ==
+                                               SemanticType::TypePack &&
+                                           parameter.concretePack;
+                                  })) {
+    std::vector<SemanticType> lanes;
+    std::optional<std::size_t> exactLane;
+    for (std::size_t index = 0; index < parameterTypes.size(); ++index) {
+      if (exactReturnParameter && *exactReturnParameter == index &&
+          parameterTypes[index].kind != SemanticType::TypePack)
+        exactLane = lanes.size();
+      SemanticType::appendExpandedArgument(lanes, parameterTypes[index]);
+    }
+    return functionReturnBorrowSummary(
+        returnType, lanes, ownerClass, staticMember, intrinsic, exactLane,
+        allowReadOnlyReferenceReborrow, declaration);
+  }
+  // An open pack's lanes are unknown until a call names them, so the
+  // declaration decides no supplier: each instance takes its contract from
+  // its concrete lanes above. So is whether an input of an open type holds
+  // borrows: `outer<T>(int& x, T t)` made with a carrier `T` is supplied by
+  // `t` too, as every eligible input supplies an elided result. Unknown is
+  // never taken for none.
+  if (opaqueResult &&
+      std::any_of(parameterTypes.begin(), parameterTypes.end(),
+                  [&](const SemanticType &parameter) {
+                    return (parameter.kind == SemanticType::TypePack &&
+                            !parameter.concretePack) ||
+                           containsOpenTypeParameter(parameter);
+                  }))
+    return FunctionReturnBorrowSummary{.access =
+                                           resultBorrowAccess(returnType)};
+  // RFC 0003 M6: an opaque read-only result may weaken an exclusive input the
+  // same way, as an explicit region on it does; callers keep it exclusively
+  // borrowed. A referent that holds borrows itself leaves the region
+  // ambiguous between the reference and those borrows.
+  const auto weakenedReference = [&](const SemanticType &parameter) {
+    return opaqueResult && summary.access == AccessMode::ReadOnly &&
+           parameter.arguments.size() == 1 &&
+           !containsBorrowedState(parameter.arguments.front()) &&
+           !holdsOpaqueBorrows(parameter.arguments.front());
+  };
   const auto readOnlyDependency = [&](const SemanticType &parameter) {
     const bool readOnlyReference =
         parameter.kind == SemanticType::Reference &&
         (parameter.referenceAccess == AccessMode::ReadOnly ||
-         (readOnlyReferenceReborrow &&
+         ((readOnlyReferenceReborrow || weakenedReference(parameter)) &&
           parameter.referenceAccess == AccessMode::Mutable)) &&
         (!typedCandidate || !erasedReferent(parameter)) &&
         (parameter.arguments.empty() ||
@@ -7346,6 +7693,13 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
         isDirectStoredReferenceType(parameter) &&
         borrowAccess(parameter) == AccessMode::ReadOnly;
     return readOnlyReference || readOnlyBorrowedValue;
+  };
+  // RFC 0003 M6: a by-value input holding opaque borrows supplies an opaque
+  // result what it holds, at whatever permission, as a by-value carrier
+  // supplies a carrier.
+  const auto opaqueBorrowedValue = [&](const SemanticType &parameter) {
+    return opaqueResult && parameter.kind != SemanticType::Reference &&
+           !containsBorrowedState(parameter) && holdsOpaqueBorrows(parameter);
   };
   const auto mutableDependency = [&](const SemanticType &parameter) {
     return (parameter.kind == SemanticType::Reference &&
@@ -7358,6 +7712,14 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
   // references takes suppliers of either access for its fields.
   const bool mixedCarrierResult =
       returnType.kind != SemanticType::Reference && [&] {
+        // RFC 0003 M6: so does an opaque result holding borrows of both.
+        if (opaqueResult) {
+          std::vector<SemanticType> readOnly;
+          std::vector<SemanticType> exclusive;
+          return holdsOpaqueBorrows(returnType, readOnly,
+                                    AccessMode::ReadOnly) &&
+                 holdsOpaqueBorrows(returnType, exclusive, AccessMode::Mutable);
+        }
         const auto paths = storedReferencePaths(returnType);
         const auto stores = [&](AccessMode access) {
           return std::any_of(paths.begin(), paths.end(), [&](const auto &path) {
@@ -7368,6 +7730,8 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
         return stores(AccessMode::ReadOnly) && stores(AccessMode::Mutable);
       }();
   const auto eligibleDependency = [&](const SemanticType &parameter) {
+    if (opaqueBorrowedValue(parameter))
+      return true;
     if (mixedCarrierResult)
       return mutableDependency(parameter) || readOnlyDependency(parameter);
     return summary.access == AccessMode::Mutable
@@ -7436,7 +7800,8 @@ auto SemanticVisitor::Impl::applyFunctionReturnBorrowSummary(
     CallableCandidate &function) const -> void {
   FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
       function.returnType, function.parameterTypes, function.ownerClass,
-      function.staticMember, function.record().intrinsic);
+      function.staticMember, function.record().intrinsic, std::nullopt, false,
+      function.declaration);
   const bool patternContract =
       function.declaration != nullptr &&
       patternResultContract(*function.declaration, function.returnType);
@@ -7712,7 +8077,7 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
                            returnType.arguments.size() == 1;
     // An explicit region selects the suppliers. The result's primary
     // permission still comes from its type, as it does for an elided result.
-    contract.access = borrowAccess(returnType);
+    contract.access = resultBorrowAccess(returnType);
     switch (lifetime.kind) {
     case ExplicitLifetimeResult::Kind::None:
     case ExplicitLifetimeResult::Kind::Static:
@@ -7785,9 +8150,17 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
                            path.reference.referenceAccess ==
                                AccessMode::Mutable;
                   });
+          // RFC 0003 M6: a by-value input holding opaque borrows supplies an
+          // opaque result what it holds.
+          const bool opaqueSupplier =
+              !reference && type.kind != SemanticType::Reference &&
+              !containsBorrowedState(returnType) &&
+              !containsBorrowedState(type) && holdsOpaqueBorrows(returnType) &&
+              holdsOpaqueBorrows(type);
           const bool borrows = type.kind == SemanticType::Reference ||
                                (inventory && !inventory->empty()) ||
-                               (inlineTextResult && inlineTextStorage(type));
+                               (inlineTextResult && inlineTextStorage(type)) ||
+                               opaqueSupplier;
           // A carrier result keeps every borrowing supplier, each at its own
           // access; only a mutable reference result needs a mutable one.
           if (borrows &&
@@ -7811,7 +8184,7 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
                                           staticMember, IntrinsicKind::None)
                   .access;
           if (!lifetime.parameters.empty() &&
-              (reference || isBorrowReturningType(returnType) ||
+              (reference || isBorrowCarryingResult(returnType) ||
                inlineTextResult))
             contract.parameters = regionSuppliers();
         }
@@ -7823,7 +8196,8 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       }
       // A region on a result this instance makes owned
       // (neither a reference nor a conditional borrow carrier) is inert.
-      if (!reference && !isBorrowReturningType(returnType) && !inlineTextResult)
+      if (!reference && !isBorrowCarryingResult(returnType) &&
+          !inlineTextResult)
         return contract;
       {
         std::vector<std::size_t> suppliers = regionSuppliers();
@@ -7944,7 +8318,7 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
     const FunctionDecl &function, const FunctionInfo &info) -> void {
   const FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
       info.returnType, info.parameterTypes, info.ownerClass, info.staticMember,
-      info.intrinsic);
+      info.intrinsic, std::nullopt, false, &function);
   const std::string code = info.returnType.kind == SemanticType::Reference
                                ? "GTI-S2017"
                                : "GTI-S2045";
@@ -10243,6 +10617,13 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
       binary != nullptr && binary->oper().kind == TokenKind::COMMA) {
     return transientBorrowProduction(binary->right());
   }
+  // RFC 0003 M6: how long a container of borrowing elements keeps its owners
+  // depends on whether the callee consumed it. MIR loan flow decides that
+  // exactly; a full-expression lifetime here would reject valid operands.
+  if (const ExpressionInfo *info = semanticModel.findExpression(*expression);
+      info != nullptr && info->type.kind == SemanticType::Class &&
+      !info->traits.containsBorrowedState && holdsOpaqueBorrows(info->type))
+    return std::nullopt;
 
   const auto fromSource =
       [&](const ExprPtr &source, AccessMode resultAccess, bool producerMutable,
@@ -11715,7 +12096,8 @@ auto SemanticVisitor::Impl::recordParameterEntryDependency(
         // Pack elements are individually identified, but cannot be named or
         // reassigned independently by source. Do not overwrite the whole
         // pack binding's single-carrier flow entry with its last element.
-        if (element.kind == SemanticType::Class &&
+        if ((element.kind == SemanticType::Class ||
+             element.kind == SemanticType::Enum) &&
             !loan.designatedFields.empty())
           semanticModel.recordPackStoredEntry(symbol, index);
         carrier->packElementDependencies.resize(carrier->type.arguments.size());
@@ -14014,6 +14396,15 @@ auto SemanticVisitor::Impl::metaQueryConstant(
           subject.kind == SemanticType::Reference ||
           containsBorrowedState(subject) ||
           mayRetainText(subject, TextStorageCheck::StoredValue)};
+    // RFC 0003 M6, internal to source storage: a value that holds borrows
+    // only where no stored-reference path of its type names them, such as a
+    // container whose elements borrow. Storage keeps such a value through
+    // its owner, as it keeps text and borrowing payloads, so the borrows it
+    // holds move with it instead of vanishing into raw memory.
+    case 25:
+      return ConstantValue{subject.kind != SemanticType::Reference &&
+                           !containsBorrowedState(subject) &&
+                           holdsOpaqueBorrows(subject)};
     default:
       return std::nullopt;
     }

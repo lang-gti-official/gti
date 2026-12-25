@@ -1,0 +1,17 @@
+// The constructor keeps a local of its own body, which ends with it.
+export module holder;
+import std.vector;
+export namespace holder {
+  class View<lifetime a> {
+    int&<a> value;
+  public:
+    View(int&<a> value) : value(value) {}
+    int get() { return this.value; }
+  };
+  class Idx<lifetime a> {
+  public:
+    mut std::vector<View<a>> items;
+    Idx(int&<a> x) { int local = x; this.items.push_back(View<_>(local)); }
+    int at(uint64_t index) { return this.items[index].get(); }
+  };
+}

@@ -1,0 +1,34 @@
+// A view of either field of an object holding references of two regions reads its own owner.
+//@ run-pass
+
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int first() {
+  int x = 1;
+  int y = 2;
+  Pair<_, _> p{x, y};
+  Plain q{p.first};
+  return q.get();
+}
+
+int second() {
+  int x = 1;
+  int y = 2;
+  Pair<_, _> p{x, y};
+  Plain q{p.second};
+  return q.get();
+}
+
+int main() { return first() + second() - 3; }

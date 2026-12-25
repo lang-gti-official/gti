@@ -1,0 +1,43 @@
+// A reference into an element's own storage, returned through a reference
+// formal given an owned local, may be read while that local is unchanged,
+// and the local changed once the reference is no longer used.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+
+struct Box2<lifetime a> {
+  int&<a> target;
+  mut int own = 9;
+  Box2(int&<a> t) : target(t) {}
+};
+
+int& pickown<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int&<a> ref() { return this.value; }
+};
+
+int& deep<lifetime a>(std::vector<Plain<a>>& v) { return v[0u64].ref(); }
+
+int own_field() {
+  int x = 1;
+  mut std::vector<Box2<_>> v{};
+  v.push_back(Box2<_>(x));
+  int& r = pickown(v);
+  int seen = r;
+  v.clear();
+  return seen - 9;
+}
+
+int supplied() {
+  int x = 41;
+  mut std::vector<Plain<_>> v{};
+  v.push_back(Plain<_>(x));
+  int& r = deep(v);
+  return r - 41;
+}
+
+int main() { return own_field() + supplied(); }

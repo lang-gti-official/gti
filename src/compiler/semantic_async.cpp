@@ -261,6 +261,21 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
     refuseAsyncResult(site, "An async function cannot return '" +
                                 typeSpelling(result) +
                                 "': a task must be awaited where it starts.");
+  else if (holdsOpaqueResultBorrows(result))
+    refuseAsyncResult(site, "An async function cannot return '" +
+                                typeSpelling(result) +
+                                "' yet: awaiting it would not keep what its "
+                                "elements borrow.");
+}
+
+// RFC 0003 M6: the result of awaiting a task keeps only borrows its type
+// names through stored-reference paths (`lendsResult`). A value that holds
+// borrows elsewhere, such as a container of borrowing values, would lose
+// them at the await, so such a result is rejected until awaits track it.
+auto SemanticVisitor::Impl::holdsOpaqueResultBorrows(
+    const SemanticType &result) const -> bool {
+  return result.kind != SemanticType::Reference &&
+         !containsBorrowedState(result) && holdsOpaqueBorrows(result);
 }
 
 auto SemanticVisitor::Impl::refuseAsyncResult(const Token &site,
@@ -318,6 +333,11 @@ auto SemanticVisitor::Impl::checkAsyncLambda(const Lambda &lambda,
                                 typeSpelling(result) +
                                 "' yet: its result "
                                 "cannot hold a borrow. Use a function.");
+  else if (holdsOpaqueResultBorrows(result))
+    refuseAsyncResult(site, "An async lambda cannot return '" +
+                                typeSpelling(result) +
+                                "' yet: awaiting it would not keep what its "
+                                "elements borrow.");
   if (instanceAnalysisActive)
     return;
   const auto unsupported = [&](std::string message) {

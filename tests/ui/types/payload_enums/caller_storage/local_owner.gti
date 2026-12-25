@@ -1,0 +1,39 @@
+// An enum that refers to a local cannot stay in a vector the caller owns.
+import std.utility;
+import std.vector;
+enum class Slot { none, held(int& value) };
+void push(mut std::vector<Slot>& slots) {
+  int local = 3;
+  slots.push_back(Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+}
+void emplace(mut std::vector<Slot>& slots) {
+  int local = 3;
+  slots.emplace_back(Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+}
+void insert(mut std::vector<Slot>& slots) {
+  int local = 3;
+  slots.insert(0u64, Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+}
+void named(mut std::vector<Slot>& slots) {
+  int local = 3;
+  Slot slot = Slot::held(local);
+  slots.push_back(slot); //~ ERROR GTI-S2045 outlives this function
+}
+void moved(mut std::vector<Slot>& slots) {
+  int local = 3;
+  Slot slot = Slot::held(local);
+  slots.emplace_back(std::move(slot)); //~ ERROR GTI-S2045 outlives this function
+}
+void branch(mut std::vector<Slot>& slots, bool store) {
+  int local = 3;
+  if (store) {
+    slots.emplace_back(Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+  }
+}
+void copied(mut std::vector<Slot>& slots) {
+  int local = 3;
+  mut std::vector<Slot> own{};
+  own.push_back(Slot::held(local));
+  slots.push_back(own[0u64]); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

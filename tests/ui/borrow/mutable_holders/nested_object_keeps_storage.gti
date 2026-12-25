@@ -1,0 +1,95 @@
+// An object stored inside another keeps exclusive hold of the storage it refers to while a view made through it is in use.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+};
+
+struct Pack<lifetime a> {
+  mut Holder<a> inner;
+  mut int tag = 0;
+  Pack(mut Holder<a> inner) : inner(std::move(inner)) {}
+};
+
+struct Box<lifetime a> {
+  mut Pack<a> pack;
+  Box(mut Pack<a> pack) : pack(std::move(pack)) {}
+};
+
+struct Pair<lifetime a, lifetime b> {
+  mut Holder<a> left;
+  mut Holder<b> right;
+  Pair(mut Holder<a> left, mut Holder<b> right) : left(std::move(left)), right(std::move(right)) {}
+};
+
+void reset<lifetime a>(mut Holder<a>& holder) { holder.drop_all(); }
+void reset_pack<lifetime a>(mut Pack<a>& pack) { pack.inner.drop_all(); }
+void consume<lifetime a>(mut Holder<a> holder) { holder.drop_all(); }
+
+int inner_method() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Pack<_> pack{Holder<_>(owner)};
+  View<_> view{pack.inner.items[0u64]};
+  pack.inner.drop_all();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int inner_method_beside_an_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Box<_> box{Pack<_>(Holder<_>(owner))};
+  auto& first = box.pack.inner.items[0u64];
+  box.pack.inner.drop_all();  //~ ERROR GTI-S2017
+  return first - 41;
+}
+
+int inner_object_passed_to_a_function() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Box<_> box{Pack<_>(Holder<_>(owner))};
+  View<_> view{box.pack.inner.items[0u64]};
+  reset(box.pack.inner);  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int outer_object_passed_to_a_function() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Box<_> box{Pack<_>(Holder<_>(owner))};
+  auto& first = box.pack.inner.items[0u64];
+  reset_pack(box.pack);  //~ ERROR GTI-S2017
+  return first - 41;
+}
+
+int inner_object_moved() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Pack<_> pack{Holder<_>(owner)};
+  auto& first = pack.inner.items[0u64];
+  consume(std::move(pack.inner));  //~ ERROR GTI-S2017
+  return first - 41;
+}
+
+int main() {
+  mut int wrong = inner_method() + inner_method_beside_an_element();
+  wrong += inner_object_passed_to_a_function() + outer_object_passed_to_a_function();
+  return wrong + inner_object_moved();
+}

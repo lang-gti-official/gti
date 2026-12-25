@@ -1155,6 +1155,8 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
     for (const auto &[target, held] : stores)
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
+  // Whether a returned value may carry borrows its type does not name.
+  writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);
 }
 } // namespace lang::mir_detail

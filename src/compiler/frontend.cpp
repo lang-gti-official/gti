@@ -755,6 +755,12 @@ void locateRetentionDiagnostics(
   };
   std::map<RetentionBody, std::vector<Request>> incoming;
   std::map<RetentionBody, std::vector<RetentionBody>> outgoing;
+  // A virtual call does not name the override it runs. What asked for one is
+  // what made the object, such as the callable built from a callback.
+  std::map<HirClassInstanceId, std::vector<std::size_t>> overrides;
+  for (const auto &function : hir.functionInstances())
+    if (function.owner && function.overrideMethod)
+      overrides[*function.owner].push_back(function.id);
   const auto recordBody = [&](RetentionBody caller, SourceUnitId unit,
                               const HirBody &body) {
     for (const HirValue &value : body.values) {
@@ -773,6 +779,13 @@ void locateRetentionDiagnostics(
         incoming[{kind, *target}].push_back(
             {{caller, value.id}, graph.isCompilerTrusted(unit), expression});
       };
+      if (value.constructorTarget)
+        if (const auto *constructor =
+                hir.findConstructorInstance(*value.constructorTarget))
+          if (const auto found = overrides.find(constructor->owner);
+              found != overrides.end())
+            for (const auto id : found->second)
+              record(MirBodyKind::Function, id);
       if (value.dispatch == CallDispatch::Static)
         record(MirBodyKind::Function, value.functionTarget);
       record(MirBodyKind::Constructor, value.constructorTarget);
@@ -1376,6 +1389,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       check.diagnostics.back().hints.emplace_back(
           "Store a copy instead, such as a std::string.");
   };
+  const std::string expiredBorrow =
+      "Cannot use a borrowed value after its owner or retained dependency has "
+      "become unavailable.";
   // A body's user rejection explains why its construction stopped; any
   // structural failure it caused in the same body is a consequence of that
   // rejection, not an internal error.
@@ -1523,7 +1539,14 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       if (span) {
         const bool locateAtRequest =
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
-            error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention;
+            error.borrow.kind ==
+                MirBorrowRejectionKind::UnrepresentedRetention ||
+            // A library's callable wrapper overrides its own interface: the
+            // callback given to it is what keeps the input.
+            error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention;
+        const bool callback =
+            error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+            trustedLibraryDiagnosticSpan(graph, *span);
         const std::size_t before = check.diagnostics.size();
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention
@@ -1535,6 +1558,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "argument here, but nothing keeps that argument's owner "
                   "unchanged. Pass a local variable kept in another local, or "
                   "a reference parameter with a matching lifetime."
+            : callback
+                ? "This callback may keep text or references it is passed, "
+                  "but its callable type cannot tell callers that it does."
             : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
@@ -1576,8 +1602,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(
-              "Store a copy instead, such as a std::string, or give the base "
-              "method and the override lifetimes that allow the store.");
+              callback
+                  ? "Store a copy instead, such as a std::string."
+                  : "Store a copy instead, such as a std::string, or give the "
+                    "base method and the override lifetimes that allow the "
+                    "store.");
         if (check.diagnostics.size() > before && locateAtRequest)
           retentionDiagnostics.push_back({error, before});
         continue;
@@ -1603,6 +1632,23 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                              error.borrow);
         continue;
       }
+    // So does its report of an element whose borrow ended: name the read.
+    if (error.borrow.kind == MirBorrowRejectionKind::ExpiredDependency &&
+        !error.source) {
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const auto *block = lowered ? lowered->findBlock(error.block) : nullptr;
+      const HirValue *read = nullptr;
+      if (block && source)
+        for (const MirInstruction &instruction : block->instructions)
+          if (instruction.id == error.instruction && instruction.hirValue)
+            read = source->findValue(instruction.hirValue);
+      if (read && read->source) {
+        add(tokenSpan(expressionAnchorToken(*read->source)), expiredBorrow,
+            "GTI-S2017");
+        continue;
+      }
+    }
     if (error.borrow.kind == MirBorrowRejectionKind::None || !error.source) {
       check.internal = true;
       continue;
@@ -1654,10 +1700,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         addGuarded(tokenSpan(expressionAnchorToken(*stored->source)));
         continue;
       }
-      add(*error.source,
-          "Cannot use a borrowed value after its owner or retained dependency "
-          "has become unavailable.",
-          "GTI-S2017", &error);
+      add(*error.source, expiredBorrow, "GTI-S2017", &error);
     } else if (error.borrow.kind == MirBorrowRejectionKind::Escape)
       addExplainedEscape(*error.source, error.body.kind, error.body.owner,
                          error.borrow);

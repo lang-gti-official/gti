@@ -756,6 +756,21 @@ parent, access and path under the selected payload field and variant guard.
 The program verifier independently checks the complete ordered field mapping;
 this ancestry adapter supplies no proof for missing or unknown owners.
 
+A payload enum that stores a reference is a carrier like a class that does. A
+call returning a reference to one borrows the enum object, through a
+`CallResult` loan whose stored dependency is the enum's own group. It does not
+stand for the stored referents alone. Each element of a concrete parameter pack
+with such a type is a formal of its own: its entry loan has the same guarded
+paths, alternatives and external referents as an ordinary formal's, and
+`completeBorrowParameterEntryFact` proves them for that element.
+
+Caller storage rejects an enum that refers to storage of the body, as it does a
+class. The check looks at the value that produced the stored loan, so it needs
+no knowledge of the container. An enum that publishes the text of a view
+parameter keeps that text's owner, which the caller sees stored, and is
+allowed. A declared lifetime allows a value that refers to several parameters
+only when each of those stores is declared.
+
 Moving a named class into a payload hands over every dependency with its own
 source, parent and access. Independently supplied fields therefore keep
 separate parents, and body verification checks each source against its own
@@ -3901,6 +3916,227 @@ index lists candidates in the order the scan would visit them, so the first
 reported violation is unchanged. The lifecycle dataflow still carries one
 state per drop obligation into every block; a sparse representation remains
 future work for very long bodies.
+
+### Returned containers and transfers into storage
+
+Containers whose elements hold borrows (RFC 0003, M6 part A) can be returned
+from functions and moved into other storage.
+
+- A value holds *opaque* borrows when no stored-reference path of its type
+  reaches them: container elements, nested containers, payloads and owned
+  fields or type arguments of a generic owner. Semantics (`holdsOpaqueBorrows`)
+  and MIR (`mirHoldsOpaqueBorrows`) derive this structurally from the program's
+  instances. Neither names a library type. A type argument holding a borrow is
+  assumed stored, as Rust assumes for every type parameter, unless the class
+  has no storage at all (an interface, a reflection descriptor, an empty tag).
+- Such a result takes a return contract like a borrowing record's: an explicit
+  region names its suppliers, and an elided region (including `_`) takes the
+  sole eligible input. By-value inputs that hold opaque borrows are eligible
+  beside the existing reference rules. Several eligible inputs require a
+  declared relationship. The contract's access is exclusive when any opaque
+  borrow is `mut`. A result holding both kinds keeps each supplier at its own
+  access. Suppliers are counted over a concrete pack's expanded lanes, as
+  callers and MIR count them.
+- A method's elided result relays what the receiver holds and borrows no
+  supplier, as Rust's `fn clone(&self) -> Vec<T>` does. When the receiver's
+  class can hold no borrow it borrows the receiver instead, and so does every
+  virtual method and override, whose contracts must be equal
+  (`elidedOpaqueBorrowsReceiver`). What a generic class holds is unknown to its
+  declaration, so its methods relay. So does a result that names a region its
+  class binds, as `std::vector<View<a>> take() mut` in `Take<lifetime a>` does,
+  dispatched or not: it holds what the receiver holds there. A read-only
+  result may weaken a sole `mut T&` input whose referent holds no borrows.
+  When the declared result holds borrows only through type parameters,
+  `narrowToTypeParameterSuppliers` leaves an instance only the inputs whose
+  declared types mention them, and never the receiver. A result may likewise
+  relay what a reference parameter's referent holds, as `std::exchange` and
+  Rust's `mem::replace` do. Callers take these contents from the callee's
+  return relation, which covers `vector::clone`, `swap`, `exchange` and
+  `unique_ptr::upcast`.
+- Callee: `verifyMirOpaqueReturn` checks that everything the returned value
+  carries comes from a named supplier, or is what a formal or the receiver
+  holds. A loan of an unnamed formal counts as its contents only when no
+  reference the result's type can hold may designate the formal's storage
+  (`mayReferenceInto`; the formal's own entry loan only needs the result to be
+  unable to reference the formal itself). Otherwise the return is rejected. The
+  body verifier admits a retired local group only when every path of it names
+  storage the caller owns: a place in a reference formal's referent or in the
+  receiver, or one reborrowed from such a place (`callerOwnedOpaqueContents`).
+  Lambda bodies have no such proof and may not return these results.
+  A borrow made below a borrowed input through `mut` stored references alone,
+  as `this.items[0]` with `mut std::vector<int>&<a> items`, is bounded by the
+  input's own borrow, as Rust bounds `&self.items[0]` by `&self`: it is none of
+  the input's contents, so returning it is rejected unless the receiver is
+  consumed (`crossesSharedStoredReference`). Crossing a shared stored reference
+  reaches its region, which may be returned.
+  A summary incomplete only for calls of overrides on caller storage, with no
+  argument that may hold a borrow, still names what a by-value formal it
+  returns held (`returnedOriginsBesideOverrides`).
+- Caller: the call's result loan is a Stored group over its suppliers. A result
+  relayed from an input keeps that input's groups as well, unless its own loan
+  covers them. A by-value supplier that holds nothing, such as an empty
+  container handed to `std::exchange`, gives the result no loan of its own;
+  what the result holds then comes from the return relation alone. The group
+  lives until the result's last use or, for observing elements, its drop. This
+  also holds for temporaries, elements copied out of a temporary, consuming
+  receivers and payload enums. A dispatched call may produce such a
+  temporary, as `source.all()[0u64]` does with `std::vector<View<this>> all()`
+  in an interface: every override keeps its declared method's contract, so
+  the declared method names the suppliers.
+- Temporaries: a temporary's cleanup reads the groups of everything that moved
+  into it, so `Bag(views(x))` holds the group of `views(x)` until the `Bag` is
+  destroyed (`temporaryHeldGroups`). So does an argument evaluated before a
+  later one that can fail, and the result slot of a conditional, whose arms
+  store their groups as an assignment on each path does. A callee that takes
+  such a container by value destroys it: when the call completes to a built-in
+  scalar, or returns nothing, and no `mut` input or capture of it can hold a
+  borrow (`callKeepsNoBorrow`), the owners are free as soon as it returns, also
+  for a later argument of the same call. The semantic check of later operands
+  leaves these results to loan flow.
+- Cleanup: a local container whose elements observe their borrows keeps its
+  group until it is destroyed, and with it every loan the group was reborrowed
+  from (`observedAncestors`). A container made through `mut int& r` therefore
+  ends before the loan of `r`.
+  A group that several locals carry, as after
+  `outer.push_back(std::move(inner))`, lasts until the last carrier is
+  destroyed, unless its owner dies before that carrier (`heldByLaterDrop`). A
+  group made in a loop body and stored in a container declared before the loop
+  waits at the body's exit for that container (`pendingObserver`), unless a
+  local owner declared after the container is destroyed first. Such an owner
+  may have no destructor, as an `int` does not, so the walk reads the scopes'
+  bindings rather than their drops. A failure cleanup lowered before the store
+  that made a local carry the group may already end it, so
+  `reconcileRetainedFailureEndpoints` moves that end past the last drop of a
+  local that carries it. A cleanup-bound group has no conditional endpoint.
+  When one made in a branch or a loop reaches an outer local, its schedule does
+  not verify, and the body is lowered again with the group ending at its first
+  carrier, which rejects the outer local's cleanup. Should that lowering still
+  fail to verify, MIR rejects the program with GTI-S2017 at the group's
+  producer (`rejectUnverifiedBorrowingResult`), or else at the first call whose
+  container result borrows, instead of reporting an internal error. A by-value
+  argument that holds groups of several owners, such as a container of views of
+  two locals passed to `std::exchange`, names no single origin for the call's
+  result, so the call is rejected with GTI-S2017 until results can hold several
+  origins.
+- Unknown stores: a call that takes such a container, can write to storage and
+  has stores its summary cannot state is rejected, unless neither the callee nor
+  an override it may run keeps the container anywhere (`KeptInputs`).
+- Override calls: a virtual or erased call has the same unresolved stores here
+  as for every other value. A result read from storage such a call may have
+  written has unknown owners and is rejected with GTI-S2017.
+- Transfer into storage: a value holding opaque borrows that is moved into a
+  container (`push_back`, `insert`, `emplace_back`, assignment to an element,
+  moving or swapping whole containers, any nesting depth) moves its groups into
+  that container, as a carrier element's groups move. Storage selects tracked
+  owner operations (`initialize_owned_at`, `relocate_owned_at`) for such
+  elements through an internal reflection trait (selector 25,
+  `holdsOpaqueBorrows` without borrowed state), so the summary is complete
+  (`This<-value`) and both the callee escape checks and the caller's loans
+  apply.
+- Objects holding both kinds: an object that stores a reference and also
+  holds opaque borrows, as `Holder<a>` with a `mut std::vector<View<a>>&<a>
+  out` field beside `std::vector<View<a>> held` does, keeps both. Its
+  construction's loan names the reference field's referent, and the object
+  also holds the groups of each by-value input its constructor keeps
+  (`constructedFrom`). A reference input it keeps may have its referent's
+  contents copied into the object (`held(src.clone())`,
+  `held.push_back(src[0u64])`), so the object also holds what that referent
+  holds; a referent no local designates is rejected unless the object keeps
+  the input as its reference. A call returning such an object holds the same
+  from the inputs the callee's return relation names, or from every input
+  when the relation is incomplete. Lowering and carrier flow
+  (`storedAndOpaqueBorrows`) derive the same set. In its methods an element read from such a field
+  (`this.held[0u64]`) depends on the receiver's stored entry, as the same read
+  through a reference formal does (`opaqueCarrierField`). A store of it
+  through the reference field therefore reaches the caller's storage with
+  what the object holds.
+  A function returning such an object publishes its reference field's shared
+  group as the return loan, as for an object holding only the reference
+  (`heldBesideViews`); a local initialized by the construction is carried by
+  that group too. The views' groups stay on the returned value. The body
+  verifier lets them leave with it only when every path they borrow is
+  storage the caller owns (`callerOwnedOpaqueContents`), and the opaque-return
+  proof then checks each returned group against the result's suppliers, as for
+  a result holding only opaque borrows.
+- Reassignment: an assignment to a local that holds opaque borrows ends the
+  groups of the old value and keeps those of the new one. At a join the local
+  keeps the groups of every path (`provenJoin`). Lowering and carrier flow
+  derive the same groups, and a group whose owner has ended is reported as
+  GTI-S2017 at the read.
+- Views made through an object: a stored group is rooted at the owner, which
+  loses the link to the object it was made through. The body verifier restores
+  it from the physical place. An access through a reference that a borrowed
+  object stores conflicts with a live group made through that object
+  (`reachedThroughBorrowed`), and so does lending the object to a call that can
+  write, binding a `mut` reference to it, capturing it by one, or moving it or
+  the field that holds it (`checkLentReferents`, `checkCarrierAuthority`).
+  `madeThrough` follows a view made through several objects in turn back to the
+  first, using the carriers each object held where the view was made. A read of
+  the object that lent a shared reborrow does not conflict
+  (`readsLendingObject`). A view made from a `mut` method's result keeps that
+  object exclusively borrowed, however many views, copies or calls lie between
+  them, so even a shared method of the object conflicts while the view is in
+  use (`exclusiveOrigins`). Reads through another shared view of the same
+  result do not. A call result reached through a local `mut` reference and
+  rooted at the owner, as `Keep k{q.items}` with `mut Store& q = l`, is held at
+  that owner: lending `q` to a call that can write conflicts with it while it
+  is live.
+- Range loops: a range-for over a reference formal whose referent holds opaque
+  borrows, as `std::vector<Plain>&` does, gives its hidden range reference a
+  loop-local reborrow below the formal's entry loan, as for a formal whose
+  entry group is stored. The cursor and element then share that traversal.
+- Program verifier: a call result that names the owner behind a local's stored
+  reference preserves its source (`ownerBehindReference`). The owner is
+  followed through each local the carrier was made from, with the fields
+  selected behind each reference, and a group holding one owner per field, as
+  `Pair<a, b>` does, names the owner of the selected field. Its parent may be
+  the selected argument's own loan, as `Keep b{m}` reborrows `m` with
+  `mut std::vector<T>& m = c.r.items`. A reference to a
+  local that holds several groups, such as an object with a reference field and
+  a list of views, is accepted only when no borrow is copied or made through it
+  (`handsOnBorrow`), because such a borrow would name one group of several. The
+  local itself keeps every group alive.
+- Fail closed: `verifyUnknownOpaqueStores` rejects a static call whose stores
+  are unknown (incomplete summary, unknown targets) when an argument holds
+  opaque borrows, the arguments are not known to hold nothing, and the call can
+  write (a mutable receiver or `mut` reference). A partial summary that already
+  moves every such argument into every writable input passes, as carrier
+  elements with observing cleanup do today.
+
+Current limits:
+
+- A method result holding opaque borrows cannot borrow the receiver's own
+  fields (#1184). A virtual method's such result has unknown owners at its
+  caller.
+- A free function's result holding opaque borrows cannot borrow a field of a
+  reference parameter's referent (`Plain(c.n)` with `Counter& c`), the
+  free-function form of #1184. The verifier admits only direct referents. A
+  borrowing record result may, and so does Rust.
+- A body that returns a borrow of an unnamed formal's storage is rejected when
+  the result's type could reference that storage. A `mut` reference parameter
+  does not supply a read-only result, so the body must name it.
+- Containers that keep elements without tracked storage (`std::deque`,
+  `std::list`, `std::forward_list`, `std::unordered_map`) reject elements
+  holding opaque borrows under the fail-closed rule, even while the owners stay
+  unchanged (#1207).
+- `std::map` and `std::ref_cell` of such values are rejected at their internal
+  node or cell construction, whether or not the owner changes (#1206).
+  `std::unique_ptr` of such a value is accepted and keeps the owner borrowed.
+- Calls through lambdas, virtual dispatch and stores through references inside
+  inputs (`mirCallerReach`) are outside the fail-closed rule.
+- By-value formals whose elements are cloned into the result hit a MIR internal
+  error ("carrier reference result requires one exact stored dependency").
+- A container of views that hold a `mut` reference taken from an object, as in
+  `editors(holder.item)`, cannot have its elements read (GTI-S2017), although
+  Rust accepts it.
+- `std::optional<Guard>` results are rejected at construction (GTI-S2045), and
+  `std::unique_ptr<Guard>` at allocation (GTI-S2018).
+- Text-view containers are treated conservatively.
+- A lambda returning such a container is rejected (GTI-S2017), even when its
+  only supplier is a parameter.
+- A temporary carrier passed to a function that stores what it holds in a
+  container declared outside the owner's block (`keep(views(o), k)`) reaches a
+  MIR internal error, as `keep(View(o), k)` does.
 
 ### Body-local lifetime validity
 
