@@ -1198,9 +1198,11 @@ public:
   // body still fail to verify once each group ends with its first carrier,
   // MIR refuses the program at that group's producer, or else at the first
   // container result that borrows, instead of reporting an internal error.
+  // A body that returns such a container of its own is refused at the return.
   bool rejectUnverifiedBorrowingResult() {
-    const auto producer =
-        relocatedCleanupGroup ? relocatedCleanupGroup : firstBorrowingResult;
+    const auto producer = relocatedCleanupGroup  ? relocatedCleanupGroup
+                          : firstBorrowingResult ? firstBorrowingResult
+                                                 : returnedBorrowingOwner;
     if (!producer || firstUserRejection)
       return false;
     rejectSource(*producer, MirBorrowRejectionKind::UnrepresentedRetention);
@@ -1255,6 +1257,7 @@ private:
   // enclosing scope, and the first call whose container result borrows.
   std::optional<HirValueId> relocatedCleanupGroup;
   std::optional<HirValueId> firstBorrowingResult;
+  std::optional<HirValueId> returnedBorrowingOwner;
   // Lowering records every possible retained group of a local. A consumer
   // that needs one physical authority must explicitly request exact(); it
   // cannot accidentally select the first owner of a control-flow join.
@@ -23615,6 +23618,11 @@ private:
                  .target = continueContexts.back().target});
       return;
     case HirStatementKind::Return:
+      if (const HirValue *returned =
+              statement->value ? findValue(*statement->value) : nullptr;
+          returned != nullptr && !returnedBorrowingOwner &&
+          carrierTypes.opaqueBorrows(returned->info.type))
+        returnedBorrowingOwner = returned->id;
       if (!resultRegions.empty() || statement->resultRegion != 0)
         emitRegionReturn(*statement);
       else

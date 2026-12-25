@@ -1219,7 +1219,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.body.kind != MirBodyKind::Function ||
         (!staticResult(error.body.kind, error.body.owner) &&
          !implicitStaticResult(error.body.kind, error.body.owner) &&
-         escapingLoan(error) == nullptr))
+         escapingLoan(error) == nullptr && !error.borrow.returned))
       return false;
     for (const auto &candidate : hir.functionInstances())
       if (candidate.id == error.body.owner && candidate.source != nullptr) {
