@@ -2057,8 +2057,29 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   // A reference parameter is well formed only when every region its
   // referent's type carries outlives the reference's own (Rust's implied
   // bounds): `Pair<a>&<b>` implies that `a` outlives `b`.
+  // A caller can store a borrow through a `mut` result, and does not see that
+  // it reaches what the argument refers to. Such a result keeps needing a
+  // declared relation when it can hold a borrow.
+  const bool storesThroughResult = [&] {
+    if constexpr (std::is_same_v<Declaration, FunctionDecl>) {
+      if (demand != nullptr || !syntax.returnType().reference ||
+          syntax.returnMutability() != Mutability::Mutable)
+        return false;
+      const ExpressionInfo *info = semanticModel.findExpression(*returned);
+      if (info == nullptr)
+        return true;
+      const SemanticType &type = info->type.kind == SemanticType::Reference &&
+                                         info->type.arguments.size() == 1
+                                     ? info->type.arguments.front()
+                                     : info->type;
+      return containsBorrowedState(type) || holdsOpaqueBorrows(type);
+    }
+    return false;
+  }();
   const auto relations = [&] {
     auto relations = declaredOutlives(syntax.requiresClause());
+    if (storesThroughResult)
+      return relations;
     for (const auto &parameter : syntax.parameters()) {
       if (parameter.pack || !parameter.type.reference ||
           !parameter.type.referenceLifetime ||
