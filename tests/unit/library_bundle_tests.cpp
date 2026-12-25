@@ -2,11 +2,13 @@
 #include "../../src/driver/sha256.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/driver/library_bundle.h"
+#include "gti/region_relations.h"
 #include "unit_test.h"
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+using lang::determinedRegionRelations;
 using namespace lang::driver;
 namespace {
 void expect(bool value, const char *why) {
