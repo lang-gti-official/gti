@@ -7,6 +7,7 @@
 // raw_pointer_tests.cpp and compiler_declarations_tests.cpp, whose GTI
 // sources became tests/ui cases; minimally adapted to parse expressions
 // directly.)
+#include "gti/ast_clone.h"
 #include "gti/ast_printer.h"
 #include "gti/lexer.h"
 #include "gti/parser.h"
@@ -203,9 +204,51 @@ void initializerSpellings() {
          "the AST should preserve direct constructor arguments");
 }
 
+// Generic arguments in an expression keep the lifetimes among them. A checker
+// has to see that `V<static>::read(y)` needs more of `y` than `V<_>::read(y)`.
+void writtenLifetimes() {
+  const auto spelled = [](std::string source) {
+    lang::Lexer lexer;
+    lang::Parser parser(lexer.scan(std::move(source)));
+    const lang::ExprPtr parsed = parser.parseExpression();
+    const lang::ExprPtr copy =
+        parsed ? lang::cloneExpr(*parsed, 0, {}) : nullptr;
+    const lang::Expr *expression = copy.get();
+    if (const auto *group = lang::exprAs<lang::Grouping>(expression))
+      expression = group->expression().get();
+    const std::vector<lang::TypeRef> *lifetimes = nullptr;
+    if (const auto *call = lang::exprAs<lang::Call>(expression)) {
+      lifetimes = &call->lifetimeArguments();
+      if (const auto *name =
+              lang::exprAs<lang::QualifiedName>(call->callee().get());
+          name != nullptr && name->ownerType())
+        lifetimes = &name->ownerType()->lifetimeArguments;
+    } else if (const auto *test = lang::exprAs<lang::ConceptTest>(expression)) {
+      lifetimes = &test->application().lifetimeArguments;
+    }
+    if (parser.hadError() || lifetimes == nullptr)
+      return std::string("<error>");
+    std::string text;
+    for (const lang::TypeRef &lifetime : *lifetimes)
+      text += lifetime.name.last().lexeme + " ";
+    return text;
+  };
+  expect(spelled("V<static>::read(y)") == "static ",
+         "the owner of a static call keeps its lifetime");
+  expect(spelled("V<_>::read(y)") == "_ ",
+         "the owner of a static call keeps an unwritten lifetime");
+  expect(spelled("Pair<int, static, _>::read(y)") == "static _ ",
+         "the owner of a static call keeps lifetimes beside its types");
+  expect(spelled("read<int, static>(y)") == "static ",
+         "a call keeps its lifetime arguments");
+  expect(spelled("(Held<int, static>)") == "static ",
+         "a concept test keeps its lifetime arguments");
+}
+
 } // namespace
 
 GTI_UNIT_TEST(expression_syntax_api) {
+  writtenLifetimes();
   characterAndStringEscapes();
   operatorPrecedence();
   typeSpellings();
