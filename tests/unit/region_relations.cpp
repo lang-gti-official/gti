@@ -125,8 +125,9 @@ struct Producer {
       std::make_shared<CheckedPackageEntries>();
   std::string put, tagged, constructor, destructor;
 
-  explicit Producer(const std::filesystem::path &root) {
-    FrontendResult built = analyze(root, nullptr);
+  explicit Producer(const std::filesystem::path &root,
+                    const std::string &text = application) {
+    FrontendResult built = analyze(root, nullptr, {}, text);
     for (const Diagnostic &diagnostic : built.diagnostics)
       std::cerr << diagnostic.message << '\n';
     MirProgram mir = built.mir;
@@ -318,7 +319,6 @@ GTI_UNIT_TEST(region_relations_bindings) {
 // Where a build's own analysis lacks a body, its row answers for it, if it can.
 GTI_UNIT_TEST(region_check_recorded_callees) {
   const auto root = gti_test::temporaryDirectory();
-  const Producer producer(root);
   int failures = 0;
   const auto fail = [&](std::string_view what, std::string_view why) {
     std::cerr << what << ": " << why << '\n';
@@ -347,6 +347,16 @@ int main() {
   return slot.get();
 }
 )";
+  // A program with an error gets no entries.
+  std::string producing = text;
+  for (const std::string_view line :
+       {"void wrong", "  wrong(slot, kit::View<_>(x));\n"}) {
+    const auto first = producing.find(line);
+    producing.erase(first, line.starts_with("void")
+                               ? producing.find("}\n", first) + 2 - first
+                               : line.size());
+  }
+  const Producer producer(root, producing);
   using Verdicts = std::map<std::string, RegionVerdict>;
   const auto judge = [&](std::shared_ptr<const CheckedPackageEntries> entries) {
     std::pair<Verdicts, RegionCheckReport> judged;
@@ -354,10 +364,11 @@ int main() {
         root, entries,
         [&](RegionSchemeProvider &schemes, const HirProgram &hir,
             const MirProgram &mir) {
-          const auto *put = function(hir, "put");
-          if (!put ||
-              bool(mir.checkedPackageDefinition(put->id)) != bool(entries))
-            fail("put", "is not where it should be");
+          std::size_t bound = 0;
+          for (const HirFunctionInstance &one : hir.functionInstances())
+            bound += bool(mir.checkedPackageDefinition(one.id));
+          if (bound != (entries ? 1 : 0))
+            fail("the program", "has another number of bound functions");
           judged = {{}, checkRegions(hir, mir, schemes, true)};
           for (const RegionBodyReport &body : judged.second.bodies)
             judged.first[body.name] = body.verdict;
