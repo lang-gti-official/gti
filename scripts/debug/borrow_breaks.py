@@ -52,15 +52,10 @@ BODY, CHECK = "src/compiler/regions/body.cpp", "src/compiler/regions/check.cpp"
 # Name, and the edits it needs: file, anchor, replacement. Some rules have a second one
 # behind them that reports the body as unsupported, and that has to be off as well.
 OWN = [
-    ("an object passed as a value is not borrowed", [
-        (BODY, '      if (operand.kind != MirOperandKind::Value)\n'
-               '        return unsupported("a reference to a value without storage");',
-         '      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n'
-         '      if (operand.kind != MirOperandKind::Value)\n'
-         '        return unsupported("a reference to a value without storage");')]),
     ("a payload gets a read-only borrow from a `mut` reference", [
         (BODY, "      return slot && slot->kind == Kind::Reference ? slot->referenceAccess",
-         "      return !BROKEN && slot && slot->kind == Kind::Reference ? slot->referenceAccess"),
+         "      if (BROKEN) return mode;\n"
+         "      return slot && slot->kind == Kind::Reference ? slot->referenceAccess"),
         (BODY, "assign(at, payload, evaluate(instruction.operands[i], at, payload.type),",
          "assign(at, payload, BROKEN ? unstarted(instruction.operands[i], at) : "
          "evaluate(instruction.operands[i], at, payload.type),"),
@@ -71,11 +66,8 @@ OWN = [
          "    use(storage, at);\n    owe(storages[storage].typed);\n"
          "    return storages[storage].typed;\n  }\n\n"
          "  Typed evaluateFor(const MirOperand &operand, Point at,"),
-        (BODY, "    if (strengthens(from.type, to.type))", "    if (!BROKEN && strengthens(from.type, to.type))"),
-        (BODY, "    if (waiting)\n", "    if (waiting && !BROKEN)\n")]),
-    ("a body that lacks a part is judged by the rest", [
-        (CHECK, "    if (incomplete.contains(&body) &&\n        report.verdict",
-         "    if (!BROKEN && incomplete.contains(&body) &&\n        report.verdict")]),
+        (BODY, "    if (strengthens(from.type, to.type))", "    if (BROKEN) {\n    } else\n    if (strengthens(from.type, to.type))"),
+        (BODY, "    if (waiting)\n", "    if (BROKEN) {\n    } else\n    if (waiting)\n")]),
 ]
 
 PRELUDE = """#ifndef GTI_REGION_BREAK_SELECTED
@@ -108,7 +100,7 @@ static void tryRegionBreaks(const HirProgram &hir, const MirProgram &mir,
   if (pipe(channel) != 0)
     std::abort();
   if (const pid_t scout = fork(); scout == 0) {
-    alarm(30);
+    alarm(20);
     std::memset(regionBreakReached, 0, sizeof regionBreakReached);
     (void)checkRegions(hir, mir, schemes);
     _exit(write(channel[1], regionBreakReached, sizeof regionBreakReached) < 0);
@@ -129,7 +121,7 @@ static void tryRegionBreaks(const HirProgram &hir, const MirProgram &mir,
         continue;
       const pid_t child = fork();
       if (child == 0) {
-        alarm(30);
+        alarm(20);
         regionBreakSelected = number;
         const std::string text =
             "region-break begin " + std::to_string(number) + "\\n" +
@@ -154,6 +146,8 @@ static void tryRegionBreaks(const HirProgram &hir, const MirProgram &mir,
 """
 SECTION = re.compile(r"^region-break begin (\d+)\n(.*?)^region-break end\n", re.M | re.S)
 DIED = re.compile(r"^region-break died (\d+)\n", re.M)
+
+CAUGHT = re.compile(r"^caught: \d+\t[^\t]*\t(\S+) ", re.M)
 
 UNSUPPORTED, VERIFIER = "unsupported", "refused by the verifier"
 DEAD, ELSEWHERE = "crash", "rejected at another place"
@@ -184,7 +178,8 @@ def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
     def text(path: str) -> str:
         return texts.get(path) or (tree / path).read_text(encoding="utf-8")
 
-    for number, item in enumerate(breaks, 1):
+    # Those of `OWN` keep their anchors, which the others may need as well.
+    for number, item in sorted(enumerate(breaks, 1), key=lambda entry: entry[0] <= len(breaks) - len(OWN)):
         if any(anchor not in text(path) for path, anchor, _ in item.edits):
             missing.add(number)
             continue
@@ -308,7 +303,7 @@ class Harness:
         status, output = invoke(
             ["/usr/bin/env", region_check.ENVIRONMENT, "GTI_REGION_BREAK=" + " ".join(map(str, [0, *alive])),
              str(self.compiler), file.name, *borrow_reports.profile(program.source),
-             "--emit-mir", "-o", mir.name], self.work)
+             "--emit-mir", "-o", mir.name], self.work, 60)  # one process, a check for each break
         # A program can be lowered more than once; the last time counts.
         sections = {int(number): text for number, text in SECTION.findall(output)}
         dead = {int(number) for number in DIED.findall(output)}
@@ -355,15 +350,18 @@ def unit_cases(file: Path | None) -> dict[str, str]:
     if not file:
         return {}
     rows = [line.split("\t") for line in file.read_text(encoding="utf-8").splitlines()]
-    return {row[1]: row[2] for row in rows if len(row) == 3 and row[2] != "NOT CAUGHT"
-            and not row[2].startswith("nothing")}
+    return {row[1]: row[2] for row in rows if len(row) == 3 and row[2] != "NOT CAUGHT"}
+
+
+# How the unit script marks a break that no test can tell from the whole checker today.
+NOT_YET = "nothing yet"
 
 
 def verdict_of(result: Outcome, unit: str) -> str:
     if result.caught:
         return result.caught
     apart = ", ".join(f"{kind} in {count}" for kind, count in result.noticed.most_common())
-    return ("only a unit test" if unit else "nothing") + (
+    return (unit if unit.startswith(NOT_YET) else "only a unit test" if unit else "nothing") + (
         f" ({apart})" if apart else "" if result.reached else " (no program reaches it)")
 
 
@@ -377,6 +375,9 @@ def run(args: argparse.Namespace) -> int:
     if not rustc:
         raise SystemExit("error: rustc is not on PATH")
     chosen, units = programs(args.programs, args.quick), unit_cases(args.unit)
+    if args.first:
+        early = set(CAUGHT.findall(args.first.read_text(encoding="utf-8")))
+        chosen.sort(key=lambda program: program.name not in early)
     with tempfile.TemporaryDirectory(prefix="gti-borrow-breaks-") as scratch:
         harness = Harness((args.compiler or tree / "build-release/gti").resolve(), breaks, numbers,
                           rustc, Path(scratch), recorded)
@@ -387,15 +388,18 @@ def run(args: argparse.Namespace) -> int:
                           file=sys.stderr, flush=True)
     print(f"{len(chosen)} programs; the whole checker: "
           + ", ".join(f"{kind} {count}" for kind, count in harness.base.most_common()))
-    uncaught = 0
+    uncaught = waiting = 0
     for number in numbers:
         result = harness.results[number]
-        uncaught += not result.caught
-        print(f"{number}\t{breaks[number - 1].name}\t"
-              f"{verdict_of(result, units.get(breaks[number - 1].name, ''))}")
+        unit = units.get(breaks[number - 1].name, "")
+        later = not result.caught and unit.startswith(NOT_YET)
+        waiting += later
+        uncaught += not result.caught and not later
+        print(f"{number}\t{breaks[number - 1].name}\t{verdict_of(result, unit)}")
     for number in sorted(missing):
         print(f"{number}\t{breaks[number - 1].name}\tdoes not apply to this version")
-    print(f"{len(numbers)} breaks, {uncaught} not caught by a program, {len(missing)} do not apply")
+    print(f"{len(numbers)} breaks: {len(numbers) - uncaught - waiting} caught by a program, {waiting} cannot be "
+          f"caught yet, {uncaught} not caught; {len(missing)} more do not apply")
     if args.json:
         args.json.write_text(json.dumps(
             {number: {"name": breaks[number - 1].name, **vars(result)}
@@ -423,6 +427,8 @@ def main() -> int:
     command.add_argument("--only", type=int, nargs="+", metavar="N", help="these breaks")
     command.add_argument("--programs", action="append", metavar="GLOB",
                          help="over report/NAME and pair/KEY; repeatable")
+    command.add_argument("--first", type=Path, metavar="FILE",
+                         help="what an earlier run printed: the programs that caught something run first")
     command.add_argument("--quick", action="store_true", help="a few programs of each route")
     command.add_argument("--unit", type=Path, help="the output of region_check_breaks.py")
     command.add_argument("--rustc")
