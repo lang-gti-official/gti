@@ -678,6 +678,11 @@ private:
   }
 
   // A lifetime that the body's source writes (LC-3).
+  // The declarations of functions and classes are the program's own or a
+  // namespace-level macro's; both outlive the check, as the analyzer does that
+  // owns the latter. A body cannot declare one, so no instance makes any. What
+  // an instance's analysis does make, inside a body, the program retains for
+  // the check (HirLoweringScope::retainMadeSyntax).
   std::optional<std::string> written(const Key &key) {
     const auto known = writtenBodies.find(key);
     if (known != writtenBodies.end())
