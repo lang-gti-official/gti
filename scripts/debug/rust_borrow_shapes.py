@@ -1294,7 +1294,7 @@ def elsewhere(name: str, gti: str, body: str, rust: str, before, store, read: Pa
 
 
 KEEPS = (T("keep(out, $O);", "keep(&mut out, $O);"), FIRST, OUT)
-MADE = (NONE, T("$H(_) c = make($O);", "let c = make($O);"), Pair("read(c)", "read(&c)"))
+MADE_MEMBER = (NONE, T("$H(_) c = make($O);", "let c = make($O);"), Pair("read(c)", "read(&c)"))
 ELSEWHERE = Group(
     "A function is declared, and its body is in another part of the program. The Rust "
     "program declares it in an `extern` block. Only the signature says what the body does. "
@@ -1310,10 +1310,10 @@ ELSEWHERE = Group(
                     functions=T("void keep(mut std::vector<$H(e)>& out, $E x);",
                                 "fn keep<'a, 'b>(out: &mut Vec<$H(a)>, x: $Q) { out.push($M(x;a)) }")),
             elsewhere("makes", "$H(a) make<lifetime a>($P x)", "{ return $M(x;a); }",
-                      "safe fn make<'a>(x: $P) -> $H(a)", *MADE, repeatable=False,
+                      "safe fn make<'a>(x: $P) -> $H(a)", *MADE_MEMBER, repeatable=False,
                       raw="body_elsewhere.makes_unwritten"),
             elsewhere("makes_unwritten", "$H(e) make($E x)", "{ return $M(x;_); }",
-                      "safe fn make<'a>(x: $P) -> $H(a)", *MADE, repeatable=False),
+                      "safe fn make<'a>(x: $P) -> $H(a)", *MADE_MEMBER, repeatable=False),
             elsewhere("looks", "void look($H(e)& c, $E x)", "{ int seen = read(c); }",
                       "safe fn look<'a, 'b>(c: &$H(b), x: $P)",
                       T("$H(_) c = $M($V;_);", "let c = $M($V;_);"),
@@ -2006,7 +2006,7 @@ PICK = ("enum class Side { left, right };\nSide side() { return Side::right; }",
         "enum Side { Left, Right }\nfn side() -> Side { Side::Right }")
 
 
-def picks(name: str, last: tuple[str, str], never: bool) -> Route:
+def picks_element(name: str, last: tuple[str, str], never: bool) -> Route:
     return variant(name, T(
         "$H(a) pick<lifetime a>($P x, $P y) {\n  " + ("$L\n  " if never else "")
         + f"if (yes()) {{ return $M(x;a); }}\n  return {last[0]};\n}}",
@@ -2035,8 +2035,8 @@ FLOW = Group(
                  PICK, second="replaces"),
             flow("overwritten", ("c = $M($O;_);\n  c = $M($V;_);", "c = $M($O;_);\n  c = $M($V;_);"),
                  second="replaces"),
-            picks("early_return", ("$M(y;a)", "$M(y;a)"), never=False),
-            picks("early_return_local", ("$M($l;a)", "$M($l;a)"), never=True))),
+            picks_element("early_return", ("$M(y;a)", "$M(y;a)"), never=False),
+            picks_element("early_return_local", ("$M($l;a)", "$M($l;a)"), never=True))),
         Shape("flow_order", (
             # The borrow of the last round is read before the owner changes, or after.
             inside("carried_read_first",
@@ -2075,7 +2075,7 @@ PARCEL = ("class Parcel<lifetime a> {\n  mut $H(a) item;\npublic:\n  Parcel(mut 
         "  static $H(a) of($P x) { return $M(x;a); }\n};",
         "struct Parcel<'a> { item: $H(a) }\nimpl<'a> Parcel<'a> {\n  fn new(item: $H(a)) -> Self { Parcel { item } }\n"
         "  fn take(self) -> $H(a) { self.item }\n  fn of(x: $P) -> $H(a) { $M(x;a) }\n}")
-BAG = ("class Bag<lifetime a> {\npublic:\n  mut std::vector<$H(a)> items{};\n  Bag() = default;\n"
+ELEMENT_BAG = ("class Bag<lifetime a> {\npublic:\n  mut std::vector<$H(a)> items{};\n  Bag() = default;\n"
        "  void operator+=(mut $H(a) x) mut { this.items.push_back(std::move(x)); }\n"
        "  $H(a)&<this> operator*() { return this.items[0u64]; }\n};",
        "struct Bag<'a> { items: Vec<$H(a)> }\n"
@@ -2113,7 +2113,7 @@ OTHERS = Group(
                   ("read(items[0])", "read(&items[0])"), second="replaces"),
             named("compound_operator", ("mut Bag<_> bag{};\n  bag += $M($O;_);",
                                         "let mut bag = Bag { items: Vec::new() };\n  bag += $M($O;_);"),
-                  ("read(*bag)", "read(&*bag)"), BAG),
+                  ("read(*bag)", "read(&*bag)"), ELEMENT_BAG),
             named("iterator", ("mut std::vector<$H(_)> out{};\n  out.push_back($M($O;_));\n  auto it = out.begin();",
                                "let mut out = Vec::new();\n  out.push($M($O;_));\n  let mut it = out.iter();"),
                   ("read(*it)", "read(it.next().unwrap())")),
@@ -2295,7 +2295,7 @@ def quiet_member(reach: str, length: int, writes: bool) -> Route:
                    if never else "")
 
 
-HOLDER_IS, KEEPS = ("local", "parameter", "temporary"), ("shared", "mut", "object")
+HOLDER_IS, KEEPS_ROUTE = ("local", "parameter", "temporary"), ("shared", "mut", "object")
 ENDINGS = Group(
     "The holder is a struct, its destructor `Drop`. rustc rejects every borrow through a `mut` "
     "reference of a value with `Drop`, and so does LC-8.", (
@@ -2303,11 +2303,11 @@ ENDINGS = Group(
             quiet_member(reach, length, writes) for length in (1, 2, 3) for writes in (False, True)
             for reach in ("direct", "base", "element", "reference", "payload"))),
         Shape("ending_holder", (
-            *(ending(where, how, result) for where in HOLDER_IS for result in KEEPS
+            *(ending(where, how, result) for where in HOLDER_IS for result in KEEPS_ROUTE
               for how in ("none", "reads", "writes")),
             *(ending(where, how, result, 2) for where in HOLDER_IS for result in ("shared", "mut")
               for how in ("none", "writes")),
-            *(ending(where, how, KEEPS[(i + j) % 3], 1, form) for i, where in enumerate(HOLDER_IS)
+            *(ending(where, how, KEEPS_ROUTE[(i + j) % 3], 1, form) for i, where in enumerate(HOLDER_IS)
               for j, form in enumerate(("conditional", "switch")) for how in ("none", "writes")),
             *(ending(where, how, "shared", 1, "ternary") for where in HOLDER_IS
               for how in ("none", "writes")),
@@ -2348,7 +2348,7 @@ BOX = ("struct Box {\n  mut int n;\n  Box(int n) : n(n) {}\n};\n"
        "  fn part(&self) -> &'a i32 { &self.r#box.n }\n  fn held(&self) -> &i32 { &self.r#box.n }\n"
        "  fn whole(&self) -> &'a Box { self.r#box }\n}\n"
        "struct Rim<'a> { lens: Lens<'a> }\nimpl<'a> Rim<'a> { fn part(&self) -> &'a i32 { self.lens.part() } }")
-MADE = ("mut Box b = Box(1);", "let mut b = Box { n: 1 };")
+MADE_ROUTE = ("mut Box b = Box(1);", "let mut b = Box { n: 1 };")
 CHANGED = ("b.n = 2;", "b.n = 2;")
 KEEP_MUT = ("class Edit<lifetime a> {\npublic:\n  mut int&<a> to;\n  Edit(mut int&<a> to) : to(to) {}\n"
             "  mut int& ref() mut { return this.to; }\n  int& look() { return this.to; }\n};",
@@ -2526,18 +2526,18 @@ PLACES = Group(
                                        "struct Row { cells: [i32; 2] }"),
                    ("mut Row row{};\n  int& r = row.cells[0];", "let mut row = Row { cells: [1, 2] };\n  let r = &row.cells[0];"),
                    ("r", "*r"), ("row.cells[0] = 3;", "row.cells[0] = 3;")),
-            *order("part_behind_reference", BOX, (MADE[0] + "\n  int& r = Lens<_>(b).part();",
-                                                  MADE[1] + "\n  let r = Lens { r#box: &b }.part();"),
+            *order("part_behind_reference", BOX, (MADE_ROUTE[0] + "\n  int& r = Lens<_>(b).part();",
+                                                  MADE_ROUTE[1] + "\n  let r = Lens { r#box: &b }.part();"),
                    ("r", "*r"), CHANGED),
-            *order("part_two_deep", BOX, (MADE[0] + "\n  int& r = Rim<_>(Lens<_>(b)).part();",
-                                          MADE[1] + "\n  let r = Rim { lens: Lens { r#box: &b } }.part();"),
+            *order("part_two_deep", BOX, (MADE_ROUTE[0] + "\n  int& r = Rim<_>(Lens<_>(b)).part();",
+                                          MADE_ROUTE[1] + "\n  let r = Rim { lens: Lens { r#box: &b } }.part();"),
                    ("r", "*r"), CHANGED),
-            *order("part_of_whole", BOX, (MADE[0] + "\n  Lens<_> lens = Lens<_>(b);\n  int& r = lens.whole().n;",
-                                          MADE[1] + "\n  let lens = Lens { r#box: &b };\n  let r = &lens.whole().n;"),
+            *order("part_of_whole", BOX, (MADE_ROUTE[0] + "\n  Lens<_> lens = Lens<_>(b);\n  int& r = lens.whole().n;",
+                                          MADE_ROUTE[1] + "\n  let lens = Lens { r#box: &b };\n  let r = &lens.whole().n;"),
                    ("r", "*r"), CHANGED),
             *order("held_behind_reference", BOX,
-                   (MADE[0] + "\n  Lens<_> lens = Lens<_>(b);\n  int& r = lens.held();",
-                    MADE[1] + "\n  let lens = Lens { r#box: &b };\n  let r = lens.held();"), ("r", "*r"), CHANGED),
+                   (MADE_ROUTE[0] + "\n  Lens<_> lens = Lens<_>(b);\n  int& r = lens.held();",
+                    MADE_ROUTE[1] + "\n  let lens = Lens { r#box: &b };\n  let r = lens.held();"), ("r", "*r"), CHANGED),
             *order("mut_through_method", KEEP_MUT,
                    ("mut int x = 1;\n  mut Edit<_> edit = Edit<_>(x);\n  mut int& r = edit.ref();\n  r = 1;",
                     "let mut x = 1;\n  let mut edit = Edit { to: &mut x };\n  let r = edit.r();\n  *r = 1;"),
@@ -3251,7 +3251,7 @@ def library_view(name: str, wrong: bool) -> Route:
 WRITTEN = ("class Look<lifetime a> {\npublic:\n  int&<a> n;\n  Look(int&<a> n) : n(n) {}\n};\n"
            "T same<T>(T x) { return std::move(x); }\n",
            "#[derive(Clone, Copy)]\nstruct Look<'a> { n: &'a i32 }\nfn same<T>(x: T) -> T { x }\n")
-LIST = "std::vector<Look<{}>>"
+LIST_ROUTE = "std::vector<Look<{}>>"
 NAMED = ("concept observed<T> {\n  typename element;\n  int id(T source);\n};\n"
          "class Home {\npublic:\n  using Kind = Look<static>;\n#if target.os == \"never\"\n"
          "  using Placed = Look<static>;\n#else\n  using Placed = Look<static>;\n#endif\n  Home() {}\n};\n"
@@ -3270,11 +3270,11 @@ WRITES = {
     "local_reference": ("int&<@> q = y.n;", "let q: &'@ i32 = y.n;", False),
     "constructed": ("int n = Look<@>(y.n).n;", "let n = *(Look::<'@> { n: y.n }).n;", False),
     "type_argument": ("int n = same<Look<@>>(y).n;", "let n = *same::<Look<'@>>(y).n;", False),
-    "element": (f"mut {LIST.format('@')} q{{}};\n  q.push_back(y);",
+    "element": (f"mut {LIST_ROUTE.format('@')} q{{}};\n  q.push_back(y);",
                 "let mut q: Vec<Look<'@>> = vec![];\n  q.push(y);", False),
     "lambda_parameter": ("auto g = [](Look<@> q) { return 1; };\n  int n = g(y);",
                          "let g = |q: Look<'@>| 1;\n  let n = g(y);", False),
-    "mut_container": (f"mut {LIST.format('@')}& q = y;\n  q.clear();",
+    "mut_container": (f"mut {LIST_ROUTE.format('@')}& q = y;\n  q.clear();",
                       "let q: &mut Vec<Look<'@>> = y;\n  q.clear();", True)}
 
 
@@ -3286,7 +3286,7 @@ def written_in_body() -> tuple[Route, ...]:
                  gti=gti, rust=rust, exact=exact) -> Route:
             x, u = f"Look<{source}>", f"Look<{chr(39)}{source}>"
             if exact:
-                x, u = f"mut {LIST.format(source)}&", f"&mut Vec<{u}>"
+                x, u = f"mut {LIST_ROUTE.format(source)}&", f"&mut Vec<{u}>"
             relation = f"{bound[0]}: '{bound[1]}" if bound else ""
             return uncalled(name + suffix, T(
                 WRITTEN[0] + f"void write<lifetime a, lifetime b>({x} y)"
@@ -3335,8 +3335,8 @@ def written_in_body() -> tuple[Route, ...]:
             ("std.utility", "std.vector"), "written_in_body.own_alias_called" if wrong else "", owners=("int",)))
     # The value with the wrong name leaves the function.
     for name, result, rust_result, gti, rust in (
-            ("element_returned", LIST.format("a"), "Vec<Look<'a>>",
-             f"mut {LIST.format('a')} q{{}};\n  q.push_back(y);\n  return q;",
+            ("element_returned", LIST_ROUTE.format("a"), "Vec<Look<'a>>",
+             f"mut {LIST_ROUTE.format('a')} q{{}};\n  q.push_back(y);\n  return q;",
              "let mut q: Vec<Look<'a>> = vec![];\n  q.push(y);\n  q"),
             ("type_argument_returned", "Look<a>", "Look<'a>", "return same<Look<a>>(y);", "same::<Look<'a>>(y)")):
         for suffix, source in (("", "a"), ("_unrelated", "b")):
@@ -4049,7 +4049,7 @@ def owner_changed(name: str, kinds: tuple[str, str], make: tuple[str, str], call
                 extra=extra if extra[0] else functions)
 
 
-LIST = ("std::vector<Decoder>", "Vec<Decoder>")
+LIST_TYPE = ("std::vector<Decoder>", "Vec<Decoder>")
 ONE_DECODER = ("{};\n  all.push_back(Decoder())", "vec![Decoder { n: 1 }]")
 GROWN = ("for (mut int i = 0; i < 1000; ++i) { all.push_back(Decoder()); }",
          "for _ in 0..1000 { all.push(Decoder { n: 1 }); }")
@@ -4125,16 +4125,16 @@ DIFFERENCES = Group(
                  make=("mut std::vector<Link<_>> links{};\n  links.push_back(Link<_>(d));\n  ",
                        "let mut links = vec![Link { to: &mut d }];\n  "), never=True, extra=LINK),
             # The receiver is inside an owner, which the argument grows, empties or replaces.
-            owner_changed("grown", LIST, ONE_DECODER,
+            owner_changed("grown", LIST_TYPE, ONE_DECODER,
                           ("all[0u64].decode(change(all));", "all[0].decode(change(&mut all));"), GROWN),
-            owner_changed("cleared", LIST, ONE_DECODER,
+            owner_changed("cleared", LIST_TYPE, ONE_DECODER,
                           ("all[0u64].decode(change(all));", "all[0].decode(change(&mut all));"),
                           ("all.clear(); all.shrink_to_fit();", "all.clear(); all.shrink_to_fit();")),
-            owner_changed("front_grown", LIST, ONE_DECODER,
+            owner_changed("front_grown", LIST_TYPE, ONE_DECODER,
                           ("all.front().decode(change(all));",
                            "all.first_mut().unwrap().decode(change(&mut all));"), GROWN),
             # This one is harmless when it runs, but a checker can't tell it from the others.
-            owner_changed("element_used", LIST, ONE_DECODER,
+            owner_changed("element_used", LIST_TYPE, ONE_DECODER,
                           ("all[0u64].decode(all[0u64].step());", "all[0].decode(all[0].step());")),
             owner_changed("unique_replaced", ("std::unique_ptr<Decoder>", "Box<Decoder>"),
                           (" = std::make_unique<Decoder>()", "Box::new(Decoder { n: 1 })"),
@@ -4169,12 +4169,12 @@ DIFFERENCES = Group(
 CHANGING = {"add_assign": "+=", "subtract_assign": "-=", "multiply_assign": "*=", "divide_assign": "/=",
             "remainder_assign": "%=", "and_assign": "&=", "or_assign": "|=", "xor_assign": "^=",
             "left_assign": "<<=", "right_assign": ">>=", "assign": "=", "index": "[]", "call": "()"}
-READING = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "remainder": "%", "and": "&", "or": "|",
+READING_OPERATORS = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "remainder": "%", "and": "&", "or": "|",
            "xor": "^", "left": "<<", "right": ">>", "equal": "==", "not_equal": "!=", "less": "<",
            "less_equal": "<=", "greater": ">", "greater_equal": ">=", "read_index": "[]", "read_call": "()"}
 COMPARES = ("==", "!=", "<", "<=", ">", ">=")
 # The operator without an argument: its declaration in GTI, whether it changes the object, and its use.
-ALONE = {"dereference": ("int operator*() { return this.n; }", False, "int m = *$;"),
+OPERATORS_ALONE = {"dereference": ("int operator*() { return this.n; }", False, "int m = *$;"),
          "increment": ("void operator++() mut { this.n = 1; }", True, "++$;"),
          "decrement": ("void operator--() mut { this.n = 1; }", True, "--$;"),
          "complement": ("int operator~() { return this.n; }", False, "int m = ~$;"),
@@ -4278,7 +4278,7 @@ def on_number(name: str, sign: str, receiver: str, changes: bool) -> list[Route]
 
 
 def without_argument(name: str, receiver: str) -> list[Route]:
-    gti, changes, use = ALONE[name]
+    gti, changes, use = OPERATORS_ALONE[name]
     made, place, _ = receiver_of(receiver, "Num", "1")
     functions = number(gti, "fn act(&mut self) { self.n = 1; }" if changes else "fn act(&self) -> i32 { self.n }")
     act = use.replace("$", place[0]), f"{place[1]}.act();"
@@ -4328,11 +4328,11 @@ def keeps_argument(name: str, sign: str, receiver: str) -> list[Route]:
 
 def declared_operators() -> tuple[Route, ...]:
     routes: list[Route] = []
-    for signs, changes in ((CHANGING, True), (READING, False)):
+    for signs, changes in ((CHANGING, True), (READING_OPERATORS, False)):
         for name, sign in signs.items():
             for receiver in RECEIVERS if name in ON_EVERY_RECEIVER else ("local",):
                 routes += on_number(name, sign, receiver, changes)
-    for name in ALONE:
+    for name in OPERATORS_ALONE:
         for receiver in RECEIVERS if name in ON_EVERY_RECEIVER else ("local",):
             routes += without_argument(name, receiver)
     for name in ("add_assign", "assign", "index", "call"):
@@ -4343,7 +4343,7 @@ def declared_operators() -> tuple[Route, ...]:
 
 # Calls that a program writes without a call. Each entry has what the class declares, what stands
 # beside it, and the use in GTI. Rust writes the plain call that it means.
-READS = {  # while a `mut` reference into `x` lives, and after it
+READING_CALLS = {  # while a `mut` reference into `x` lives, and after it
     "constructor_of_declaration": ("", "struct Took { int m; implicit Took(Num& o) : m(o.n) {} };", "Took t = x;"),
     "conversion_of_declaration": ("implicit operator int64_t() { return 1; }", "", "int64_t t = x;"),
     "conversion_of_result": ("implicit operator int64_t() { return 1; }",
@@ -4416,7 +4416,7 @@ WITH_FUNCTION = (
 
 
 # The result borrows from `n`, whose text or number changes.
-TEXT = ("import std.string;\nimport std.string_view;\n", "std::string_view<_> v = $;", ("int m = int(v.size());", "let m = v.len();"),
+LENT_TEXT = ("import std.string;\nimport std.string_view;\n", "std::string_view<_> v = $;", ("int m = int(v.size());", "let m = v.len();"),
         ("n.s.push_back('c');", "n.s.push('c');"))
 OWNS_TEXT = ("class Num {\npublic:\n  mut std::string s = std::string(\"a\");\n  Num() = default;\n  %s\n};",
              "struct Num { s: String }\nimpl Num {\n  fn new() -> Num { Num { s: String::from(\"a\") } }\n"
@@ -4429,10 +4429,10 @@ def lending_forms() -> tuple[tuple, ...]:
     def text(name: str, member: str, beside: str, use: str, rust_beside: str = "", rust_use: str = "n.act()",
              binds: str = "", rust_binds: str = "") -> None:
         gti, rust = OWNS_TEXT[0] % member, OWNS_TEXT[1] % rust_beside
-        binds, rust_binds = binds or TEXT[1].replace("$", use), rust_binds or f"let v = {rust_use};"
-        run = f"{TEXT[0]}{gti}\n{beside}\nint run() {{\n  mut Num n{{}};\n  {binds}\n  $1\n  $2\n  return 1;\n}}"
+        binds, rust_binds = binds or LENT_TEXT[1].replace("$", use), rust_binds or f"let v = {rust_use};"
+        run = f"{LENT_TEXT[0]}{gti}\n{beside}\nint run() {{\n  mut Num n{{}};\n  {binds}\n  $1\n  $2\n  return 1;\n}}"
         made.append((name, run, f"{rust}\nfn run() -> i32 {{\n  let mut n = Num::new();\n  {rust_binds}\n  $1\n  $2\n  1\n}}",
-                     (TEXT[2], TEXT[3])))
+                     (LENT_TEXT[2], LENT_TEXT[3])))
     for name, operator, use in (("binary", "+(int k)", "n + 1"), ("unary", "-()", "-n"), ("index", "[](int k)", "n[0]")):
         text(f"lends_text_{name}", f"std::string_view<this> operator{operator} {{ return this.s.view(); }}", "", use)
     text("lends_text_binding", "", "struct Two<lifetime a> { std::string_view<a> l; int r; "
@@ -4446,7 +4446,7 @@ def lending_forms() -> tuple[tuple, ...]:
                  "fn find<'a>(x: &'a String) -> Result<&'a str, i32> { Ok(x) }\n"
                  "fn tried() -> Result<i32, i32> {\n  let mut n = String::from(\"a\");\n  let v = find(&n)?;\n"
                  "  $1\n  $2\n  Ok(1)\n}\nfn run() -> i32 { tried().unwrap() }",
-                 (TEXT[2], ("n.push_back('c');", "n.push('c');"))))
+                 (LENT_TEXT[2], ("n.push_back('c');", "n.push('c');"))))
     view = ("struct Lent<lifetime a> {\n  int&<a> value;\n  implicit Lent(int&<a> value) : value(value) {}\n};\n",
             "struct Lent<'a> { value: &'a i32 }\n")
     body = "  $1\n  $2\n"
@@ -4485,7 +4485,7 @@ def call_forms() -> tuple[Route, ...]:
         gti, rust = number(member, rust)
         return "\n".join((gti, *filter(None, beside))), rust
     hold, end, after = ("mut int& hold = x.slot();", "let hold = x.slot();"), ("hold = 1;", "*hold = 1;"), ("int n = x.n;", "let n = x.n;")
-    for name, (member, beside, use) in READS.items():
+    for name, (member, beside, use) in READING_CALLS.items():
         act = use, "x.act();"
         add(f"reads_{name}", texts(member, (beside,), "fn act(&self) -> i32 { self.n }"), False,
             (hold, act, end, after), (hold, end, act, after))
@@ -4513,6 +4513,120 @@ def call_forms() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# A function gives out what the owner itself stores, with the lifetime of what the owner borrows.
+# The source of each wrong route, in GTI and in Rust. The right twin gives out `own.link`.
+OWN_SOURCES = {
+    "field": ("own.count", "own.count"), "element": ("own.nums[0u64]", "own.nums[0]"),
+    "unique": ("*own.box", "*own.boxed"), "nested": ("own.inside.count", "own.inside.count"),
+    "base": ("own.low", "own.base.low")}
+OWN_CLASSES = (
+    "import std.memory;\nimport std.optional;\nimport std.string;\nimport std.string_view;\n"
+    "struct Inside { mut int count = 3; Inside() = default; };\n"
+    "class Lowest {\npublic:\n  mut int low = 3;\n  Lowest() = default;\n};\n"
+    "class Owning<lifetime a> : public Lowest {\npublic:\n  int&<a> link;\n  mut int count = 3;\n  mut Inside inside{};\n"
+    "  mut std::vector<int> nums{};\n  mut std::unique_ptr<int> box = std::make_unique<int>(3);\n"
+    "  Owning(int&<a> link) : Lowest(), link(link) { this.nums.push_back(3); }\n};\n"
+    "class Naming<lifetime a> {\npublic:\n  std::string_view<a> link;\n  mut std::string text = std::string(\"abc\");\n"
+    "  Naming(std::string_view<a> link) : link(link) {}\n};\n",
+    "struct Inside { count: i32 }\nstruct Lowest { low: i32 }\n"
+    "struct Owning<'a> { link: &'a i32, count: i32, inside: Inside, nums: Vec<i32>, boxed: Box<i32>, base: Lowest }\n"
+    "impl<'a> Owning<'a> {\n  fn new(link: &'a i32) -> Self {\n    Owning { link, count: 3, inside: Inside { count: 3 }, "
+    "nums: vec![3], boxed: Box::new(3), base: Lowest { low: 3 } }\n  }\n}\n"
+    "struct Naming<'a> { link: &'a str, text: String }\n"
+    "impl<'a> Naming<'a> { fn new(link: &'a str) -> Self { Naming { link, text: String::from(\"abc\") } } }\n")
+# The result type, its value, and how `main` reads it. `$` is the source.
+OWN_CARRIERS = {
+    "reference": ("", "int&<a>", "$", "r", "", "&'a i32", "&$", "*r"),
+    "class": ("struct Holds<lifetime a> { int&<a> value; Holds(int&<a> value) : value(value) {} };\n",
+              "Holds<a>", "Holds<_>($)", "r.value", "struct Holds<'a> { value: &'a i32 }\n",
+              "Holds<'a>", "Holds { value: &$ }", "*r.value"),
+    "enum": ("enum class Case<lifetime a> { none, some(int&<a> value) };\n"
+             "int inner(Case& c) { switch (c) { case Case::none: return 0; case Case::some(auto& v): return v; } }\n",
+             "Case<a>", "Case<_>::some($)", "inner(r)",
+             "enum Case<'a> { None, Some(&'a i32) }\n"
+             "fn inner(c: &Case) -> i32 { match c { Case::None => 0, Case::Some(v) => **v } }\n",
+             "Case<'a>", "Case::Some(&$)", "inner(&r)"),
+    "nested_enum": ("enum class Case<lifetime a> { none, some(int&<a> value) };\n"
+                    "enum class Nest<lifetime a> { none, in(Case<a> value) };\n"
+                    "int inner(Case& c) { switch (c) { case Case::none: return 0; case Case::some(auto& v): return v; } }\n"
+                    "int deep(Nest& c) { switch (c) { case Nest::none: return 0; case Nest::in(auto& v): return inner(v); } }\n",
+                    "Nest<a>", "Nest<_>::in(Case<_>::some($))", "deep(r)",
+                    "enum Case<'a> { None, Some(&'a i32) }\nenum Nest<'a> { None, In(Case<'a>) }\n"
+                    "fn inner(c: &Case) -> i32 { match c { Case::None => 0, Case::Some(v) => **v } }\n"
+                    "fn deep(c: &Nest) -> i32 { match c { Nest::None => 0, Nest::In(v) => inner(v) } }\n",
+                    "Nest<'a>", "Nest::In(Case::Some(&$))", "deep(&r)"),
+    "pair": ("struct Holds<lifetime a> { int&<a> value; Holds(int&<a> value) : value(value) {} };\n",
+             "std::pair<Holds<a>, int>", "std::make_pair(Holds<_>($), 1)", "r.first.value",
+             "struct Holds<'a> { value: &'a i32 }\n", "(Holds<'a>, i32)", "(Holds { value: &$ }, 1)", "*r.0.value"),
+    "text": ("", "std::string_view<a>", "$", "int(r.size())", "", "&'a str", "&$", "r.len() as i32"),
+    "optional_text": ("", "std::optional<std::string_view<a>>", "std::optional<std::string_view<_>>($)",
+                      "int(r.value().size())", "", "Option<&'a str>", "Some(&$)", "r.unwrap().len() as i32"),
+    "expected_text": ("", "expected<std::string_view<a>, int>", "$", "int(r.value().size())",
+                      "", "Result<&'a str, i32>", "Ok(&$)", "r.unwrap().len() as i32")}
+
+
+def own_storage_given() -> tuple[Route, ...]:
+    routes = []
+
+    def add(name: str, carrier: str, sources: dict, functions: tuple[str, str], use: tuple[str, str]) -> None:
+        """`$` in the functions is the value with the source in it, `$t` the type."""
+        gti, kind, value, _, rust, rust_kind, rust_value, _ = OWN_CARRIERS[carrier]
+        text = "text" in carrier
+        owner, start = ("Naming", ('"abc"', '"abc"')) if text else ("Owning", ("n", "&n"))
+        for source, places in {**sources, "": ("own.link", "*own.link")}.items():
+            made = [part.replace("$t", type_).replace("$o", owner).replace("$v", text_.replace("$", place))
+                    for part, type_, text_, place in zip(functions, (kind, rust_kind), (value, rust_value), places)]
+            suffix = f"wrong_{source}" if source else "right"
+            routes.append(declared(
+                f"{name}_{suffix}", (OWN_CLASSES[0] + gti + made[0], OWN_CLASSES[1] + rust + made[1]),
+                (f"int n = 3;\n  {owner}<_> own{{{start[0]}}};", f"let n = 3;\n  let own = {owner}::new({start[1]});"),
+                use, bool(source), f"{name}_right", "own_storage_given"))
+    for carrier, (*_, read, _, _, _, rust_read) in OWN_CARRIERS.items():
+        sources = {"field": ("own.text.view()", "own.text")} if "text" in carrier else OWN_SOURCES
+        hold = "int& r" if carrier == "reference" else "auto r"
+        reads = f"int m = {read};", f"let m = {rust_read};"
+        add(f"returned_{carrier}", carrier, sources,
+            ("$t make<lifetime a>($o<a>& own) { return $v; }", "fn make<'a>(own: &$o<'a>) -> $t { $v }"),
+            (f"{hold} = make(own);\n  {reads[0]}", f"let r = make(&own);\n  {reads[1]}"))
+        if carrier == "enum":
+            add(f"method_{carrier}", carrier, sources,
+                ("struct Kit { Kit() = default; $t make<lifetime a>($o<a>& own) { return $v; } };",
+                 "struct Kit;\nimpl Kit { fn make<'a>(&self, own: &$o<'a>) -> $t { $v } }"),
+                (f"Kit kit{{}};\n  auto r = kit.make(own);\n  {reads[0]}", f"let r = Kit.make(&own);\n  {reads[1]}"))
+    for carrier in ("class", "pair", "text"):
+        sources = {"field": ("own.text.view()", "own.text")} if carrier == "text" else OWN_SOURCES
+        first = OWN_CARRIERS[carrier][2].replace("$", '"x"' if carrier == "text" else "n"), \
+            OWN_CARRIERS[carrier][6].replace("&$", '"x"' if carrier == "text" else "&n")
+        add(f"stored_{carrier}", carrier, sources,
+            ("void make<lifetime a>(mut $t& keep, $o<a>& own) { keep = $v; }", "fn make<'a>(keep: &mut $t, own: &$o<'a>) { *keep = $v; }"),
+            (f"mut {OWN_CARRIERS[carrier][1].replace('<a>', '<_>')} r = {first[0]};\n  make(r, own);\n  int m = {OWN_CARRIERS[carrier][3]};",
+             f"let mut r = {first[1]};\n  make(&mut r, &own);\n  let m = {OWN_CARRIERS[carrier][7]};"))
+    for carrier in ("class", "enum", "nested_enum"):
+        kind, read, rust_read = (OWN_CARRIERS[carrier][i].replace("<a>", "<_>") for i in (1, 3, 7))
+        add(f"pushed_{carrier}", carrier, OWN_SOURCES,
+            ("void make<lifetime a>(mut std::vector<$t>& keep, $o<a>& own) { keep.push_back($v); }",
+             "fn make<'a>(keep: &mut Vec<$t>, own: &$o<'a>) { keep.push($v); }"),
+            (f"mut std::vector<{kind}> all{{}};\n  make(all, own);\n  auto& r = all[0u64];\n  int m = {read};",
+             f"let mut all = Vec::new();\n  make(&mut all, &own);\n  let r = &all[0];\n  let m = {rust_read};"))
+    # Another function reads the owner, and its own signature is right.
+    for source, (place, rust_place) in {**OWN_SOURCES, "": ("own.link", "*own.link")}.items():
+        near = "b" if source else "a"
+        functions = (f"{OWN_CLASSES[0]}int&<{near}> look<lifetime a, lifetime b>(Owning<a>&<b> own) {{ return {place}; }}\n"
+                     "int&<a> make<lifetime a>(Owning<a>& own) { return look(own); }",
+                     f"{OWN_CLASSES[1]}fn look<'a, 'b>(own: &'b Owning<'a>) -> &'{near} i32 {{ &{rust_place} }}\n"
+                     "fn make<'a>(own: &Owning<'a>) -> &'a i32 { look(own) }")
+        routes.append(declared(f"relayed_{f'wrong_{source}' if source else 'right'}", functions,
+                               ("int n = 3;\n  Owning<_> own{n};", "let n = 3;\n  let own = Owning::new(&n);"),
+                               ("int& r = make(own);\n  int m = r;", "let r = make(&own);\n  let m = *r;"), bool(source),
+                               "relayed_right", "own_storage_given"))
+    return tuple(routes)
+
+
+GIVEN_STORAGE = Group(
+    "A function that gives out the storage of an owner with the lifetime of what the owner borrows is wrong, "
+    "whatever carries the reference out.", (Shape("own_storage_given", own_storage_given()),))
+
+
 OPERATORS = Group(
     "A declared operator is a method, and its operands are the receiver and the argument. The other "
     "calls that GTI writes without a call are plain calls in Rust.",
@@ -4529,7 +4643,7 @@ GROUPS: dict[str, Group] = {
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
-    "decided differences": DIFFERENCES, "operators": OPERATORS}
+    "decided differences": DIFFERENCES, "operators": OPERATORS, "own storage given": GIVEN_STORAGE}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

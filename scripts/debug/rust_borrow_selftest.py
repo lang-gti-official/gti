@@ -8,6 +8,8 @@ rustc nor a GTI build. `selftest.py` runs them.
 
 from __future__ import annotations
 
+import ast
+from collections import Counter
 import contextlib
 import io
 from itertools import combinations
@@ -682,6 +684,27 @@ class RunTest(unittest.TestCase):
         self.assertEqual(check([], case, "unsound", self.builds, self.rust_reject), 1)
         unsound = {**strict, "outcome": "UNSOUND?"}
         self.assertEqual(check([unsound], case, "unsound", self.builds, self.rust_reject), 0)
+
+    def test_no_definition_replaces_another(self) -> None:
+        """A second group of the same name took four shapes out of the run without a word, and a
+        second constant changed the programs of others."""
+        source = Path(shapes.__file__).read_text(encoding="utf-8")
+        names, groups = [], []
+        for statement in ast.parse(source).body:
+            if isinstance(statement, (ast.FunctionDef, ast.ClassDef)):
+                names.append(statement.name)
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                names += [name.asname or name.name for name in statement.names]
+            elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                made = {name.id for target in targets for name in ast.walk(target)
+                        if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)}
+                names += made
+                if "GROUPS" in made:
+                    groups = [key.value for key in statement.value.keys]
+        self.assertIn("operators", groups)
+        for of_one_kind in (names, groups, [shape.name for shape in shapes.SHAPES]):
+            self.assertEqual([name for name, count in Counter(of_one_kind).items() if count > 1], [])
 
     def test_no_column_is_only_a_number(self) -> None:
         def result(new: str, rust: str, key: str = "int/class/disjoint_cursor.vector_kept/once/none/value", **more) -> comparison.Result:

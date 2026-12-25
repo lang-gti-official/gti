@@ -1,0 +1,25 @@
+// #1508: The function gives out the reference that the owner was given.
+import std.vector;
+enum class Two<lifetime a> { none, both(int&<a> left, int&<a> right) };
+int read(Two& two) {
+  switch (two) {
+    case Two::none: return 0;
+    case Two::both(auto& left, auto& right): return right;
+  }
+}
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count = 3;
+  Own(int&<a> link) : link(link) {}
+};
+Two<a> make<lifetime a>(Own<a>& own) { return Two<_>::both(own.link, own.link); }
+int main() {
+  int n = 3;
+  mut std::vector<Two<_>> out{};
+  {
+    Own<_> own{n};
+    out.push_back(make(own));
+  }
+  return read(out[0u64]) - 3;
+}

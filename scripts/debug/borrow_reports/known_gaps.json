@@ -1599,6 +1599,71 @@
    "name": "i1496_part_in_list_owner_changed",
    "got": "accept",
    "report": "#1496"
+  },
+  {
+   "name": "i1508_own_storage_field",
+   "got": "accept",
+   "report": "#1508"
+  },
+  {
+   "name": "i1508_own_storage_reference_moved",
+   "got": "accept",
+   "report": "#1508"
+  },
+  {
+   "name": "i1508_own_storage_view_grown",
+   "got": "accept",
+   "report": "#1508"
+  },
+  {
+   "name": "i1508_own_storage_scope",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_moved",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_grown",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_scope_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_moved_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_grown_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_field_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_view_grown_ok",
+   "got": "ice",
+   "report": "#1214"
   }
  ],
  "new": [
@@ -3131,6 +3196,56 @@
    "name": "rule_operator_changes_operand_reference",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i1508_own_storage_scope",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_moved",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_grown",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_scope_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_moved_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_grown_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_field_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_view_grown_ok",
+   "got": "ice",
+   "report": "#1214, without the new checker too"
   }
  ]
 }
