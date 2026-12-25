@@ -28,6 +28,8 @@ BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN = (
     f"src/compiler/regions/{name}.cpp"
     for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written"))
 breaks = []  # (name, file, anchor, replacement)
+# Without these, only bodies without a mistake lose their verdict.
+COVERAGE = {'an alias in an `#if` is overlooked'}
 known = {}  # name -> why no test can catch it yet
 
 
@@ -234,6 +236,7 @@ def caught_by(binary, cases, number):
 if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
+    shared.COVERAGE = COVERAGE
     shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
