@@ -689,3 +689,102 @@ int main() {
     fail(text.str());
   return failures;
 }
+
+// Whatever the program itself says is judged in the build, though nothing
+// calls it. Only instances exist of what is generic. The build leaves out
+// copies of field initializers of the standard library's classes, which no
+// code runs and the library's own check judges.
+GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
+  const char *outer = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = outer ? outer : "";
+  setenv("GTI_REGION_CHECK", "all", 1);
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const std::string wrong = "mut int v = 1; int& q = v; v = 2; ";
+  const std::string source =
+      "import std.string;\n"
+      "int uncalled() { " +
+      wrong +
+      "return q; }\n"
+      "class User { public: mut int k = 0; User() = default;\n"
+      "  int method() { " +
+      wrong +
+      "return q; }\n"
+      "  static int fixed() { " +
+      wrong +
+      "return q; } };\n"
+      "class Made { public: mut int k = 0; Made() { " +
+      wrong +
+      "this.k = q; } };\n"
+      "class Ended { public: mut int k = 0; Ended() = default;\n"
+      "  ~Ended() { " +
+      wrong +
+      "this.k = q; } };\n"
+      "class Lambda { public: int n = []() { " +
+      wrong +
+      "return q; }(); };\n"
+      "class Text { public: std::string_view s = std::string(\"x\").view(); "
+      "};\n"
+      "class TextMade { public: std::string_view s = "
+      "std::string(\"x\").view(); TextMade() {} };\n"
+      "class Box<T> { public: mut int k = 0; Box() = default;\n"
+      "  Box(T x) { " +
+      wrong +
+      "this.k = q; }\n"
+      "  int never() { " +
+      wrong +
+      "return q; } };\n"
+      "T generic<T>(T x) { " +
+      wrong +
+      "int z = q; return x; }\n"
+      "int instance() { return generic<int>(1) + Box<int>(1).k; }\n"
+      "int main() { return 0; }\n";
+  FrontendOptions options;
+  options.lowerReachableOnly = true;
+  options.lowerLibraryReachableOnly = true;
+  options.trustedBodies = TrustedBodyAnalysis::Reachable;
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2045" || error.code == "GTI-S2017";
+  };
+  BuildRegionCheck check;
+  int failures = check.attach(options) ? 0 : 1;
+  const FrontendResult checked =
+      Frontend(options).analyze(std::filesystem::current_path() / "own.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  std::ostringstream text;
+  auto *const errors = std::cerr.rdbuf(text.rdbuf());
+  check.print(checked);
+  std::cerr.rdbuf(errors);
+  if (outer)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  for (const std::string_view name :
+       {"uncalled", "User::method", "User::fixed", "Made::constructor",
+        "Ended::destructor", "closure-1", "TextMade::constructor",
+        "Box::constructor", "generic"})
+    if (!contains(text.str(), "function=" + std::string(name) + " ")) {
+      std::cerr << "not rejected: " << name << '\n';
+      ++failures;
+    }
+  // Not decided: the end of a temporary in an initializer outside of any
+  // constructor.
+  for (const std::string_view name : {"Text::fields", "TextMade::fields"}) {
+    const std::string report = text.str();
+    const std::size_t at = report.find("body " + std::string(name) + " ");
+    if (at == std::string::npos ||
+        !contains(report.substr(at, report.find('\n', at) - at),
+                  ": unsupported ")) {
+      std::cerr << "judged otherwise: " << name << '\n';
+      ++failures;
+    }
+  }
+  if (contains(text.str(), "NOT JUDGED") || failures != 0) {
+    std::cerr << text.str();
+    ++failures;
+  }
+  return failures;
+}
