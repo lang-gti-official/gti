@@ -159,6 +159,8 @@ std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
           mir_detail::mirTypeMayCarryTextOrReference(mir, type) ||
           kept.lendsText(type))
         keeps(index, std::to_string(index), false);
+  } else if (!kept.packageRecord(function, effects)) {
+    rows.insert("has stores that are not named");
   }
   if (!effects.returnedOrigins)
     rows.insert("may return anything");
@@ -1019,7 +1021,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
           return access.destructiveTransfer;
         }))
       continue;
-    auto retention = packageRetention(mir, *function, effects);
+    auto retention = kept.packageRecord(*function, effects);
     // A caller inspects the body of a function that copies what an argument
     // holds or reads values that an owner holds.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||

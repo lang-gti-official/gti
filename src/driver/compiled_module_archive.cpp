@@ -292,7 +292,8 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool retentions = bytes.starts_with(packageMagic);
+  const bool current = bytes.starts_with(packageMagic);
+  const bool retentions = current || bytes.starts_with(retentionPackageMagic);
   const bool effects = retentions || bytes.starts_with(effectPackageMagic);
   const bool records = effects || bytes.starts_with(entryPackageMagic);
   const bool indexed = records || bytes.starts_with(indexedPackageMagic);
@@ -589,10 +590,12 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   for (const auto &[name, retention] : result.retentions)
     if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked package retention");
-  // An older archive does not say what its functions keep.
-  if (!retentions) {
+  // An older archive does not say what its functions keep, or not whether
+  // they name every store.
+  if (!current) {
     result.nativeClosure.clear();
     result.storage.clear();
+    result.retentions.clear();
   }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");
