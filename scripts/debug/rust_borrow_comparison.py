@@ -109,6 +109,8 @@ RUST_OVERRIDE = "method not compatible with trait"
 RUST_SIGNATURE = "`impl` item signature doesn't match `trait` item signature"
 # What rustc says when a signature does not promise what the body needs.
 FUNCTION = "a function"
+# The task of a program with an async `main`, which rustc's `main` cannot be.
+MAIN = {"main_task": "main"}
 RUST_RELATION = frozenset({"lifetime", "E0308", "E0106", "E0521", "E0621", "E0700"})
 
 # Types that may not hold a borrow: a unique allocation, `std::function` over one, and
@@ -201,8 +203,7 @@ class Result:
         """
         if not self.new or self.rust.kind != REJECT:
             return []
-        blamed = self.rust.functions or (["main", "main_task"] if self.rust.blamed
-                                         and FUNCTION not in self.rust.blamed else [])
+        blamed = self.rust.functions or (["main"] if self.rust.blamed and FUNCTION not in self.rust.blamed else [])
         return sorted(set(blamed) & set(self.new.accepted))
 
     @property
@@ -296,15 +297,10 @@ def rust_name(body: str) -> str:
 
 
 def accepted_functions(report: region_check.Report) -> list[str]:
-    """The names, without their class, of which every body is accepted.
-
-    `main` only starts the task, if there is one, and then says nothing.
-    """
+    """The names, without their class, of which every body is accepted."""
     verdicts: dict[str, set[str]] = {}
     for name, verdict in report.bodies.values():
         verdicts.setdefault(rust_name(name), set()).add(verdict)
-    if "main_task" in verdicts:
-        verdicts.pop("main", None)
     return sorted(name for name, found in verdicts.items() if found == {"accepted"})
 
 
@@ -339,7 +335,7 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
                                  output, re.M):
         name = re.search(r"`\*?(\w+)", text)
         blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
-        functions.update([name for start, name in starts if start <= (int(line), int(column))][-1:])
+        functions.update([MAIN.get(name, name) for start, name in starts if start <= (int(line), int(column))][-1:])
     return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed), functions=sorted(functions),
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
 

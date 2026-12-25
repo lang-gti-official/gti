@@ -329,7 +329,6 @@ class VerdictTest(unittest.TestCase):
         # A record that does not name the other function says nothing about `main`.
         self.assertFalse(result([comparison.FUNCTION, "x"], *half).accepted_wrong)
         self.assertFalse(result(["x"], ("put", "accepted"), ("main", "unsupported")).accepted_wrong)
-        self.assertFalse(result(["x"], *half, ("main_task", "unsupported")).accepted_wrong)
 
 
 class MemoryCheckTest(unittest.TestCase):
@@ -530,6 +529,7 @@ class RunTest(unittest.TestCase):
         output = ("error[E0597]: `a` does not live long enough\n --> p.rs:2:36\n  |\n"
                   "note: requirement from here\n --> p.rs:4:3\n")
         self.assertEqual(comparison.classify_rust(1, output, source).functions, ["two"])
+        self.assertEqual(comparison.classify_rust(1, output, source.replace("two", "main_task")).functions, ["main"])
         self.assertEqual(comparison.classify_rust(1, output.replace("2:36", "2:18"), source).functions, ["one"])
 
     def test_two_faults_on_one_variable(self) -> None:
