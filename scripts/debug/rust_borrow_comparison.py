@@ -632,6 +632,11 @@ class Entry:
     outcome: str
     reason: str
     issue: int | None = None
+    # A program that compiles once the repair is in the compiler. From then on the entry
+    # explains nothing, and leaving it in the list fails the run.
+    until: str = ""
+    # The reason also holds for the new checker. Only an entry with `until` may say so.
+    new: bool = False
     used: int = 0
 
 
@@ -642,7 +647,29 @@ def load_reviewed(path: Path) -> list[Entry]:
             raise ValueError(f"{entry.match}: unknown outcome {entry.outcome!r}")
         if not entry.reason.strip():
             raise ValueError(f"{entry.match}: a reviewed difference needs a reason")
+        if entry.new and not entry.until:
+            raise ValueError(f"{entry.match}: what the new checker accepts needs the program that ends the excuse")
     return entries
+
+
+def expired(entries: list[Entry], tools: Tools) -> list[Entry]:
+    """The entries whose repair one of the compilers has."""
+    found = []
+    for number, entry in enumerate(entries):
+        if entry.until:
+            file = tools.work / f"until-{number}.gti"
+            file.write_text(entry.until, encoding="utf-8")
+            # Under today's checks alone: the question is what the compiler can do.
+            found += [entry] * any(
+                invoke([compiler, file.name, "--emit-mir", "-o", os.devnull], tools.work)[0] == 0
+                for compiler in {tools.compiler, tools.new} - {""})
+    return found
+
+
+def excused(result: Result, entries: list[Entry]) -> bool:
+    """Whether a reviewed reason, whose end is known, covers what the new checker accepts."""
+    return any(entry.new and entry.outcome == result.new_outcome and fnmatchcase(result.key, entry.match)
+               for entry in entries)
 
 
 def explain(result: Result, entries: list[Entry]) -> Entry | None:
@@ -1061,11 +1088,13 @@ def run(args: argparse.Namespace) -> int:
         tools = Tools(compiler, rustc, work, str(Path(args.new).resolve()) if args.new else "",
                       MemoryCheck(compiler, clang, work, invoke) if clang else None, recorded)
         checked = set(selected) if args.memory == "all" else sample(selected)
+        listed = load_reviewed(REVIEWED) if REVIEWED.exists() else []
+        over = expired(listed, tools)
         with ThreadPoolExecutor(args.jobs) as pool:
             progress = Progress(len(selected), args.json)
             results = list(pool.map(lambda c: progress(compare(c, tools, c in checked)), selected))
 
-    entries = load_reviewed(REVIEWED) if REVIEWED.exists() else []
+    entries = [entry for entry in listed if entry not in over]
     differences = [r for r in results if r.outcome in (UNSOUND, RELATION, STRICT, CRASH, CRASHED, OVER_LIMIT)]
     explained = {id(r): explain(r, entries) for r in differences}
     unexplained = [r for r in differences if explained[id(r)] is None]
@@ -1183,9 +1212,15 @@ def run(args: argparse.Namespace) -> int:
     kinds = check_kinds(whole, checkers, complete) if complete or args.kinds else []
     if clang:
         kinds += check_undetected(results, complete, args.memory == "all" and not args.sample)
-    # The reviewed list is about today's checker. The new one may accept none of these.
+    kinds += [f"the repair is in the compiler, so remove the reviewed entry {entry.match} (#{entry.issue}): "
+              "what it excused must be rejected now" for entry in over]
+    # The reviewed list is about today's checker. The new one may accept none of these, but
+    # for an entry that says so and ends by itself.
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
-              if r.new_outcome in (UNSOUND, RELATION)]
+              if r.new_outcome in (UNSOUND, RELATION) and not excused(r, entries)]
+    if named_excuses := [r.key for r in results if excused(r, entries)]:
+        print(f"\n{len(named_excuses)} wrong pairs that {NEW} accepts for a reviewed reason that ends by itself:")
+        print("\n".join(f"  {key}" for key in named_excuses))
     # The program is not accepted only because another body is not judged yet.
     kinds += [f"{NEW} accepts the wrong `{'`, `'.join(r.accepted_wrong)}` in a program that it does not judge: {r.key}"
               for r in results if r.accepted_wrong]

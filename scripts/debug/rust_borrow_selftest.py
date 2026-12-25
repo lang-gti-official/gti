@@ -683,6 +683,31 @@ class RunTest(unittest.TestCase):
         unsound = {**strict, "outcome": "UNSOUND?"}
         self.assertEqual(check([unsound], case, "unsound", self.builds, self.rust_reject), 0)
 
+    def test_an_entry_ends_with_the_repair_that_it_waits_for(self) -> None:
+        original = comparison.REVIEWED
+        self.addCleanup(setattr, comparison, "REVIEWED", original)
+        comparison.REVIEWED = self.root / "reviewed.json"
+        entry = {"match": "int/*", "outcome": "UNSOUND?", "reason": "why", "issue": 1, "until": "// a repair\n"}
+        waiting = self.script("waiting", f'case "$*" in *until-*) exit 1;; esac; exec {self.builds} "$@"')
+
+        def run(compiler: str, **more: object) -> tuple[int, str]:
+            comparison.REVIEWED.write_text(json.dumps([{**entry, **more}]), encoding="utf-8")
+            arguments = comparison.argparse.Namespace(first=None, rustc=self.rust_reject, compiler=compiler,
+                only=["int/class/push/once/none/value"], jobs=1, keep=None, json=None, all=False,
+                check="unsound", new=None, memory="none", clang=None, kinds=False, sample=False, rust_verdicts=None)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                return comparison.run(arguments), output.getvalue()
+
+        self.assertEqual(run(waiting)[0], 0)
+        status, output = run(self.builds)
+        self.assertEqual(status, 1)
+        self.assertIn("remove the reviewed entry int/*", output)
+        accepted = comparison.Result("int/x", "", comparison.Verdict(""), comparison.Verdict(""), new_outcome="UNSOUND?")
+        for more, expected in (({}, False), ({"new": True}, True), ({"new": True, "match": "long/*"}, False)):
+            self.assertEqual(comparison.excused(accepted, [comparison.Entry(**{**entry, **more})]), expected)
+        with self.assertRaises(ValueError):
+            run(waiting, until="", new=True)
+
     def test_a_full_run_reports_an_entry_that_explains_nothing(self) -> None:
         original = comparison.REVIEWED, comparison.cases
         self.addCleanup(lambda: (setattr(comparison, "REVIEWED", original[0]),

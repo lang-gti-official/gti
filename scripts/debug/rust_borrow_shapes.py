@@ -4158,6 +4158,189 @@ DIFFERENCES = Group(
                  "let r = &mut d; let x = d.step(); feed(r, x);", never=True))),
     ))
 
+# Declared operators ----------------------------------------------------------------
+
+# Every operator that a class may declare is a call, and the call borrows what the operands name.
+# Rust gets plain methods: the borrows of `x.set(&y)` and of an overloaded `x += y` are the same.
+CHANGING = {"add_assign": "+=", "subtract_assign": "-=", "multiply_assign": "*=", "divide_assign": "/=",
+            "remainder_assign": "%=", "and_assign": "&=", "or_assign": "|=", "xor_assign": "^=",
+            "left_assign": "<<=", "right_assign": ">>=", "assign": "=", "index": "[]", "call": "()"}
+READING = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "remainder": "%", "and": "&", "or": "|",
+           "xor": "^", "left": "<<", "right": ">>", "equal": "==", "not_equal": "!=", "less": "<",
+           "less_equal": "<=", "greater": ">", "greater_equal": ">=", "read_index": "[]", "read_call": "()"}
+COMPARES = ("==", "!=", "<", "<=", ">", ">=")
+# The operator without an argument: its declaration in GTI, whether it changes the object, and its use.
+ALONE = {"dereference": ("int operator*() { return this.n; }", False, "int m = *$;"),
+         "increment": ("void operator++() mut { this.n = 1; }", True, "++$;"),
+         "decrement": ("void operator--() mut { this.n = 1; }", True, "--$;"),
+         "complement": ("int operator~() { return this.n; }", False, "int m = ~$;"),
+         "negate": ("int operator-() { return this.n; }", False, "int m = -$;"),
+         "truth": ("operator bool() { return this.n == 1; }", False, "mut int m = 1;\n  if ($) { m = 2; }"),
+         "convert": ("operator int64_t() { return 1; }", False, "int64_t m = int64_t($);")}
+# These stand for the others of their kind, so only they are used on every receiver.
+ON_EVERY_RECEIVER = ("add_assign", "assign", "index", "call", "add", "equal", "read_index", "read_call",
+                     "dereference", "increment")
+# Declarations, the receiver, another object, and what reads a number of the receiver.
+RECEIVERS = {
+    "local": ("mut $T x{$1};", "let mut x = $T::new($1);", "x", "y"),
+    "field": ("mut Two w{$1};", "let mut w = Two { a: $T::new($1), b: $T::new($1) };", "w.a", "w.b"),
+    "element": ("mut std::vector<$T> all{};\n  all.push_back($T($1));", "let mut all = vec![$T::new($1)];",
+                ("all[0u64]", "all[0]"), "y"),
+    "reference": ("mut $T x{$1};\n  mut $T& r = x;", "let mut x = $T::new($1);\n  let r = &mut x;", "r", "y")}
+
+
+def operator_use(sign: str, receiver: str, argument: str) -> str:
+    if sign in ("[]", "()"):
+        return f"{receiver}{sign[0]}{argument}{sign[1]}"
+    return f"{receiver} {sign} {argument}"
+
+
+def declared(name: str, functions: tuple[str, str], made: tuple[str, str], steps: tuple[str, str], never: bool,
+             twin: str = "") -> Route:
+    return variant(name, T(*functions), NONE, T(*("\n  ".join(pair) for pair in zip(made, steps))), Pair("n", "n"), None,
+                   repeatable=False, inner=True, never=never, owners=("int",), holders=ONE,
+                   imports=("std.utility", "std.vector"), twin=f"declared_operator.{twin}" if never else "")
+
+
+def number(gti: str, rust: str) -> tuple[str, str]:
+    """A class with one declared operator, and an object with two of them."""
+    return (f"class Num {{\npublic:\n  mut int n;\n  Num(int n) : n(n) {{}}\n  int& look() {{ return this.n; }}\n"
+            f"  mut int& slot() mut {{ return this.n; }}\n  {gti}\n}};\n"
+            "class Two {\npublic:\n  mut Num a;\n  mut Num b;\n  Two(int n) : a(Num(n)), b(Num(n)) {}\n};",
+            "struct Num { n: i32 }\nimpl Num {\n  fn new(n: i32) -> Self { Num { n } }\n"
+            "  fn look(&self) -> &i32 { &self.n }\n  fn slot(&mut self) -> &mut i32 { &mut self.n }\n"
+            f"  {rust}\n}}\nstruct Two {{ a: Num, b: Num }}")
+
+
+def receiver_of(name: str, kind: str, argument: str) -> tuple[tuple[str, str], tuple[str, str], tuple[str, str]]:
+    """The declarations, the receiver and the other object, each in GTI and in Rust."""
+    gti, rust, place, other = RECEIVERS[name]
+    made = [text.replace("$T", kind).replace("$1", argument) for text in (gti, rust)]
+    if other == "y":
+        made = [f"{made[0]}\n  mut {kind} y{{{argument}}};", f"{made[1]}\n  let mut y = {kind}::new({argument});"]
+    return tuple(made), place if isinstance(place, tuple) else (place, place), (other, other)
+
+
+def on_number(name: str, sign: str, receiver: str, changes: bool) -> list[Route]:
+    """An operator with an argument by reference."""
+    compares, silent = sign in COMPARES, sign.endswith("=") and sign not in COMPARES
+    gives, access = ("bool", "bool") if compares else ("void", "") if silent else ("int", "i32"), " mut" if changes else ""
+
+    def functions(of: str = "Num", mutable: str = "") -> tuple[str, str]:
+        value = "o.n" if of == "Num" else "o"
+        body = [f"this.n = {value};"] if changes else []
+        body += [] if silent else [f"return this.n {sign} {value};" if compares else f"return {value};"]
+        rust = "*o" if of == "int" else "o.n"
+        text = [f"self.n = {rust};"] if changes else []
+        text += [] if silent else [f"self.n {sign} {rust}" if compares else rust]
+        return number(f"{gives[0]} operator{sign}({mutable}{of}& o){access} {{ {' '.join(body)} }}",
+                      f"fn act(&{'mut ' if changes else ''}self, o: &{mutable}{'i32' if of == 'int' else of})"
+                      + (f" -> {gives[1]}" if gives[1] else "") + f" {{ {' '.join(text)} }}")
+    made, place, other = receiver_of(receiver, "Num", "1")
+
+    def act(argument: tuple[str, str], mutable: str = "") -> tuple[str, str]:
+        gti, rust = operator_use(sign, place[0], argument[0]), f"{place[1]}.act(&{mutable}{argument[1]})"
+        return ((f"{gti};", f"{rust};") if silent else
+                (f"int m = {gti} ? 1 : 2;" if compares else f"int m = {gti};", f"let m = {rust};"))
+    after = f"int n = {place[0]}.n;", f"let n = {place[1]}.n;"
+    look = f"int& view = {place[0]}.look();", f"let view = {place[1]}.look();"
+    slot = f"mut int& hold = {place[0]}.slot();", f"let hold = {place[1]}.slot();"
+    base = f"{name}_{receiver}"
+
+    def route(case: str, never: bool, *steps: tuple[str, str], of: str = "Num", mutable: str = "", twin: str = "other") -> Route:
+        return declared(f"{base}_{case}", functions(of, mutable), made, tuple("\n  ".join(side) for side in zip(*steps)),
+                        never, f"{base}_{twin}")
+    routes = [route("other", False, act(other), after),
+              # Only an operator that changes its receiver makes this wrong.
+              route("self", changes, act(place), after)]
+    if name not in ON_EVERY_RECEIVER:
+        return routes
+    if changes:
+        part = tuple(f"{text}.n" for text in place)
+        routes += [route("part", True, act(part), after, of="int"),
+                   route("while_seen", True, look, act(other), ("int n = view;", "let n = *view;")),
+                   route("after_seen", False, look, ("int k = view;", "let k = *view;"), act(other), after)]
+    else:
+        routes += [route("while_held", True, slot, act(other), ("hold = 1;", "*hold = 1;"), after),
+                   route("after_held", False, slot, ("hold = 1;", "*hold = 1;"), act(other), after)]
+    if name == "add_assign":
+        kept = f"int& view = {other[0]}.look();", f"let view = {other[1]}.look();"
+        routes += [route("mut_self", True, act((place[0], "*r" if receiver == "reference" else place[1]), "mut "), after, mutable="mut ", twin="mut_other"),
+                   route("mut_other", False, act(other, "mut "), after, mutable="mut "),
+                   route("mut_other_seen", True, kept, act(other, "mut "), ("int n = view;", "let n = *view;"),
+                         mutable="mut ", twin="mut_other")]
+    return routes
+
+
+def without_argument(name: str, receiver: str) -> list[Route]:
+    gti, changes, use = ALONE[name]
+    made, place, _ = receiver_of(receiver, "Num", "1")
+    functions = number(gti, "fn act(&mut self) { self.n = 1; }" if changes else "fn act(&self) -> i32 { self.n }")
+    act = use.replace("$", place[0]), f"{place[1]}.act();"
+    after = f"int n = {place[0]}.n;", f"let n = {place[1]}.n;"
+    borrow, end = (((f"int& view = {place[0]}.look();", f"let view = {place[1]}.look();"), ("int k = view;", "let k = *view;"))
+                   if changes else ((f"mut int& hold = {place[0]}.slot();", f"let hold = {place[1]}.slot();"),
+                                    ("hold = 1;", "*hold = 1;")))
+    return [declared(f"{name}_{receiver}_{case}", functions, made, tuple("\n  ".join(side) for side in zip(*steps)), wrong,
+                     f"{name}_{receiver}_after") for case, wrong, steps in (
+        ("after", False, (borrow, end, act, after)), ("while", True, (borrow, act, end, after)))]
+
+
+def keeps_argument(name: str, sign: str, receiver: str) -> list[Route]:
+    """The operator keeps a borrow of its argument in the receiver."""
+    # `[]` has to return something, and an assignment takes a whole object (#1499).
+    kind, value = ("Look<a>", "x") if sign == "=" else ("int&<a>", "Look<a>(x)")
+    returns = ("int", " return 1;") if sign == "[]" else ("void", "")
+
+    functions = (
+        "struct Look<lifetime a> {\n  int&<a> at;\n  Look(int&<a> at) : at(at) {}\n};\n"
+        "class Keep<lifetime a> {\npublic:\n  mut Look<a> seen;\n  mut int own = 1;\n  Keep(int&<a> x) : seen(Look<a>(x)) {}\n"
+        f"  {returns[0]} operator{sign}({kind} x) mut {{ this.seen = {value};{returns[1]} }}\n}};\n"
+        "class Two<lifetime a> {\npublic:\n  mut Keep<a> a1;\n  mut Keep<a> b1;\n  Two(int&<a> x) : a1(Keep<a>(x)), b1(Keep<a>(x)) {}\n};",
+        "#[derive(Clone, Copy)]\nstruct Look<'a> { at: &'a i32 }\nstruct Keep<'a> { seen: Look<'a>, own: i32 }\nimpl<'a> Keep<'a> {\n"
+        "  fn new(x: &'a i32) -> Self { Keep { seen: Look { at: x }, own: 1 } }\n"
+        "  fn act(&mut self, x: &'a i32) { self.seen = Look { at: x }; }\n}\n"
+        "struct Two<'a> { a1: Keep<'a>, b1: Keep<'a> }")
+    gti, rust, place, _ = RECEIVERS[receiver]
+    place = place if isinstance(place, tuple) else (place.replace(".a", ".a1"),) * 2
+    # Rust gets a borrow of `one` where GTI borrows the argument itself.
+    made = ("mut int one = 1;\n  mut int v = 1;\n  " + gti.replace("$T($1)", "Keep<_>(one)").replace("$T", "Keep<_>").replace("Two ", "Two<_> ").replace("$1", "one"),
+            "let one = 1;\n  let mut v = 1;\n  " + rust.replace("Two { a:", "Two { a1:").replace(", b:", ", b1:").replace("$T", "Keep").replace("$1", "&one"))
+
+    def act(argument: tuple[str, str]) -> tuple[str, str]:
+        gti = operator_use(sign, place[0], f"Look<_>({argument[0]})" if sign == "=" else argument[0])
+        return f"int m = {gti};" if sign == "[]" else f"{gti};", f"{place[1]}.act(&{argument[1]});"
+    read = f"int n = {place[0]}.seen.at;", f"let n = *{place[1]}.seen.at;"
+    own = act(tuple(f"{text}.own" for text in place))
+    change = "v = 2;", "v = 2;"
+    base = f"keeps_{name}_{receiver}"
+    ends = tuple(f"{{ {text} }}" for text in map(" ".join, zip(("int brief = 1;", "let brief = 1;"), act(("brief", "brief")))))
+    return [declared(f"{base}_{case}", functions, made, tuple("\n  ".join(side) for side in zip(*steps)), wrong,
+                     f"{base}_read_first") for case, wrong, steps in (
+        ("read_first", False, (act(("v", "v")), read, change)), ("changed", True, (act(("v", "v")), change, read)),
+        ("ended", True, (ends, read)), ("own_part", True, (own, read)))]
+
+
+def declared_operators() -> tuple[Route, ...]:
+    routes: list[Route] = []
+    for signs, changes in ((CHANGING, True), (READING, False)):
+        for name, sign in signs.items():
+            for receiver in RECEIVERS if name in ON_EVERY_RECEIVER else ("local",):
+                routes += on_number(name, sign, receiver, changes)
+    for name in ALONE:
+        for receiver in RECEIVERS if name in ON_EVERY_RECEIVER else ("local",):
+            routes += without_argument(name, receiver)
+    for name in ("add_assign", "assign", "index", "call"):
+        for receiver in RECEIVERS:
+            routes += keeps_argument(name, CHANGING[name], receiver)
+    return tuple(routes)
+
+
+OPERATORS = Group(
+    "A declared operator is a method, and its operands are the receiver and the argument.",
+    (Shape("declared_operator", declared_operators()),))
+
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
@@ -4168,7 +4351,7 @@ GROUPS: dict[str, Group] = {
     "control flow": FLOW, "other constructs": OTHERS,
     "ending holders": ENDINGS, "places": PLACES,
     "failures": FAILURES, "unwritten results": ELIDED, "variance": VARIANCE,
-    "decided differences": DIFFERENCES}
+    "decided differences": DIFFERENCES, "operators": OPERATORS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

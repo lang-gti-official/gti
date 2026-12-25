@@ -3121,6 +3121,16 @@
    "name": "rule_need_static_from_unjudged_ok",
    "got": "unsupported",
    "report": "not judged yet: closures are not covered yet"
+  },
+  {
+   "name": "rule_operator_changes_operand",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "rule_operator_changes_operand_reference",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
   }
  ]
 }
