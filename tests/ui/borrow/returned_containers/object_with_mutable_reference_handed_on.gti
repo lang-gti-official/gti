@@ -1,0 +1,90 @@
+//@ run-pass
+// An object with a mutable reference field and a list of views can be captured
+// and moved. Its owners are free again after the last use.
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Obj<lifetime a> {
+public:
+  mut std::vector<int>&<a> rows;
+  mut std::vector<View<a>> held;
+  Obj(mut std::vector<int>&<a> rows, std::vector<View<a>> held)
+      : rows(rows), held(std::move(held)) {}
+  int sum() { return this.held[0u64].value + int(this.rows.size()); }
+  void add() mut { this.rows.push_back(1); }
+};
+class Wrap<lifetime a> {
+public:
+  mut Obj<a> obj;
+  Wrap(Obj<a> obj) : obj(std::move(obj)) {}
+};
+
+int byReference() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  auto read = [&object]() -> int { return object.sum(); };
+  int result = read();
+  x = 1;
+  rows.clear();
+  return result;
+}
+
+int byMutableReference() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  mut Obj<_> object{rows, std::move(held)};
+  mut auto grow = [mut &object]() -> int {
+    object.add();
+    return object.sum() - 1;
+  };
+  int result = grow();
+  x = 1;
+  rows.clear();
+  return result;
+}
+
+int byMove() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  auto read = [object = std::move(object)]() -> int { return object.sum(); };
+  int result = read();
+  x = 1;
+  rows.clear();
+  return result;
+}
+
+int moved() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  Wrap<_> wrap{std::move(object)};
+  int result = int(wrap.obj.held.size()) + 40;
+  x = 1;
+  rows.clear();
+  return result;
+}
+
+int main() {
+  int sum = byReference() + byMutableReference() + byMove() + moved();
+  return sum == 4 * 41 ? 0 : 1;
+}

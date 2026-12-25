@@ -5441,6 +5441,17 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   return held && held->kind == MirLoanKind::Stored &&
                          !held->lifecycleBound;
                 })) {
+              // The new object's own loan takes over the exclusive borrow of
+              // an object moved in: it names the same storage with the same
+              // access, and the moved object no longer reaches it.
+              const auto *own = body.findLoan(*instruction.loan);
+              std::erase_if(*kept, [&](MirLoanId id) {
+                const auto *held = body.findLoan(id);
+                return own->access == AccessMode::Mutable &&
+                       held->access == AccessMode::Mutable &&
+                       held->source == own->source && !held->entry &&
+                       held->additionalDependencies.empty();
+              });
               join(produced, kept);
               join(expiredProduced, expiredKept);
             }

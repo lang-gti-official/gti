@@ -1,0 +1,130 @@
+//@ check-fail
+// The captured or moved object keeps both the views' owner and the storage
+// behind its mutable reference borrowed.
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Obj<lifetime a> {
+public:
+  mut std::vector<int>&<a> rows;
+  mut std::vector<View<a>> held;
+  Obj(mut std::vector<int>&<a> rows, std::vector<View<a>> held)
+      : rows(rows), held(std::move(held)) {}
+  int sum() { return this.held[0u64].value + int(this.rows.size()); }
+  void add() mut { this.rows.push_back(1); }
+};
+class Wrap<lifetime a> {
+public:
+  mut Obj<a> obj;
+  Wrap(Obj<a> obj) : obj(std::move(obj)) {}
+};
+
+int byReferenceView() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  auto read = [&object]() -> int { return object.sum(); };
+  x = 1;  //~ ERROR GTI-S2017
+  return read();
+}
+
+int byReferenceRows() {
+  mut int x = 40;  //~ WARN GTI-S2096
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  auto read = [&object]() -> int { return object.sum(); };
+  rows.clear();  //~ ERROR GTI-S2017
+  return read();
+}
+
+int byMutableReferenceView() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  mut Obj<_> object{rows, std::move(held)};
+  mut auto grow = [mut &object]() -> int {
+    object.add();
+    return object.sum() - 1;
+  };
+  x = 1;  //~ ERROR GTI-S2017
+  return grow();
+}
+
+int byMutableReferenceRows() {
+  mut int x = 40;  //~ WARN GTI-S2096
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  mut Obj<_> object{rows, std::move(held)};
+  mut auto grow = [mut &object]() -> int {
+    object.add();
+    return object.sum() - 1;
+  };
+  rows.clear();  //~ ERROR GTI-S2017
+  return grow();
+}
+
+int byMoveView() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  auto read = [object = std::move(object)]() -> int { return object.sum(); };
+  x = 1;  //~ ERROR GTI-S2017
+  return read();
+}
+
+int byMoveRows() {
+  mut int x = 40;  //~ WARN GTI-S2096
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  auto read = [object = std::move(object)]() -> int { return object.sum(); };
+  rows.clear();  //~ ERROR GTI-S2017
+  return read();
+}
+
+int movedView() {
+  mut int x = 40;
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  Wrap<_> wrap{std::move(object)};
+  x = 1;  //~ ERROR GTI-S2017
+  return int(wrap.obj.held.size()) + 40;
+}
+
+int movedRows() {
+  mut int x = 40;  //~ WARN GTI-S2096
+  mut std::vector<int> rows{};
+  rows.push_back(7);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Obj<_> object{rows, std::move(held)};
+  Wrap<_> wrap{std::move(object)};
+  rows.clear();  //~ ERROR GTI-S2017
+  return int(wrap.obj.held.size()) + 40;
+}
+
+int main() { return 0; }

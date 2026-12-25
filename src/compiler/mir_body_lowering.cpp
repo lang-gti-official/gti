@@ -10254,11 +10254,15 @@ private:
     MirLoanId own = 0;
     for (const auto id : held->second.groups) {
       const MirLoan *group = output.findLoan(id);
-      if (!mirPlainSharedDependency(group, false))
+      // The field may hold a mutable reference; the views are read-only.
+      if (!mirPlainStoredDependency(group, false))
         return 0;
       const HirValue *producer = findValue(group->producedBy);
-      if (producer == nullptr || producer->info.type != value->info.type)
+      if (producer == nullptr || producer->info.type != value->info.type) {
+        if (!mirPlainSharedDependency(group, false))
+          return 0;
         continue;
+      }
       if (own != 0)
         return 0;
       own = id;
@@ -14020,7 +14024,17 @@ private:
         const SemanticType &formal = value.parameterTypes[index];
         if (value.borrowOrigin == BorrowOriginKind::None ||
             formal.kind != SemanticType::Reference) {
-          contents.groups.merge(loansForValue(arguments[index]).groups);
+          auto held = loansForValue(arguments[index]).groups;
+          // The new object's own loan takes over the exclusive borrow of an
+          // object moved in, which can then end with that object.
+          if (value.borrowOrigin == BorrowOriginKind::Argument &&
+              value.borrowArgument == index && storedAndOpaqueBorrows(formal))
+            if (const auto *own =
+                    output.findLoan(localFieldGroup(arguments[index]));
+                own != nullptr && own->access == AccessMode::Mutable &&
+                own->additionalDependencies.empty())
+              held.erase(own->id);
+          contents.groups.merge(held);
           continue;
         }
         // RFC 0003 M6: the constructor may copy what a reference input's

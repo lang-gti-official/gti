@@ -3986,14 +3986,17 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
     const MirLoan *own = nullptr;
     for (const MirLoanId id : groups) {
       const MirLoan *group = body.findLoan(id);
-      if (!mirPlainSharedDependency(group, false))
+      if (!mirPlainStoredDependency(group, false))
         return first;
       if (std::none_of(body.values.begin(), body.values.end(),
                        [&](const MirValue &made) {
                          return made.sourceValue == group->producedBy &&
                                 made.info.type == place.type;
-                       }))
+                       })) {
+        if (!mirPlainSharedDependency(group, false))
+          return first;
         continue;
+      }
       if (own != nullptr)
         return first;
       own = group;
