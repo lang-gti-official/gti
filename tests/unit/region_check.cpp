@@ -3324,6 +3324,139 @@ int main() { return 0; }
                 {"quiet", accepted}});
 }
 
+// The same where the lifetime reaches the signature through a type parameter,
+// by each kind of place that can hold it.
+GTI_UNIT_TEST(region_check_signature_type_parameters) {
+  constexpr std::string_view outside = "names a lifetime from outside";
+  return check("signature type parameters", R"(
+import std.functional;
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+struct G<T> {
+  std::function_ptr<T()> make;
+  G(std::function_ptr<T()> make) : make(make) {}
+};
+struct P<T> {
+  std::function_ptr<int(T)> take;
+  P(std::function_ptr<int(T)> take) : take(take) {}
+};
+struct H<T> { G<T> g; int n = 0; H(G<T> g) : g(g) {} };
+struct Both<T> {
+  std::function_ptr<T()> make;
+  T item;
+  Both(std::function_ptr<T()> make, T item) : make(make), item(item) {}
+};
+struct Owns<T> {
+  std::function<T()> make;
+  Owns(std::function<T()> make) : make(std::move(make)) {}
+};
+class K<lifetime a> {
+public:
+  std::function_ptr<V<a>()> make;
+  K(std::function_ptr<V<a>()> make) : make(make) {}
+};
+enum E<T> { none, some(std::function_ptr<T()> f) };
+void result<lifetime a, lifetime b>(mut G<V<a>>& d, G<V<b>> s) {
+  d = std::move(s);
+}
+void parameter<lifetime a, lifetime b>(mut P<V<a>>& d, P<V<b>> s) {
+  d = std::move(s);
+}
+void nested<lifetime a, lifetime b>(mut H<V<a>>& d, H<V<b>> s) {
+  d = std::move(s);
+}
+void both<lifetime a, lifetime b>(mut Both<V<a>>& d, Both<V<b>> s) {
+  d = std::move(s);
+}
+void owning<lifetime a, lifetime b>(mut Owns<V<a>>& d, Owns<V<b>> s) {
+  d = std::move(s);
+}
+void written<lifetime a, lifetime b>(mut K<a>& d, K<b> s) {
+  d = std::move(s);
+}
+void payload<lifetime a, lifetime b>(mut E<V<a>>& d, E<V<b>> s) {
+  d = std::move(s);
+}
+void inVector<lifetime a, lifetime b>(mut std::vector<G<V<a>>>& d,
+                                      std::vector<G<V<b>>> s) {
+  d = std::move(s);
+}
+void takes<lifetime b>(G<V<b>> f, V<b> x) {}
+void passes<lifetime a, lifetime b>(G<V<a>> f, V<b> x) {
+  takes(std::move(f), x);
+}
+void plain<lifetime a>(mut V<a>& d, V<a> s) { d = std::move(s); }
+int main() { return 0; }
+)",
+               {{"result", unsupported, outside},
+                {"parameter", unsupported, outside},
+                {"nested", unsupported, outside},
+                {"both", unsupported, outside},
+                {"owning", unsupported, outside},
+                {"written", unsupported, outside},
+                {"payload", unsupported, outside},
+                {"inVector", unsupported, outside},
+                {"passes", unsupported},
+                {"plain", accepted}});
+}
+
+// LC-3: a lifetime written in a body is the lifetime of that name. MIR does not
+// have it, so a body that writes one is not judged yet.
+GTI_UNIT_TEST(region_check_written_lifetimes) {
+  constexpr std::string_view reason = "written in the body";
+  return check("written lifetimes", R"(
+import std.functional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int count<T>(T& x) { return 1; }
+int local<lifetime a>(V<a> x) { V<a> y = x; return y.n; }
+int shorter<lifetime a, lifetime b>(V<a> x) requires outlives<a, b> {
+  V<b> y = x;
+  return y.n;
+}
+int reference<lifetime a>(int&<a> x) { int&<a> y = x; return y; }
+int always() { V<static> y{V<static>(3)}; return 1; }
+int typeArgument<lifetime a>(V<a> x) {
+  mut std::vector<V<a>> list{};
+  list.push_back(x);
+  return 1;
+}
+int callArgument<lifetime a>(V<a> x) { return count<V<a>>(x); }
+int made<lifetime a>(int&<a> x) { return V<a>(x).n; }
+int inClosure<lifetime a>(V<a> x) {
+  auto f = [](V<_> y) -> int { V<a> z = y; return 1; };
+  return 1;
+}
+class Box<lifetime a> {
+public:
+  int&<a> n;
+  Box(int&<a> n) : n(n) { V<a> x{n}; }
+  int read() { V<a> x{this.n}; return x.n; }
+};
+int unwritten<lifetime a>(V<a> x) {
+  int a = 1;
+  V<_> y = x;
+  mut std::vector<V<_>> list{};
+  list.push_back(y);
+  auto z = x;
+  return z.n + a;
+}
+int main() { return 0; }
+)",
+               {{"local", unsupported, reason},
+                {"shorter", unsupported, reason},
+                {"reference", unsupported, reason},
+                {"always", unsupported, reason},
+                {"typeArgument", unsupported, reason},
+                {"callArgument", unsupported, reason},
+                {"made", unsupported, reason},
+                {"inClosure", unsupported, reason},
+                {"Box::constructor", unsupported, reason},
+                {"Box::read", unsupported, reason},
+                {"unwritten", accepted}});
+}
+
 // A callable's slots leave out what its signature names. That is right for a
 // lifetime that the signature binds, and would lose any other one (LC-10).
 GTI_UNIT_TEST(region_check_signature_lifetimes) {

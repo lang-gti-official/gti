@@ -8,6 +8,7 @@
 
 #include "body.h"
 #include "override.h"
+#include "written.h"
 
 #include "gti/hir.h"
 #include "gti/mir_printer.h"
@@ -94,6 +95,7 @@ private:
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
+  std::map<Key, std::optional<std::string>> writtenBodies;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
@@ -493,6 +495,8 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    if (const auto reason = written(key))
+      ++report.unsupported[*reason];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor) {
       const SignatureShape *signature = generated.signature;
@@ -651,6 +655,31 @@ private:
                  : "destroyed-while-borrowed";
     }
     return "conflict";
+  }
+
+  // A lifetime that the body's source writes (LC-3).
+  std::optional<std::string> written(const Key &key) {
+    const auto known = writtenBodies.find(key);
+    if (known != writtenBodies.end())
+      return known->second;
+    const auto owner = [&](std::optional<HirClassInstanceId> id) {
+      const auto found = std::ranges::find_if(
+          hir.classInstances(),
+          [&](const HirClassInstance &one) { return id && one.id == *id; });
+      return found == hir.classInstances().end() ? nullptr : found->source;
+    };
+    std::optional<std::string> result;
+    const auto search = [&](const auto *instance) {
+      if (instance && instance->source)
+        result = writtenLifetime(*instance->source, owner(instance->owner));
+    };
+    if (key.first == MirBodyKind::Function)
+      search(hir.findFunctionInstance(key.second));
+    if (key.first == MirBodyKind::Constructor)
+      search(hir.findConstructorInstance(key.second));
+    if (key.first == MirBodyKind::Destructor)
+      search(hir.findDestructorInstance(key.second));
+    return writtenBodies.emplace(key, std::move(result)).first->second;
   }
 
   std::optional<SourceSpan> declarationOf(const Key &key) const {

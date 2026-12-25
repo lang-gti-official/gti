@@ -66,6 +66,8 @@ public:
   }
 
   [[nodiscard]] TypeRef type(const TypeRef &value) const {
+    if (options && options->type)
+      options->type(value);
     TypeRef copy = value;
     if (expansion != 0 || options) {
       for (Token &segment : copy.name.segments) {

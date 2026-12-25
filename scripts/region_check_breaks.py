@@ -166,6 +166,8 @@ brk('a type inside itself writes nothing', TYPES, '  if (depth >= depthLimit)\n 
 brk('a type inside itself always writes', TYPES, 'if (runsDestructor(value, met, 0))\n        found', 'if (BROKEN || runsDestructor(value, met, 0))\n        found')
 brk('the class behind an owner is known when it writes', TYPES, '      if (open(owned.type)) {\n        path', '      if (open(owned.type) && !BROKEN) {\n        path')
 
+brk('a lifetime written in a body is overlooked', CHECK, 'if (const auto reason = written(key))', 'if (const auto reason = written(key); reason && !BROKEN)')
+
 # --- the two places of an error
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
 brk('a temporary ends nowhere', BODY, '      current = end->first;', '      if (!BROKEN) current = end->first;')
