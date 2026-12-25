@@ -3619,6 +3619,14 @@ private:
   // (FunctionInfo::storedOnlyResultParameters).
   [[nodiscard]] std::vector<std::size_t>
   storedOnlyResultParameters(const FunctionDecl &syntax) const;
+  // Whether a value of `type` can hold a borrow only inside a value of one of
+  // its type parameters, as `T`, `std::vector<T>` or `Pair<T, int>`.
+  [[nodiscard]] bool
+  borrowsOnlyThroughTypeParameters(const SemanticType &type) const;
+  // FunctionInfo::resultBorrowsContentsOnly, as far as the signature says it.
+  // The fields of every class must be known.
+  [[nodiscard]] bool
+  resultBorrowsContentsOnly(const FunctionInfo &function) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;

@@ -4856,6 +4856,20 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     }
     return {taken, staged};
   };
+  // Whether the result of `callee` never borrows the referent of this staged
+  // input itself, only what that object holds.
+  const auto lendsStored = [](const MirFunctionInstance *callee,
+                              const MirInstruction *staged) {
+    if (callee == nullptr)
+      return false;
+    if (callee->resultBorrowsContentsOnly)
+      return true;
+    const auto &arguments = callee->storedOnlyResultParameters;
+    return staged != nullptr && staged->callInputRole &&
+           *staged->callInputRole == MirCallInputRole::Argument &&
+           std::find(arguments.begin(), arguments.end(),
+                     staged->callInputIndex) != arguments.end();
+  };
   // Whether `call` makes its result from what `binding` holds rather than
   // from a borrow of its storage: it takes no input that borrows the
   // binding, once staging is looked through, except as an argument whose
@@ -4886,14 +4900,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       case MirOperandKind::Address: {
         if (!rootedAt(taken->place, binding))
           return true;
-        const bool argument =
-            staged && staged->callInputRole &&
-            *staged->callInputRole == MirCallInputRole::Argument;
-        return argument && callee != nullptr &&
-               std::find(callee->storedOnlyResultParameters.begin(),
-                         callee->storedOnlyResultParameters.end(),
-                         staged->callInputIndex) !=
-                   callee->storedOnlyResultParameters.end();
+        return lendsStored(callee, staged);
       }
       default:
         return true;
@@ -5095,12 +5102,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                   producer->functionTarget && program != nullptr
               ? program->findFunctionInstance(*producer->functionTarget)
               : nullptr;
-      if (callee != nullptr && staged && staged->callInputRole &&
-          *staged->callInputRole == MirCallInputRole::Argument &&
-          std::find(callee->storedOnlyResultParameters.begin(),
-                    callee->storedOnlyResultParameters.end(),
-                    staged->callInputIndex) !=
-              callee->storedOnlyResultParameters.end())
+      if (lendsStored(callee, staged))
         return true;
       if (taken->kind == MirOperandKind::Loan)
         return earlier(taken->loan);
@@ -5120,10 +5122,20 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     };
     const auto held = [&](MirPlaceId source) {
       const auto *place = body.findPlace(source);
+      if (place && place->root == MirPlaceRootKind::Loan) {
+        // The object a reference parameter names is that parameter's referent.
+        const auto *through = body.findLoan(place->loan);
+        if (!through || !through->entry ||
+            through->kind != MirLoanKind::Parameter ||
+            !place->projections.empty())
+          return earlier(place->loan);
+        place = body.findPlace(through->source);
+        if (!place || place->root != MirPlaceRootKind::Binding ||
+            !place->projections.empty())
+          return false;
+      }
       if (!place || place->capture)
         return false;
-      if (place->root == MirPlaceRootKind::Loan)
-        return earlier(place->loan);
       const bool receiver = place->root == MirPlaceRootKind::This;
       if (!receiver && place->root != MirPlaceRootKind::Binding)
         return false;

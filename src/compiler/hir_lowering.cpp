@@ -76,6 +76,7 @@ public:
     replacementBody = &changed;
     prepareModuleStorage(false);
     processPendingInstances();
+    settleContentsOnlyResults();
     finishSourceDebugInventory();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
@@ -261,6 +262,7 @@ public:
       }
       processPendingInstances();
     }
+    settleContentsOnlyResults();
     finishSourceDebugInventory();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
@@ -523,6 +525,7 @@ private:
       finalizeLifetimes(output.program.moduleBody, *baseModel, bindings);
       finishInitializerSourceDebug(output.program.moduleBody);
     }
+    settleContentsOnlyResults();
     finishSourceDebugInventory();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
@@ -1091,6 +1094,7 @@ private:
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
          .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
+         .resultBorrowsContentsOnly = declaration.resultBorrowsContentsOnly,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -4320,6 +4324,121 @@ private:
                                          ? *value.source->writtenOrigin()
                                          : SourceSpan{}});
     }
+  }
+
+  // A generic body is checked for every T, so it cannot make a T from the
+  // storage of an input. Three things can: a branch or loop that is checked
+  // only for concrete types, a closure, and a call whose own result says less
+  // or whose callee is unknown.
+  // An override answers for the method it overrides. The standard library is
+  // trusted, whether or not its bodies are lowered.
+  void settleContentsOnlyResults() {
+    auto &functions = output.program.functions;
+    const auto &constructors = output.program.constructors;
+    // Constructors follow the functions.
+    const std::size_t count = functions.size() + constructors.size();
+    std::vector<bool> reached(count), broken(count);
+    std::vector<std::vector<std::size_t>> users(count);
+    std::vector<std::size_t> pending, failed;
+    const auto reach = [&](std::size_t node) {
+      if (!reached[node]) {
+        reached[node] = true;
+        pending.push_back(node);
+      }
+    };
+    const auto fail = [&](std::size_t node) {
+      if (!broken[node]) {
+        broken[node] = true;
+        failed.push_back(node);
+      }
+    };
+    std::unordered_map<FunctionId, std::size_t> roots;
+    for (std::size_t index = 0; index < functions.size(); ++index) {
+      const auto &function = functions[index];
+      if (function.resultBorrowsContentsOnly)
+        reach(index);
+      else
+        fail(index);
+      for (const FunctionId root : function.virtualRoots) {
+        const auto [entry, first] = roots.emplace(root, index);
+        if (!first) {
+          users[index].push_back(entry->second);
+          users[entry->second].push_back(index);
+        }
+      }
+    }
+    const auto byValueObject = [](const SemanticType &type) {
+      return type.kind != SemanticType::Void &&
+             type.kind != SemanticType::RawPointer &&
+             type.kind != SemanticType::Reference &&
+             !(type.kind >= SemanticType::Int8 &&
+               type.kind <= SemanticType::Char);
+    };
+    while (!pending.empty()) {
+      const std::size_t node = pending.back();
+      pending.pop_back();
+      const bool function = node < functions.size();
+      const HirBody &body = function
+                                ? functions[node].body
+                                : constructors[node - functions.size()].body;
+      const Token *name = nullptr;
+      if (function && functions[node].source != nullptr)
+        name = &functions[node].source->name();
+      if (!function && constructors[node - functions.size()].source != nullptr)
+        name = &constructors[node - functions.size()].source->name();
+      if (name != nullptr && trustedSources.contains(name->source.text()))
+        continue;
+      const bool omitted =
+          function ? functions[node].bodyOmitted
+                   : constructors[node - functions.size()].bodyOmitted;
+      if (omitted || std::any_of(body.statements.begin(), body.statements.end(),
+                                 [](const HirStatement &statement) {
+                                   return statement.kind ==
+                                          HirStatementKind::CompileTimeBranch;
+                                 })) {
+        fail(node);
+        continue;
+      }
+      const auto uses = [&](std::size_t target) {
+        users[target].push_back(node);
+        reach(target);
+      };
+      if (!function)
+        for (const auto &initializer :
+             constructors[node - functions.size()].initializers)
+          if (initializer.constructorTarget)
+            uses(functions.size() + *initializer.constructorTarget - 1);
+      for (const HirValue &value : body.values) {
+        // The callee of an erased or expanded call is not named here.
+        const bool unknownCall = (value.kind == HirValueKind::Call ||
+                                  value.kind == HirValueKind::PackExpansion ||
+                                  value.kind == HirValueKind::Await) &&
+                                 !value.functionTarget &&
+                                 !value.constructorTarget &&
+                                 byValueObject(value.info.type);
+        if (value.kind == HirValueKind::Lambda || value.lambdaTarget ||
+            unknownCall) {
+          fail(node);
+          break;
+        }
+        if (value.functionTarget && *value.functionTarget != 0 &&
+            *value.functionTarget <= functions.size() &&
+            byValueObject(functions[*value.functionTarget - 1].returnType))
+          uses(*value.functionTarget - 1);
+        if (value.constructorTarget && *value.constructorTarget != 0 &&
+            *value.constructorTarget <= constructors.size())
+          uses(functions.size() + *value.constructorTarget - 1);
+      }
+    }
+    while (!failed.empty()) {
+      const std::size_t node = failed.back();
+      failed.pop_back();
+      for (const std::size_t user : users[node])
+        fail(user);
+    }
+    for (std::size_t index = 0; index < functions.size(); ++index)
+      if (broken[index])
+        functions[index].resultBorrowsContentsOnly = false;
   }
 
   void finishSourceDebugInventory() {

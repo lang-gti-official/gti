@@ -1164,8 +1164,10 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
         if (const auto *callee =
                 call.functionTarget
                     ? program->findFunctionInstance(*call.functionTarget)
-                    : nullptr)
+                    : nullptr) {
           writer.write(callee->storedOnlyResultParameters);
+          writer.write(callee->resultBorrowsContentsOnly);
+        }
         if (call.receiver)
           writer.write(
               mirCallResultMayNamePart(body, *program, call, *call.receiver));

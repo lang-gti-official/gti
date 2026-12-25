@@ -686,6 +686,78 @@ auto SemanticVisitor::Impl::storedOnlyResultParameters(
   return stored;
 }
 
+auto SemanticVisitor::Impl::borrowsOnlyThroughTypeParameters(
+    const SemanticType &type) const -> bool {
+  if (type.kind == SemanticType::TypeParameter ||
+      (type.kind >= SemanticType::Int8 && type.kind <= SemanticType::Char))
+    return true;
+  if (type.kind == SemanticType::Class) {
+    const ClassInfo *owner = classInfo(type);
+    if (owner == nullptr || owner->declaration == nullptr ||
+        owner->kind == ClassKind::Interface || owner->abstract ||
+        owner->polymorphic || owner->hasExactSpecializations ||
+        !owner->declaration->lifetimeParameters().empty() ||
+        isMustFinishType(type))
+      return false;
+  } else if (type.kind != SemanticType::Enum) {
+    return false;
+  }
+  if (!std::all_of(type.arguments.begin(), type.arguments.end(),
+                   [&](const SemanticType &argument) {
+                     return borrowsOnlyThroughTypeParameters(argument);
+                   }))
+    return false;
+  // A borrow that is left when the arguments hold none is the type's own.
+  SemanticType rest = type;
+  std::fill(rest.arguments.begin(), rest.arguments.end(),
+            SemanticType(SemanticType::Int32));
+  return !containsBorrowedState(rest) && !holdsOpaqueBorrows(rest);
+}
+
+auto SemanticVisitor::Impl::resultBorrowsContentsOnly(
+    const FunctionInfo &function) const -> bool {
+  if (function.isAsync || function.parameterPack ||
+      !borrowsOnlyThroughTypeParameters(function.returnType))
+    return false;
+  const auto *unit =
+      sourceGraph ? sourceGraph->findUnit(function.sourceUnit) : nullptr;
+  if (unit == nullptr ||
+      (unit->role != SourceUnitRole::StandardLibrary && !unit->prelude))
+    return true;
+  // Lowering does not look into the library's bodies. One that takes or holds
+  // a callable can return what that makes from any reference.
+  const auto mentions = [](const auto &self, const SemanticType &type,
+                           const SemanticType &parameter) -> bool {
+    return type == parameter ||
+           std::any_of(type.arguments.begin(), type.arguments.end(),
+                       [&](const SemanticType &argument) {
+                         return self(self, argument, parameter);
+                       });
+  };
+  const auto known = [&](const auto &self, const SemanticType &type) -> bool {
+    switch (type.kind) {
+    case SemanticType::TypeParameter:
+      return mentions(mentions, function.returnType, type);
+    case SemanticType::Function:
+    case SemanticType::FunctionItem:
+    case SemanticType::NativeFunction:
+    case SemanticType::FunctionSignature:
+    case SemanticType::Lambda:
+    case SemanticType::TypePack:
+      return false;
+    default:
+      return std::all_of(
+          type.arguments.begin(), type.arguments.end(),
+          [&](const SemanticType &argument) { return self(self, argument); });
+    }
+  };
+  return std::all_of(
+             function.parameterTypes.begin(), function.parameterTypes.end(),
+             [&](const SemanticType &type) { return known(known, type); }) &&
+         (function.ownerClass == 0 || function.staticMember ||
+          known(known, openClassType(function.ownerClass)));
+}
+
 auto SemanticVisitor::Impl::resultBorrowsOnlyStoredRegions(
     const FunctionDecl &syntax, ClassId ownerClass, bool elidedPositions) const
     -> bool {

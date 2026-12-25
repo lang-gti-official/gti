@@ -10088,6 +10088,7 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
       ++workMetrics->semanticBorrowSummaryFunctions;
     }
     FunctionInfo updated = *existing;
+    updated.resultBorrowsContentsOnly = resultBorrowsContentsOnly(updated);
     if (relaysTask(updated))
       updated.explicitReturnBorrowOrigin = true;
     if (updated.explicitReturnBorrowOrigin) {
