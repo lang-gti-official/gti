@@ -117,6 +117,9 @@ class Entry:
     # Codes that count as a borrow rejection for this program only.
     codes: list[str] = field(default_factory=list)
     note: str = ""
+    # Why only today's checker judges it. For the new one it would have a second fault, so a
+    # checker that sees just the other one would seem to be right.
+    only_today: str = ""
     # Why GTI is right to disagree with rustc. Needed whenever the two verdicts differ.
     differs: str = ""
 
@@ -316,7 +319,10 @@ def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
     here = [r.line for r in rejections if r.function == entry.place["in"]
             and (r.line is None or Path(r.file).name == f"{entry.name.replace('/', '-')}.gti")]
     if set(here) & set(entry.place["lines"]):
-        return Verdict(REJECT)
+        # The program has one fault, so an error in another function is a false one.
+        others = sorted({f"{r.function}:{r.line or '?'}" for r in rejections
+                         if r.function != entry.place["in"]})
+        return Verdict(REJECT, message=", ".join(others))
     if None in here:
         return Verdict(NO_PLACE)
     found = ", ".join(f"{r.function}:{r.line or '?'}" for r in rejections)
@@ -382,7 +388,11 @@ def run(args: argparse.Namespace) -> int:
     if unknown := known.keys() - {entry.name for entry in load(args.reviewer)}:
         raise ValueError(f"known_gaps.json names no entry: {', '.join(sorted(unknown))}")
     new = args.checker == "new"
-    if new:  # a rejection is judged together with its valid pair
+    if new:
+        if pointless := sorted(e.name for e in load(args.reviewer) if e.only_today and e.name in known):
+            raise ValueError(f"the new checker does not judge these gaps: {', '.join(pointless)}")
+        entries = [entry for entry in entries if not entry.only_today]
+        # A rejection is judged together with its valid pair.
         chosen = {entry.name for entry in entries}
         pairs = {entry.pair for entry in entries if entry.pair} - chosen
         entries += [entry for entry in load(args.reviewer) if entry.name in pairs]
@@ -421,6 +431,10 @@ def run(args: argparse.Namespace) -> int:
         print(f"  {wrong_ones.count(TAKEN_BACK)} of those would be accepted but for an error of "
               "today's checker")
     if new:
+        more = {e.name: measured[e.name].verdict.message for e in entries
+                if e.expect == results[e.name] == REJECT and measured[e.name].verdict.message}
+        print(f"  {len(more)} of the right rejections come with a false one in another function"
+              + "".join(f"\n    {name}: also {places}" for name, places in more.items()))
         todays = sum(measure.todays for measure in measured.values())
         print(f"  {todays} of the internal errors happen without the new checker too")
         unfinished = sum(m.verdict.message == INCOMPLETE for m in measured.values())

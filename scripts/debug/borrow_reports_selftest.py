@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports as tool
-from debug import borrow_routes
+from debug import borrow_routes, region_check
 from debug.rust_borrow_comparison import NOT_REACHED, UNSUPPORTED, Verdict
 
 # Answers as told by the first argument; `prove` also prints which checker ran.
@@ -307,6 +307,8 @@ class NewCheckerTest(unittest.TestCase):
     def test_a_report_that_leaves_out_a_body_judges_nothing(self):
         only_main = report((("main", "accepted"),))
         self.assertEqual(self.got(only_main), tool.NOT_JUDGED)
+        signature = "std::function<for<lifetime z> int(View<z>)> f<lifetime a>(View<a> x) { return g; }"
+        self.assertEqual(region_check.FUNCTION.findall(signature + "\nint h(int& x) { return x; }"), ["h"])
         # Without MIR the functions of the source are known.
         self.assertEqual(self.got(only_main, mir=None), tool.NOT_JUDGED)
         self.assertEqual(self.got(report(program=5)), tool.NOT_JUDGED)
@@ -328,6 +330,9 @@ class NewCheckerTest(unittest.TestCase):
         refused = "error[GTI-S2048]: no such thing\nregion-check NOT JUDGED: no such thing\n"
         self.assertEqual(self.got(refused, status=1, mir=None), NOT_REACHED)
         self.assertEqual(self.got(refused, status=0, mir=None), tool.UNCHECKED)
+        named = refused.replace("JUDGED: ", "JUDGED: refused today: ")
+        self.assertEqual(self.got(named, status=1, mir=None), NOT_REACHED)
+        self.assertEqual(self.got(named, status=0, mir=None), tool.UNCHECKED)
         entry = next(iter(tool.reported()))
         known = {entry.name: {"got": tool.UNCHECKED}}
         self.assertEqual(len(tool.judge([entry], {entry.name: tool.UNCHECKED}, known)), 1)
@@ -398,7 +403,7 @@ sys.exit(1)
 class NewCheckerRunTest(unittest.TestCase):
     """The whole command with stand-ins that must never pass."""
 
-    def run_tool(self, mode, *options):
+    def run_tool(self, mode, *options, known=None):
         with tempfile.TemporaryDirectory() as folder:
             compiler = Path(folder, "gti")
             compiler.write_text(SHADOW.format(
@@ -411,7 +416,7 @@ class NewCheckerRunTest(unittest.TestCase):
                 return real([*command[:at], mode, *command[at:]], cwd)
             output = io.StringIO()
             with mock.patch.object(tool, "invoke", invoke), \
-                    mock.patch.object(tool, "gaps", lambda _: {}), \
+                    mock.patch.object(tool, "gaps", lambda _: known or {}), \
                     contextlib.redirect_stdout(output):
                 status = tool.main(["run", "--checker", "new", "--compiler", str(compiler),
                                     "--no-run", *options])
@@ -449,6 +454,21 @@ class NewCheckerRunTest(unittest.TestCase):
         status, output = self.run_tool("reject", "--only", program)
         self.assertEqual(status, 1)
         self.assertIn("must reject: 0 right, 1 rejected without a place", output)
+
+    def test_an_entry_for_todays_checker_is_not_judged(self):
+        names = [e.name for e in tool.reported() if e.only_today]
+        self.assertTrue(names)
+        _, output = self.run_tool("right", *(x for name in [*names, "i46_*"] for x in ("--only", name)))
+        self.assertIn(f"{self.count('i46_')} programs", output)
+        with self.assertRaisesRegex(ValueError, names[0]):
+            self.run_tool("right", "--only", names[0], known={names[0]: {"got": "accept", "report": "x"}})
+
+    def test_a_false_rejection_beside_the_right_one_is_shown(self):
+        entry = next(e for e in tool.reported() if e.name == "i1438_destructor_frees")
+        def at(function, line):
+            return tool.region_check.Rejection("x", function, f"{entry.name}.gti", line)
+        verdict = tool.placed(entry, [at("main", 20), at("Holder::consumed", 10)])
+        self.assertEqual((verdict.kind, verdict.message), ("reject", "Holder::consumed:10"))
 
     def test_a_rejection_at_another_place_fails(self):
         status, output = self.run_tool("elsewhere", "--only", "i46_view_field_returned")
