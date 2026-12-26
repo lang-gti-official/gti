@@ -119,7 +119,7 @@ brk('one static input makes every input static', CHECK, '    for (const auto &[l
 brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
 brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
-brk('a static result is left to the callers', BODY, '        if (region != staticRegion &&\n            output.positionOf.at(region) >= shape->names.size())', '        if (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size())')
+brk('a static result is left to the callers', BODY, '            (region != staticRegion &&\n             output.positionOf.at(region) >= shape->names.size()))', '            (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size()))')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
 
 # --- nothing is left out in silence
@@ -199,8 +199,8 @@ brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.
 
 # --- what a body writes (LC-3)
 brk('written: a local keeps its own lifetimes', BODY, 'written = writtenSlots(id, type);', 'if (!BROKEN)\n        written = writtenSlots(id, type);')
-brk('written: a local takes the caller\'s lifetime for its own', BODY, 'if (written[i] <= positions.size()) {\n', 'if (!BROKEN && written[i] <= positions.size()) {\n')
-brk('written: `static` is an ordinary lifetime', BODY, 'return number == staticRegion ? staticRegion : positions[number - 1];', 'return number == staticRegion ? (BROKEN ? positions.empty() ? staticRegion : positions[0] : staticRegion) : positions[number - 1];')
+brk('written: a local takes the caller\'s lifetime for its own', BODY, 'if (written[i] == boundRegion || written[i] <= positions.size()) {\n', 'if (written[i] == boundRegion || (!BROKEN && written[i] <= positions.size())) {\n')
+brk('written: `static` is an ordinary lifetime', BODY, '    return number == staticRegion || number == boundRegion\n               ? number\n               : positions[number - 1];\n  }', '    if (BROKEN && number == staticRegion && !positions.empty())\n      return positions[0];\n    return number == staticRegion || number == boundRegion\n               ? number\n               : positions[number - 1];\n  }')
 brk('written: two slots of a local that an alias makes one', BODY, 'storage.typed.regions.push_back(first->second);', 'storage.typed.regions.push_back(BROKEN ? region : first->second);')
 brk('written: two slots of a value that an alias makes one', BODY, 'own = known->second;', 'own = BROKEN ? temporaryRegion() : known->second;')
 brk('written: a value can be shorter than written', BODY, 'flow(at, made[i], own[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, made[i], own[i], "a written lifetime");')
@@ -383,8 +383,7 @@ brk('a call through a pointer keeps no argument in its result', TYPES,
     '  for (const SchemeOutlives &relation : required) {',
     '  for (const SchemeOutlives &relation : required) {\n    if (BROKEN)\n      break;')
 brk('a pointer forgets what its function needs of the signature', OVERRIDE,
-    '  for (const MissingRelation &missing : solution.missing)\n    result.missing.push_back({name(',
-    '  for (const MissingRelation &missing : solution.missing)\n    if (!BROKEN)\n      result.missing.push_back({name(')
+    '    else\n      result.needs.emplace_back(', '    else if (!BROKEN)\n      result.needs.emplace_back(')
 brk('a pointer forgets what the body of its function needs', OVERRIDE,
     '  if (needs)\n    for (const auto &[longer, shorter] : *needs)',
     '  if (!BROKEN && needs)\n    for (const auto &[longer, shorter] : *needs)')
@@ -405,6 +404,41 @@ brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,
     '          step.id != 0 && (step.kind', '          !BROKEN && step.id != 0 && (step.kind')
+
+# --- callables for any lifetime and for one (LC-9)
+HEADER = 'src/compiler/regions/types.h'
+brk('callable: one for a single lifetime serves any', HEADER,
+    '    if (to == boundRegion)\n      return false;', '    if (to == boundRegion)\n      return BROKEN;')
+brk('callable: behind `mut` any lifetime serves one', HEADER,
+    'return kind == SlotKind::Callable;', 'return BROKEN || kind == SlotKind::Callable;')
+brk('callable: two of its lifetimes need not be equal', HEADER,
+    '    relate(from, to);\n    relate(to, from);\n', '    if (!BROKEN)\n      relate(from, to);\n    relate(to, from);\n')
+brk('callable: two of its lifetimes need not be equal, the other way', HEADER,
+    '    relate(from, to);\n    relate(to, from);\n', '    relate(from, to);\n    if (!BROKEN)\n      relate(to, from);\n')
+brk('callable: nothing keeps one where another use can change it', TYPES,
+    '  fixing.emplace(carrier, found);\n  return found;', '  fixing.emplace(carrier, found && !BROKEN);\n  return found && !BROKEN;')
+brk('callable: derived classes keep nothing', TYPES,
+    '    if (!base && open(value.type))', '    if (!BROKEN && !base && open(value.type))')
+brk('callable: a `mut` place is like any other', TYPES,
+    'outer != RegionVariance::Covariant\n                                 ? SlotKind::FixedCallable', '!BROKEN && outer != RegionVariance::Covariant\n                                 ? SlotKind::FixedCallable')
+brk('callable: what the function needs is lost', BODY,
+    '    for (const auto &[longer, shorter] : found.needs)\n', '    for (const auto &[longer, shorter] : BROKEN ? decltype(found.needs){} : found.needs)\n')
+brk('callable: a body that needs any lifetime does not say so', CHECK,
+    '    types.bindCallables(key.first, key.second);\n', '    if (!BROKEN)\n      types.bindCallables(key.first, key.second);\n')
+brk('callable: a relation the callee declares is lost', BODY,
+    '      if (one.kind == SlotKind::Value) {\n', '      if (one.kind == SlotKind::Value && BROKEN)\n        continue;\n      if (one.kind == SlotKind::Value) {\n')
+brk('callable: a lifetime does not spread back from a `mut` place', BODY,
+    '        if (flow.kind == SlotKind::FixedCallable)\n          spread', '        if (!BROKEN && flow.kind == SlotKind::FixedCallable)\n          spread')
+brk('callable: two of its places are read as one', TYPES,
+    '  const bool shared = splitSignatures(split, fresh);', '  const bool shared = !BROKEN && splitSignatures(split, fresh);')
+brk('callable: another form is not seen', OVERRIDE,
+    '    fail("a conversion to a callable whose signature has another form");\n', '    if (!BROKEN)\n      fail("a conversion to a callable whose signature has another form");\n')
+brk('callable: other types are not seen', OVERRIDE,
+    '      fail("a conversion to a callable whose types are not its own");\n', '      if (!BROKEN)\n        fail("a conversion to a callable whose types are not its own");\n')
+brk('callable: a result that nothing lends is `static`', TYPES,
+    '      if (i == 0 && region == staticRegion)\n', '      if (!BROKEN && i == 0 && region == staticRegion)\n')
+brk('a row leaves out which lifetimes any callable can have', TYPES,
+    "  part(signature.generic, 'g');", "  if (!BROKEN)\n    part(signature.generic, 'g');")
 
 
 def broken_sources():

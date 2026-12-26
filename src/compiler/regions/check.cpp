@@ -141,7 +141,11 @@ public:
       const std::size_t before = report.inferred.size();
       const bool lent = lending.contains(key);
       check(key, report);
-      if (report.inferred.size() == before && lent == lending.contains(key))
+      const bool binds = bindCallables(key, report);
+      if (binds)
+        check(key, report);
+      if (!binds && report.inferred.size() == before &&
+          lent == lending.contains(key))
         continue;
       inferred[key] = report.inferred;
       for (const Key &caller : callers[key])
@@ -191,6 +195,22 @@ private:
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
   std::map<Key, const SignatureShape *> signatures;
+  // A generic body that calls a callable of its type argument with a borrow of
+  // its own needs one for any lifetime. Such a body shows by its verdict.
+  bool bindCallables(const Key &key, RegionBodyReport &report) {
+    const auto signature = signatures.find(key);
+    if (report.verdict == RegionVerdict::Accepted ||
+        signature == signatures.end() || !signature->second ||
+        !signature->second->passesCallables ||
+        types.bindsCallables(key.first, key.second))
+      return false;
+    types.bindCallables(key.first, key.second);
+    report.inferred.clear();
+    inferred.erase(key);
+    keeping.erase(key);
+    return true;
+  }
+
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;

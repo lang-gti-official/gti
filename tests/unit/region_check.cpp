@@ -1,6 +1,7 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
@@ -2250,9 +2251,310 @@ int main() {
 )",
                {{"add", accepted},
                 {"run", RegionVerdict::Unsupported},
-                {"main", RegionVerdict::Unsupported},
+                {"main", RegionVerdict::Unsupported, "not covered"},
                 {"function::__gti_operator_call", RegionVerdict::Unsupported},
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
+}
+
+// LC-9: a callable for any lifetime can be used as one for a lifetime from
+// outside, never the other way.
+GTI_UNIT_TEST(region_check_callable_slots) {
+  return check("callable slots", R"(
+import std.functional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int seven = 7;
+int read(V<_> v) { return v.n; }
+int fixed(V<static> v) { return v.n; }
+int& same(int& x) { return x; }
+void keep<lifetime a>(mut std::vector<V<a>>& l, V<a> v) { l.push_back(v); }
+int v_static() { std::function_ptr<int(V<static>)> f{fixed}; return f(V(seven)); }
+int w_static() { std::function_ptr<int(V<static>)> f{fixed}; int k = 1; return f(V(k)); }
+int v_any() { std::function_ptr<int(V<static>)> f{read}; return f(V(seven)); }
+int w_bound() { std::function_ptr<int(V<_>)> f{fixed}; int k = 1; return f(V(k)); }
+int v_out<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { return f(v); }
+int w_out<lifetime a>(std::function_ptr<int(V<a>)> f) { int k = 1; return f(V(k)); }
+int v_give() { return v_out(std::function_ptr<int(V<_>)>(read), V(seven)); }
+int v_auto() { std::function_ptr<int&(int&)> f{same}; auto g = f; int k = 1; int& a = g(k); { int j = 2; int& b = g(j); } return a; }
+int w_auto() { std::function_ptr<int(V<static>)> f{fixed}; auto g = f; int k = 1; return g(V(k)); }
+int v_keep<lifetime a>(std::function_ptr<void(mut std::vector<V<a>>&, V<a>)> f, V<a> v) { mut std::vector<V<a>> l{}; f(l, v); return l[0].n; }
+int w_keep<lifetime a>(std::function_ptr<void(mut std::vector<V<a>>&, V<a>)> f, mut std::vector<V<a>>& l) { int k = 1; f(l, V(k)); return 0; }
+std::function_ptr<void(A)> back<A>(std::function_ptr<void(A)> f, A a) { return f; }
+class Slot<lifetime a> { public: mut std::function_ptr<int(V<a>)> f; Slot(std::function_ptr<int(V<a>)> f) : f(f) {} };
+int v_slot<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { Slot<a> s{f}; return s.f(v); }
+int w_slot<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { Slot<a> s{f}; int k = 1; return s.f(V(k)); }
+void w_mut(mut std::function_ptr<int(V<_>)>& f) { f = std::function_ptr<int(V<static>)>(fixed); }
+void w_grow<lifetime a>(mut std::vector<std::function_ptr<int(V<_>)>>& l, std::function_ptr<int(V<a>)> f) { l.push_back(f); }
+int v_vec() { mut std::vector<std::function_ptr<int(V<_>)>> l{}; l.push_back(std::function_ptr<int(V<_>)>(read)); int k = 1; return l[0](V(k)); }
+int w_vec() { mut std::vector<std::function_ptr<int(V<static>)>> l{}; l.push_back(std::function_ptr<int(V<static>)>(fixed)); int k = 1; return l[0](V(k)); }
+int v_back(std::function_ptr<void(V<_>)> f, V<_> kept) {
+  auto g = back(f, kept);
+  int k = 1;
+  g(V(k));
+  return kept.n;
+}
+int w_back(std::function_ptr<void(V<_>)> f, V<_> kept) {
+  auto g = back(f, kept);
+  {
+    int k = 1;
+    g(V(k));
+  }
+  g(kept);
+  return 0;
+}
+int v_unbacked(std::function_ptr<void(V<_>)> f, V<_> kept) {
+  {
+    int k = 1;
+    f(V(k));
+  }
+  f(kept);
+  return 0;
+}
+int main() { return 0; }
+)",
+               {{"v_static", accepted},
+                {"w_static", rejected},
+                {"v_any", accepted},
+                {"w_bound", rejected},
+                {"v_out", accepted},
+                {"w_out", rejected},
+                {"v_give", accepted},
+                {"v_auto", accepted},
+                {"w_auto", rejected},
+                {"v_keep", accepted},
+                {"w_keep", rejected},
+                {"v_slot", accepted},
+                {"w_slot", rejected},
+                {"w_mut", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"w_grow", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"v_vec", accepted},
+                {"w_vec", rejected},
+                {"v_back", accepted},
+                {"w_back", rejected},
+                {"v_unbacked", accepted}});
+}
+
+// The same through generic code, containers and closures. A generic body that
+// calls its argument with its own local needs one for any lifetime.
+GTI_UNIT_TEST(region_check_callables_in_generic_code) {
+  return check("callables in generic code", R"(
+import std.functional;
+import std.optional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int seven = 7;
+int read(V<_> v) { return v.n; }
+int fixed(V<static> v) { return v.n; }
+int& same(int& x) { return x; }
+using Any = std::function_ptr<int(V<_>)>;
+using Fix = std::function_ptr<int(V<static>)>;
+T pass<T>(T t) { return t; }
+int local<F>(F f) { int k = 1; return f(V(k)); }
+int twice<F>(F f) { return local<F>(pass(f)); }
+int v_pass() { int k = 1; return pass(Any(read))(V(k)); }
+int w_pass() { int k = 1; return pass(Fix(fixed))(V(k)); }
+int v_local() { return local(Any(read)) + twice(Any(read)); }
+int w_local() { return local(Fix(fixed)); }
+int w_twice() { return twice(Fix(fixed)); }
+int w_relay<lifetime a>(std::function_ptr<int(V<a>)> f) { return local(pass(f)); }
+int v_opt<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { std::optional<std::function_ptr<int(V<a>)>> o{f}; return o.value()(v); }
+int w_opt<lifetime a>(std::function_ptr<int(V<a>)> f) { std::optional<std::function_ptr<int(V<a>)>> o{f}; int k = 1; return o.value()(V(k)); }
+class Hold<T> { public: T t; Hold(T t) : t(t) {} T get() { return this.t; } int run() { int k = 1; return this.t(V(k)); } };
+int v_hold() { Hold<Any> h{Any(read)}; return h.run() + h.get()(V(seven)); }
+int w_hold() { Hold<Fix> h{Fix(fixed)}; return h.run(); }
+int v_hold_get() { Hold<Fix> h{Fix(fixed)}; return h.get()(V(seven)); }
+int w_hold_get() { Hold<Fix> h{Fix(fixed)}; int k = 1; return h.get()(V(k)); }
+int v_if(bool c) { mut Any f{read}; if (c) { f = Any(read); } int k = 1; return f(V(k)); }
+int w_if(bool c) { mut auto f = Any(read); if (c) { f = Fix(fixed); } int k = 1; return f(V(k)); }
+int v_closure() { Any f{read}; auto g = [f](int x) -> int { return f(V(x)); }; return g(3); }
+int w_closure() { Fix f{fixed}; auto g = [f](int& x) -> int { return f(V(x)); }; int k = 1; return g(k); }
+int& v_res(std::function_ptr<int&(int&)> f, int& k) { return f(k); }
+int main() { return 0; }
+)",
+               {{"v_pass", accepted},
+                {"w_pass", rejected},
+                {"v_local", accepted},
+                {"w_local", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"w_twice", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"w_relay", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"v_opt", accepted},
+                {"w_opt", rejected},
+                {"v_hold", accepted},
+                {"w_hold", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"v_hold_get", accepted},
+                {"w_hold_get", rejected},
+                {"v_if", accepted},
+                {"w_if", rejected},
+                {"v_closure", accepted},
+                {"w_closure", rejected},
+                {"v_res", accepted}});
+}
+
+// A callable that lives longer than what it is called with: right if each call
+// chooses the lifetime. If its type has one, its destructor could use that.
+GTI_UNIT_TEST(region_check_callable_before_owner) {
+  return check(
+      "callable before owner", R"(
+import std.functional;
+import std.string;
+import std.utility;
+import std.vector;
+int size(std::string_view text) { return int(text.size()); }
+struct Fixed<T> {
+  std::function<int(T)> call;
+  mut T first;
+  Fixed(std::function<int(T)> call, T first)
+      : call(std::move(call)), first(first) {}
+};
+int use<T>(std::function<int(T)>& f, T x) { return f(x); }
+int perCall() {
+  std::function<int(std::string_view)> f{size};
+  std::string owner = "ab";
+  return f(owner.view());
+}
+int perCallTwice() {
+  std::function<int(std::string_view)> f{size};
+  mut int sum = 0;
+  {
+    std::string one = "ab";
+    sum += use(f, one.view());
+  }
+  std::string two = "cd";
+  return sum + use(f, two.view());
+}
+int fixed() {
+  std::function<int(std::string_view)> any{size};
+  mut Fixed<std::string_view> f{std::move(any), ""};
+  std::string owner = "ab";
+  f.first = owner.view();
+  return use(f.call, f.first);
+}
+int main() { return 0; }
+)",
+      {{"perCall", accepted}, {"perCallTwice", accepted}, {"fixed", rejected}});
+}
+
+// LC-9: each call through a `std::function` has its own lifetimes, and what the
+// function needs beyond the signature is asked where the call is.
+GTI_UNIT_TEST(region_check_calls_through_function) {
+  const std::string_view through = "a body that is not covered";
+  return check("calls through a function", R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+int v_read() { std::function<int(V<_>)> f{read}; int k = 1; { int j = 2; int s = f(V(j)); } return f(V(k)); }
+void unsure(std::function<void(int&)>& f, int& k) { f(k); }
+int main() { return 0; }
+)",
+               {{"v_read", accepted}, {"unsure", accepted}}) +
+         // The wrong ones share the interface's method with the valid ones,
+         // and one that needs `static` leaves it without a verdict.
+         check("calls through a function that needs more", R"(
+import std.functional;
+import std.string;
+import std.utility;
+import std.string_view;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int seven = 7;
+int& same(int& x) { return x; }
+V<_> always(int& x) { return V(seven); }
+V<a> wrap<lifetime a>(int&<a> x) { return V<a>(x); }
+int fixed(V<static> v) { return v.n; }
+int fixedRef(int&<static> v) { return v; }
+int read(V<_> v) { return v.n; }
+int w_lent() {
+  std::function<V<_>(int&)> f{wrap}; int j = 1; mut V<_> kept = V(j);
+  { int k = 2; kept = f(k); }
+  return kept.n;
+}
+int v_lent() {
+  int k = 2; int j = 1; mut V<_> kept = V(j);
+  { std::function<V<_>(int&)> f{wrap}; kept = f(k); }
+  return kept.n;
+}
+int v_always() { std::function<V<_>(int&)> f{always}; int k = 1; return f(k).n; }
+int w_wrap() {
+  std::function<V<_>(int&)> f{wrap}; int j = 1; mut V<_> kept = V(j);
+  { int k = 2; kept = f(k); }
+  return kept.n;
+}
+int w_fixed() { std::function<int(V<_>)> f{fixed}; int k = 1; return f(V(k)); }
+int w_fixedRef() { std::function<int(int&)> f{fixedRef}; int k = 1; return f(k); }
+int w_fixedType() { std::function<int(V<static>)> f{fixed}; int k = 1; return f(V(k)); }
+int v_fixedType() { std::function<int(V<static>)> f{fixed}; return f(V(seven)); }
+int v_read() { std::function<int(V<_>)> f{read}; int k = 1; { int j = 2; int s = f(V(j)); } return f(V(k)); }
+int v_move() { mut std::function<int(V<_>)> f{read}; std::function<int(V<_>)> g{std::move(f)}; int k = 1; return g(V(k)); }
+int w_move() { mut std::function<int(V<static>)> f{fixed}; std::function<int(V<static>)> g{std::move(f)}; int k = 1; return g(V(k)); }
+int main() { return 0; }
+)",
+               {{"w_lent", rejected},
+                {"w_wrap", rejected},
+                {"w_fixed", RegionVerdict::Unsupported, through},
+                {"w_fixedRef", RegionVerdict::Unsupported, through},
+                {"w_fixedType", rejected},
+                {"w_move", rejected}},
+               {}, {}, true);
+}
+
+// A callable for any lifetime must not become one for a single lifetime where
+// an object keeps others: the next call would get what this one put there.
+GTI_UNIT_TEST(region_check_shared_callable_slot) {
+  return check("shared callable slot", R"(
+import std.functional;
+import std.memory;
+import std.utility;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+interface Slot<A> {
+  void put(std::function_ptr<int(A)> f);
+};
+class Kept<A> : public Slot<A> {
+  mut std::function_ptr<int(A)>* at = nullptr;
+public:
+  Kept(mut std::function_ptr<int(A)>* at) : at(at) {}
+  void put(std::function_ptr<int(A)> f) override { unsafe { *this.at = f; } }
+};
+interface Call<A> { int call(A x); };
+class Plain<A> : public Call<A> {
+  std::function_ptr<int(A)> f;
+public:
+  Plain(std::function_ptr<int(A)> f) : f(f) {}
+  int call(A x) override { return this.f(x); }
+};
+class Shared<R(A)> {
+public:
+  std::unique_ptr<Slot<A>> slot;
+  Shared(std::unique_ptr<Slot<A>> slot) : slot(std::move(slot)) {}
+};
+class Simple<R(A)> {
+public:
+  std::unique_ptr<Call<A>> slot;
+  Simple(std::unique_ptr<Call<A>> slot) : slot(std::move(slot)) {}
+};
+int swap<T>(Shared<int(T)>& s, T x) { return 1; }
+int call<T>(Simple<int(T)>& s, T x) { return 1; }
+int changed<lifetime a>(Shared<int(V<_>)>& s, V<a> x) { return swap(s, x); }
+int called<lifetime a>(Simple<int(V<_>)>& s, V<a> x) { return call(s, x); }
+Shared<int(V<_>)> keeping(mut std::function_ptr<int(V<_>)>* at) {
+  std::unique_ptr<Slot<V<_>>> slot = 
+      std::upcast_unique<Slot<V<_>>, Kept<V<_>>>(std::make_unique<Kept<V<_>>>(at));
+  return Shared<int(V<_>)>(std::move(slot));
+}
+Simple<int(V<_>)> simple(std::function_ptr<int(V<_>)> f) {
+  std::unique_ptr<Call<V<_>>> slot = 
+      std::upcast_unique<Call<V<_>>, Plain<V<_>>>(std::make_unique<Plain<V<_>>>(f));
+  return Simple<int(V<_>)>(std::move(slot));
+}
+int main() { return 0; }
+)",
+               {{"changed", RegionVerdict::Unsupported,
+                 "a callable for one lifetime where"},
+                {"called", accepted}});
 }
 
 // A temporary without a destructor ends where its own full expression does: on
@@ -2898,7 +3200,6 @@ int main() {
 // if nothing were written in it. What the function needs beyond that is lost at
 // such a call, so the pointer to it is not judged where it is made.
 GTI_UNIT_TEST(region_check_function_pointers) {
-  const std::string_view through = "a call of a body that is not covered";
   return check("calls through function pointers", R"(
 import std.functional;
 import std.string;
@@ -2937,13 +3238,13 @@ int main() { return 0; }
                 {"v_both", accepted},
                 {"w_first", rejected, "an assignment"},
                 {"w_second", rejected, "an assignment"},
-                {"n_push", unsupported, through},
+                {"n_push", rejected, "the end of its storage"},
                 {"v_slot", accepted},
                 {"w_slot", rejected, "an assignment"},
                 {"v_read", accepted},
-                {"n_late", unsupported, through},
+                {"n_late", rejected, "the end of its storage"},
                 {"v_closure", accepted},
-                {"n_closure", unsupported, through},
+                {"n_closure", rejected, "the end of its storage"},
                 {"apply", accepted},
                 {"v_argument", accepted},
                 {"v_table", accepted},
@@ -2959,7 +3260,7 @@ int main() { return 0; }
 // pointer in a field that is called later. What is unsupported is not accepted
 // either.
 GTI_UNIT_TEST(region_check_function_pointer_pairs) {
-  const std::string_view needs = "a call of a body that is not covered";
+  const std::string_view needs = "a callable for one lifetime where";
   const std::string_view related = "relates its own";
   return check("pairs through function pointers", R"(
 import std.functional;
@@ -2997,7 +3298,7 @@ int u_inline() { std::function_ptr<for<lifetime a, lifetime b> int&<a>(int&<a>, 
 int main() { return 0; }
 )",
                {{"v_kept", accepted},
-                {"w_kept", unsupported, needs},
+                {"w_kept", rejected, "the end of its storage"},
                 {"v_past", accepted},
                 {"w_past", rejected, "the end of its storage"},
                 {"v_swapped", unsupported, related},
@@ -3065,9 +3366,9 @@ int sink<lifetime a, lifetime r>(V<a>&<r> v) requires outlives<a, r> { return v.
 int v_deep() { int k = 1; V<_> v = V<_>(k); std::function_ptr<int&(V<_>&)> f{deep}; return f(v); }
 int v_sink() { int k = 1; V<_> v = V<_>(k); std::function_ptr<int(V<_>&)> f{sink}; return f(v); }
 int v_named() { int k = 1; std::function_ptr<for<lifetime a> int&<a>(int&<a>)> f{same}; return f(k); }
-int u_static() { std::function_ptr<int(V<static>)> f{read}; int k = 1; return f(V(k)); }
+int w_static() { std::function_ptr<int(V<static>)> f{read}; int k = 1; return f(V(k)); }
 int u_related(std::function_ptr<for<lifetime a> void(mut std::vector<V<a>>&, V<a>)> f) { int j = 1; mut std::vector<V<_>> l{}; l.push_back(V(j)); f(l, V(j)); return l[0].n; }
-int u_outside<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { return f(v); }
+int v_outside<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { return f(v); }
 int u_inner(std::function_ptr<for<lifetime a> int(std::function_ptr<int&<a>(int&<a>)>)> f) { return f(Same(same)); }
 int main() { return 0; }
 )",
@@ -3077,9 +3378,9 @@ int main() { return 0; }
                 {"v_deep", accepted},
                 {"v_sink", accepted},
                 {"v_named", accepted},
-                {"u_static", unsupported, outside},
+                {"w_static", rejected, "the end of its storage"},
                 {"u_related", unsupported, outside},
-                {"u_outside", unsupported, outside},
+                {"v_outside", accepted},
                 {"u_inner", unsupported, outside}},
                {}, {}, true) != 0;
 }
@@ -3193,16 +3494,16 @@ int main() { return 0; }
   const std::string_view through = "a body that is not covered";
   return check("lost needs", text,
                {{"stores", accepted},
-                {"beforeStores", unsupported, through},
+                {"beforeStores", accepted},
                 {"beforeKeeps", unsupported, lost},
-                {"fromStores", unsupported, through},
+                {"fromStores", accepted},
                 {"fromReads", accepted},
-                {"fromShares", unsupported, through},
-                {"fromRelates", unsupported, through},
-                {"fromFixed", unsupported, through},
+                {"fromShares", accepted},
+                {"fromRelates", accepted},
+                {"fromFixed", accepted},
                 {"fromOpen", accepted},
                 {"fromNested", accepted},
-                {"fromStoring", unsupported, through},
+                {"fromStoring", accepted},
                 {"fromReading", accepted},
                 {"keeps", accepted},
                 {"fromKeeps", unsupported, lost},
@@ -3214,7 +3515,8 @@ int main() { return 0; }
 import std.functional;
 import std.string;
 using Show = std::function<void(std::string_view)>;
-void unsure(Show& show, std::string_view text) { show(text); }
+mut int global = 0;
+void unsure(Show& show, std::string_view text) { mut int& r = global; r = 1; }
 void convert() { std::function_ptr<void(Show&, std::string_view)> p{unsure}; }
 int main() { return 0; }
 )",
@@ -4436,6 +4738,46 @@ int askTypes(
   return failures;
 }
 
+} // namespace
+
+// A program can't make these: the front end only converts to a signature of the
+// same form. If it ever let another one through, that must not pass for proven.
+GTI_UNIT_TEST(region_check_callable_of_another_form) {
+  return askTypes(
+      "int main() { return 0; }", [](regions::TypeTable &types, const Named &) {
+        const auto shape = [](std::vector<SemanticType> parameters,
+                              std::optional<SemanticType> result) {
+          regions::SignatureShape made;
+          for (const SemanticType &type : parameters)
+            made.parameters.push_back({.type = type});
+          if (result)
+            made.result = regions::Typed{.type = *result};
+          return made;
+        };
+        const auto promised = shape({SemanticType::Int32}, SemanticType::Int32);
+        const auto reasons = [&](const regions::SignatureShape &target) {
+          return regions::compareCallable(types, target, nullptr, promised)
+              .unsupported;
+        };
+        const std::vector<std::string> form{
+            "a conversion to a callable whose signature has another form"};
+        const std::vector<std::string> own{
+            "a conversion to a callable whose types are not its own"};
+        int failures = 0;
+        failures += !reasons(promised).empty();
+        failures += reasons(shape({}, SemanticType::Int32)) != form;
+        failures += reasons(shape({SemanticType::Int32}, std::nullopt)) != form;
+        failures +=
+            reasons(shape({SemanticType::Int64}, SemanticType::Int32)) != own;
+        failures +=
+            reasons(shape({SemanticType::Int32}, SemanticType::Int64)) != own;
+        if (failures != 0)
+          std::cerr << failures << " wrong answers about a callable's form\n";
+        return failures;
+      });
+}
+
+namespace {
 const std::string recursive =
     "import std.memory;\nimport std.utility;\n" + classes + R"(
 class Peek<lifetime a> {
@@ -5413,7 +5755,6 @@ int main() { return user(); }
 // The same where the lifetime reaches the signature through a type parameter,
 // by each kind of place that can hold it.
 GTI_UNIT_TEST(region_check_signature_type_parameters) {
-  constexpr std::string_view outside = "names a lifetime from outside";
   return check("signature type parameters", R"(
 import std.functional;
 import std.utility;
@@ -5475,15 +5816,15 @@ void passes<lifetime a, lifetime b>(G<V<a>> f, V<b> x) {
 void plain<lifetime a>(mut V<a>& d, V<a> s) { d = std::move(s); }
 int main() { return 0; }
 )",
-               {{"result", unsupported, outside},
-                {"parameter", unsupported, outside},
-                {"nested", unsupported, outside},
-                {"both", unsupported, outside},
-                {"owning", unsupported, outside},
-                {"written", unsupported, outside},
-                {"payload", unsupported, outside},
-                {"inVector", unsupported, outside},
-                {"passes", unsupported},
+               {{"result", rejected, "'b' must outlive"},
+                {"parameter", rejected, "'a' must outlive"},
+                {"nested", rejected, "'b' must outlive"},
+                {"both", rejected, "'b' must outlive"},
+                {"owning", rejected, "'b' must outlive"},
+                {"written", rejected, "'b' must outlive"},
+                {"payload", rejected, "'b' must outlive"},
+                {"inVector", rejected, "'b' must outlive"},
+                {"passes", accepted},
                 {"plain", accepted}});
 }
 
@@ -5521,6 +5862,17 @@ public:
   Box(int&<a> n) : n(n) { V<a> x{n}; }
   int read(V<a> y) { V<a> x = y; return x.n; }
 };
+class Alias<lifetime a> {
+  int&<a> k;
+public:
+  using Mine = V<a>;
+  Alias(int&<a> k) : k(k) {}
+  int called(int&<a> x) { return Mine(x).n; }
+  int inside(int&<a> x) {
+    auto f = [](int& y) -> int { return Mine(y).n; };
+    return f(x);
+  }
+};
 int unwritten<lifetime a>(V<a> x) {
   int a = 1;
   V<_> y = x;
@@ -5541,6 +5893,8 @@ int main() { return 0; }
                 {"madeStatic", accepted},
                 {"madeFresh", accepted},
                 {"inClosure", unsupported, reason},
+                {"Alias::called", accepted},
+                {"Alias::inside", unsupported, "that can bring a lifetime"},
                 {"Box::constructor", accepted},
                 {"Box::read", accepted},
                 {"unwritten", accepted}}) +
@@ -6368,28 +6722,28 @@ int main() {
   return 0;
 }
 )",
-               {{"result", unsupported, outside},
-                {"takes", unsupported, outside},
-                {"passes", unsupported, outside},
-                {"owning", unsupported, outside},
-                {"moveOnly", unsupported, outside},
-                {"typeArgument", unsupported, outside},
-                {"nested", unsupported, outside},
-                {"alias", unsupported, outside},
-                {"always", unsupported, outside},
+               {{"result", rejected, "must outlive 'b'"},
+                {"takes", accepted},
+                {"passes", rejected, "'b' must outlive 'a'"},
+                {"owning", accepted},
+                {"moveOnly", accepted},
+                {"typeArgument", accepted},
+                {"nested", accepted},
+                {"alias", accepted},
+                {"always", accepted},
                 {"related", unsupported, outside},
-                {"generic", unsupported, outside},
-                {"usesGeneric", unsupported},
-                {"Box::constructor", unsupported, outside},
-                {"Box::count", unsupported, outside},
-                {"payload", unsupported, outside},
-                {"functionPointer", unsupported, outside},
-                {"pointerParameter", unsupported, outside},
-                {"functionResult", unsupported, outside},
-                {"pointers", unsupported, outside},
-                {"inGeneric", unsupported, outside},
-                {"pointerOfPointer", unsupported, outside},
-                {"computedMember", unsupported, outside},
+                {"generic", accepted},
+                {"usesGeneric", accepted},
+                {"Box::constructor", accepted},
+                {"Box::count", accepted},
+                {"payload", accepted},
+                {"functionPointer", accepted},
+                {"pointerParameter", accepted},
+                {"functionResult", accepted},
+                {"pointers", accepted},
+                {"inGeneric", accepted},
+                {"pointerOfPointer", accepted},
+                {"computedMember", accepted},
                 {"computed", unsupported, "input names a lifetime"},
                 {"computedPlain", accepted},
                 {"plain", accepted},
@@ -6400,8 +6754,8 @@ int main() {
                 // What the signature binds is new at each call.
                 {"Unnamed::count", accepted},
                 // The class holds what its pattern takes from a signature.
-                {"Store::count", unsupported, "comes from a callable's"},
-                {"stored", unsupported}});
+                {"Store::count", accepted},
+                {"stored", accepted}});
 }
 
 // A field that keeps an unwritten lifetime takes what `add` gives it, so the

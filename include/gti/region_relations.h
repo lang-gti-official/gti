@@ -4,8 +4,9 @@
 // for callers that do not have the body: a compiled package's functions, and
 // those that an incremental build took from the previous one.
 //
-// Only the format so far. No body is recorded as determined, and the check
-// does not read a record: it analyses every body from source.
+// Rows are determined only in a build with GTI_REGION_CHECK=records, which
+// compares them with a fresh check. An ordinary check judges every body from
+// source.
 //
 // Calls through `virtual` and `extern "C"` declarations never need this. They
 // use the declared signature alone, whatever body they reach. That is safe:
