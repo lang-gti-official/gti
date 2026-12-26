@@ -1711,7 +1711,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         addGuarded(tokenSpan(expressionAnchorToken(*stored->source)));
         continue;
       }
-      add(*error.source, expiredBorrow, "GTI-S2017", &error);
+      // The end of the object's own scope has no place in the source. Name the
+      // use after it, or else the call that made the borrow.
+      const bool scopeEnd =
+          block && stored && stored->source &&
+          std::any_of(block->instructions.begin(), block->instructions.end(),
+                      [&](const MirInstruction &instruction) {
+                        return instruction.id == error.instruction &&
+                               instruction.kind ==
+                                   MirInstructionKind::EndBorrow &&
+                               instruction.loan != error.borrow.loan;
+                      });
+      add(!scopeEnd        ? *error.source
+          : error.laterUse ? *error.laterUse
+                           : tokenSpan(expressionAnchorToken(*stored->source)),
+          expiredBorrow, "GTI-S2017", &error);
     } else if (error.borrow.kind == MirBorrowRejectionKind::Escape)
       addExplainedEscape(*error.source, error.body.kind, error.body.owner,
                          error.borrow);

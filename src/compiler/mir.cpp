@@ -8889,10 +8889,59 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                           return active[shell - 1] !=
                                  MirLoanFlowState::Inactive;
                         })) {
-          return failure(body, owner,
-                         "stored dependency loan " + std::to_string(loan) +
-                             " is ended before its carrier-shell loan",
-                         block.id, instruction.id);
+          auto rejected =
+              failure(body, owner,
+                      "stored dependency loan " + std::to_string(loan) +
+                          " is ended before its carrier-shell loan",
+                      block.id, instruction.id);
+          // The object's own scope ends while a variable outside it still
+          // holds a borrow of the object. A result that borrows only what the
+          // object holds may outlive it, so that borrow is no such error.
+          const auto contentsOnly = [&](const MirLoan &shell) {
+            return program != nullptr &&
+                   std::any_of(
+                       body.blocks.begin(), body.blocks.end(),
+                       [&](const MirBlock &made) {
+                         return std::any_of(
+                             made.instructions.begin(), made.instructions.end(),
+                             [&](const MirInstruction &call) {
+                               const auto *callee =
+                                   call.loan == shell.id && call.functionTarget
+                                       ? program->findFunctionInstance(
+                                             *call.functionTarget)
+                                       : nullptr;
+                               return callee != nullptr &&
+                                      callee->resultBorrowsContentsOnly;
+                             });
+                       });
+          };
+          for (const MirLoanId shell : dependentShells[loan - 1]) {
+            const MirPlace *object =
+                body.findPlace(body.loans[shell - 1].source);
+            if (active[shell - 1] == MirLoanFlowState::Inactive ||
+                object == nullptr ||
+                object->root != MirPlaceRootKind::Binding ||
+                !object->projections.empty() ||
+                contentsOnly(body.loans[shell - 1]))
+              continue;
+            const bool ends = std::any_of(
+                block.instructions.begin(), block.instructions.end(),
+                [&](const MirInstruction &later) {
+                  const MirPlace *ended =
+                      later.id > instruction.id && later.destination
+                          ? body.findPlace(*later.destination)
+                          : nullptr;
+                  return later.kind == MirInstructionKind::Drop &&
+                         ended != nullptr &&
+                         ended->root == MirPlaceRootKind::Binding &&
+                         ended->binding == object->binding;
+                });
+            if (ends)
+              rejected.errors.back().borrow = {
+                  .kind = MirBorrowRejectionKind::ExpiredDependency,
+                  .loan = shell};
+          }
+          return rejected;
         }
         if (const auto found = retiringHandoffs.find(instruction.id);
             found != retiringHandoffs.end()) {
