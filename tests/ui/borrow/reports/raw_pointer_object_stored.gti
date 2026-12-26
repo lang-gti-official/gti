@@ -1,0 +1,18 @@
+// RFC 0021: What a raw pointer points to holds a borrow; object stored.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+void put(mut View<_>& to, const View<_>* item) { unsafe { to = View<_>((*item).value); } }  //~ ERROR GTI-S2045
+int main() {
+  int first = 1;
+  mut View<_> out = View<_>(first);
+  {
+    int own = 2;
+    View<_> v = View<_>(own);
+    unsafe { put(out, &v); }  //~ WARN GTI-S2100
+  }
+  return out.value - 2;
+}

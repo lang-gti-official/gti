@@ -38,7 +38,7 @@ SELECT = """#include <cstdlib>
   return selected;
 }
 """
-CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:scheme|choice|intrinsic)_\w+)\)")
+CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:algebra|scheme|choice|intrinsic)_\w+)\)")
 
 breaks = []  # (name, file, anchor, replacement)
 source = PRODUCER
@@ -394,7 +394,15 @@ def fails(binary, case, number, timeout=30):
 
 
 def caught_by(binary, cases, number):
-    return [case for case in cases if fails(binary, case, number)]
+    # Check the complete baseline. Then a single normal failing assertion
+    # proves a break was detected, just as in region_check_breaks. Direct
+    # algebra tests sort before programs whose fixed points need those laws.
+    if not number:
+        return [case for case in cases if fails(binary, case, number)]
+    for case in cases:
+        if fails(binary, case, number):
+            return [case]
+    return []
 
 
 NOTHING_YET = "nothing yet: "

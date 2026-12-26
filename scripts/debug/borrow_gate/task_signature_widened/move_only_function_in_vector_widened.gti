@@ -1,0 +1,8 @@
+import std.async;
+import std.functional;
+import std.utility;
+import std.vector;
+
+void f(mut std::vector<std::move_only_function<std::task<int, static>()>>& all, std::move_only_function<std::task<int>()> x) { all.push_back(std::move(x)); }
+
+int main() { return 0; }

@@ -1,0 +1,4 @@
+void write(mut int& w) { w = 5; }
+int main() {
+  write(1); return 0;
+}

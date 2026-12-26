@@ -1,0 +1,92 @@
+// The twins of part_of_object_rejected: no object on the way to the part has a
+// destructor that uses the borrow, or the caller destroys the object.
+//@ run-pass
+import std.vector;
+
+class Plain<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Plain(mut std::vector<int> &<a> value) : owner(value) {}
+};
+
+// The destructor belongs to the object that holds the plain part.
+class Late<lifetime a> {
+public:
+  mut Plain<a> part;
+  Late(mut std::vector<int> &<a> value) : part(Plain<a>(value)) {}
+  ~Late() {
+    this.part.owner.clear();
+    this.part.owner.shrink_to_fit();
+  }
+};
+class Outer<lifetime a> {
+public:
+  mut Late<a> late;
+  Outer(mut std::vector<int> &<a> value) : late(Late<a>(value)) {}
+};
+class Holder<lifetime a> {
+public:
+  mut Plain<a> part;
+  Holder(mut std::vector<int> &<a> value) : part(Plain<a>(value)) {}
+};
+class Box<lifetime a> {
+public:
+  mut Holder<a> holder;
+  Box(mut std::vector<int> &<a> value) : holder(Holder<a>(value)) {}
+};
+
+int &<a> first<lifetime a, lifetime b>(Plain<a> &<b> from) {
+  return from.owner[0u64];
+}
+
+int &<a> whole<lifetime a>(mut std::vector<int> &<a> source) {
+  Plain<a> local = Plain<a>(source);
+  return first(local);
+}
+
+int &<a> member<lifetime a>(mut std::vector<int> &<a> source) {
+  Holder<a> local = Holder<a>(source);
+  return first(local.part);
+}
+
+int &<a> two_levels<lifetime a>(mut std::vector<int> &<a> source) {
+  Box<a> local = Box<a>(source);
+  return first(local.holder.part);
+}
+
+int &<a> through_local<lifetime a>(mut std::vector<int> &<a> source) {
+  Holder<a> local = Holder<a>(source);
+  int &result = first(local.part);
+  return result;
+}
+
+int &<a> parameter<lifetime a, lifetime b>(Late<a> &<b> from) {
+  return first(from.part);
+}
+
+int &<a> parameter_two_levels<lifetime a, lifetime b>(Outer<a> &<b> from) {
+  return first(from.late.part);
+}
+
+int &<a> reference_to_object<lifetime a, lifetime b>(Late<a> &<b> from) {
+  Late<a> &object = from;
+  return first(object.part);
+}
+
+int &<a> reference_to_part<lifetime a, lifetime b>(Late<a> &<b> from) {
+  Plain<a> &part = from.part;
+  return first(part);
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(7);
+  if (whole(values) + member(values) + two_levels(values) +
+          through_local(values) != 28)
+    return 1;
+  Outer<_> outer{values};
+  if (parameter(outer.late) + parameter_two_levels(outer) +
+          reference_to_object(outer.late) + reference_to_part(outer.late) != 28)
+    return 2;
+  return 0;
+}

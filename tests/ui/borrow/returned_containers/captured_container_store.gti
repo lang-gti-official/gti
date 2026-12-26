@@ -1,0 +1,28 @@
+// A lambda that stores a borrowing container through a by-reference capture keeps it in the captured container.
+//@ run-pass
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0]));
+  mut std::vector<std::vector<Plain>> outer{};
+  {
+    mut auto store = [mut &outer](std::vector<Plain> in) -> void {
+      outer.push_back(std::move(in));
+    };
+    store(std::move(inner));
+  }
+  int result = outer[0u64][0u64].get() - 41;
+  outer.clear();
+  owner.clear();
+  return result;
+}

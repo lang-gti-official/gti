@@ -1,0 +1,6 @@
+// RFC 0021: A view of a local with a destructor is returned by value.
+//@ check-fail
+class View<lifetime a> { public: int&<a> r; View(int&<a> r) : r(r) {} int get() { return this.r; } };
+class Own { public: mut int v = 1; Own() = default; ~Own() {} int&<this> get() { return this.v; } };
+View<a> f<lifetime a>(int&<a> x) { Own o{}; return View<_>(o.v); }  //~ ERROR GTI-S2017
+int main() { int n = 3; View<_> v = f(n); return v.get() - 1; }

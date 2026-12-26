@@ -1,0 +1,8 @@
+// RFC 0021: A text view of a loop's local outlives the iteration.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int main() { std::string keep = long_text(); mut std::string_view v = keep.view(); for (mut int i = 0; i < 2; ++i) { std::string local = other_text(); v = local.view(); } return int(v.size()); }  //~ ERROR GTI-S2017

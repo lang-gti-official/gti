@@ -1,0 +1,20 @@
+// RFC 0021 LC-3: The view is of a global constant.
+//@ check-pass
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Own {
+public:
+  int n = 0;
+  Own() {}
+};
+int take<T>(T x) { return 0; }
+int zero = 0;
+class Fields {
+public:
+  mut int k = take<V<static>>(V<_>(zero));
+  Fields() {}
+};
+int main() { return Fields().k; }

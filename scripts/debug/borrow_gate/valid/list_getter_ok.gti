@@ -1,0 +1,9 @@
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Box<T> { public: T left; Box(T left) : left(left) {} T one() { return this.left; } };
+int main() {
+  int o = 1;
+  mut std::vector<View<_>> out{};
+  { Box<View<_>> d = Box<View<_>>(View<_>(o)); out.push_back(d.one()); }
+  return out[0u64].value - 1;
+}

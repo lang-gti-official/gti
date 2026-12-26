@@ -1,0 +1,5 @@
+// RFC 0021: An object with a destructor holds a caller's reference, and a copy of that reference is returned.
+//@ check-pass
+class Holder<lifetime a> { public: int&<a> owner; Holder(int&<a> o) : owner(o) {} ~Holder() {} };
+int&<a> f<lifetime a>(int&<a> x) { Holder<_> h{x}; return h.owner; }
+int main() { int n = 3; int& r = f(n); return r - 3; }

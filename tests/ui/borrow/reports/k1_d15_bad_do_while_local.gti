@@ -1,0 +1,4 @@
+// RFC 0021: A view of a do-while loop's local outlives the iteration.
+//@ check-fail
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+int main() { int outer = 1; mut View<_> v{outer}; mut int i = 0; do { int local = i; if (i == 0) { v = View<_>(local); } i = i + 1; } while (i < 2); return v.get(); }  //~ ERROR GTI-S2017

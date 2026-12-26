@@ -1,0 +1,193 @@
+{
+ "commit": "9e8f1b7c8",
+ "about": "Measured on 9e8f1b7c8 over 15,200 pairs. `first` is what must be covered before a pair can be judged. The messages have the numbers of #1495. What is behind today's refusal comes from a run with past-refusals on the same commit, for results_only, quiet_member and callable_owns_list; the rest is from an older one.",
+ "types with lifetimes": "a lifetime written in the body, a member whose lifetimes are not kept, a name that can bring a lifetime",
+ "no_wrong_pair_rejected": [
+  {
+   "shape": "erased_swap",
+   "pairs": 22,
+   "first": [
+    "closures"
+   ]
+  },
+  {
+   "shape": "global_state",
+   "pairs": 61,
+   "first": [
+    "mutable globals"
+   ],
+   "note": "22 need nothing else, 33 also types with lifetimes, 10 also closures",
+   "refused_today": "2, unsupported behind it"
+  },
+  {
+   "shape": "global_alias",
+   "pairs": 16,
+   "first": [
+    "mutable globals"
+   ]
+  },
+  {
+   "shape": "async_store",
+   "pairs": 22,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ],
+   "internal_errors": "1, message 11",
+   "note": "3 bodies are left unfinished by today's error"
+  },
+  {
+   "shape": "async_result",
+   "pairs": 29,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ],
+   "internal_errors": "2, message 22",
+   "refused_today": "14: 11 unsupported behind it, 2 message 12, 1 message 17",
+   "note": "1 body is left unfinished by today's error"
+  },
+  {
+   "shape": "held_across_await",
+   "pairs": 15,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ],
+   "internal_errors": "1, message 12",
+   "note": "4 bodies are left unfinished by today's error"
+  },
+  {
+   "shape": "task_argument",
+   "pairs": 12,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ]
+  },
+  {
+   "shape": "results_only",
+   "pairs": 20,
+   "first": [
+    "today's S2127"
+   ],
+   "refused_today": "20: 16 rejected behind it, 4 `explicit return-borrow` errors"
+  }
+ ],
+ "no_right_pair_accepted": [
+  {
+   "shape": "payload_position",
+   "pairs": 14,
+   "first": [
+    "types with lifetimes"
+   ]
+  },
+  {
+   "shape": "erased_swap",
+   "pairs": 29,
+   "first": [
+    "closures"
+   ]
+  },
+  {
+   "shape": "erased_reference",
+   "pairs": 23,
+   "first": [
+    "closures"
+   ],
+   "internal_errors": "5 #1366, 1 message 23, 2 `restored reference loses its verified type`, which has no issue"
+  },
+  {
+   "shape": "callable_variance",
+   "pairs": 249,
+   "first": [
+    "callable types"
+   ],
+   "refused_today": "42: 36 unsupported behind it, 6 message 10"
+  },
+  {
+   "shape": "stored_function",
+   "pairs": 12,
+   "first": [
+    "today's S2018 and S2019"
+   ],
+   "internal_errors": "1 #1363",
+   "refused_today": "11; no setting overlooks these two"
+  },
+  {
+   "shape": "global_state",
+   "pairs": 64,
+   "first": [
+    "mutable globals"
+   ],
+   "note": "24 need nothing else"
+  },
+  {
+   "shape": "global_alias",
+   "pairs": 16,
+   "first": [
+    "mutable globals"
+   ]
+  },
+  {
+   "shape": "async_store",
+   "pairs": 21,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ],
+   "internal_errors": "6 message 11, 4 with the message of #1454"
+  },
+  {
+   "shape": "async_result",
+   "pairs": 21,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ],
+   "internal_errors": "1 message 22",
+   "refused_today": "9: 3 unsupported behind it, 5 message 11, 1 message 22"
+  },
+  {
+   "shape": "held_across_await",
+   "pairs": 22,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ],
+   "internal_errors": "5 message 11"
+  },
+  {
+   "shape": "task_argument",
+   "pairs": 20,
+   "first": [
+    "async",
+    "mutable globals",
+    "types with lifetimes"
+   ]
+  },
+  {
+   "shape": "results_only",
+   "pairs": 30,
+   "first": [
+    "today's S2127"
+   ],
+   "refused_today": "30: 6 accepted behind it, 12 unsupported, 12 `explicit return-borrow` errors"
+  },
+  {
+   "shape": "late_receiver",
+   "pairs": 12,
+   "first": [
+    "false rejection"
+   ],
+   "note": "planned: the checker borrows the receiver before an argument that uses it. By LC-5 the borrow starts after the arguments, so these pairs are right"
+  }
+ ]
+}

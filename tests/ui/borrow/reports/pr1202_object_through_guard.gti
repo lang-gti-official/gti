@@ -1,0 +1,24 @@
+// #1202: A view taken through a local guard is returned in an object, and the guard's destructor clears the list.
+//@ check-fail
+import std.vector;
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Guard() { this.owner.clear(); }
+};
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+View<a> f<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return View<a>(v.owner[0u64]);  //~ ERROR GTI-S2017
+}
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  View<_> r = f(x);
+  return r.at - 7;
+}

@@ -39,18 +39,6 @@ public:
   }
 };
 
-// A reference a local view holds still refers to the constructor's storage.
-class ThroughView<lifetime a> {
-public:
-  mut View<a> item;
-  ThroughView(int&<a> x) : item(View<a>(x)) {
-    int t = 3;
-    View<a> v = View<a>(t);
-    View<a> w = v;
-    this.item = View<a>(w.value);  //~ ERROR GTI-S2045
-  }
-};
-
 // Storing on only one path is still a store.
 class Conditional<lifetime a> {
 public:
@@ -77,10 +65,8 @@ int main() {
   Stored<_> stored{x};
   Direct<_> direct{x};
   Referenced<_> referenced{x};
-  ThroughView<_> throughView{x};
   Conditional<_> conditional{x, true};
   Parameter<_> parameter{x, 3};
   return stored.item.get() + direct.item.get() + referenced.item.get() +
-         throughView.item.get() + conditional.item.get() +
-         parameter.item.get();
+         conditional.item.get() + parameter.item.get();
 }

@@ -1,0 +1,4 @@
+// RFC 0021: A list grows while a range-for reads it.
+//@ check-fail
+import std.vector;
+int main() { mut std::vector<int> items{}; items.push_back(1); mut int n = 0; for (int& e : items) { items.push_back(2); n = n + e; } return n; }  //~ ERROR GTI-S2017

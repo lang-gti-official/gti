@@ -1,0 +1,23 @@
+// A cell holding a container that borrows does not outlive a change to the owner.
+import std.ref_cell;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  std::ref_cell<std::vector<View>> cell{std::move(inner)};  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  auto views = cell.borrow();
+  return (*views)[0].get() - 41;
+}

@@ -1,0 +1,21 @@
+// RFC 0021: A `mut` borrow of a part of a local object is returned after two steps.
+class View<lifetime a> {
+public:
+  int&<a> borrowed;
+  mut int owned = 1;
+  View(int&<a> source) : borrowed(source) {}
+  mut int& part() mut {
+    mut View local{this.borrowed};
+    mut int& r1 = local.owned;
+    mut int& r2 = r1;
+    return r2;  //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  int a = 4;
+  mut View<_> view{a};
+  mut int& r = view.part();
+  r = 9;
+  return r - 9;
+}

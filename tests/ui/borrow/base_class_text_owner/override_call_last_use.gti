@@ -1,0 +1,39 @@
+// A call of an override may store what its object holds back in that object.
+// That changes nothing the object borrows, so the borrow still ends at its
+// last use, once: in a statement before the return, or in the first operand of
+// a conditional value.
+//@ run-pass
+import std.string;
+
+class Shape {
+public:
+  Shape() = default;
+  virtual std::string_view name() { return "shape"; }
+};
+
+class Named : public Shape {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view name() override { return text; }
+};
+
+std::size_t measure(Shape& shape) { return shape.name().size(); }
+
+int statement() {
+  std::string local = std::string("a heap string long enough to be allocated");
+  Named named{local.view()};
+  Shape& shape = named;
+  std::size_t size = measure(shape);
+  return size == 41u64 ? 0 : 1;
+}
+
+int operand() {
+  std::string local = std::string("a heap string long enough to be allocated");
+  Named named{local.view()};
+  Shape& shape = named;
+  return measure(shape) == local.size() ? 0 : 1;
+}
+
+int main() { return statement() + operand(); }

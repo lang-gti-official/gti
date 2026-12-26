@@ -195,7 +195,8 @@ def main() -> int:
     for tool, selftest in (("rust_borrow_comparison", "rust_borrow_selftest"),
                            ("borrow_checker_budget", "borrow_checker_budget_selftest"),
                            ("region_breaks", "region_breaks_selftest"),
-                           ("borrow_reports", "borrow_reports_selftest")):
+                           ("borrow_reports", "borrow_reports_selftest"),
+                           ("borrow_gate", "borrow_gate_selftest")):
         print(f"{tool}:")
         check_unittests(result, tool, selftest)
 

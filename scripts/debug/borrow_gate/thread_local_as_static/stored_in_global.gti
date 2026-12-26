@@ -1,0 +1,7 @@
+//@ execution-profile: concurrent
+import std.string;
+
+thread_local std::string name{"a text"};
+class K { public: std::string&<static> r; K(std::string&<static> s) : r(s) {} };
+K made = K(name);
+int main() { return made.r[0] == 'a' ? 0 : 9; }

@@ -1,11 +1,6 @@
 {
  "current": [
   {
-   "name": "implied_bound_field_return",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
    "name": "i46_constructor_makes_view_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
@@ -96,11 +91,6 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "i1092_exchange_with_opaque_destructor",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
    "name": "i1092_constructor_beside_unsafe",
    "got": "accept",
    "report": "#1092"
@@ -108,7 +98,7 @@
   {
    "name": "i1092_erased_swap_beside_unsafe_ok",
    "got": "reject",
-   "report": "#1489"
+   "report": "RFC 0021 accepts it"
   },
   {
    "name": "i1101_push_back_ok",
@@ -176,13 +166,8 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "i1217_map_of_lists",
-   "got": "ice",
-   "report": "#1207"
-  },
-  {
    "name": "i1217_map_of_lists_ok",
-   "got": "ice",
+   "got": "reject",
    "report": "#1207"
   },
   {
@@ -198,11 +183,6 @@
   {
    "name": "i1303_payload_lifetimes_swapped_named",
    "got": "accept",
-   "report": "#1303"
-  },
-  {
-   "name": "i1303_list_object_lifetimes_match",
-   "got": "reject",
    "report": "#1303"
   },
   {
@@ -241,16 +221,6 @@
    "report": "#1315"
   },
   {
-   "name": "i1317_list_of_borrows_nested",
-   "got": "accept",
-   "report": "#1317"
-  },
-  {
-   "name": "i1317_list_of_enums_nested",
-   "got": "ice",
-   "report": "#1317"
-  },
-  {
    "name": "i1318_reference_to_view_parameter",
    "got": "accept",
    "report": "#1318"
@@ -281,11 +251,6 @@
    "report": "PR #1324"
   },
   {
-   "name": "i1331_own_field_written_lifetimes",
-   "got": "accept",
-   "report": "#1331"
-  },
-  {
    "name": "i1331_own_field",
    "got": "accept",
    "report": "#1331"
@@ -294,11 +259,6 @@
    "name": "i1338_destructor_reads_dead_scalar",
    "got": "accept",
    "report": "#1338"
-  },
-  {
-   "name": "i1340_captured_list",
-   "got": "reject",
-   "report": "#1340"
   },
   {
    "name": "i1343_reference_to_view_field",
@@ -356,26 +316,6 @@
    "report": "#1351"
   },
   {
-   "name": "pr1177_rebuilt_from_nested_reference_ok",
-   "got": "ice",
-   "report": "#1230"
-  },
-  {
-   "name": "pr1177_element_through_nested_reference_ok",
-   "got": "ice",
-   "report": "#1230"
-  },
-  {
-   "name": "i1352_constructor_keeps_undeclared_argument",
-   "got": "accept",
-   "report": "#1352"
-  },
-  {
-   "name": "i1352_constructor_keeps_dead_local",
-   "got": "accept",
-   "report": "#1352"
-  },
-  {
    "name": "i1219_awaited_list_owner_unchanged",
    "got": "reject",
    "report": "#1219"
@@ -409,11 +349,6 @@
    "name": "i1381_own_text_under_class_lifetime",
    "got": "accept",
    "report": "#1381"
-  },
-  {
-   "name": "i1382_nested_field_under_held_lifetime",
-   "got": "accept",
-   "report": "#1382"
   },
   {
    "name": "i1385_part_of_object_holding_reference",
@@ -466,11 +401,6 @@
    "report": "#1338"
   },
   {
-   "name": "reviewer/lc9_capture_store_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
    "name": "reviewer/lc9_generic_run_type_args_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
@@ -487,12 +417,12 @@
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_dead",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_ok",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
   },
   {
@@ -599,6 +529,1286 @@
    "name": "reviewer/lc6_method_text_from_param",
    "got": "accept",
    "report": "#1372"
+  },
+  {
+   "name": "i1317_list_of_caller_borrows_unwritten",
+   "got": "reject",
+   "report": "#1317; RFC 0021 accepts it"
+  },
+  {
+   "name": "i1317_list_of_enums_nested",
+   "got": "ice",
+   "report": "#1317"
+  },
+  {
+   "name": "i1092_erased_assigned_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1387_untyped_address",
+   "got": "accept",
+   "report": "#1387"
+  },
+  {
+   "name": "i1389_function_returns_argument_ok",
+   "got": "reject",
+   "report": "#1389"
+  },
+  {
+   "name": "review_temporary_arrow_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1399_override_keeps_text_class",
+   "got": "accept",
+   "report": "#1399"
+  },
+  {
+   "name": "i1399_override_keeps_text_through_interface",
+   "got": "accept",
+   "report": "#1399"
+  },
+  {
+   "name": "i1400_constructor_payload_owner_replaced",
+   "got": "accept",
+   "report": "#1400"
+  },
+  {
+   "name": "i1400_constructor_payload_owner_dies",
+   "got": "accept",
+   "report": "#1400"
+  },
+  {
+   "name": "i1399_override_keeps_text_through_interface_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1401_view_of_local_holder",
+   "got": "ice",
+   "report": "#1401"
+  },
+  {
+   "name": "i1409_result_through_local_guard",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "i1409_result_through_guard_parameter_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1411_callable_copies_enum",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1351_callable_keeps_enum",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1351_callable_keeps_text",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1351_callable_keeps_reference_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1417_base_gets_text",
+   "got": "accept",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_gets_reference_ok",
+   "got": "ice",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_arguments_conflict",
+   "got": "accept",
+   "report": "#1417"
+  },
+  {
+   "name": "i1422_constructor_calls_interface",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_calls_itself",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "k1_b10_bad_text_base_other_lifetime",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c01_bad_own_destructor_uses_other",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c11_bad_loop_return",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c12_rust_rejects_empty_destructor",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c17_bad_guard_member_of_class_method",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c18_bad_two_level_nested_guard",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c19_bad_moved_guard_then_field",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_f11_bad_pointer_to_view_of_local",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h07_ok_reads_arms",
+   "got": "reject",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h08_ok_guard_only_in_condition",
+   "got": "reject",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h01_bad_plain_temporary_guard",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h02_bad_nested_arms",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h03_bad_branches",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h04_bad_arm_into_local_then_returned",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h05_bad_two_calls",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h06_bad_arm_inside_argument_of_arm",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h09_bad_short_circuit_arm",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h13_bad_switch_arms",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h14_bad_loop_with_join",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "i1422_constructor_base",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_bound_local",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_braced",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_called",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_derived_member_init",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_lambda",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_member",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_member_init",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_method",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_nested_construction",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_nested_member",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_relayed",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_returned",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_returned_twice",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_static_factory",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_temporary",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_recursive",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_mutually_recursive",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_capture",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_in_caller",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_base_field",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_base_field_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_member_method",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_member_method_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_nested_field",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_nested_field_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_helper",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_virtual_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_relay",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_view",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_text",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_numbers",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_point",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_maybe",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_element",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_front",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_pointee",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_cleared_after",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_local_through_virtual_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_one_lifetime_for_list_and_elements",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1409_result_of_guard_method",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "i1409_result_of_lambda_given_guard",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "pr1202_object_through_guard_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_through_guard_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_reference_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_object_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_list_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_payload_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_reference_through_guard_changed",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_object_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_through_guard_changed_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_changed_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_payload_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_guard_returned_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_object_with_guard_returned_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_of_guards_returned",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "i1433_view_in_list_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_generic_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_function_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_interface_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i927_rebuilt_unwritten_result",
+   "got": "accept",
+   "report": "RFC 0021 follows Rust: an unwritten result borrows the parameter"
+  },
+  {
+   "name": "i1092_exchange_unwritten_result",
+   "got": "accept",
+   "report": "RFC 0021 follows Rust: an unwritten result borrows the parameter"
+  },
+  {
+   "name": "i1092_exchange_written_ok",
+   "got": "ice",
+   "report": "#1420"
+  },
+  {
+   "name": "i1438_destructor_in_derived",
+   "got": "accept",
+   "report": "#1438"
+  },
+  {
+   "name": "i1438_destructor_frees",
+   "got": "accept",
+   "report": "#1438"
+  },
+  {
+   "name": "i1438_destructor_beside_method",
+   "got": "other",
+   "report": "#1438: a consuming method of a class with a destructor is refused as such"
+  },
+  {
+   "name": "i1443_static_result",
+   "got": "accept",
+   "report": "#1443"
+  },
+  {
+   "name": "i1202_kept_in_list_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1202_kept_in_nested_list_owner_dies",
+   "got": "ice",
+   "report": "#1394"
+  },
+  {
+   "name": "i1202_kept_two_lifetimes",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "i1202_two_owners_swapped",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "raw_pointer_text_returned",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_text_read",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_text_stored",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_text_of_object",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_object_returned_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_reference_returned_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_object_stored_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list",
+   "got": "accept",
+   "report": "#1455"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list_longer",
+   "got": "accept",
+   "report": "RFC 0021 rejects it (LC-9)"
+  },
+  {
+   "name": "i1456_temporary_list_span_kept",
+   "got": "accept",
+   "report": "#1456"
+  },
+  {
+   "name": "i1456_temporary_list_span_kept_by_function",
+   "got": "accept",
+   "report": "#1456"
+  },
+  {
+   "name": "i1456_named_list_span_kept_ok",
+   "got": "ice",
+   "report": "#1462"
+  },
+  {
+   "name": "i1456_named_list_span_kept_by_function_ok",
+   "got": "ice",
+   "report": "#1462"
+  },
+  {
+   "name": "gen_slot_kept_in_loop",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_slot_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_enum_of_object_kept",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_method_keeps_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_local_in_loop",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_enum_of_object_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_dead_field",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_vector_element",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_own_part_kept_by_function",
+   "got": "accept",
+   "report": "#1369"
+  },
+  {
+   "name": "gen_own_part_other_field_changed",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "gen_own_part_changed",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "gen_own_part_dead",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "gen_own_part_moved",
+   "got": "accept",
+   "report": "#1385"
+  },
+  {
+   "name": "pr1202_stored_mut_reference_reborrowed_longer",
+   "got": "accept",
+   "report": "RFC 0021 rejects it"
+  },
+  {
+   "name": "i1474_text_object_copied_from_list_ok",
+   "got": "reject",
+   "report": "#1474"
+  },
+  {
+   "name": "i1474_text_object_copied_from_list",
+   "got": "reject",
+   "report": "#1474: only the false error rejects it"
+  },
+  {
+   "name": "i1304_stored_text_enum_local",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_value_parameter",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_copy_reassigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_parameter_reassigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_local_list_element",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_nested_enum",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_assigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_passed_on",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "static_field_from_unwritten",
+   "got": "accept",
+   "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
+  },
+  {
+   "name": "static_field_from_written",
+   "got": "accept",
+   "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
+  },
+  {
+   "name": "i1481_getter_branch",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_getter_concept",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h10_constexpr",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h11_second_getter",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h12_third_getter",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h13_recursive",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h14_through_local",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h34_set_ties",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h40_boxed_result",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h41_boxed_local",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h60_concept",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h62_concept_second",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "rule_override_promises_static",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_override_returns_own_part",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_method_of_derived_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_method_of_named_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_in_field_initializer",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_destroyed_inside_same_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_method_relation",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_relation_beside_static",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_static_from_unjudged_ok",
+   "got": "reject",
+   "report": "today's checker does not see that the text is static"
+  },
+  {
+   "name": "i1496_part_in_list_owner_dies",
+   "got": "accept",
+   "report": "#1496"
+  },
+  {
+   "name": "i1496_part_in_list_owner_changed",
+   "got": "accept",
+   "report": "#1496"
+  },
+  {
+   "name": "i1385_own_part_object_of_element",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_element_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1526_view_of_conditional_temporary",
+   "got": "accept",
+   "report": "#1526"
+  },
+  {
+   "name": "i1526_view_of_propagated_temporary",
+   "got": "accept",
+   "report": "#1526"
+  },
+  {
+   "name": "i1508_own_storage_field",
+   "got": "accept",
+   "report": "#1508"
+  },
+  {
+   "name": "i1508_own_storage_reference_moved",
+   "got": "accept",
+   "report": "#1508"
+  },
+  {
+   "name": "i1508_own_storage_view_grown",
+   "got": "accept",
+   "report": "#1508"
+  },
+  {
+   "name": "i1508_own_storage_scope",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_moved",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_grown",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_scope_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_moved_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_grown_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_field_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_view_grown_ok",
+   "got": "ice",
+   "report": "#1214"
+  },
+  {
+   "name": "i1511_raw_pointer_field",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1511_restored_reader",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1511_restored_with_free_lifetime",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1514_function_pointer_loses_static",
+   "got": "accept",
+   "report": "#1514"
+  },
+  {
+   "name": "i1515_payload_in_destructor",
+   "got": "accept",
+   "report": "#1515"
+  },
+  {
+   "name": "i1516_destructor_writes_returned",
+   "got": "accept",
+   "report": "#1516"
+  },
+  {
+   "name": "i1537_kept_callback",
+   "got": "accept",
+   "report": "#1537"
+  },
+  {
+   "name": "i1538_callback_value",
+   "got": "accept",
+   "report": "#1538"
+  },
+  {
+   "name": "i1538_c_calls_argument",
+   "got": "accept",
+   "report": "#1538"
+  },
+  {
+   "name": "i1557_view_in_unjoined_thread",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_unjoined_thread",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_leaked_pool",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_blocking_job",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_exit_callback",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1558_element_added_later",
+   "got": "wrong result",
+   "report": "#1558"
+  },
+  {
+   "name": "i1559_borrow_of_later_global",
+   "got": "wrong result",
+   "report": "#1559"
+  },
+  {
+   "name": "i1566_change_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_end_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_fill_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_fill_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_parameter_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_member_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_moved_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_moved_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_returned_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_returned_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_read_before_end_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_read_before_end_move_in",
+   "got": "ice",
+   "report": "#1566"
+  },
+  {
+   "name": "i1565_alias_swaps_lifetimes",
+   "got": "accept",
+   "report": "#1565"
+  },
+  {
+   "name": "i1565_alias_swaps_lifetimes_ok",
+   "got": "reject",
+   "report": "#1565"
+  },
+  {
+   "name": "i1568_result_through_interface_changed",
+   "got": "accept",
+   "report": "#1568"
+  },
+  {
+   "name": "i1568_result_through_interface_moved",
+   "got": "accept",
+   "report": "#1568"
+  },
+  {
+   "name": "i1571_view_from_list_element",
+   "got": "accept",
+   "report": "#1571"
+  },
+  {
+   "name": "i1571_view_from_list_function",
+   "got": "accept",
+   "report": "#1571"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_holder",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_field",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_list",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1573_swapped_enum_alias",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_alias_of_parameter",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_copy",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_class_alias",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_class_alias_ok",
+   "got": "reject",
+   "report": "#1573"
   }
  ],
  "new": [
@@ -633,9 +1843,1114 @@
    "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
   },
   {
-   "name": "reviewer/lc6_method_text_from_param_written_ok",
+   "name": "i1385_own_part_object_of_element",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_element_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "i1385_own_part_object_of_reference_ok",
+   "got": "ice",
+   "report": "#1385"
+  },
+  {
+   "name": "implied_bound_field_return",
    "got": "not reached",
-   "report": "#1372, today's false error stops it before the checker"
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "implied_bound_wrong_way",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i46_view_field_returned",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i68_expected_error_local",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i587_temporary_other_lifetime",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i587_temporary_other_lifetime_written",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i587_temporary_body_local",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i588_temporary_value_parameter",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i588_temporary_value_parameter_via_local",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i906_lambda_copies_span_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i906_array_span_forwarded_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i906_span_of_live_list",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i910_store_through_reference_field",
+   "got": "ice",
+   "report": "#910, without the new checker too"
+  },
+  {
+   "name": "i934_global_list_owner_changed",
+   "got": "unsupported",
+   "report": "a mutable global is not judged yet"
+  },
+  {
+   "name": "i934_global_list_static_text",
+   "got": "unsupported",
+   "report": "a mutable global is not judged yet"
+  },
+  {
+   "name": "i941_span_through_reference_field_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i941_span_of_parameter_field",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i941_span_of_temporary_field",
+   "got": "ice",
+   "report": "#1355, without the new checker too"
+  },
+  {
+   "name": "i979_lambda_store_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i979_lambda_store_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i989_erased_object_returned",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2019)"
+  },
+  {
+   "name": "i1092_exchange_written_ok",
+   "got": "ice",
+   "report": "#1420, without the new checker too"
+  },
+  {
+   "name": "i1092_erased_swap_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_swap_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_assigned_beside_unsafe",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1092_erased_assigned_beside_unsafe_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1101_push_back_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1101_resize_fill_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1101_swap_list_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1101_move_list_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1101_user_container_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1101_payload_generic_enum_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1101_payload_second_ok",
+   "got": "ice",
+   "report": "#1307, without the new checker too"
+  },
+  {
+   "name": "i1103_call_on_object_element",
+   "got": "ice",
+   "report": "#1103, without the new checker too"
+  },
+  {
+   "name": "i1187_uncalled_constructor_other_lifetime",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i1190_recursive_result_other_lifetime",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i1190_wrong_way_outlives",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i1217_function_ref_store",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1217_function_ref_store_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1217_map_of_lists",
+   "got": "ice",
+   "report": "#1207, without the new checker too"
+  },
+  {
+   "name": "i1217_map_of_lists_ok",
+   "got": "ice",
+   "report": "#1207, without the new checker too"
+  },
+  {
+   "name": "i1301_view_of_local_without_destructor",
+   "got": "ice",
+   "report": "#1354, without the new checker too"
+  },
+  {
+   "name": "i1303_result_lifetimes_swapped",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "i1315_enum_of_local_read",
+   "got": "ice",
+   "report": "#1315, without the new checker too"
+  },
+  {
+   "name": "i1315_enum_of_local_emplace",
+   "got": "ice",
+   "report": "#1315, without the new checker too"
+  },
+  {
+   "name": "i1315_enum_of_dead_caller_value",
+   "got": "ice",
+   "report": "#1315, without the new checker too"
+  },
+  {
+   "name": "i1315_enum_of_caller_value",
+   "got": "ice",
+   "report": "#1315, without the new checker too"
+  },
+  {
+   "name": "i1317_list_of_enums_nested",
+   "got": "ice",
+   "report": "#1317, without the new checker too"
+  },
+  {
+   "name": "i1318_enum_reference_to_view_parameter",
+   "got": "ice",
+   "report": "#1318, without the new checker too"
+  },
+  {
+   "name": "i1343_reference_to_view_field",
+   "got": "ice",
+   "report": "#1343, without the new checker too"
+  },
+  {
+   "name": "i1344_held_reference_via_local",
+   "got": "ice",
+   "report": "#1344, without the new checker too"
+  },
+  {
+   "name": "i1346_elided_text_of_parameter",
+   "got": "ice",
+   "report": "#1346, without the new checker too"
+  },
+  {
+   "name": "pr513_other_lifetime_in_field",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "pr513_other_lifetime_in_base",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "pr513_own_lifetime_in_base",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "pr521_other_lifetime_via_local",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "pr521_same_lifetime",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2081)"
+  },
+  {
+   "name": "pr889_swap_with_global",
+   "got": "unsupported",
+   "report": "a mutable global is not judged yet"
+  },
+  {
+   "name": "pr889_swap_with_global_static_text",
+   "got": "unsupported",
+   "report": "a mutable global is not judged yet"
+  },
+  {
+   "name": "pr930_function_pointer_writes_global",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "pr930_function_pointer_writes_other_global",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "pr1177_rebuilt_from_nested_reference_ok",
+   "got": "ice",
+   "report": "#1230, without the new checker too"
+  },
+  {
+   "name": "pr1177_element_through_nested_reference_ok",
+   "got": "ice",
+   "report": "#1230, without the new checker too"
+  },
+  {
+   "name": "pr1178_parts_of_value_parameter",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "pr1202_own_field_as_held_reference",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i1219_awaited_list_owner_changed",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "i1219_awaited_list_owner_unchanged",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "i1219_awaited_object_owner_changed",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i1219_awaited_object_owner_unchanged",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "pr501_own_field_under_stored_lifetime",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "pr501_own_method_result_under_stored_lifetime",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "pr502_other_lifetime_from_temporary",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "pr887_stored_through_two_functions_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "pr820_object_moved_while_task_lives",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "pr820_object_kept_while_task_lives",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "global_ends_before_reader",
+   "got": "unsupported",
+   "report": "RFC 0021 judges it; a mutable global is not judged yet"
+  },
+  {
+   "name": "review_chain_two",
+   "got": "unsupported",
+   "report": "not judged yet: a body that was not lowered completely"
+  },
+  {
+   "name": "i1401_view_of_local_holder",
+   "got": "ice",
+   "report": "#1401"
+  },
+  {
+   "name": "i1409_result_of_lambda_given_guard_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "pr1202_object_through_guard_ok",
+   "got": "ice",
+   "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "pr1202_payload_through_guard",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2045)"
+  },
+  {
+   "name": "pr1202_reference_through_guard_inside_object_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a body that was not lowered completely"
+  },
+  {
+   "name": "pr1202_payload_through_guard_inside_object",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2045)"
+  },
+  {
+   "name": "pr1202_object_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "pr1202_payload_through_guard_changed",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2045)"
+  },
+  {
+   "name": "pr1202_payload_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "pr1202_guard_returned_ok",
+   "got": "ice",
+   "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "pr1202_object_with_guard_returned_ok",
+   "got": "ice",
+   "report": "#1202, without the new checker too"
+  },
+  {
+   "name": "i1411_callable_copies_enum",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_enum",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_enum_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_text",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_text_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_reference",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1351_callable_keeps_reference_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "i1417_base_gets_text",
+   "got": "unsupported",
+   "report": "not judged yet: a base initializer without its instruction, a call of a body that is not covered"
+  },
+  {
+   "name": "i1417_base_gets_text_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a base initializer without its instruction, a call of a body that is not covered"
+  },
+  {
+   "name": "i1417_base_gets_reference",
+   "got": "unsupported",
+   "report": "not judged yet: a base initializer without its instruction, a call of a body that is not covered"
+  },
+  {
+   "name": "i1417_base_gets_reference_ok",
+   "got": "ice",
+   "report": "#1417, without the new checker too"
+  },
+  {
+   "name": "i1417_base_arguments_conflict",
+   "got": "unsupported",
+   "report": "not judged yet: a base initializer without its instruction"
+  },
+  {
+   "name": "i1417_base_arguments_conflict_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a base initializer without its instruction, a call of a body that is not covered"
+  },
+  {
+   "name": "i1422_call_base_field",
+   "got": "ice",
+   "report": "#1422, without the new checker too"
+  },
+  {
+   "name": "i1422_call_base_field_ok",
+   "got": "ice",
+   "report": "#1422, without the new checker too"
+  },
+  {
+   "name": "i1422_call_member_method",
+   "got": "ice",
+   "report": "#1422, without the new checker too"
+  },
+  {
+   "name": "i1422_call_member_method_ok",
+   "got": "ice",
+   "report": "#1422, without the new checker too"
+  },
+  {
+   "name": "i1422_call_nested_field",
+   "got": "ice",
+   "report": "#1422, without the new checker too"
+  },
+  {
+   "name": "i1422_call_nested_field_ok",
+   "got": "ice",
+   "report": "#1422, without the new checker too"
+  },
+  {
+   "name": "i1438_destructor_beside_method",
+   "got": "not reached",
+   "report": "#1438"
+  },
+  {
+   "name": "i1202_kept_in_nested_list_owner_dies",
+   "got": "ice",
+   "report": "#1394"
+  },
+  {
+   "name": "raw_pointer_reference_returned",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "raw_pointer_reference_returned_ok",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "global_store_of_literal_ok",
+   "got": "unsupported",
+   "report": "RFC 0021: a read of a mutable global is not covered yet"
+  },
+  {
+   "name": "global_store_of_dead_text",
+   "got": "unsupported",
+   "report": "RFC 0021: a read of a mutable global is not covered yet"
+  },
+  {
+   "name": "global_store_then_reset",
+   "got": "unsupported",
+   "report": "RFC 0021: a read of a mutable global is not covered yet"
+  },
+  {
+   "name": "i1456_named_list_span_kept_ok",
+   "got": "ice",
+   "report": "#1462, without the new checker too"
+  },
+  {
+   "name": "i1456_named_list_span_kept_by_function_ok",
+   "got": "ice",
+   "report": "#1462, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc11_one_body_for_all_callers",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "reviewer/lc2_base_caller_ok",
+   "got": "ice",
+   "report": "#1361, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc2_cross_boxes_ok",
+   "got": "ice",
+   "report": "#1339, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc2_generic_move_ok",
+   "got": "ice",
+   "report": "#1339, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc2_payload_caller_ok",
+   "got": "ice",
+   "report": "#1294, #1171, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc3_array_local",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc3_array_param_ok",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc3_async_frame_local_ok",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc3_async_task_ok",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc3_async_task_owner_changed",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc3_param_into_box_ok",
+   "got": "ice",
+   "report": "#1339, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc3_param_into_user_box_ok",
+   "got": "ice",
+   "report": "#1339, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc4_mut_ref_invariant_ok",
+   "got": "ice",
+   "report": "#1339, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc6_async_local_return",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc6_async_param_return_ok",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc6_local_ref_return",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "reviewer/lc6_unrelated_return",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2127)"
+  },
+  {
+   "name": "reviewer/lc7_async_add_caller_dead",
+   "got": "unsupported",
+   "report": "async functions are not judged yet"
+  },
+  {
+   "name": "reviewer/lc7_async_add_ok",
+   "got": "ice",
+   "report": "#1362, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_caller_dead",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2067)"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_ok",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2067)"
+  },
+  {
+   "name": "reviewer/lc7_through_function_value",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc7_through_function_value_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc8_erased_collector_dropck",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc8_erased_collector_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc8_erased_looker_ok",
+   "got": "ice",
+   "report": "#1363, without the new checker too"
+  },
+  {
+   "name": "reviewer/lc9_capture_copy_via_function_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_capture_store_via_function",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_generic_run_type_args",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_generic_run_type_args_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_generic_target_shared_t",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_generic_target_shared_t_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_override_result_from_param",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "reviewer/lc9_stored_callable_member",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "reviewer/lc9_stored_callable_member_ok",
+   "got": "unsupported",
+   "report": "closures and stored callables are not judged yet"
+  },
+  {
+   "name": "rule_static_in_field_initializer_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a lifetime written in the body"
+  },
+  {
+   "name": "rule_computed_type_names_lifetime",
+   "got": "unsupported",
+   "report": "not judged yet: a computed type's input names a lifetime"
+  },
+  {
+   "name": "rule_computed_type_names_lifetime_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a computed type's input names a lifetime"
+  },
+  {
+   "name": "rule_destroyed_below_many_levels",
+   "got": "unsupported",
+   "report": "not judged yet: a type whose parts nest too deeply"
+  },
+  {
+   "name": "rule_destroyed_below_many_levels_ok",
+   "got": "unsupported",
+   "report": "not judged yet: a type whose parts nest too deeply"
+  },
+  {
+   "name": "rule_operator_changes_operand",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "rule_operator_changes_operand_reference",
+   "got": "not reached",
+   "report": "refused before the checker (GTI-S2017)"
+  },
+  {
+   "name": "i1508_own_storage_scope",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_moved",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_grown",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_scope_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_moved_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_grown_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_field_ok",
+   "got": "ice",
+   "report": "#1373, without the new checker too"
+  },
+  {
+   "name": "i1508_own_storage_view_grown_ok",
+   "got": "ice",
+   "report": "#1214, without the new checker too"
+  },
+  {
+   "name": "i1511_restored_reader",
+   "got": "unsupported",
+   "report": "restoring an erased object is not supported yet"
+  },
+  {
+   "name": "i1511_restored_reader_ok",
+   "got": "unsupported",
+   "report": "restoring an erased object is not supported yet"
+  },
+  {
+   "name": "i1511_restored_with_free_lifetime_ok",
+   "got": "unsupported",
+   "report": "restoring an erased object is not supported yet"
+  },
+  {
+   "name": "i1514_function_pointer_loses_static",
+   "got": "unsupported",
+   "report": "a call through std::function_ptr is not supported yet"
+  },
+  {
+   "name": "i1514_function_pointer_loses_static_ok",
+   "got": "unsupported",
+   "report": "a call through std::function_ptr is not supported yet"
+  },
+  {
+   "name": "i1537_kept_callback",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1537_kept_callback_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_callback_value",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_callback_value_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_c_calls_argument",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1538_c_calls_argument_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1557_view_in_unjoined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_unjoined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_view_in_joined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_joined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_leaked_pool",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_blocking_job",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_exit_callback",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_literal_in_unjoined_thread_ok",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1558_element_added_later",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1558_element_added_later_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1559_borrow_of_later_global",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1559_borrow_of_earlier_global",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1559_borrow_of_plain_global_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1566_read_before_end_move_in",
+   "got": "ice",
+   "report": "#1566"
   }
  ]
 }

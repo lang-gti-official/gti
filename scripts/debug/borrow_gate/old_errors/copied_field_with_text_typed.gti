@@ -1,0 +1,13 @@
+import std.string;
+import std.string_view;
+
+class Name { public: std::string_view text; Name(std::string_view text) : text(text) {} };
+class Pair { public: Name first; Name second; Pair(Name first, Name second) : first(first), second(second) {} };
+int main() {
+  mut std::string owner{"abc"};
+  Name name{owner.view()};
+  Pair pair{name, name};
+  Name copy = pair.first;
+  int size = int(copy.text.size());
+  return size == 3 ? 0 : 1;
+}

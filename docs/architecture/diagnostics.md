@@ -64,7 +64,9 @@ Misplaced `async` and `await` used as a name are parser diagnostics
 - `GTI-S2132` marks an `await` that is not directly inside an async function
   or async lambda.
 - `GTI-S2133` rejects an async function's result that is or holds a task, and
-  an async lambda's result that is a reference or text or holds a borrow. A
+  an async lambda's result that is a reference or text or holds a borrow. It
+  also rejects an async function's or lambda's result that holds borrows only
+  in its elements, such as a `std::vector` of borrowing values. A
   generic function's result is reported at the call whose type arguments make
   it one. An awaited result whose borrows the body's carrier flow cannot name
   is `GTI-S2017` at the `await`.
@@ -326,6 +328,25 @@ An immediately enclosing generic request is also related when it differs from th
 outer request. This provenance follows concrete discovery across included files;
 it does not rely on standard-library names or alter instance identity or limits.
 Named call anchors highlight the callee, not the closing argument parenthesis.
+
+### RFC 0021 diagnostic comparison
+
+The region checker can translate a judgment of the current HIR and MIR into
+structured diagnostics. A live borrow conflict uses `GTI-S2017`, an escape
+uses `GTI-S2045`, and a missing lifetime relation uses `GTI-S2127`. Each
+diagnostic identifies the conflicting use, the origin and the shortest
+reported path between them. A missing judgment is `GTI-S2145`. A solver
+answer refused by its independent verifier remains an internal error.
+
+This conversion is for validation while the existing checker decides
+compilation. With proof hints requested, a diagnostic also identifies the
+compilation, body and source of the borrow. The comparison report records the
+corresponding fields, concrete instances used by constant evaluation, and
+definitions omitted from the checked MIR. Only judged bodies receive an
+instance line paired with a verdict. Separate inventory lines distinguish
+empty bodies, hosted startup, external declarations, omitted definitions and
+unjudged code. These lines never certify execution. A declaration name alone cannot
+stand in for an instance or a checked definition.
 
 ## Terminal colour
 

@@ -1,0 +1,25 @@
+// #1508: The payload of an enum points into a list of the owner, but gets the lifetime of what the owner borrows. The owner is moved away first.
+import std.utility;
+import std.vector;
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::some(auto& value): return value;
+  }
+}
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut std::vector<int> numbers{};
+  Own(int&<a> link) : link(link) { this.numbers.push_back(3); }
+};
+Slot<a> make<lifetime a>(Own<a>& own) { return Slot<_>::some(own.numbers[0u64]); }
+void take(Own own) {}
+int main() {
+  int n = 3;
+  mut Own<_> own{n};
+  Slot<_> slot = make(own);
+  take(std::move(own));
+  return read(slot) - 3;
+}

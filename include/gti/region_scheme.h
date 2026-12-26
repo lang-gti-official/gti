@@ -122,6 +122,11 @@ enum class RegionVariance : std::uint8_t {
   Invariant,
 };
 
+// Combine all uses of a slot. Each step in variance inference may only
+// retain or strengthen its constraints.
+[[nodiscard]] RegionVariance joinRegionVariance(RegionVariance left,
+                                                RegionVariance right);
+
 enum class SchemeRegionKind : std::uint8_t {
   Static,
   // Written by the declaration or its enclosing class.

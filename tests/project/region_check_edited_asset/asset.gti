@@ -1,0 +1,12 @@
+export module asset;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr number(std::syntax::tokens input) {
+    auto inner = std::syntax::slice(input, 1u64, 2u64);
+    auto path = std::syntax::string_value(std::syntax::read_string_literal(inner, 0u64));
+    auto at = std::syntax::location(inner, 0u64, 1u64);
+    auto file = std::macro::caller().read(path);
+    if (file) return std::syntax::parse(std::syntax::literal(file->contents(), at));
+    return std::syntax::parse(std::syntax::literal("1", at));
+}
