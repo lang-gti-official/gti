@@ -18256,6 +18256,30 @@ private:
         emitTemporaryDrops(incomingTemporaryDrops, wait, boundary->statement);
         endSemanticLoansIfActive(consumed, boundary->statement);
       }
+      // A residual returns from the function, even inside a scoped result.
+      // Its own full expression ended above. At each enclosing boundary,
+      // first retire the region's locals (they may borrow an outer temporary),
+      // then the interrupted expression's loans and temporary owners. The
+      // ordinary continuation still needs the original entry snapshots.
+      for (std::size_t depth = resultRegions.size(); depth > 0; --depth) {
+        const auto &region = resultRegions[depth - 1];
+        const auto keep = region.incomingScopes.size();
+        const auto expression = region.value->fullExpression;
+        const auto outerScopes = fullExpressionScopeBaselines.find(expression);
+        const auto outerDrops =
+            fullExpressionTemporaryBaselines.find(expression);
+        if (keep > scopes.size() ||
+            outerScopes == fullExpressionScopeBaselines.end() ||
+            outerDrops == fullExpressionTemporaryBaselines.end() ||
+            outerScopes->second.size() != keep) {
+          valid = false;
+          return;
+        }
+        emitScopeExit(keep);
+        scopes.resize(keep);
+        endReturnExpressionLoans(outerScopes->second);
+        emitTemporaryDrops(outerDrops->second, region.value->id, 0, 0, true);
+      }
       emitScopeExit(0);
       publishReturnOwnership(returnedValue);
       pendingReturnDrop = enclosingPendingReturnDrop;
