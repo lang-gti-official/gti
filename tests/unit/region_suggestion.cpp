@@ -274,3 +274,79 @@ GTI_UNIT_TEST(region_suggestion_for_a_consumed_object) {
   }
   return failures == 0 ? 0 : 1;
 }
+
+// An unjudged callee can explain the first store. Its relation must not be
+// offered as a repair for the independent error that survives in the caller.
+GTI_UNIT_TEST(region_suggestion_uncertain_relation) {
+  const std::string source = R"(
+class View<lifetime a> { public: int&<a> value; View(int&<a> v) : value(v) {} };
+class Slot<lifetime a> { public: mut View<a> value; Slot(View<a> v) : value(v) {} };
+void unsure<B>(B from) { int seen = 1; }
+void two<lifetime a>(mut Slot<a>& to, View<_> first, View<_> second) {
+  unsure(first);
+  to.value = first;
+  to.value = second;
+}
+void independent<lifetime a>(mut Slot<a>& to, View<_> first, View<_> second) {
+  unsure(first);
+  to.value = second;
+}
+void onlyUncertain<lifetime a>(mut Slot<a>& to, View<_> first) {
+  unsure(first);
+  to.value = first;
+}
+int main() { return 0; }
+)";
+  RegionCheckReport report;
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &d) { return d.code == "GTI-S2127"; };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    MirProgram partial = mir;
+    auto &missing =
+        const_cast<std::vector<MirBodyAddress> &>(partial.incompleteBodies());
+    for (const HirFunctionInstance &f : hir.functionInstances())
+      if (f.source && f.source->name().lexeme == "unsure")
+        missing.push_back({MirBodyKind::Function, f.id});
+    report = checkRegions(hir, partial, schemes);
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result =
+      Frontend(options).analyze(std::filesystem::current_path() / "main.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  bool missing = false, filtered = false, independent = false,
+       uncertain = false;
+  for (const auto &body : report.bodies) {
+    const bool second =
+        body.verdict == RegionVerdict::Rejected && body.errors.size() == 1 &&
+        body.errors[0].message.contains("lifetime #3 must outlive");
+    if (body.name == "unsure")
+      missing =
+          body.verdict == RegionVerdict::Unsupported &&
+          body.unsupported.contains("a body that was not lowered completely");
+    if (body.name == "two")
+      filtered = second && body.suggestion &&
+                 body.suggestion->declarations.empty() &&
+                 body.suggestion->none.contains("uncovered callee");
+    if (body.name == "independent" && second && body.suggestion) {
+      const auto edit = writeSuggestion(*body.suggestion, result.sources);
+      independent =
+          edit && edit->heads.size() == 1 &&
+          edit->heads[0].text.contains("View<_> first, View<a> second");
+    }
+    if (body.name == "onlyUncertain")
+      uncertain =
+          body.verdict == RegionVerdict::Unsupported && !body.suggestion;
+  }
+  if (missing && filtered && independent && uncertain &&
+      regionInternalErrors(report).empty())
+    return 0;
+  std::cerr << formatRegionReport(report, true) << "missing " << missing
+            << ", filtered " << filtered << ", independent " << independent
+            << ", uncertain " << uncertain << '\n';
+  return 1;
+}
