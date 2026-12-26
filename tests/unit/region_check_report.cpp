@@ -1320,7 +1320,7 @@ GTI_UNIT_TEST(region_check_source_identity) {
 GTI_UNIT_TEST(region_check_generic_arguments) {
   const std::string source = R"GTI(
 struct View<lifetime a> { int&<a> value; };
-class Box<T> { public: int use() { return 0; } };
+class Box<T> { public: Box() = default; int use() { return 0; } };
 int generic<T>(int value) { return value; }
 int ordinary(int& value) { return value; }
 int main() {
