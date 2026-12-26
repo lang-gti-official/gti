@@ -1,6 +1,7 @@
 // The object stays borrowed while the local reference is used (rustc: E0502, E0506,
 // E0505 and E0597).
 //@ check-fail
+//@ error-limit: 100
 import std.string;
 import std.utility;
 import std.vector;
@@ -27,7 +28,7 @@ public:
 
 std::string& named_text(Named<_>& own) { return own.text; }
 int named_text_changed() {
-  mut int a = 5;
+  int a = 5;
   mut Named<_> own{a};
   std::string& r = named_text(own);
   own.text.push_back('x');  //~ ERROR GTI-S2017
@@ -35,14 +36,14 @@ int named_text_changed() {
 }
 int named_text_source() {
   mut int a = 5;
-  mut Named<_> own{a};
+  Named<_> own{a};
   std::string& r = named_text(own);
   a = 9;  //~ ERROR GTI-S2017
   return (r[0u64] == 'a' ? 1 : 7) + own.at;
 }
 int named_text_moved() {
-  mut int a = 5;
-  mut Named<_> own{a};
+  int a = 5;
+  Named<_> own{a};
   std::string& r = named_text(own);
   auto other = std::move(own);  //~ ERROR GTI-S2017
   return r[0u64] == 'a' ? 1 : 7;
@@ -71,7 +72,7 @@ int named_text_writable_moved() {
 }
 std::vector<int>& named_list(Named<_>& own) { return own.list; }
 int named_list_changed() {
-  mut int a = 5;
+  int a = 5;
   mut Named<_> own{a};
   std::vector<int>& r = named_list(own);
   own.list.push_back(4);  //~ ERROR GTI-S2017
@@ -79,14 +80,14 @@ int named_list_changed() {
 }
 int named_list_source() {
   mut int a = 5;
-  mut Named<_> own{a};
+  Named<_> own{a};
   std::vector<int>& r = named_list(own);
   a = 9;  //~ ERROR GTI-S2017
   return (r[0u64]) + own.at;
 }
 int named_list_moved() {
-  mut int a = 5;
-  mut Named<_> own{a};
+  int a = 5;
+  Named<_> own{a};
   std::vector<int>& r = named_list(own);
   auto other = std::move(own);  //~ ERROR GTI-S2017
   return r[0u64];
@@ -115,25 +116,25 @@ int named_list_writable_moved() {
 }
 std::string& named2_text(Named2<_, _>& own) { return own.text; }
 int named2_text_changed() {
-  mut int a = 5;
-  mut int b = 6;
+  int a = 5;
+  int b = 6;
   mut Named2<_, _> own{a, b};
   std::string& r = named2_text(own);
   own.text.push_back('x');  //~ ERROR GTI-S2017
   return r[0u64] == 'a' ? 1 : 7;
 }
 int named2_text_source() {
-  mut int a = 5;
+  int a = 5;
   mut int b = 6;
-  mut Named2<_, _> own{a, b};
+  Named2<_, _> own{a, b};
   std::string& r = named2_text(own);
   b = 9;  //~ ERROR GTI-S2017
   return (r[0u64] == 'a' ? 1 : 7) + own.at;
 }
 int named2_text_moved() {
-  mut int a = 5;
-  mut int b = 6;
-  mut Named2<_, _> own{a, b};
+  int a = 5;
+  int b = 6;
+  Named2<_, _> own{a, b};
   std::string& r = named2_text(own);
   auto other = std::move(own);  //~ ERROR GTI-S2017
   return r[0u64] == 'a' ? 1 : 7;
@@ -141,7 +142,7 @@ int named2_text_moved() {
 mut std::string& named2_text_writable(mut Named2<_, _>& own) { return own.text; }
 int named2_text_writable_changed() {
   mut int a = 5;
-  mut int b = 6;
+  int b = 6;
   mut Named2<_, _> own{a, b};
   mut std::string& r = named2_text_writable(own);
   own.text.push_back('x');  //~ ERROR GTI-S2017
@@ -157,7 +158,7 @@ int named2_text_writable_source() {
 }
 int named2_text_writable_moved() {
   mut int a = 5;
-  mut int b = 6;
+  int b = 6;
   mut Named2<_, _> own{a, b};
   mut std::string& r = named2_text_writable(own);
   auto other = std::move(own);  //~ ERROR GTI-S2017
@@ -165,25 +166,25 @@ int named2_text_writable_moved() {
 }
 std::vector<int>& named2_list(Named2<_, _>& own) { return own.list; }
 int named2_list_changed() {
-  mut int a = 5;
-  mut int b = 6;
+  int a = 5;
+  int b = 6;
   mut Named2<_, _> own{a, b};
   std::vector<int>& r = named2_list(own);
   own.list.push_back(4);  //~ ERROR GTI-S2017
   return r[0u64];
 }
 int named2_list_source() {
-  mut int a = 5;
+  int a = 5;
   mut int b = 6;
-  mut Named2<_, _> own{a, b};
+  Named2<_, _> own{a, b};
   std::vector<int>& r = named2_list(own);
   b = 9;  //~ ERROR GTI-S2017
   return (r[0u64]) + own.at;
 }
 int named2_list_moved() {
-  mut int a = 5;
-  mut int b = 6;
-  mut Named2<_, _> own{a, b};
+  int a = 5;
+  int b = 6;
+  Named2<_, _> own{a, b};
   std::vector<int>& r = named2_list(own);
   auto other = std::move(own);  //~ ERROR GTI-S2017
   return r[0u64];
@@ -191,7 +192,7 @@ int named2_list_moved() {
 mut std::vector<int>& named2_list_writable(mut Named2<_, _>& own) { return own.list; }
 int named2_list_writable_changed() {
   mut int a = 5;
-  mut int b = 6;
+  int b = 6;
   mut Named2<_, _> own{a, b};
   mut std::vector<int>& r = named2_list_writable(own);
   own.list.push_back(4);  //~ ERROR GTI-S2017
@@ -207,7 +208,7 @@ int named2_list_writable_source() {
 }
 int named2_list_writable_moved() {
   mut int a = 5;
-  mut int b = 6;
+  int b = 6;
   mut Named2<_, _> own{a, b};
   mut std::vector<int>& r = named2_list_writable(own);
   auto other = std::move(own);  //~ ERROR GTI-S2017
