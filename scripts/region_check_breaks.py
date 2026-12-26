@@ -406,7 +406,7 @@ brk("a row says nothing about its signature's numbering", TYPES,
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,
     '          step.id != 0 && (step.kind', '          !BROKEN && step.id != 0 && (step.kind')
 brk('what a closure captured is looked for outside it', BODY,
-    'source && (!source->projections.empty() || source->capture != 0)', 'source && (!source->projections.empty() || (!BROKEN && source->capture != 0))')
+    'source && (!source->projections.empty() || isCaptured(*source))', 'source && (!source->projections.empty() || (!BROKEN && isCaptured(*source)))')
 brk('a captured variable without its closure is a variable of its own', BODY,
     '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
     unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
@@ -426,6 +426,9 @@ brk('a body does not know every function that it calls', CHECKED,
 brk("a lifetime in a specialization's pattern is not the object's", TYPES,
     '      if (!substitution.regions.contains(region)) {',
     '      if (BROKEN || !substitution.regions.contains(region)) {')
+
+brk('nobody looks for a captured variable in its closure', BODY,
+    'return place.capture != 0; }', 'return !BROKEN && place.capture != 0; }')
 
 
 def broken_sources():
