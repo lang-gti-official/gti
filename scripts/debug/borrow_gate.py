@@ -423,7 +423,9 @@ class Gate:
         every = [{**site, **one} for site in messages for one in site.get("messages") or [site]]
         self.problems += self.programs_of_old_errors(every)
         kinds = Counter(one["class"] for one in every)
-        print(f"  today's messages: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unreachable']} are never reported, {kinds['unclear']} are about borrows but have no verdict yet; "
+        shared = Counter((one["code"], one["text"]) for one in every)
+        print(f"  old_errors.json has {len(every)} messages of today's compiler: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unclear']} are unclear "
+              f"(about borrows, no verdict yet), {kinds['unreachable']} are unreachable; {sum(n > 1 for n in shared.values())} are reported by two functions; "
               f"{len(changed)} changed")
         nothing = [one for one in every if one["class"] == "unclear" and not one.get("verdicts")]
         print(f"  {len(nothing)} of those have no verdict because no program reaches them, or only one that today's compiler has to stop"
