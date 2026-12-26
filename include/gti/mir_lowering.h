@@ -20,6 +20,9 @@ struct MirLoweringError {
   // Set when the verifier rejected the source program's borrows rather than
   // finding an internal inconsistency.
   MirBorrowRejection borrow;
+  // Construction can stop before completing a body. Only a verifier
+  // judgment supplies a more specific obligation for the failed proof.
+  MirVerificationObligation obligation = MirVerificationObligation::Structure;
   // Conflict explanation: where the overlapping loan was created and the
   // first later use that keeps it live past the rejected access.
   std::optional<SourceSpan> loanOrigin;

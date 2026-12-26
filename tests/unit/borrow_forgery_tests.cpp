@@ -1559,12 +1559,15 @@ int main() { return 0; }
           std::rotate(end, end + 1, block.instructions.end());
       }
       const auto checked = lang::verifyMirProgram(rooted);
-      expect(std::any_of(checked.errors.begin(), checked.errors.end(),
-                         [&](const auto &error) {
-                           return error.borrow.loan == loan.id &&
-                                  error.borrow.kind ==
-                                      lang::MirBorrowRejectionKind::Conflict;
-                         }),
+      expect(std::any_of(
+                 checked.errors.begin(), checked.errors.end(),
+                 [&](const auto &error) {
+                   return error.borrow.loan == loan.id &&
+                          error.obligation() ==
+                              lang::MirVerificationObligation::BorrowRule &&
+                          error.borrow.kind ==
+                              lang::MirBorrowRejectionKind::Conflict;
+                 }),
              "a shared stored accessor protects its owner without its "
              "suspended-owner chain");
       ++checkedSharedAccessors;
@@ -2874,15 +2877,21 @@ int main() {
     ++forgedGet.returnBorrowPlace->root;
     const lang::MirVerificationResult forgedResult =
         lang::verifyMirProgram(forged);
-    expect(!forgedResult.valid() &&
-               std::any_of(forgedResult.errors.begin(),
-                           forgedResult.errors.end(),
-                           [](const lang::MirVerificationError &error) {
-                             return error.message.find(
-                                        "summarized static storage place") !=
-                                    std::string::npos;
-                           }),
-           "the MIR verifier should reject a forged global return origin");
+    expect(
+        !forgedResult.valid() &&
+            std::any_of(
+                forgedResult.errors.begin(), forgedResult.errors.end(),
+                [&](const lang::MirVerificationError &error) {
+                  return error.bodyKind == lang::MirBodyKind::Function &&
+                         error.owner == forgedGet.id &&
+                         error.obligation() ==
+                             lang::MirVerificationObligation::OwnerEvidence &&
+                         error.message.find(
+                             "global-dependent return does not originate from "
+                             "the summarized static storage place") !=
+                             std::string::npos;
+                }),
+        "the MIR verifier should reject a forged global return origin");
   }
 
   std::size_t globalCalls = 0;
@@ -5915,6 +5924,8 @@ int main() {
               [&](const auto &error) {
                 return error.bodyKind == MirBodyKind::Function &&
                        error.owner == helper->id &&
+                       error.obligation() ==
+                           MirVerificationObligation::BorrowRule &&
                        error.message.find(
                            "argument-dependent return does not originate") !=
                            std::string::npos;

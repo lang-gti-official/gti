@@ -27032,6 +27032,7 @@ MirBody MirLowerer::lowerBody(
            .source = rejectedAt,
            .message = error.message,
            .borrow = error.borrow,
+           .obligation = error.obligation(),
            .loanOrigin = loanOrigin,
            .laterUse = laterUse,
            .laterIteration = laterIteration,

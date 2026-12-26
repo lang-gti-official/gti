@@ -32,7 +32,8 @@ GTI_UNIT_TEST(mir_unchanged_body_verification) {
                full.errors, edited.errors, [](const auto &a, const auto &b) {
                  return a.bodyKind == b.bodyKind && a.owner == b.owner &&
                         a.block == b.block && a.instruction == b.instruction &&
-                        a.message == b.message && a.borrow == b.borrow;
+                        a.message == b.message && a.borrow == b.borrow &&
+                        a.obligation() == b.obligation();
                });
   };
 
@@ -113,7 +114,8 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
   const auto sameError = [](const auto &a, const auto &b) {
     return a.bodyKind == b.bodyKind && a.owner == b.owner &&
            a.block == b.block && a.instruction == b.instruction &&
-           a.message == b.message && a.borrow == b.borrow;
+           a.message == b.message && a.borrow == b.borrow &&
+           a.obligation() == b.obligation();
   };
   if (full.valid() ||
       !std::ranges::equal(full.errors, cold.report.inputVerification.errors,
