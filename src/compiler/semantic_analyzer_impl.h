@@ -396,7 +396,14 @@ public:
   // Whether specializedLambdaCalls is filled.
   bool recordsLambdaSchemes = false;
   // Workers share the request's StagedConstantResults, which carries it.
-  SemanticVisitor::ConstantProgramObserver onConstantProgram;
+  std::shared_ptr<HirConstantInstances> constantInstances;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const {
+    std::vector<GenericBody> found;
+    for (const SourceUnit &unit : sourceGraph->sourceUnits())
+      if (!sourceGraph->isCompilerTrusted(unit.id))
+        model().collectGenericBodies(unit.id, found);
+    return found;
+  }
   SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
@@ -2501,7 +2508,7 @@ private:
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
-    SemanticVisitor::ConstantProgramObserver onProgram;
+    std::shared_ptr<HirConstantInstances> instances;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
