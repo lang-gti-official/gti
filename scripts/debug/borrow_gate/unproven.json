@@ -136,7 +136,16 @@
   "Unit tests of the place that makes the verdict of a body. With the setting each of these must stop the compiler: a body with a reason for no verdict; a failed verification of the solution; a body, or a program, without any report.",
   "A unit test of the case in which the reasons are cleared, because the body has errors that are certain: the reasons are gone and the verdict is `rejected`.",
   "Unit tests of what comes after the verdict: a body that the solver accepts and whose written lifetimes can't be read, and one that it accepts and that was not lowered completely. With the setting both must stop the compiler, and a break that leaves out this step has to fail both.",
-  "Each reason in the checker's source that a program can cause has a program here. The gate lists the reasons that have neither a program nor a unit test; the others there are about MIR that no program makes."
+  "Each reason in the checker's source that a program can cause has a program here. The gate lists the reasons that have neither a program nor a unit test; the others there are about MIR that no program makes.",
+  "No message in borrow_gate/old_errors.json is `unclear`. Each is about borrows and its programs end with an internal error or as unsupported today, or no program reaches it. The gate counts them.",
+  "A code of its own for each rule about mutability and temporaries that shares GTI-S2017 with the borrow errors (`split` in borrow_gate/rules_that_stay.json). Until then, replacing GTI-S2017 loses these rules.",
+  "A verdict on what a call through a pointer or an erased callable returns, or GTI-S2093 and GTI-S2045 stay for these calls (`until` in the same file).",
+  "A decision about the rules that are lost at the switch (`lost` in the same file): a second `lock()` in the same function while the first guard lives compiles then, and waits for itself.",
+  "Bodies that read only constants are judged like any other.",
+  "Part D changes what an unwritten lifetime means in signatures, conversions, calls and bodies in one step. A call through a pointer isn't opened before it.",
+  "The library's `mutable_span` says that its results can't outlive what it views (PR #1523). Until then its `subspan`, `first` and `last` are rejected, and so is `*` of the mutable cursors of `map` and `unordered_map`, which every loop that changes their values uses.",
+  "No accepted program reads a global that is already destroyed (#1557, #1558, #1559). A thread that borrows for `static` stays unsupported until it is decided what happens to globals at the end. A global that borrows may only borrow from one that is destroyed after it.",
+  "A bound on a type that a program can write for what a generic function needs (#1560), or an error that says what to do instead."
  ],
  "reasons": [
   {
