@@ -11596,10 +11596,11 @@ private:
       return false;
     const auto *callee = program.findFunctionInstance(*value.functionTarget);
     return callee != nullptr &&
-           std::find(callee->storedOnlyResultParameters.begin(),
-                     callee->storedOnlyResultParameters.end(),
-                     value.borrowArgument) ==
-               callee->storedOnlyResultParameters.end() &&
+           (std::find(callee->storedOnlyResultParameters.begin(),
+                      callee->storedOnlyResultParameters.end(),
+                      value.borrowArgument) ==
+                callee->storedOnlyResultParameters.end() ||
+            opaqueBorrowsOnly(selected->type)) &&
            output.findLoan(loanForValue(arguments[value.borrowArgument])) !=
                nullptr;
   }
@@ -12026,7 +12027,9 @@ private:
         // formal's referent. Only a result written in a region that the
         // formal's type stores (`int&<a>` for `View<a>& v`) names what that
         // group refers to; the function's own check proves that such a result
-        // does not lie in the formal's storage.
+        // does not lie in the formal's storage. A container of carriers,
+        // whose elements no stored reference path reaches, has no group to
+        // name, so it is kept borrowed for that result too.
         if (argumentLendsStorage(value))
           return canonicalBorrowSource(selectedArgument);
         // A text view relayed from a reference formal's text field holds the
