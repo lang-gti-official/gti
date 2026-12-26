@@ -116,7 +116,8 @@
   {"form": "a call of the base class's version of an overridden method", "part": "inheritance", "codes": ["GTI-S2039"], "program": "class First {\nprotected:\n  mut int n = 1;\npublic:\n  First() = default;\n  virtual int read() { return this.n; }\n};\nclass Second : public First {\npublic:\n  Second() = default;\n  int read() override { return First::read(); }\n};\nint main() {\n  Second second{};\n  return second.read() - 1;\n}\n"},
   {"form": "an async method of an interface", "part": "async", "codes": ["GTI-S2131"], "program": "import std.async;\ninterface Reads {\n  async int read();\n};\nint main() { return 0; }\n"},
   {"form": "a closure in a closure that borrows what the outer one borrowed", "part": "closures", "codes": ["GTI-S2045"], "program": "int main() {\n  int n = 1;\n  auto outer = [&n]() -> int {\n    auto inner = [&n]() -> int { return n; };\n    return inner();\n  };\n  return outer() - 1;\n}\n"},
-  {"form": "a generic call operator", "part": "closures", "codes": ["GTI-P0001"], "program": "class Same {\npublic:\n  Same() = default;\n  T operator()<T>(T x) requires std::copyable<T> { return x; }\n};\nint main() {\n  Same same{};\n  return same(1) - 1;\n}\n"}
+  {"form": "a generic call operator", "part": "closures", "codes": ["GTI-P0001"], "program": "class Same {\npublic:\n  Same() = default;\n  T operator()<T>(T x) requires std::copyable<T> { return x; }\n};\nint main() {\n  Same same{};\n  return same(1) - 1;\n}\n"},
+  {"form": "an invocation pointer to a function that C defines", "part": "closures", "codes": ["GTI-S2090"], "program": "import std.functional;\n\nextern \"C\" { int abs(int value); }\n\nint main() {\n  std::function_ptr<int(int)> call{abs};\n  return call(1) - 1;\n}\n"}
  ],
  "only_rust": {
   "about": "Forms of Rust that GTI doesn't have, so no pair compares them. Nothing has to be done for the switch.",
