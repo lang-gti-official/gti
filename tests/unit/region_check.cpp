@@ -3342,6 +3342,41 @@ int main() { return directGood() + callGood() + disjoint() + fieldDisjoint() +
                {}, {}, true) != 0;
 }
 
+// A global-dependent requirement cannot repeatedly publish and retract its
+// own recursive input relation. Unrelated acyclic inference still converges.
+GTI_UNIT_TEST(region_check_global_inference_cycles) {
+  return check("recursive global inference revocation", R"(
+mut int state = 1;
+void need(int&<static> p) {}
+void direct(int& p, bool again) {
+  need(p); if (again) direct(state, false);
+}
+void second(int& p, bool again);
+void first(int& p, bool again) {
+  need(p); if (again) second(state, false);
+}
+void second(int& p, bool again) { first(p, again); }
+void directCaller(int& p) { direct(p, true); }
+void mutualCaller(int& p) { first(p, true); }
+void acyclic(int& p) { need(p); }
+void acyclicCaller(int&<static> p) { acyclic(p); }
+void acyclicBad() { int local = 1; acyclic(local); }
+int independent() { return 2; }
+int main() { return independent(); }
+)",
+               {{"direct", unsupported},
+                {"first", unsupported},
+                {"second", unsupported},
+                {"directCaller", unsupported},
+                {"mutualCaller", unsupported},
+                {"acyclic", accepted},
+                {"acyclicCaller", accepted},
+                {"acyclicBad", rejected},
+                {"independent", accepted},
+                {"main", accepted}},
+               {}, {}, true) != 0;
+}
+
 // Global mutable receivers reserve first and activate at the call, exactly as
 // local receivers do. Activation must meet previously live shared borrows.
 GTI_UNIT_TEST(region_check_global_borrow_activation) {

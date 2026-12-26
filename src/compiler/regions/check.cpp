@@ -4,7 +4,9 @@
 // A body's result depends on its callees' inferred relations, so callees come
 // first and a body is checked again when a callee's relations grow. They only
 // grow and a signature has finitely many slots, so this ends at the least
-// fixed point.
+// fixed point. A coupled ambient proof can revoke a provisional need; that
+// component is left unproven and the analysis restarts with fresh tables. The
+// permanent blocked set grows on each restart, bounding those attempts.
 
 #include "body.h"
 #include "globals.h"
@@ -131,6 +133,22 @@ public:
   }
 
   RegionCheckReport run() {
+    if (auto result = runAttempt())
+      return std::move(*result);
+    auto blocked = std::move(blockedGlobalProofs);
+    for (;;) {
+      // Rebuild every derived table, signature reference and report. Needs
+      // inferred from an abandoned global proof must not reach any caller.
+      ProgramCheck fresh(hir, program, schemes, digests);
+      fresh.blockedGlobalProofs = std::move(blocked);
+      if (auto result = fresh.runAttempt())
+        return std::move(*result);
+      blocked = std::move(fresh.blockedGlobalProofs);
+    }
+  }
+
+private:
+  std::optional<RegionCheckReport> runAttempt() {
     const std::vector<Key> order = calleesFirst();
     std::deque<Key> pending(order.begin(), order.end());
     std::set<Key> queued(order.begin(), order.end());
@@ -140,10 +158,18 @@ public:
         pending.pop_front();
         queued.erase(key);
         RegionBodyReport &report = reports[key];
-        const std::size_t before = report.inferred.size();
+        const InferredRelations before = report.inferred;
         const bool lent = lending.contains(key);
         check(key, report);
-        if (report.inferred.size() == before && lent == lending.contains(key))
+        const bool revoked = std::ranges::any_of(before, [&](const auto &need) {
+          return std::ranges::find(report.inferred, need) == report.inferred.end();
+        }) || (lent && !lending.contains(key));
+        if (revoked && globalCandidates.contains(key) &&
+            !report.unsupported.empty() && !blockedGlobalProofs.contains(key)) {
+          blockGlobalComponent(key);
+          return std::nullopt;
+        }
+        if (report.inferred == before && lent == lending.contains(key))
           continue;
         inferred[key] = report.inferred;
         for (const Key &caller : callers[key])
@@ -198,6 +224,8 @@ private:
   GlobalEffectsTable localGlobals;
   GlobalEffectsTable globalRows;
   std::set<Key> globalCandidates;
+  // This set only grows across fresh attempts, so revocation cannot loop.
+  std::set<Key> blockedGlobalProofs;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
   // cursor: their bodies lend what it refers to, and were excused nothing. One
   // that did not once stays out, so that bodies which call each other settle.
@@ -221,6 +249,29 @@ private:
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
+
+  void blockGlobalComponent(const Key &key) {
+    const auto reachable = [&](const auto &edges) {
+      std::set<Key> seen{key};
+      std::vector<Key> pending{key};
+      while (!pending.empty()) {
+        const Key next = pending.back();
+        pending.pop_back();
+        if (const auto found = edges.find(next); found != edges.end())
+          for (const Key &neighbor : found->second)
+            if (seen.insert(neighbor).second)
+              pending.push_back(neighbor);
+      }
+      return seen;
+    };
+    const auto forward = reachable(callees);
+    const auto backward = reachable(callers);
+    // Include the revoking key even if transitive ambient effects cross an
+    // otherwise singleton lifetime-call component.
+    for (const Key &member : forward)
+      if (backward.contains(member))
+        blockedGlobalProofs.insert(member);
+  }
 
   // A signature leaves relations between its unwritten lifetimes to its body.
   // Those of an unsupported body are not known, so a caller without errors is
@@ -728,6 +779,8 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    if (blockedGlobalProofs.contains(key))
+      ++report.unsupported["global effects that revoke inferred lifetime facts"];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {
@@ -756,7 +809,8 @@ private:
     const bool onlyGlobalGuard =
         generated.unsupported.size() == 1 &&
         generated.unsupported.contains(std::string(globalGuard));
-    localGlobals[key] = (generated.unsupported.empty() || onlyGlobalGuard) &&
+    localGlobals[key] = !blockedGlobalProofs.contains(key) &&
+                                (generated.unsupported.empty() || onlyGlobalGuard) &&
                                 !report.verification &&
                                 !incomplete.contains(&body)
                             ? bodyGlobalEffects(generated, solution, types, hir)
