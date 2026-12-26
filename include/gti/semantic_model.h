@@ -1002,6 +1002,8 @@ struct FunctionCodegenAttributes {
                           const FunctionCodegenAttributes &) = default;
 };
 
+struct GenericBody;
+
 struct FunctionInfo {
   FunctionId id = 0;
   SourceUnitId sourceUnit = 0;
@@ -3045,6 +3047,11 @@ public:
   };
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
+
+  // Functions, constructors and destructors of `unit` that have a body and are
+  // generic themselves or by their class.
+  void collectGenericBodies(SourceUnitId unit,
+                            std::vector<GenericBody> &found) const;
 
   // The trusted async completion hook, when the program declares one.
   [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {

@@ -1,0 +1,13 @@
+// Only a constant runs these bodies. A build after an edit somewhere else has
+// the constant's value from the build before, and judges them all the same
+// (RFC 0021).
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body four [
+stderr: region-check body twice [
+!stderr: NOT JUDGED
+$ python3 edit.py "{ return 1; }" "{ return 0 + 1; }"
+$ gti build
+stderr: region-check body four [
+stderr: region-check body twice [
+!stderr: NOT JUDGED
