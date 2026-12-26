@@ -475,6 +475,14 @@ brk('callable: generic outside slots lose contravariance', TYPES,
     '                      ? (BROKEN ? SlotKind::Callable : SlotKind::ContravariantCallable)')
 
 
+brk('stable method receiver is borrowed before arguments', BODY,
+    '      if (instruction.callInputRole == MirCallInputRole::Receiver &&',
+    '      if (!BROKEN && instruction.callInputRole == MirCallInputRole::Receiver &&')
+brk('unstable method receiver is borrowed after arguments', BODY,
+    '        if (keepsItsPlace(place)) {',
+    '        if (BROKEN || keepsItsPlace(place)) {')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

@@ -108,6 +108,13 @@ not establish that property. Named outside lifetimes retain covariance or
 contravariance; mutable paths retain invariance, and erased targets still have
 to satisfy their signature and override contracts.
 
+Receiver evaluation keeps the place selected before the arguments. A stable
+variable, field or fixed-array element is borrowed when the call consumes that
+receiver, after argument effects. Paths through retained references or owners
+keep their earlier loans, and an argument still borrowed during the call can
+conflict with the receiver. The same rule covers staged method receivers and
+operator calls.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache

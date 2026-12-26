@@ -8932,3 +8932,87 @@ int main() { return 0; }
 )",
                {{"right", accepted}});
 }
+
+// Stable method receiver paths borrow after argument effects, while an
+// argument kept through the call or an invalidated owner still conflicts.
+GTI_UNIT_TEST(region_check_method_receiver_order) {
+  return check("method receiver order", R"(
+import std.vector;
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void add(int v) mut { this.n += v; }
+  void addRef(int& v) mut { this.n += v; }
+};
+int touch(mut Item& x) { x.n = 3; return 1; }
+int& observe(Item& x) { return x.n; }
+int grow(mut std::vector<Item>& x) { x.push_back(Item()); return 1; }
+int bump(mut int& i) { i = 1; return 1; }
+void stable() { mut Item x{}; x.add(touch(x)); }
+void reference(mut Item& x) { x.add(touch(x)); }
+void array() { mut Item x[2] = {Item(), Item()}; x[0].add(touch(x[0])); }
+void indexed(mut int i) { mut Item x[2] = {Item(), Item()}; x[i].add(bump(i)); }
+void retained() { mut Item x{}; x.addRef(observe(x)); }
+void moving(mut std::vector<Item>& x) { x[0u64].add(grow(x)); }
+int main() { return 0; }
+)",
+               {{"stable", accepted},
+                {"reference", accepted},
+                {"array", accepted},
+                {"indexed", accepted},
+                {"retained", rejected},
+                {"moving", rejected}},
+               {}, {}, true);
+}
+
+// Index expressions are saved before argument effects; replacing a stable
+// object changes what its later borrow sees. Indirect paths stay protected.
+GTI_UNIT_TEST(region_check_method_receiver_identity) {
+  return check("method receiver identity", R"(
+import std.memory;
+import std.utility;
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  Item(int n) : n(n) {}
+  void add(int v) mut { this.n += v; }
+  void addRef(int& v) mut { this.n += v; }
+  int read(int v) { return this.n + v; }
+};
+int select(mut int& i) { int old = i; i += 1; return old; }
+int touch(mut Item& x) { x.n = 3; return 1; }
+int replace(mut std::unique_ptr<Item>& x) { x = std::make_unique<Item>(7); return 1; }
+int reset(mut Item& x) { x = Item(7); return 1; }
+int eat(Item x) { return x.n; }
+struct Wrap {
+  mut Item cells[2];
+  Wrap() : cells({Item(), Item()}) {}
+  mut Item& operator[](int i) mut { return this.cells[i]; }
+};
+int impureIndex() {
+  mut Item cells[2] = {Item(), Item()};
+  mut int i = 0;
+  cells[select(i)].add(touch(cells[1]));
+  return cells[0].n == 2 && cells[1].n == 3 && i == 1 ? 0 : 1;
+}
+int replacedStable() { mut Item x{}; x.add(reset(x)); return x.n == 8 ? 0 : 1; }
+int readStable() { mut Item x{}; return x.read(touch(x)) == 4 ? 0 : 1; }
+void owner(mut std::unique_ptr<Item>& x) { x->add(replace(x)); }
+void ownerNested(mut std::unique_ptr<Wrap>& x) { (*x)[0].add((x = std::make_unique<Wrap>(), 1)); }
+void overloaded(mut Wrap& x) { x[0].add(touch(x[1])); }
+class Hold<lifetime a> { public: mut Item&<a> ref; Hold(mut Item&<a> ref) : ref(ref) {} };
+int change(mut Hold& h) { h.ref.n = 4; return 1; }
+void storedReference(mut Hold& h) { h.ref.add(change(h)); }
+int main() { return impureIndex() + replacedStable() + readStable(); }
+)",
+               {{"impureIndex", accepted},
+                {"replacedStable", accepted},
+                {"readStable", accepted},
+                {"owner", rejected},
+                {"ownerNested", rejected},
+                {"overloaded", rejected},
+                {"storedReference", rejected}},
+               {}, {}, true);
+}

@@ -219,6 +219,9 @@ private:
   std::unordered_map<MirInstructionId, HirFullExpressionId> madeIn;
   std::vector<Point> exits;
   std::unordered_map<MirValueId, Reservation> reservations;
+  // Stable receiver paths are evaluated before the arguments, but their
+  // reference is borrowed only when the call uses it (LC-5).
+  std::unordered_map<MirValueId, Resolved> deferredReceivers;
   std::unordered_map<MirLoanId, Reservation> loanReservations;
   Typed declaredResult;
   bool hasResult = false;
@@ -264,6 +267,8 @@ private:
     // The operand is a place that the operation takes apart: the accesses and
     // the result speak for it.
     Place,
+    // A staged receiver saves only its place here. Its call makes the borrow.
+    DeferredReceiver,
     // The value ends here.
     Ends,
     // A record of the older analysis that nothing in the body names.
@@ -2055,6 +2060,12 @@ private:
     switch (operand.kind) {
     case MirOperandKind::Value: {
       const std::uint32_t storage = valueStorage(operand.value);
+      if (const auto deferred = deferredReceivers.find(operand.value);
+          deferred != deferredReceivers.end()) {
+        const AccessMode mode = storages[storage].typed.type.referenceAccess;
+        assign(at, storages[storage].typed, borrow(at, deferred->second, mode),
+               "a receiver after its arguments");
+      }
       use(storage, at);
       const Typed &value = storages[storage].typed;
       // A reserved mutable borrow starts with its first use, whatever uses it.
@@ -4093,6 +4104,24 @@ private:
     Typed value;
     if (borrows(instruction.callInputKind)) {
       const bool exclusive = mutates(instruction.callInputKind);
+      if (instruction.callInputRole == MirCallInputRole::Receiver &&
+          instruction.result && !instruction.destination &&
+          usesPlace(operand) && operand.place != 0) {
+        Resolved place = resolve(operand.place);
+        while (place.typed.type.kind == Kind::Reference)
+          stepThrough(place);
+        if (keepsItsPlace(place)) {
+          leaveOperands(Unrelated::Place);
+          deferredReceivers.emplace(*instruction.result, place);
+          // Only the selected place is saved. Its contents can change while
+          // the arguments run, so do not copy their slots into the reference
+          // before the later borrow reads them.
+          const std::uint32_t storage = valueStorage(*instruction.result);
+          define(storage, at);
+          leave(storages[storage].typed, Unrelated::DeferredReceiver);
+          return;
+        }
+      }
       std::optional<Reservation> reservation;
       if (operand.kind == MirOperandKind::Value) {
         leaveOperands(Unrelated::Place);
