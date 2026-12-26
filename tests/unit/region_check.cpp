@@ -9052,6 +9052,54 @@ int main() { return 0; }
                 {"doubleContraWrong", rejected}});
 }
 
+// Reverse block storage while preserving canonical block IDs and every
+// body-local reference to them. Merely reversing the vector is malformed MIR.
+void reverseBlocks(MirBody &body) {
+  const auto remap = [&](MirBlockId &id) {
+    if (id)
+      id = body.blocks.size() + 1 - id;
+  };
+  std::reverse(body.blocks.begin(), body.blocks.end());
+  remap(body.entry);
+  for (MirBlock &block : body.blocks) {
+    remap(block.id);
+    remap(block.terminator.target);
+    remap(block.terminator.elseTarget);
+    for (MirSwitchTarget &target : block.terminator.switchTargets)
+      remap(target.target);
+  }
+  for (MirFailureRecord &record : body.failureRecords) {
+    remap(record.producerBlock);
+    remap(record.parameterBlock);
+  }
+  for (MirValue &value : body.values)
+    remap(value.definitionBlock);
+  for (auto &uses : body.valueUses)
+    for (MirValueUse &use : uses) {
+      remap(use.block);
+      remap(use.edgeTarget);
+    }
+  for (MirRangeIteration &range : body.rangeIterations) {
+    remap(range.conditionEntryBlock);
+    remap(range.conditionBlock);
+    remap(range.bodyBlock);
+    remap(range.incrementBlock);
+    remap(range.cleanupBlock);
+    remap(range.exitBlock);
+  }
+  for (MirScopeEnd &end : body.scopeEnds.ends)
+    remap(end.point.block);
+  if (body.sourceDebug.tables) {
+    for (auto &end : body.sourceDebug.tables->localEnds)
+      remap(end.point.block);
+    for (auto &event : body.sourceDebug.tables->valueEvents)
+      remap(event.point.block);
+  }
+  for (const MirBlock &block : body.blocks)
+    if (body.findBlock(block.id) != &block)
+      throw std::runtime_error("noncanonical reordered block");
+}
+
 // Deferred receiver classification follows MIR definitions, including when
 // split argument blocks are stored in a different physical order.
 GTI_UNIT_TEST(region_check_method_receiver_blocks) {
@@ -9074,7 +9122,7 @@ int main() { return 0; }
   const auto reverse = [](const HirProgram &hir, MirProgram &mir) {
     for (const auto *name : {"split", "retained"}) {
       MirBody &body = bodyOf(hir, mir, name);
-      std::reverse(body.blocks.begin(), body.blocks.end());
+      reverseBlocks(body);
     }
   };
   return check("split receiver", source,
@@ -9162,4 +9210,37 @@ int main() { mut int x = 0; return slot(x); }
                      }
                  throw std::runtime_error("no parameter reborrow");
                });
+}
+
+// A split argument preserves receiver loans and reservations regardless of
+// canonical block numbering. Stored receiver paths retain their early loan.
+GTI_UNIT_TEST(region_check_split_receiver_reservations) {
+  const std::string source = R"(class Item {
+public:
+ mut int n = 1;
+ Item() = default;
+ void operator+=(int v) mut { this.n += v; }
+ void addFrom(mut int& other, int v) mut { this.n += other + v; other += 1; }
+};
+class Hold<lifetime a> { public: mut Item&<a> ref; Hold(mut Item&<a> ref) : ref(ref) {} };
+int write(mut Hold& h) { h.ref.n = 4; return 1; }
+void directSplit(mut Hold& h, bool b) { h.ref += b ? write(h) : 1; }
+void directOther(mut Hold& h, mut Hold& other, bool b) { h.ref += b ? write(other) : 1; }
+void argumentSplit(mut Item& x, mut int& other, bool b) { x.addFrom(other, b ? 1 : 2); }
+void argumentAlias(mut Item& x, bool b) { x.addFrom(x.n, b ? 1 : 2); }
+int main() { return 0; }
+)";
+  const std::vector<Expected> expected{{"directSplit", rejected},
+                                       {"directOther", accepted},
+                                       {"argumentSplit", accepted},
+                                       {"argumentAlias", rejected}};
+  return check("split reservations", source, expected, {}, {}, true) +
+         check(
+             "renumbered split reservations", source, expected,
+             [](const HirProgram &hir, MirProgram &mir) {
+               for (const auto *name : {"directSplit", "directOther",
+                                        "argumentSplit", "argumentAlias"})
+                 reverseBlocks(bodyOf(hir, mir, name));
+             },
+             {}, true);
 }

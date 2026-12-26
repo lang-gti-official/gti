@@ -1,1 +1,2 @@
 - Match staged method receivers to the experimental RFC 0021 checker's argument-before-borrow rule while preserving selected paths and indirect-owner loans.
+- Preserve direct-operator loans and reserved arguments across CFG branches and canonical block renumbering.

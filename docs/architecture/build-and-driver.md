@@ -131,7 +131,10 @@ fields or fixed-array elements after that root, is borrowed when the call
 consumes it, after argument effects. Paths through retained references or owners
 keep their earlier loans, and an argument still borrowed during the call can
 conflict with the receiver. The same rule covers staged method receivers and
-operator calls.
+operator calls. Constraint generation follows CFG reverse postorder, so block
+numbering cannot delay the definition of a receiver or a reserved argument
+until after its use. Early receiver loans are retained across every argument
+branch, including when that branch has a later block number than the call.
 
 ## Target Boundaries
 

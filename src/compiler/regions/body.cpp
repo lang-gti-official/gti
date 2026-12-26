@@ -79,6 +79,39 @@ public:
         blockOf[block.id] = static_cast<std::uint32_t>(order.size());
         order.push_back(&block);
       }
+    // Definitions dominate their uses, but their numeric block IDs need not
+    // precede them. Visit the CFG in reverse postorder so reservations and
+    // entry state exist before an instruction that uses them.
+    std::vector<const MirBlock *> postorder;
+    std::vector<bool> seen(body.blocks.size() + 1);
+    std::vector<std::pair<MirBlockId, std::size_t>> pending;
+    if (body.entry && body.entry <= body.blocks.size()) {
+      pending.emplace_back(body.entry, 0);
+      seen[body.entry] = true;
+    }
+    while (!pending.empty()) {
+      auto &[id, next] = pending.back();
+      const MirBlock *block = body.findBlock(id);
+      const auto targets = successors(block->terminator);
+      if (next < targets.size()) {
+        const MirBlockId target = targets[next++];
+        if (target && target <= body.blocks.size() && !seen[target] &&
+            blockOf[target] != unreached) {
+          seen[target] = true;
+          pending.emplace_back(target, 0);
+        }
+      } else {
+        postorder.push_back(block);
+        pending.pop_back();
+      }
+    }
+    std::reverse(postorder.begin(), postorder.end());
+    for (const MirBlock *block : order)
+      if (!seen[block->id])
+        postorder.push_back(block);
+    order = std::move(postorder);
+    for (std::size_t i = 0; i < order.size(); ++i)
+      blockOf[order[i]->id] = static_cast<std::uint32_t>(i);
     for (const MirBlock *block : order) {
       Block made;
       made.first = nextPoint();
@@ -359,9 +392,11 @@ private:
   // place the receiver is: a variable, or a part or an element of an array that
   // the variable holds by value. Any other receiver counts as borrowed before
   // its operand is made, read-only until the call as in a two-phase borrow.
-  [[nodiscard]] static bool keepsItsPlace(const Resolved &place) {
+  [[nodiscard]] bool keepsItsPlace(const Resolved &place) const {
     const auto &path = place.place.projections;
-    return !place.alternative &&
+    const Root root = storages[place.storage].root;
+    return (root == Root::Binding || root == Root::This) &&
+           !place.alternative &&
            std::all_of(path.begin() + static_cast<std::ptrdiff_t>(
                                           std::min(place.named, path.size())),
                        path.end(), [](const Projection &step) {
@@ -394,8 +429,7 @@ private:
       Resolved place = resolve(operand.place);
       while (place.typed.type.kind == Kind::Reference)
         stepThrough(place);
-      const Root root = storages[place.storage].root;
-      if ((root == Root::Binding || root == Root::This) && keepsItsPlace(place))
+      if (keepsItsPlace(place))
         return place;
     }
     return std::nullopt;
@@ -456,7 +490,7 @@ private:
       bool found = false;
       for (const MirInstruction &instruction : block.instructions) {
         if (&instruction == &call)
-          return;
+          break;
         if (found || instruction.tombstone ||
             !made.contains(instruction.hirValue))
           continue;

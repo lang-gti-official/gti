@@ -270,11 +270,10 @@ brk('the check analyses every body of the library', CHECK,
 brk('a receiver behind a stored reference is borrowed last', BODY,
     '            !keepsItsPlace(receiverPlace(call)))', '            !BROKEN && !keepsItsPlace(receiverPlace(call)))')
 brk('every receiver is borrowed before its operand', BODY,
-    '    return !place.alternative &&', '    return !BROKEN && !place.alternative &&')
+    '           !place.alternative &&', '           !BROKEN && !place.alternative &&')
 brk('an operand borrows the receiver in its first block only', BODY,
     '        earlyReceivers[instruction.id].push_back(&call);',
-    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;',
-    unnoticed='a choice evaluates its condition first, even a constant one, so the first block always runs')
+    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;')
 brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
     unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
 
@@ -478,8 +477,8 @@ brk('stable method receiver is borrowed before arguments', BODY,
     '    if (input->callInputRole == MirCallInputRole::Receiver &&',
     '    if (!BROKEN && input->callInputRole == MirCallInputRole::Receiver &&')
 brk('unstable method receiver is borrowed after arguments', BODY,
-    '&& keepsItsPlace(place))',
-    '&& (BROKEN || keepsItsPlace(place)))')
+    'if (keepsItsPlace(place))',
+    'if (BROKEN || keepsItsPlace(place))')
 
 
 brk('generic signature slot ignores inner variance', TYPES,
@@ -497,6 +496,10 @@ brk('the delayed range end receiver loses its read exception', BODY,
     '      rangeReads.emplace(end->second->id, begin->second->id);',
     '      if (!BROKEN) rangeReads.emplace(end->second->id, begin->second->id);')
 
+
+brk('receiver reservations follow numeric block order', BODY,
+    '    order = std::move(postorder);',
+    '    if (!BROKEN) order = std::move(postorder);')
 
 def broken_sources():
     texts = {}
