@@ -4,18 +4,24 @@
 #include "gti/hir.h"
 #include "unit_test.h"
 
+#include <algorithm>
+
 namespace {
 class Storage : public lang::RegionSchemeProvider {
   lang::RegionScheme empty;
 
 public:
   bool missing = false;
+  bool mutableStorage = true;
+  bool threadLocal = false;
+  bool foreignStorage = false;
   std::optional<lang::RegionStorageDeclaration>
   storageDeclaration(lang::SymbolId symbol) const override {
     if (missing)
       return std::nullopt;
     return lang::RegionStorageDeclaration{"root" + std::to_string(symbol),
-                                          true};
+                                          mutableStorage, threadLocal,
+                                          foreignStorage};
   }
   std::optional<std::string>
   storageMemberIdentity(lang::SymbolId symbol) const override {
@@ -140,6 +146,152 @@ GTI_UNIT_TEST(region_global_origins) {
   MirProgram mir;
   Storage schemes;
   TypeTable types(mir, schemes);
+  // The constraint helper rebuilds one canonical set and preserves the
+  // original global loan through ordinary local-reference child flows.
+  GeneratedBody direct;
+  direct.problem.blocks = {{0, 5, {}}};
+  direct.problem.pointCount = 6;
+  direct.problem.regions = {{.universal = true},
+                            {.variable = 0},
+                            {.variable = 1},
+                            {.universal = true}};
+  direct.problem.variables = {{{1}, {}, {1}, {}, {}, {}},
+                              {{2}, {}, {4}, {}, {}, {}}};
+  direct.problem.loans = {{1, 0, {10, {fieldPart(2)}}, false, false, true}};
+  direct.problem.flows = {{1, 1, 2}};
+  direct.flows = {{10, "a child reference"}};
+  direct.loans = {8};
+  direct.loanReferences = {{}};
+  direct.loanWidenAt = {{}};
+  direct.globalRoots = {{10, 1}};
+  direct.instructionPoints = {{20, 3}};
+  direct.globalAccesses = {
+      {3, {10, {fieldPart(3)}}, AccessKind::Write, {}, {}, 9},
+      {4,
+       {11, {{Projection::Kind::SharedReference, 0}}},
+       AccessKind::Read,
+       {{0, 2}},
+       {},
+       10}};
+  const RegionGlobalPlace borrowed{"root1", {{GlobalKind::Field, "field2"}}};
+  const RegionGlobalPlace unborrowed{"root1", {{GlobalKind::Field, "field3"}}};
+  const auto original = solve(direct.problem);
+  if (verifySolution(direct.problem, original))
+    return 35;
+  for (int variant = 0; variant < 4; ++variant) {
+    auto checked = direct;
+    RegionGlobalEffects call{.known = true};
+    if (variant < 2)
+      call.accesses.writes = {variant == 0 ? borrowed : unborrowed};
+    if (variant == 2)
+      call.accesses.writesAll = true;
+    if (variant == 3)
+      call.accesses.writesForeign = true;
+    if (!constrainGlobalBody(checked, original, {{20, call}}, types, hir))
+      return 36;
+    const auto solved = solve(checked.problem);
+    if (verifySolution(checked.problem, solved) ||
+        solved.conflicts.size() != (variant == 0 || variant == 2 ? 1u : 0u) ||
+        !solved.missing.empty() || checked.globalSources.size() != 1 ||
+        checked.problem.loans[0].place.root <= 11)
+      return 37;
+    const auto recovered = bodyGlobalLoanOrigins(checked, solved, types, hir);
+    if (!recovered.known ||
+        recovered.loans[0] != std::vector{GlobalOrigin{borrowed, false}})
+      return 38;
+    // Derived roots cannot be incrementally extended with a partial place set.
+    if (constrainGlobalBody(checked, solved, {}, types, hir))
+      return 39;
+  }
+  for (int variant = 0; variant < 4; ++variant) {
+    auto unchanged = direct;
+    RegionGlobalEffects unknown;
+    if (variant != 0)
+      unknown.known = true;
+    if (variant == 1)
+      unknown.invokesNativeCallbacks = true;
+    if (variant == 2)
+      unknown.invokesFunctionPointers = true;
+    if (variant == 3)
+      unknown.outputs = {{RegionGlobalOutput::Kind::Result, 0, borrowed}};
+    if (constrainGlobalBody(unchanged, original, {{20, unknown}}, types, hir) ||
+        unchanged.problem.loans[0].place != direct.problem.loans[0].place ||
+        unchanged.problem.regions.size() != direct.problem.regions.size() ||
+        !unchanged.problem.accesses.empty() || !unchanged.globalSources.empty())
+      return 40;
+  }
+  auto escaping = direct;
+  escaping.problem.flows.push_back({3, 2, staticRegion});
+  escaping.flows.push_back({30, "a static escape"});
+  const auto beforeEscape = solve(escaping.problem);
+  if (!constrainGlobalBody(escaping, beforeEscape, {}, types, hir))
+    return 41;
+  const auto escaped = solve(escaping.problem);
+  const Region source = escaping.globalSources.begin()->first;
+  if (verifySolution(escaping.problem, escaped) ||
+      std::ranges::none_of(escaped.missing, [&](const auto &missing) {
+        return missing.longer == source && missing.shorter == staticRegion;
+      }))
+    return 42;
+  auto forged = escaped;
+  forged.missing.clear();
+  if (!verifySolution(escaping.problem, forged))
+    return 43;
+  // A direct activation retains only its original loan authority. It cannot
+  // authorize an independent live loan of the same ambient place.
+  auto authority = direct;
+  authority.globalAccesses = {
+      {3, {10, {fieldPart(2)}}, AccessKind::Exclusive, {}, {}, 20, 0}};
+  authority.problem.loans.push_back(authority.problem.loans[0]);
+  authority.loans.push_back(9);
+  authority.loanReferences.push_back({});
+  authority.loanWidenAt.push_back({});
+  const auto beforeAuthority = solve(authority.problem);
+  if (!constrainGlobalBody(authority, beforeAuthority, {}, types, hir))
+    return 44;
+  const auto authorized = solve(authority.problem);
+  if (verifySolution(authority.problem, authorized) ||
+      authorized.conflicts.size() != 1 || authorized.conflicts[0].loan != 1)
+    return 45;
+  Storage foreignSchemes;
+  foreignSchemes.foreignStorage = true;
+  TypeTable foreignTypes(mir, foreignSchemes);
+  auto imported = direct;
+  RegionGlobalEffects foreignCall{.known = true};
+  foreignCall.accesses.writesForeign = true;
+  if (!constrainGlobalBody(imported, original, {{20, foreignCall}},
+                           foreignTypes, hir))
+    return 46;
+  const auto foreignSolution = solve(imported.problem);
+  if (verifySolution(imported.problem, foreignSolution) ||
+      foreignSolution.conflicts.size() != 1)
+    return 47;
+  Storage fixedSchemes;
+  fixedSchemes.mutableStorage = false;
+  TypeTable fixedTypes(mir, fixedSchemes);
+  auto fixedBorrow = direct;
+  if (!constrainGlobalBody(fixedBorrow, original, {}, fixedTypes, hir) ||
+      !fixedBorrow.globalSources.empty())
+    return 48;
+  Storage threadSchemes;
+  threadSchemes.mutableStorage = false;
+  threadSchemes.threadLocal = true;
+  TypeTable threadTypes(mir, threadSchemes);
+  auto threadBorrow = direct;
+  threadBorrow.problem.loans[0].local = true;
+  threadBorrow.problem.flows.push_back({3, 2, 3});
+  threadBorrow.flows.push_back({30, "a returned thread borrow"});
+  threadBorrow.problem.accesses.push_back({5, {}, AccessKind::EndBody});
+  threadBorrow.accesses.push_back({31, "the body's end"});
+  const auto threadBase = solve(threadBorrow.problem);
+  if (!constrainGlobalBody(threadBorrow, threadBase, {}, threadTypes, hir) ||
+      threadBorrow.globalSources.size() != 1 ||
+      !threadBorrow.problem.loans[0].local)
+    return 49;
+  const auto threadEnd = solve(threadBorrow.problem);
+  if (verifySolution(threadBorrow.problem, threadEnd) ||
+      threadEnd.conflicts.size() != 1 || threadEnd.missing.empty())
+    return 50;
   GeneratedBody body;
   Solution solution;
   body.globalRoots.emplace(0, 1);

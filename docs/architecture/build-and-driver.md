@@ -145,6 +145,12 @@ carrier read is retained even when the final referent is caller-owned.
 Canonical ambient-place interning uses fresh solver roots and widens mixed
 selector kinds at their common prefix. It preserves disjoint outer fields, storage
 roots and constant indices; ordinary reference flows retain the original loans.
+The constraint helper interns direct ambient loans/accesses and known invocation
+accesses as one set, preserving original origins separately from numeric selectors.
+It gives mutable, thread-local and foreign loans distinct nonstatic source
+lifetimes, leaves ordinary alias authority intact, and rejects incomplete facts
+before mutation. Its independent solver checks cover disjoint targets, escapes
+and exact activation authority; source admission is integrated separately.
 Cleanup output acquisition still needs its receiver mapping.
 Missing identities, omitted bodies, unresolved callback inventories and output
 acquisition mappings leave the global row unknown. This includes global origins

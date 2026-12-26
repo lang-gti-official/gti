@@ -33,6 +33,9 @@ struct GlobalObservedAccess {
   GlobalOrigin origin;
   AccessKind kind = AccessKind::Read;
   std::optional<LoanIndex> through;
+  // Direct ambient storage (including a reference carrier's first load), not
+  // an access whose authority comes through an ordinary local alias.
+  bool direct = false;
 };
 struct GlobalAccessOrigins {
   bool known = false;
@@ -51,6 +54,15 @@ struct GlobalAccessOrigins {
                                                     TypeTable &,
                                                     const HirProgram &);
 using GlobalEffectsTable = std::map<CalleeKey, RegionGlobalEffects>;
+// Add actual known invocation accesses to a fresh generated problem. Direct
+// ambient loans and accesses share one complete canonical place set; local
+// alias authority is unchanged. A false result leaves the body unchanged.
+// The base solution must be independently verified. Symbolic families and
+// acquisitions require their separate integration before this can accept them.
+[[nodiscard]] bool constrainGlobalBody(
+    GeneratedBody &, const Solution &,
+    const std::map<MirInstructionId, RegionGlobalEffects> &calls, TypeTable &,
+    const HirProgram &);
 struct GlobalInvocation {
   MirInstructionId instruction = 0;
   RegionGlobalEffects direct{.known = true};

@@ -86,6 +86,9 @@ struct GeneratedBody {
   std::vector<CallSlots> callSlots;
   std::map<MirInstructionId, Point> instructionPoints;
   std::map<Region, AmbientGlobalSource> globalSources;
+  // Canonical numeric places have no TypeTable selector identities. Preserve
+  // their original ambient provenance explicitly; never reconstruct a suffix.
+  std::map<LoanIndex, GlobalOrigin> canonicalGlobalLoans;
   // Caller-visible acquisition targets, separate from lifetime inference.
   // Private result copies map back to their original signature positions.
   std::map<Region, std::set<std::pair<RegionGlobalOutput::Kind, std::size_t>>>
