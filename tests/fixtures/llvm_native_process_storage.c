@@ -107,7 +107,8 @@ gti_rt_failure_terminate_v2(const gti_failure_record_v2 *record,
       : strcmp(mode, "partial-last") == 0                               ? 1
                                                                         : 2;
   assert(live_count == complete && initialized == destroyed + complete);
-  assert(!ready || tls_drained);
+  // The main thread's thread_locals end when the process exits, see after_main.
+  assert(!tls_drained);
   assert(record->abi_version == GTI_FAILURE_ABI_VERSION_V2 &&
          record->code == GTI_FAILURE_CODE_DIVISION_BY_ZERO_V1 &&
          record->detail == GTI_FAILURE_DETAIL_INTEGER_DIVISION_V1 && artifact);
