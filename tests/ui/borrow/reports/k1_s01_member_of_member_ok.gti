@@ -1,0 +1,16 @@
+// RFC 0021: The signature says so.
+//@ check-pass
+class Keep<lifetime a> {
+public:
+  int&<a> kept;
+  mut int n = 0;
+  Keep(int&<a> first) : kept(first) {}
+};
+class Store<lifetime a> {
+public:
+  mut Keep<a> keep;
+  Store(int&<a> first) : keep(Keep<a>(first)) {}
+  void add(int&<a> item) mut { this.keep = Keep<_>(item); }
+};
+int good() { int first = 1; mut Store<_> s{first}; int other = 2; s.add(other); return s.keep.kept; }
+int main() { return good() - 2; }

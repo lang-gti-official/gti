@@ -1,0 +1,33 @@
+// #1315: The enums borrow the argument.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct Box { mut int n = 1; mut int m = 5; Box() = default; };
+void take_box(Box value) {}
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+int read(Slot& c) { switch (c) {
+    case Slot::none: return 9;
+    case Slot::some(auto& value): return value;
+  } }
+void keep(mut std::vector<std::vector<Slot>>& out, int& x) {
+  int local = 1;
+  mut std::vector<Slot<_>> part{};
+  part.push_back(Slot<_>::some(x));
+  out.push_back(std::move(part));
+}
+
+int main() {
+  mut Box p{};  //~ WARN GTI-S2096
+  mut Box o{};
+  mut std::vector<std::vector<Slot<_>>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+  keep(out, o.n);
+  }
+  int seen = (out.size() > 0u64 ? 1 : 2);
+  o.n = 2;
+  return seen - 1;
+}

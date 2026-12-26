@@ -1,0 +1,2 @@
+int f<T>(int a) { auto l = [](int x) -> int { mut int y = x; int& r = y; y = 5; return r; }; return a; }
+int main() { return 0; }

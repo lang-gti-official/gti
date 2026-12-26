@@ -1,0 +1,7 @@
+import std.utility;
+class Res { int id; public: Res(int v) : id(v) {} Res(Res& o) = delete; Res(Res&& o) = default; ~Res() {} int read() { return this.id; } };
+int eat(Res r) { return r.read(); }
+enum class Data { empty, some(Res item) };
+int main() {
+  Data v = Data::some(Res(1)); switch (std::move(v)) { case Data::some: break; default: break; } switch (v) { case Data::some: return 1; default: return 0; }
+}

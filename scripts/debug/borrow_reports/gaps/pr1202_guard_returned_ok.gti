@@ -1,0 +1,20 @@
+// #1202: The guard leaves with the result, so its destructor runs in the caller.
+//@ check-pass
+import std.utility;
+import std.vector;
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Guard() { this.owner.clear(); }
+};
+Guard<a> f<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return v;
+}
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  Guard<_> r = f(x);
+  return r.owner[0u64] - 7;
+}

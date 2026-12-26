@@ -1,0 +1,4 @@
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Base { public: Base() {} virtual void put<lifetime a, lifetime b>(mut View<a>& x, View<b> y) {}  };
+class Derived : public Base { public: Derived() : Base() {} void put<lifetime a>(mut View<a>& x, View<a> y) override { x = y; } };
+int main() { return 0; }

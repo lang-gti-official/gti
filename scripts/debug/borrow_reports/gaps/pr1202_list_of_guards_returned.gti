@@ -1,0 +1,22 @@
+// #1202: The owner is changed while a guard that a function returned still refers to it.
+import std.utility;
+import std.vector;
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Guard() { this.owner.clear(); }
+};
+std::vector<Guard<a>> f<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  mut std::vector<Guard<a>> w{};
+  w.push_back(std::move(v));
+  return w;
+}
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  std::vector<Guard<_>> r = f(x);
+  x.clear();
+  return r[0u64].owner[0u64] - 7;
+}

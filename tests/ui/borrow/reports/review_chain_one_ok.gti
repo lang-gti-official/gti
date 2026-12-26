@@ -1,0 +1,20 @@
+// RFC 0021: The part belongs to the object of the caller.
+//@ check-pass
+class View<lifetime a> {
+public:
+  int&<a> borrowed;
+  mut int owned = 1;
+  View(int&<a> source) : borrowed(source) {}
+  mut int& part() mut {
+    mut int& r1 = this.owned;
+    return r1;
+  }
+};
+
+int main() {
+  int a = 4;
+  mut View<_> view{a};
+  mut int& r = view.part();
+  r = 9;
+  return r - 9;
+}

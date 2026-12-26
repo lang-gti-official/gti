@@ -1,0 +1,16 @@
+// RFC 0021 LC-3: The argument lives as long as the view.
+//@ check-pass
+import std.meta;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+void keep<lifetime a>(mut V<a>& to, std::meta::callable_return_type<V<a>()> from) {}
+int main() {
+  int x = 0;
+  mut V<_> held{x};
+  int y = 1;
+  keep(held, V<_>(y));
+  return held.n;
+}

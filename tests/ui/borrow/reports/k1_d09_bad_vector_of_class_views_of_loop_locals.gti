@@ -1,0 +1,5 @@
+// RFC 0021: A list keeps views of a loop's locals.
+//@ check-fail
+import std.vector;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+int main() { mut std::vector<View<_>> all{}; for (mut int i = 0; i < 2; ++i) { int local = i; all.push_back(View<_>(local)); } return all[0u64].get(); }  //~ ERROR GTI-S2017

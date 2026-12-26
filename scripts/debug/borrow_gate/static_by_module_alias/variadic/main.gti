@@ -1,0 +1,5 @@
+import "m.gti";
+import std.vector;
+void many<Args...>(Args... args) {}
+void f<lifetime b>(V<b> y) { many<int, V<static>>(1, y); }
+int main() { return 0; }

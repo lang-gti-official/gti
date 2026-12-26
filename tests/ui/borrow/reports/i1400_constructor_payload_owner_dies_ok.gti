@@ -1,0 +1,26 @@
+// #1400: The text belongs to the caller.
+//@ check-pass
+import std.string;
+import std.string_view;
+
+enum Found { some(std::string_view text), none };
+
+class Wrap {
+public:
+  Found found;
+  Wrap(std::string& text) : found(Found::some(text.view())) {}
+  bool same() {
+    switch (this.found) {
+      case Found::some(auto& text): return text == "a text long enough for the heap, yes";
+      case Found::none: return false;
+    }
+  }
+};
+
+Wrap make(std::string& owner) { return Wrap(owner); }
+
+int main() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  Wrap wrap = make(owner);
+  return wrap.same() ? 0 : 1;
+}

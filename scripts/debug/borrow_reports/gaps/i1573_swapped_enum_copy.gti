@@ -1,0 +1,15 @@
+// #1573: A parameter is returned with its lifetimes swapped, by a copy in a local.
+enum class Both<lifetime a, lifetime b> { none, some(int&<a> first, int&<b> second) };
+using Flip<lifetime a, lifetime b> = Both<b, a>;
+
+Both<b, a> pass<lifetime a, lifetime b>(Both<a, b> v) { auto w = v; return w; }
+
+int main() {
+  int one = 1;
+  int two = 2;
+  auto got = pass(Both<_, _>::some(one, two));
+  switch (got) {
+    case Both::none: return 1;
+    case Both::some(auto& first, auto& second): return second - first - 1;
+  }
+}

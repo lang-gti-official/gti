@@ -1,0 +1,5 @@
+import "m.gti";
+import std.vector;
+
+void f<lifetime b>(V<b> y) { mut L q{}; q.push_back(y); }
+int main() { return 0; }

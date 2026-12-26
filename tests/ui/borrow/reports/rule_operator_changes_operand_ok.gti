@@ -1,0 +1,14 @@
+// RFC 0021 LC-5: The operand is another object.
+//@ check-pass
+class Num {
+public:
+  mut int n;
+  Num(int n) : n(n) {}
+  void operator+=(Num& o) mut { this.n = this.n + o.n; }
+};
+int main() {
+  mut Num x{1};
+  Num y{1};
+  x += y;
+  return x.n - 2;
+}

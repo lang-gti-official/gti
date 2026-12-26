@@ -1,0 +1,4 @@
+constexpr bool bad<T>() { mut int x = 1; if (x == 1000) { int& r = x; x = 5; return r == 1; } return true; }
+concept c<T> = bad<T>();
+int f<c T>(T x) { return 0; }
+int main() { return f(1); }

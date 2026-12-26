@@ -1,0 +1,26 @@
+// #1411: A stored callable copies an enum that holds text from one parameter's list to another's. Its type does not say that the lists are related.
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Item { none, some(std::string_view text) };
+struct Box { mut std::vector<Item> items{}; Box() = default; };
+void copy(mut Box& from, mut Box& to) {
+  mut auto store = std::move_only_function<void(Item, mut std::vector<Item>&)>([](Item x, mut std::vector<Item>& v) -> void { v.push_back(x); });
+  store(from.items[0u64], to.items);
+}
+int main() {
+  mut Box to{};
+  {
+    std::string owner = std::string("a text long enough for the heap, yes");
+    mut Box from{};
+    from.items.push_back(Item::some(owner.view()));
+    copy(from, to);
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  switch (to.items[0u64]) {
+    case Item::some(text): return text == "a text long enough for the heap, yes" ? 0 : 1;
+    case Item::none: return 2;
+  }
+  return 3;
+}

@@ -1,0 +1,36 @@
+// A mutable range whose elements hold a borrow: the cursor is set aside while `end()` runs.
+class End { public: End() = default; };
+class Slot<lifetime a> {
+  mut Bag&<a> bag;
+public:
+  Slot(mut Bag&<a> bag) : bag(bag) {}
+  mut int& at() mut { return this.bag.slot(); }
+};
+class Cur<lifetime a> {
+  mut Slot<a> slot;
+  mut int i = 0;
+public:
+  Cur(mut Bag&<a> bag) : slot(Slot<_>(bag)) {}
+  Slot<a>& operator*() { return this.slot; }
+  mut Slot<a>& operator*() mut { return this.slot; }
+  void operator++() mut { this.i += 1; }
+  bool operator!=(End e) { return this.i < 1; }
+};
+class Bag {
+  mut int n = 1;
+public:
+  Bag() = default;
+  mut int& slot() mut { return this.n; }
+  int peek() { return this.n; }
+  Cur<this> begin_mut() mut { return Cur<_>(this); }
+  End end() { return End(); }
+};
+int main() {
+  mut Bag b{};
+  mut int k = 0;
+  for (mut auto& e : b) {
+    e.at() = 2;
+    k = b.peek() - b.peek();
+  }
+  return b.peek() + k - 2;
+}

@@ -1,0 +1,6 @@
+// #1202: A function without written lifetimes keeps a reference in the caller's list of lists.
+//@ check-pass
+import std.vector;
+class View<lifetime a> { public: int&<a> at; View(int&<a> r) : at(r) {} };
+void keep(mut std::vector<std::vector<View<_>>>& e, int& x) { mut std::vector<View<_>> l{}; l.push_back(View<_>(x)); e.push_back(std::move(l)); }
+int main() { int x = 1; mut std::vector<std::vector<View<_>>> e{}; keep(e, x); return e.size() == 1u64 ? 0 : 1; }

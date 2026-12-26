@@ -1,0 +1,7 @@
+// RFC 0021: A switch arm keeps a view of a temporary.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+int main() { std::string keep = long_text(); mut std::string_view v = keep.view(); switch (1) { case 1: v = long_text().view(); break; default: break; } return int(v.size()) - 36; }  //~ ERROR GTI-S2045

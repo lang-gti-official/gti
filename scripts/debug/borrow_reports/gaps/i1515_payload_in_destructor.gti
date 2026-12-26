@@ -1,0 +1,24 @@
+// #1515: A destructor reads the payload of an enum that ended before. The enum itself needs no destructor.
+enum class Pay { none, some(int value) };
+int&<a> inner<lifetime a>(Pay&<a> pay, int&<a> other) {
+  switch (pay) { case Pay::some(auto& v): return v; case Pay::none: return other; }
+}
+struct Holds<lifetime a> { int&<a> value; Holds(int&<a> value) : value(value) {} };
+class Reads<lifetime a> {
+public:
+  mut Holds<a> item;
+  mut int&<a> seen;
+  Reads(Holds<a> item, mut int&<a> seen) : item(item), seen(seen) {}
+  ~Reads() { this.seen = this.item.value; }
+};
+void run(int& other, mut int& seen) {
+  mut Reads<_> late = Reads<_>(Holds<_>(other), seen);
+  Pay pay = Pay::some(3);
+  late.item = Holds<_>(inner(pay, other));
+}
+int main() {
+  int other = 1;
+  mut int seen = 0;
+  run(other, seen);
+  return seen - 3;
+}

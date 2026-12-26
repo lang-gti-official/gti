@@ -1,0 +1,23 @@
+// #1202: The guard has no destructor.
+//@ check-pass
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> owner) : owner(owner) {}
+};
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+enum Found<lifetime a> { some(View<a> view), none };
+int read(Found<_>& f) { switch (f) { case Found::some(auto& v): return v.at; case Found::none: return 0; } }
+Found<a> f<lifetime a>(mut int&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return Found<a>::some(View<a>(v.owner));
+}
+int main() {
+  mut int x = 7;
+  Found<_> r = f(x);
+  return read(r) - 7;
+}

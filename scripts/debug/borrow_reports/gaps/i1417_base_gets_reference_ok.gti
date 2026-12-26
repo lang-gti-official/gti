@@ -1,0 +1,11 @@
+// #1417: The owner changes after the last read.
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Base<lifetime a> { public: View<a> item; Base(View<a> item) : item(item) {} };
+class Under<lifetime a> : public Base<a> { public: Under(int& x) : Base<a>(View<a>(x)) {} };
+int main() {
+  mut int o = 1;
+  Under<_> d{o};
+  int seen = d.item.value;
+  o = 2;
+  return seen - 1;
+}

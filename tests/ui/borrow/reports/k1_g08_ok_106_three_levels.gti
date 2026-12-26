@@ -1,0 +1,11 @@
+// RFC 0021: Two bases swap the lifetimes, and the caller's reference is returned.
+//@ check-pass
+struct Root<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Root(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+struct Swapped<lifetime a, lifetime b> : public Root<b, a> { Swapped(int&<a> first, int&<b> second) : Root<b, a>(second, first) {} };
+struct Again<lifetime a, lifetime b> : public Swapped<b, a> { Again(int&<a> first, int&<b> second) : Swapped<b, a>(second, first) {} };
+int&<a> pick<lifetime a>(int&<a> input) { int local = 9; Again view{input, local}; return view.first; }
+int main() { int value = 7; return pick(value) - 7; }

@@ -1,0 +1,4 @@
+// RFC 0021: A destructor writes through the object's second reference, which was returned.
+class Hold2<lifetime a> { public: mut int&<a> first; mut int&<a> other; Hold2(mut int&<a> v, mut int&<a> w) : first(v), other(w) {} ~Hold2() { this.other = 0; } };
+mut int&<a> f<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Hold2<a> v = Hold2<a>(s, t); return v.other; }
+int main() { mut int x = 1; mut int y = 2; mut int& r = f(x, y); r = 5; return 0; }
