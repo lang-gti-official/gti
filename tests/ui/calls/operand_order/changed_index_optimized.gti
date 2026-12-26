@@ -1,0 +1,41 @@
+// An element is chosen before the operand that changes its index is made.
+//@ run-pass
+//@ opt: O3
+//@ reason: The order must not depend on the optimization level.
+class Item {
+public:
+  mut int n = 0;
+  Item() = default;
+  void operator+=(int by) mut { this.n += by; }
+  int operator+(int by) { return this.n * 10 + by; }
+  int operator[](int by) mut { this.n += by; return by; }
+  void add(int by) mut { this.n += by; }
+  int read(int by) { return this.n * 10 + by; }
+};
+class Row {
+public:
+  mut Item cells[3];
+  mut int at = 0;
+  Row() : cells({Item(), Item(), Item()}) {}
+  int next() mut { this.at += 1; return 1; }
+  void operate() mut { this.cells[this.at] += this.next(); }
+  void call() mut { this.cells[this.at].add(this.next()); }
+};
+int next(mut int& i) { i += 1; return 1; }
+int far(mut int& i) { i = 100; return 1; }
+int code(Item& a, Item& b, Item& c) { return a.n * 100 + b.n * 10 + c.n; }
+int check(int number, int found, int wanted) { return found == wanted ? 0 : number; }
+int main() {
+  mut int bad = 0;
+  { mut Item v[3] = {Item(), Item(), Item()}; mut int i = 0; v[i] += next(i); bad += check(1, code(v[0], v[1], v[2]), 100); }
+  { mut Item v[3] = {Item(), Item(), Item()}; mut int i = 0; v[i].add(next(i)); bad += check(2, code(v[0], v[1], v[2]), 100); }
+  { mut Item v[3] = {Item(), Item(), Item()}; mut int i = 2; v[i] += far(i); bad += check(4, code(v[0], v[1], v[2]), 1); }
+  { mut Item v[3] = {Item(), Item(), Item()}; mut int i = 2; v[i].add(far(i)); bad += check(8, code(v[0], v[1], v[2]), 1); }
+  { mut Item v[3] = {Item(), Item(), Item()}; mut int i = 1; int r = v[i][next(i)]; bad += check(16, code(v[0], v[1], v[2]), 10); }
+  { mut Item v[3] = {Item(), Item(), Item()}; v[1].n = 4; mut int i = 1; bad += check(32, v[i] + next(i), 41); i = 1; bad += check(32, v[i].read(next(i)), 41); }
+  { mut Row r{}; r.operate(); bad += check(64, code(r.cells[0], r.cells[1], r.cells[2]), 100); }
+  { mut Row r{}; r.call(); bad += check(128, code(r.cells[0], r.cells[1], r.cells[2]), 100); }
+  { mut int v[3] = {0, 0, 0}; mut int i = 1; v[i] += next(i); if (v[1] != 1) { bad = 200 + v[0]; } }
+  { mut int v[3] = {0, 0, 0}; mut int i = 1; v[i] = next(i); if (v[1] != 1) { bad = 220 + v[2]; } }
+  return bad;
+}

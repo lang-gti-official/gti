@@ -306,6 +306,9 @@ struct RegionTypes {
 struct WrittenRegions {
   // The class it constructs, the target of a cast, or the type before `::`.
   std::optional<RegionType> type;
+  // Nothing is written for the class before `::`, but it has bases, and one of
+  // them can supply the member and have its lifetimes written.
+  bool inherits = false;
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;

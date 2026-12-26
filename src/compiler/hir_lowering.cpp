@@ -48,6 +48,7 @@ public:
         packageConstructors(scope.packageConstructors),
         uncalledConstructors(scope.uncalledConstructors),
         retainMadeSyntax(scope.retainMadeSyntax),
+        overlook(std::move(scope.overlook)),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -1914,6 +1915,25 @@ private:
     // visitation order, and class statics share the module body with globals.
   }
 
+  // The references that an object keeps in its fields, bases and parts.
+  std::size_t storedReferences(HirClassInstanceId id, std::size_t depth = 0) {
+    if (depth == 16)
+      return 0;
+    std::vector<SemanticType> parts;
+    for (const auto &base : output.program.classes[id - 1].bases)
+      parts.push_back(base.type);
+    for (const auto &field : output.program.classes[id - 1].fields)
+      parts.push_back(field.info.type);
+    std::size_t count = 0;
+    for (const SemanticType &part : parts)
+      if (part.kind == SemanticType::Reference)
+        ++count;
+      else if (part.kind == SemanticType::Class)
+        if (const auto nested = enqueueClass(part))
+          count += storedReferences(*nested, depth + 1);
+    return count;
+  }
+
   // An application may construct what its package never does.
   void seedPackageConstructor(const ConstructorDecl &declaration,
                               const ConstructorInfo &info) {
@@ -1951,7 +1971,9 @@ private:
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = *info.borrowParameter;
       construction.borrowAccess = info.borrowAccess;
-      construction.borrowArguments = info.borrowParameters;
+      // As in a source call: one stored reference names its first supplier.
+      if (!uncalledConstructors || storedReferences(*instance) != 1)
+        construction.borrowArguments = info.borrowParameters;
     } else if (info.completeBorrow &&
                !info.completeBorrow->dependencies.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
@@ -2816,10 +2838,12 @@ private:
   static constexpr const char *libraryInstanceNote =
       "Reported inside this library instance.";
 
-  void appendInstanceDiagnostics(std::vector<Diagnostic> diagnostics,
+  // Whether an error remains that `overlook` does not cover.
+  bool appendInstanceDiagnostics(std::vector<Diagnostic> diagnostics,
                                  const std::optional<SourceSpan> &site,
                                  const RequestOrigin &provenance) {
     const auto &origin = provenance.first;
+    bool failed = false;
     for (Diagnostic &diagnostic : diagnostics) {
       const auto &request = origin ? origin : site;
       // A failed library assertion is an explicit contract at the library
@@ -2865,9 +2889,13 @@ private:
         diagnostic.related.push_back(
             {*origin, "First required by this non-generic use."});
       }
+      if (overlook && overlook(diagnostic))
+        continue;
+      failed |= diagnostic.severity == DiagnosticSeverity::Error;
       if (!reanchored || !mergeLibraryReport(diagnostic))
         output.diagnostics.push_back(std::move(diagnostic));
     }
+    return failed;
   }
 
   // Re-anchoring moves each internal failure of a library request to the site
@@ -2952,14 +2980,10 @@ private:
     lifecycleValid =
         lifecycleValid && analysis->model.verifySourceDebug().empty();
     retainInstanceSymbols(analysis->model);
-    if (std::any_of(analysis->diagnostics.begin(), analysis->diagnostics.end(),
-                    [](const Diagnostic &diagnostic) {
-                      return diagnostic.severity == DiagnosticSeverity::Error;
-                    }))
+    if (appendInstanceDiagnostics(std::move(analysis->diagnostics),
+                                  snapshot.instantiationSite,
+                                  functionDiscoveryDepths[id - 1].origin))
       failedFunctionAnalyses.insert(id);
-    appendInstanceDiagnostics(std::move(analysis->diagnostics),
-                              snapshot.instantiationSite,
-                              functionDiscoveryDepths[id - 1].origin);
     SemanticInstanceAnalysis *result = analysis.get();
     functionAnalyses.emplace(id, std::move(analysis));
     return result;
@@ -9522,6 +9546,7 @@ private:
   bool packageConstructors = false;
   bool uncalledConstructors = false;
   bool retainMadeSyntax = false;
+  std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

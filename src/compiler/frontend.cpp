@@ -3779,6 +3779,7 @@ HirLoweringResult Frontend::lowerHir(
     // The RFC 0021 check judges constructors that nothing calls (gti#1187).
     scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
     scope.retainMadeSyntax = static_cast<bool>(options.inspectMir);
+    scope.overlook = options.overlook;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||

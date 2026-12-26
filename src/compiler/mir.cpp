@@ -11896,7 +11896,10 @@ mir_detail::deriveMirSourceValueEvents(const MirBody &body) {
                !(instruction.kind == MirInstructionKind::Assign &&
                  instruction.operation == MirOperation::Assign)) ||
               instruction.operands.size() != 1 ||
-              instruction.operands.front().kind != MirOperandKind::Value) {
+              instruction.operands.front().kind != MirOperandKind::Value ||
+              // A converting store does not store the operand's value.
+              instruction.operands.front().type !=
+                  body.findPlace(*instruction.destination)->type) {
             excluded.insert(found->second);
           } else {
             events.push_back({found->second,

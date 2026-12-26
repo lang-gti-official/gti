@@ -9,6 +9,7 @@
 // read. Anything the switch cannot state is reported as unsupported.
 
 #include "types.h"
+#include "written.h"
 
 #include <map>
 #include <optional>
@@ -26,6 +27,9 @@ using InferredTable =
 // errors to it, or relations that its own callers must provide.
 inline constexpr std::string_view missingCalleeBody =
     "a call of a function without a body here";
+
+// A function, constructor or closure by the number of its instance.
+using CalleeKey = std::pair<MirBodyKind, std::size_t>;
 
 struct FlowOrigin {
   MirInstructionId instruction = 0;
@@ -55,6 +59,12 @@ struct GeneratedBody {
   std::map<Region, std::size_t> positionOf;
   // The result's copies of `static`: what `return` needs is no store.
   std::set<Region> staticResults;
+  // LC-5: whether the elements that this `operator*() mut` of a cursor returns
+  // are made from what the cursor refers to, and never from the cursor itself.
+  bool lends = false;
+  // The one relation that the cursor's attribute then excuses: the element has
+  // a written lifetime that the `mut` reference to the cursor doesn't outlive.
+  std::optional<std::pair<Region, Region>> excused;
 };
 
 // Where control can go after a block; 0 is nowhere.
@@ -63,6 +73,8 @@ successors(const MirTerminator &terminator);
 
 [[nodiscard]] GeneratedBody
 generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
-             MirBodyAddress address, const InferredTable &inferred);
+             MirBodyAddress address, const InferredTable &inferred,
+             const std::set<CalleeKey> &lending, const HirBody *source,
+             const BodyWrites &writes);
 
 } // namespace lang::regions
