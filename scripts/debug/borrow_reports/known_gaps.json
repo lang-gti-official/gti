@@ -1704,6 +1704,94 @@
    "name": "i1538_c_calls_argument",
    "got": "accept",
    "report": "#1538"
+  },
+  {
+   "name": "i1557_view_in_unjoined_thread",
+   "got": "wrong result",
+   "report": "#1557",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1557_name_in_unjoined_thread",
+   "got": "wrong result",
+   "report": "#1557",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1558_element_added_later",
+   "got": "wrong result",
+   "report": "#1558",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1559_borrow_of_later_global",
+   "got": "wrong result",
+   "report": "#1559",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1557_view_in_unjoined_thread",
+   "got": "accept",
+   "report": "#1557",
+   "reading": {
+    "globals": "refused"
+   }
+  },
+  {
+   "name": "i1557_name_in_unjoined_thread",
+   "got": "accept",
+   "report": "#1557",
+   "reading": {
+    "globals": "refused"
+   }
+  },
+  {
+   "name": "i1558_element_added_later",
+   "got": "accept",
+   "report": "#1558",
+   "reading": {
+    "globals": "refused"
+   }
+  },
+  {
+   "name": "i1559_borrow_of_later_global",
+   "got": "accept",
+   "report": "#1559",
+   "reading": {
+    "globals": "refused"
+   }
+  },
+  {
+   "name": "i1557_view_in_joined_thread",
+   "got": "accept",
+   "report": "#1557",
+   "reading": {
+    "globals": "refused"
+   }
+  },
+  {
+   "name": "i1557_name_in_joined_thread",
+   "got": "accept",
+   "report": "#1557",
+   "reading": {
+    "globals": "refused"
+   }
+  },
+  {
+   "name": "i1559_borrow_of_earlier_global",
+   "got": "accept",
+   "report": "#1559",
+   "reading": {
+    "globals": "refused"
+   }
   }
  ],
  "new": [
@@ -2774,6 +2862,71 @@
   },
   {
    "name": "i1538_c_calls_argument_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1557_view_in_unjoined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1557_name_in_unjoined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1557_view_in_joined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1557_name_in_joined_thread",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1557_literal_in_unjoined_thread_ok",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1558_element_added_later",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet",
+   "reading": {
+    "globals": "compiles"
+   }
+  },
+  {
+   "name": "i1558_element_added_later_ok",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1559_borrow_of_later_global",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1559_borrow_of_earlier_global",
+   "got": "unsupported",
+   "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1559_borrow_of_plain_global_ok",
    "got": "unsupported",
    "report": "a borrow of a mutable global is not supported yet"
   }

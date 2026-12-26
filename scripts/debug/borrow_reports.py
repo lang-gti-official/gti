@@ -14,12 +14,17 @@ rejects everything fails as surely as one that accepts everything. Where a progr
 lives says what today's checker does with it:
 
     tests/ui/borrow/reports/NAME.gti    right today, so `gti-test` runs it as well
-    borrow_reports/gaps/NAME.gti        wrong today
+    borrow_reports/gaps/NAME.gti        wrong today, or depends on an open question
     borrow_reports/reviewer/NAME.gti    written by a reviewer from the rules of RFC 0021
     borrow_reports/rust/[reviewer/]NAME.rs    the Rust equivalent
 
 `borrow_reports/elsewhere.json` lists the reports that need more than one source file or
 a forged compiler state, with the test that covers each.
+
+`borrow_reports/questions.json` holds the questions of the language that are not decided and
+on which the expectation of a program depends. It is the only place that says which
+reading applies; the programs give theirs for each in `readings`, and so do gaps that
+exist in one reading only. `--reading QUESTION=ANSWER` tries another one.
 
 `borrow_reports/known_gaps.json` lists, for each checker, the entries it gets wrong
 and what it does instead. `run` fails on a wrong verdict that is not listed, on a
@@ -136,9 +141,40 @@ class Entry:
         return DATA / "rust" / (f"reviewer/{name}.rs" if name != self.name else f"{name}.rs")
 
 
-def reported() -> list[Entry]:
+def questions() -> dict[str, dict]:
+    return json.loads((DATA / "questions.json").read_text(encoding="utf-8"))["questions"]
+
+
+def answers(chosen: list[str] = ()) -> dict[str, str]:
+    """The reading of each question that applies: the file's, or the caller's."""
+    asked = questions()
+    found = {name: question["reading"] for name, question in asked.items()}
+    for choice in chosen:
+        name, _, answer = choice.partition("=")
+        if name not in asked:
+            raise ValueError(f"{name}: no such question")
+        found[name] = answer
+    for name, answer in found.items():
+        if answer not in asked[name]["readings"]:
+            raise ValueError(f"{name}: no reading {answer!r}, only {', '.join(asked[name]['readings'])}")
+    return found
+
+
+def read_as(item: dict, chosen: dict[str, str]) -> dict:
+    """An entry in the reading that applies."""
+    if "readings" not in item:
+        return item
+    readings = item["readings"]
+    if readings.keys() != questions()[item["question"]]["readings"].keys():
+        raise ValueError(f"{item['name']}: give an expectation for each reading of {item['question']}")
+    return {key: value for key, value in item.items() if key not in ("question", "readings")} | readings[chosen[item["question"]]]
+
+
+def reported(chosen: dict[str, str] | None = None) -> list[Entry]:
     entries = []
+    chosen = answers() if chosen is None else chosen
     for item in json.loads((DATA / "entries.json").read_text(encoding="utf-8")):
+        item = read_as(item, chosen)
         file = f"{item['name']}.gti"
         places = [d / file for d in (RIGHT_TODAY, DATA / "gaps") if (d / file).exists()]
         if len(places) != 1:
@@ -165,10 +201,14 @@ def reviewed(directory: Path) -> list[Entry]:
     return entries
 
 
-def load(reviewer: Path = DATA / "reviewer") -> list[Entry]:
-    entries = reported() + reviewed(reviewer)
+def load(reviewer: Path = DATA / "reviewer", chosen: dict[str, str] | None = None) -> list[Entry]:
+    entries = reported(chosen) + reviewed(reviewer)
     check(entries)
     return entries
+
+
+# `Text name = make();`
+INITIALIZED = re.compile(r"(?!.*\boperator\b)[^(=]*\w\s*=[^=]", re.S)
 
 
 def declarations(source: str) -> dict[str, tuple[str, str]]:
@@ -192,7 +232,8 @@ def declarations(source: str) -> dict[str, tuple[str, str]]:
                 continue
             start = at + 1
             kind = re.match(r"(?:class|struct|interface|enum class)\s+(\w+)", header)
-            function = re.search(r"(~?\w+)\s*(?:<[^()<>]*>)?\s*\(", header)
+            function = None if INITIALIZED.match(header) else (
+                re.search(r"(~?\w+)\s*(?:<[^()<>]*>)?\s*\(", header))
             name = kind[1] if kind else function[1] if function else (
                 re.findall(r"\w+", header.split("=")[0]) or [""])[-1]
             if owner:
@@ -228,6 +269,9 @@ def same_place(entry: Entry, pair: Entry) -> bool:
         raise ValueError(f"{entry.name}: the program has no function {name}")
     words = set(re.findall(r"\w+", " ".join(ours[name]))) | {name.split("::")[0]}
     visible = {other for other in ours if words & {other.split("::")[0], other.split("::")[-1]}}
+    # Globals are destroyed in the reverse of their order, so for one of them that counts too.
+    if ("(" not in ours[name][0] or INITIALIZED.match(ours[name][0])) and list(ours) != list(theirs):
+        return False
     return all(ours[other] == theirs.get(other) for other in visible | {name})
 
 
@@ -259,9 +303,17 @@ def check(entries: list[Entry]) -> None:
                              "and only that")
 
 
-def gaps(checker: str) -> dict[str, dict]:
+def gaps(checker: str, chosen: dict[str, str] | None = None) -> dict[str, dict]:
+    chosen = answers() if chosen is None else chosen
     listed = json.loads((DATA / "known_gaps.json").read_text(encoding="utf-8"))[checker]
-    return {item["name"]: item for item in listed}
+    found: dict[str, dict] = {}
+    for item in listed:
+        if any(chosen[name] != answer for name, answer in item.get("reading", {}).items()):
+            continue
+        if item["name"] in found:
+            raise ValueError(f"known_gaps.json: {item['name']} twice for {checker}")
+        found[item["name"]] = item
+    return found
 
 
 def result(entry: Entry, verdict: Verdict, status: int | None = 0) -> str:
@@ -427,7 +479,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
-    entries = [e for e in load(args.reviewer)
+    entries = [e for e in load(args.reviewer, answers(args.reading))
                if any(fnmatchcase(e.name, pattern) for pattern in args.only or ["*"])]
     if not entries:
         raise ValueError("no entry matches")
@@ -435,20 +487,22 @@ def select(args: argparse.Namespace) -> list[Entry]:
 
 
 def run(args: argparse.Namespace) -> int:
-    entries, known = select(args), gaps(args.checker)
-    if unknown := known.keys() - {entry.name for entry in load(args.reviewer)}:
+    chosen = answers(args.reading)
+    entries, known = select(args), gaps(args.checker, chosen)
+    everything = load(args.reviewer, chosen)
+    if unknown := known.keys() - {entry.name for entry in everything}:
         raise ValueError(f"known_gaps.json names no entry: {', '.join(sorted(unknown))}")
     new = args.checker == "new"
     if new:
-        if pointless := sorted(e.name for e in load(args.reviewer) if e.only_today and e.name in known):
+        if pointless := sorted(e.name for e in everything if e.only_today and e.name in known):
             raise ValueError(f"the new checker does not judge these gaps: {', '.join(pointless)}")
         if left := [entry for entry in entries if entry.only_today]:
             print(f"{len(left)} programs only for today's checker:" + "".join(f"\n  {e.name}: {e.only_today}" for e in left))
         entries = [entry for entry in entries if not entry.only_today]
         # A rejection is judged together with its valid pair.
-        chosen = {entry.name for entry in entries}
-        pairs = {entry.pair for entry in entries if entry.pair} - chosen
-        entries += [entry for entry in load(args.reviewer) if entry.name in pairs]
+        there = {entry.name for entry in entries}
+        pairs = {entry.pair for entry in entries if entry.pair} - there
+        entries += [entry for entry in everything if entry.name in pairs]
     environment = [*args.compiler_env,
                    *([region_check.ENVIRONMENT] if new else [])]
     compiler = [*(["env", *environment] if environment else []),
@@ -469,6 +523,8 @@ def run(args: argparse.Namespace) -> int:
              or known.get(e.name, {}).get("got") == e.expect]
     print(f"{len(entries)} programs, {len({e.report for e in entries})} reports; "
           f"checker: {args.checker}")
+    for name, question in questions().items():
+        print(f"  open question, `{name}`: {question['about']} Read as `{chosen[name]}`.")
     for expect in (REJECT, ACCEPT):
         counts = Counter(results[e.name] for e in entries if e.expect == expect)
         print(f"  must {expect}: {counts.pop(expect, 0)} right"
@@ -577,6 +633,8 @@ def main(arguments: list[str] | None = None) -> int:
         command.set_defaults(handler=handler)
         command.add_argument("--reviewer", type=Path, default=DATA / "reviewer")
         command.add_argument("--jobs", type=int, default=4)
+        command.add_argument("--reading", action="append", default=[], metavar="QUESTION=ANSWER",
+                             help="read an open question unlike borrow_reports/questions.json")
         if name == "show":
             command.add_argument("only", nargs="+", help="glob over entry names")
             continue

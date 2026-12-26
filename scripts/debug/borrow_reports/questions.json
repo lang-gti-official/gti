@@ -1,0 +1,13 @@
+{
+ "about": "Questions of the language that the owner has not decided, and on which the expectation of a past bug depends. `reading` is the switch, and the only one. Once a question is decided, set it, keep that reading in the entries, remove the question, and move what is right today to tests/ui/borrow/reports.",
+ "questions": {
+  "globals": {
+   "about": "Are globals destroyed at the end of the program?",
+   "reading": "compiles",
+   "readings": {
+    "compiles": "The program compiles and never reads dead storage, because globals are not destroyed or because the shutdown waits for whoever can still read them. Rust never drops a static.",
+    "refused": "Globals are destroyed, so whatever could read one afterwards is an error: a borrow of a global with a destructor is not `static`, and no thread may read such a global."
+   }
+  }
+ }
+}

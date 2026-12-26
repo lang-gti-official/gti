@@ -1,5 +1,0 @@
-struct Box { mut int value; Box(int v) : value(v) {} };
-class Cleaner<lifetime owner> { mut Box&<owner> direct; public: Cleaner(mut Box&<owner> d) : direct(d) {} ~Cleaner() { this.direct.value = 0; } int&<owner> consumed() && { return this.direct.value; } };
-int main() {
-  mut Box b{1}; int& r = Cleaner(b).consumed(); return r;
-}

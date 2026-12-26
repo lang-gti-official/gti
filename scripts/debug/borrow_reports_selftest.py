@@ -52,10 +52,46 @@ class DataTest(unittest.TestCase):
 
     def test_known_gaps_are_where_the_programs_are(self):
         known = tool.gaps("current")
+        open_ones = {item["name"] for item in json.loads((tool.DATA / "entries.json").read_text())
+                     if "readings" in item}
         for entry in tool.reported():
-            self.assertEqual(entry.program.parent.name == "gaps", entry.name in known, entry.name)
+            self.assertEqual(entry.program.parent.name == "gaps", entry.name in known or entry.name in open_ones, entry.name)
         for name, gap in known.items():
             self.assertTrue(gap["report"], name)
+
+    def test_each_reading_of_an_open_question_is_complete(self):
+        asked = tool.questions()
+        used = {item["question"] for item in json.loads((tool.DATA / "entries.json").read_text()) if "readings" in item}
+        self.assertEqual(used, set(asked))
+        for name, question in asked.items():
+            expected = []
+            for reading in question["readings"]:
+                chosen = tool.answers([f"{name}={reading}"])
+                entries = tool.load(chosen=chosen)
+                expected.append({entry.name: entry.expect for entry in entries})
+                for checker in tool.CHECKERS:
+                    self.assertLessEqual(tool.gaps(checker, chosen).keys(), expected[-1].keys())
+            self.assertNotEqual(*expected)
+
+    def test_only_a_known_reading_can_be_chosen(self):
+        for choice, problem in (("globals=maybe", "no reading"), ("elsewhere=refused", "no such question")):
+            with self.assertRaisesRegex(ValueError, problem):
+                tool.answers([choice])
+        item = {"name": "a", "question": "globals", "readings": {"refused": {"expect": "reject"}}}
+        with self.assertRaisesRegex(ValueError, "for each reading"):
+            tool.read_as(item, tool.answers())
+
+    def test_the_order_of_globals_tells_two_programs_apart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pair = []
+            for name, order in (("a", "Text one = make();\nText two{};\n"), ("b", "Text two{};\nText one = make();\n")):
+                path = Path(folder, f"{name}.gti")
+                path.write_text(order + "int main() { return 0; }\n")
+                pair.append(tool.Entry(name, "reject", "why", path))
+            self.assertEqual(list(tool.declarations(pair[0].program.read_text())), ["one", "two", "main"])
+            for function, same in (("one", False), ("main", True)):
+                pair[0].place = {"in": function, "lines": [1], "origin": "source"}
+                self.assertEqual(tool.same_place(*pair), same)
 
     def test_reports_covered_elsewhere_name_an_existing_test(self):
         for item in json.loads((tool.DATA / "elsewhere.json").read_text()):
@@ -182,7 +218,7 @@ class RunTest(unittest.TestCase):
             output = io.StringIO()
             # The stand-in reads its mode where the tool puts the source file.
             invoke = tool.invoke
-            with mock.patch.object(tool, "gaps", lambda _: listed), \
+            with mock.patch.object(tool, "gaps", lambda *_: listed), \
                     mock.patch.object(tool, "invoke", lambda command, cwd: invoke(
                         [command[0], mode, *command[1:]] if command[0] == str(compiler.resolve())
                         else command, cwd)), contextlib.redirect_stdout(output):
@@ -450,7 +486,7 @@ class NewCheckerRunTest(unittest.TestCase):
                 return real([*command[:at], mode, *command[at:]], cwd)
             output = io.StringIO()
             with mock.patch.object(tool, "invoke", invoke), \
-                    mock.patch.object(tool, "gaps", lambda _: known or {}), \
+                    mock.patch.object(tool, "gaps", lambda *_: known or {}), \
                     contextlib.redirect_stdout(output):
                 status = tool.main(["run", "--checker", "new", "--compiler", str(compiler),
                                     "--no-run", *options])
