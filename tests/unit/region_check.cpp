@@ -5521,6 +5521,17 @@ public:
   Box(int&<a> n) : n(n) { V<a> x{n}; }
   int read(V<a> y) { V<a> x = y; return x.n; }
 };
+class Alias<lifetime a> {
+  int&<a> k;
+public:
+  using Mine = V<a>;
+  Alias(int&<a> k) : k(k) {}
+  int called(int&<a> x) { return Mine(x).n; }
+  int inside(int&<a> x) {
+    auto f = [](int& y) -> int { return Mine(y).n; };
+    return f(x);
+  }
+};
 int unwritten<lifetime a>(V<a> x) {
   int a = 1;
   V<_> y = x;
@@ -5541,6 +5552,8 @@ int main() { return 0; }
                 {"madeStatic", accepted},
                 {"madeFresh", accepted},
                 {"inClosure", unsupported, reason},
+                {"Alias::called", accepted},
+                {"Alias::inside", unsupported, "that can bring a lifetime"},
                 {"Box::constructor", accepted},
                 {"Box::read", accepted},
                 {"unwritten", accepted}}) +
