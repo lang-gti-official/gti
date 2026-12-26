@@ -766,13 +766,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     std::string name;
   };
   std::vector<Own> own;
+  std::unordered_set<Region> unmatched;
   for (SchemeRegion region = 1; region < scheme.regions.size(); ++region) {
     const SchemeRegionInfo &info = scheme.regions[region];
     if (info.kind == SchemeRegionKind::Bound) {
       // One in the pattern of a specialization, as the result's in
       // `function_ptr<R&(Args...)>`, is what the object's own type has there.
       if (!substitution.regions.contains(region))
-        substitution.regions[region] = fresh();
+        unmatched.insert(substitution.regions[region] = fresh());
       continue;
     }
     const auto known = substitution.regions.find(region);
@@ -972,6 +973,16 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     shape.result = concrete(types->front(), *result, perCall);
     if (!shape.result)
       return std::nullopt;
+    // One that no parameter has either would say nothing about the result.
+    for (const Typed &parameter : shape.parameters)
+      for (const Region region : parameter.regions)
+        unmatched.erase(region);
+    if (std::ranges::any_of(shape.result->regions, [&](Region region) {
+          return unmatched.contains(region);
+        })) {
+      fail("a result with a lifetime that nothing else has");
+      return std::nullopt;
+    }
   }
 
   // Number the lifetimes in signature order.
