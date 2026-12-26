@@ -1,0 +1,21 @@
+// Failure cleanup ends a child retained by an outer carrier before its inner-scope parents.
+//@ run-pass
+int& element(int& x) { return x; }
+bool yes() { return true; }
+struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };
+int seen(V& v) { return v.value; }
+struct Box<lifetime a> { mut V<a> item; Box(V<a> item) : item(item) {} };
+class K<lifetime a> { public: int&<a> item; mut int own = 4; K(int&<a> item) : item(item) {} };
+int& get(K& k) { if (yes()) { return k.own; } return k.item; }
+int main() {
+  int x = 1;
+  int q = 1;
+  mut int m = 0;
+  mut Box<_> h = Box<_>(V<_>(q));
+  {
+    K<_> k = K<_>(element(x));
+    h.item = V<_>(get(k));
+    m = m + seen(h.item);
+  }
+  return m - 4;
+}
