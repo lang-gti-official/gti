@@ -47,6 +47,10 @@ struct Typed {
           (std::uint64_t{variant} << 20 | element) * 4 + 2};
 }
 
+[[nodiscard]] inline Projection capturePart(std::size_t position) {
+  return {Projection::Kind::Part, std::uint64_t{position} * 4 + 3};
+}
+
 struct TypeLayout {
   // Slots the constructor itself adds.
   std::size_t own = 0;
@@ -81,6 +85,20 @@ struct SignatureShape {
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
+
+  // LC-3: what the program can write for this signature, with numbers as
+  // above. The slots of the type arguments a call can write, in order; a pack
+  // takes all that are left. Then the lifetimes it can write, and the slots of
+  // the class before the `::` of a static member.
+  struct Argument {
+    std::vector<Region> regions;
+    bool pack = false;
+  };
+  std::vector<Argument> arguments;
+  std::vector<Region> lifetimes;
+  std::optional<std::vector<Region>> owner;
+  // What the scheme's lifetimes and type parameters are inside the body.
+  RegionSubstitution substitution;
 
   // Whether a body could relate an unwritten lifetime at all. A checked body
   // shows whether it does.
@@ -205,9 +223,18 @@ public:
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
 
+  // That of a closure's call, with the closure as its receiver.
+  [[nodiscard]] const SignatureShape *
+  signature(const MirLambdaInstance &closure);
+
   [[nodiscard]] const IntrinsicShape &
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
+
+  // LC-3: a type written in a body with this signature, for its instance. Its
+  // own lifetimes have numbers beyond the signature's.
+  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
+                                             const RegionType &type);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
@@ -294,6 +321,9 @@ private:
     if (report)
       report(std::move(reason));
   }
+  [[nodiscard]] const SignatureShape *
+  signature(const std::pair<MirBodyKind, std::size_t> &key,
+            const std::function<std::optional<SignatureShape>()> &make);
   [[nodiscard]] TypeLayout makeLayout(const SemanticType &type);
   [[nodiscard]] const RegionScheme *declaration(const SemanticType &type);
   [[nodiscard]] const Members &memberShape(const SemanticType &type);

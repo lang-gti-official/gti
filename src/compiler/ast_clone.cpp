@@ -70,15 +70,9 @@ public:
       options->type(value);
     TypeRef copy = value;
     if (expansion != 0 || options) {
-      for (Token &segment : copy.name.segments) {
-        segment = tok(segment);
-      }
-      for (TypeRef &argument : copy.arguments) {
-        argument = type(argument);
-      }
-      for (TypeRef &argument : copy.lifetimeArguments) {
-        argument = type(argument);
-      }
+      copy.name.segments = toks(value.name.segments);
+      copy.arguments = types(value.arguments);
+      copy.lifetimeArguments = types(value.lifetimeArguments);
       if (value.qualifiedOwner)
         copy.qualifiedOwner =
             std::make_shared<TypeRef>(type(*value.qualifiedOwner));
