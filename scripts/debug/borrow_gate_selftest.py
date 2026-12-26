@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from debug import borrow_gate as gate, borrow_old_errors
+from debug import borrow_gate as gate, borrow_library_bodies, borrow_old_errors
 from debug.borrow_gate import (ACCEPTED, CRASH, ELSEWHERE, FALSE, INVALID, NOT_JUDGED, RIGHT, SHARED, UNSUPPORTED,
                                Found)
 
@@ -77,6 +77,39 @@ class RulesThatStay(unittest.TestCase):
         named = {one["pair"] for site in messages for one in site.get("messages") or [site] if "pair" in one}
         listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
         self.assertLessEqual(named, {one["program"] for group in ("stay", "split", "until", "lost") for one in listed[group]})
+
+
+class Library(unittest.TestCase):
+    def test_tells_plain_from_generic_functions(self):
+        found = borrow_library_bodies.scan(
+            "namespace std {\n// int not_this() { }\nexport int one() { return 1; }\nint two<T>(T x) { return 2; }\n"
+            "class Box<T> {\n  T& get() { return this.at; }\n  bool operator==(Box<T>& o) { return true; }\n  ~Box() { this.end(); }\n  Box() {}\n  int only_declared();\n};\n}\n")
+        self.assertEqual(found.unread, [])
+        self.assertEqual([(f.key, f.generic, f.exported) for f in found.functions],
+                         [("one", False, True), ("two", True, False), ("Box::get", True, False), ("Box::operator", True, False), ("Box::destructor", True, False)])
+
+    def test_what_is_missing_or_no_longer_true_is_a_problem(self):
+        listed = {"open": [{"why": "unsupported: x", "functions": ["a", "b"]}], "unjudged": [{"why": "a macro", "functions": {"f: m": 1}}],
+                  "unused": [], "unborrowed": [{"why": borrow_library_bodies.NO_REASON, "functions": {"f: n": 1}}]}
+        found = borrow_library_bodies.Result({"a": "unsupported: y", "c": "rejected: z"})
+        found.unjudged.update({"f: m": 2})
+        found.unborrowed.update({"f: n": 1})
+        said = "\n".join(borrow_library_bodies.compare(found, listed))
+        for part in ("c: rejected: z, and not in the list", "b: listed without a proof, and has one now", "f: m: unjudged, and not in the list",
+                     "unborrowed: 1 functions have no reason"):
+            self.assertIn(part, said)
+        self.assertNotIn("a:", said)
+
+    def test_a_rejection_does_not_pass_as_unsupported(self):
+        listed = {"open": [{"why": "unsupported: x", "functions": ["a"]}], "unjudged": [], "unused": [], "unborrowed": []}
+        found = borrow_library_bodies.Result({"a": "rejected: x"})
+        self.assertEqual(len(borrow_library_bodies.compare(found, listed)), 1)
+
+    def test_every_listed_function_has_a_reason_and_every_test_exists(self):
+        listed = json.loads(borrow_library_bodies.LISTED.read_text(encoding="utf-8"))
+        for part in ("unjudged", "unused", "unborrowed"):
+            self.assertNotIn(borrow_library_bodies.NO_REASON, [group["why"] for group in listed[part]])
+        self.assertEqual([test for test in listed["tests"] if not (borrow_library_bodies.ROOT / test).exists()], [])
 
 
 class OldErrors(unittest.TestCase):

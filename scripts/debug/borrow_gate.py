@@ -16,6 +16,7 @@ goes first. Its parts:
     borrow_gate/projects.json   the projects of `examples/`, built with the check
     examples                    each program in `examples/` that is not in a project
     past bugs                   `borrow_reports.py run --checker new`
+    borrow_gate/library.json    `borrow_library_bodies.py`: every function of the library has a verdict
     borrow_gate/unproven.json   programs that get no verdict, one for each reason
     borrow_gate/old_errors.json each message of today's borrow and ownership errors: does it stay?
     borrow_gate/rules_that_stay.json
@@ -61,7 +62,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from debug import borrow_old_errors, region_check
+from debug import borrow_library_bodies, borrow_old_errors, region_check
 from debug.borrow_reports import profile
 from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, cases, invoke, load_rust,
                                           opened, print_not_generated, render)
@@ -373,6 +374,18 @@ class Gate:
             names = ", ".join(programs[:4]) + (", ..." if len(programs) > 4 else "")
             print(f"    {kind}: {cause}: {len(programs)}: {names}")
 
+    def library(self) -> None:
+        """A build judges only what a program reaches, so each function of the library is looked for here."""
+        if not self.wanted("library"):
+            return
+        listed = json.loads(borrow_library_bodies.LISTED.read_text(encoding="utf-8"))
+        found = borrow_library_bodies.check(Path(self.compiler), self.args.library, self.args.jobs, listed["tests"])
+        if self.args.record:
+            listed = borrow_library_bodies.record(found, listed)
+            borrow_library_bodies.LISTED.write_text(json.dumps(listed, indent=1) + "\n", encoding="utf-8")
+        self.problems += [f"library: {problem}" for problem in borrow_library_bodies.compare(found, listed)]
+        print("library:", "\n  ".join(found.lines))
+
     def rules_that_stay(self) -> None:
         """Today's errors that the new checker relies on: is each still reported, and by a compiler without the check?"""
         if not self.wanted("rules that stay"):
@@ -411,6 +424,9 @@ class Gate:
         kinds = Counter(one["class"] for one in every)
         print(f"  today's messages: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unreachable']} are never reported, {kinds['unclear']} are about borrows but have no verdict yet; "
               f"{len(changed)} changed")
+        nothing = [one for one in every if one["class"] == "unclear" and not one.get("verdicts")]
+        print(f"  {len(nothing)} of those have no verdict because no program reaches them, or only one that today's compiler has to stop"
+              + "".join(f"\n    {one['code']}: {one['text'][:100]}" for one in nothing))
         print(f"  {len(listed['split'])} pairs need a code of their own before the checker replaces the rest of theirs")
         for one in listed["until"]:
             print(f"  {one['code']} ({one['program']}) stays until there is {one['needs']}")
@@ -630,6 +646,7 @@ class Gate:
 
     def run(self) -> int:
         self.rules_that_stay()
+        self.library()
         self.programs()
         self.pairs()
         self.examples()
@@ -642,7 +659,7 @@ class Gate:
             self.problems += opened(unwritten, self.compiler, Path(folder))
         wrong = Counter({what: n for (side, what), n in self.totals.items() if side == "reject"})
         right = Counter({what: n for (side, what), n in self.totals.items() if side == "accept"})
-        if not self.totals and not any(map(self.wanted, ("past bugs", "unproven", "rules that stay"))):
+        if not self.totals and not any(map(self.wanted, ("past bugs", "unproven", "rules that stay", "library"))):
             self.problems.append("nothing matches --only")
         # Never the first number without the others: a checker that judges nothing accepts nothing.
         print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
@@ -696,7 +713,8 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--compiler", type=Path, required=True, help="a gti with the checker of RFC 0021")
     parser.add_argument("--rust-verdicts", type=Path, help="made by `rust_borrow_comparison.py rustc FILE`")
-    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`")
+    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`, `library`")
+    parser.add_argument("--library", type=Path, default=ROOT / "stdlib", help="the standard library that the compiler was built with")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--output", type=Path, help="write the outcome of every program to this directory")
     parser.add_argument("--prepare", action="store_true", help="download the native sources that a project needs")
