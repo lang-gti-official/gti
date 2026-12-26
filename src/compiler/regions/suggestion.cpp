@@ -46,7 +46,7 @@ public:
         classes.emplace(type.declaration, type.source);
   }
 
-  LifetimeSuggestion make(const SuggestionBody &body,
+  SuggestedLifetimes make(const SuggestionBody &body,
                           const std::vector<SuggestionNeed> &needs,
                           const InferredRelations &inferred) {
     declaration(body);
@@ -62,13 +62,20 @@ public:
         if (reliance.body.ownerClass == id)
           follow(reliance);
     }
-    LifetimeSuggestion result;
+    SuggestedLifetimes result;
+    result.signatures.push_back(signature(body));
+    for (const SuggestionReliance &reliance : reliances)
+      if (reliance.body.owner != body.owner &&
+          std::ranges::none_of(result.signatures, [&](const auto &known) {
+            return known.owner == reliance.body.owner;
+          }))
+        result.signatures.push_back(signature(reliance.body));
     for (const Entry &entry : entries) {
       Declaration written = entry.written;
       for (const auto &[slot, edit] : entry.edits)
         written.edits.push_back(edit);
       if (!written.edits.empty())
-        result.declarations.push_back(std::move(written));
+        result.text.declarations.push_back(std::move(written));
     }
     return result;
   }
@@ -90,11 +97,15 @@ private:
   std::map<std::pair<std::string, std::size_t>, std::size_t> entryOf;
   // The lifetimes that a class or a signature gets, by the region they name.
   std::map<ClassId, std::map<SchemeRegion, std::string>> classNames;
-  std::map<SchemeOwner, std::map<SchemeRegion, std::string>,
-           bool (*)(const SchemeOwner &, const SchemeOwner &)>
-      ownNames{[](const SchemeOwner &left, const SchemeOwner &right) {
-        return std::pair(left.kind, left.id) < std::pair(right.kind, right.id);
-      }};
+  struct ByOwner {
+    bool operator()(const SchemeOwner &left, const SchemeOwner &right) const {
+      return std::pair(left.kind, left.id) < std::pair(right.kind, right.id);
+    }
+  };
+  std::map<SchemeOwner, std::map<SchemeRegion, std::string>, ByOwner> ownNames;
+  // The lifetimes that slots of a result get.
+  std::map<SchemeOwner, std::map<std::size_t, SchemeRegion>, ByOwner>
+      resultNames;
   std::set<ClassId> renamed;
 
   static void require(bool possible, const char *why = hidden) {
@@ -481,6 +492,7 @@ private:
         if (region != chosen)
           unite(body, scheme, region, chosen);
       names.emplace(slot, nameOf(body, scheme, chosen));
+      resultNames[scheme.owner].emplace(slot, chosen);
     }
     // A name inside a referenced type would be read as the reference's own.
     if (scheme.result->erased.kind == SemanticType::Reference &&
@@ -496,9 +508,7 @@ private:
 
   // A body that relies on its callers for a lifetime that now has a name.
   void follow(const SuggestionReliance &reliance) {
-    // A struct without a constructor of its own has nothing to write there.
-    if (reliance.body.constructor &&
-        reliance.body.constructor->name().generated)
+    if (writesNothing(reliance.body))
       return;
     const RegionScheme scheme = schemes.regionScheme(reliance.body.owner);
     if (scheme.incomplete)
@@ -519,6 +529,43 @@ private:
     }
   }
 
+  // Whether it is the constructor of a struct that has none of its own.
+  static bool writesNothing(const SuggestionBody &body) {
+    return body.constructor && body.constructor->name().generated;
+  }
+
+  // What the signature says with all that is written.
+  SuggestedSignature signature(const SuggestionBody &body) {
+    SuggestedSignature result{.owner = body.owner};
+    const RegionScheme scheme = schemes.regionScheme(body.owner);
+    if (scheme.incomplete || writesNothing(body))
+      return result;
+    std::map<std::string, std::vector<std::size_t>> positions;
+    for (SchemeRegion region = 1; region < scheme.regions.size(); ++region)
+      if (named(body, scheme, region)) {
+        result.named.insert(region - 1);
+        positions[nameOf(body, scheme, region)].push_back(region - 1);
+      }
+    for (const auto &[name, same] : positions)
+      for (const std::size_t longer : same) {
+        if (name == "static")
+          result.same.emplace_back(longer, staticSlotPosition);
+        for (const std::size_t shorter : same)
+          if (longer != shorter)
+            result.same.emplace_back(longer, shorter);
+      }
+    if (const auto found = resultNames.find(body.owner);
+        found != resultNames.end())
+      for (const auto &[slot, region] : found->second)
+        result.result.emplace(
+            slot,
+            region == staticSchemeRegion
+                ? SuggestionEnd{.kind = Kind::Static}
+                : SuggestionEnd{.kind = Kind::Position,
+                                .index = static_cast<std::size_t>(region - 1)});
+    return result;
+  }
+
   // Whether the source writes a name for it, or will.
   bool named(const SuggestionBody &body, const RegionScheme &scheme,
              SchemeRegion region) {
@@ -533,18 +580,19 @@ private:
 
 } // namespace
 
-LifetimeSuggestion
+SuggestedLifetimes
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
                  const SuggestionBody &body,
                  const std::vector<SuggestionNeed> &needs,
                  const InferredRelations &inferred,
                  const std::vector<SuggestionReliance> &reliances) {
   if (body.function && body.function->isOverride())
-    return {.none = "the base class decides what an override can promise"};
+    return {.text = {.none = "the base class decides what an override can "
+                             "promise"}};
   try {
     return Suggestion(hir, schemes, reliances).make(body, needs, inferred);
   } catch (const Unwritable &refused) {
-    return {.none = refused.why};
+    return {.text = {.none = refused.why}};
   }
 }
 

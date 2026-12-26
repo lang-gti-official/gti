@@ -11,6 +11,8 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
+#include <set>
 #include <vector>
 
 namespace lang::regions {
@@ -51,13 +53,30 @@ struct SuggestionReliance {
   const InferredRelations *inferred = nullptr;
 };
 
+// What a signature says once the suggestion is written, by position.
+struct SuggestedSignature {
+  SchemeOwner owner;
+  // Where the slots of the result come from that get another lifetime.
+  std::map<std::size_t, SuggestionEnd> result;
+  // Lifetimes that now have one name, as relations in both directions.
+  InferredRelations same;
+  // The positions with a name. A body cannot ask its callers that something
+  // outlives them, unless the signature says so.
+  std::set<std::size_t> named;
+};
+
+struct SuggestedLifetimes {
+  LifetimeSuggestion text;
+  std::vector<SuggestedSignature> signatures;
+};
+
 // Names the lifetimes of `body` so that all its missing relations hold.
 //
 // The answer is all that has to be written: the signature, and the classes
 // that hold a borrow without saying for how long. When a part of it cannot be
 // written that way, only the reason is returned, because half an answer leads
 // to the next error. `inferred` is what the body asks of its callers already.
-[[nodiscard]] LifetimeSuggestion
+[[nodiscard]] SuggestedLifetimes
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
                  const SuggestionBody &body,
                  const std::vector<SuggestionNeed> &needs,

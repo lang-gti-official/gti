@@ -18,6 +18,7 @@ using namespace lang;
 namespace {
 
 struct Checked {
+  bool checked = false;
   std::size_t rejected = 0;
   std::vector<std::string> heads;
   // The lifetimes that a body still writes, with their lines.
@@ -62,6 +63,7 @@ Checked check(const std::string &source) {
     checked.diagnostics += "no program was checked\n";
     return checked;
   }
+  checked.checked = true;
   std::vector<WrittenSuggestion::Edit> edits;
   for (const RegionBodyReport &body : report->bodies) {
     if (body.verdict != RegionVerdict::Rejected)
@@ -106,6 +108,8 @@ struct Case {
   std::string message = {};
   // What the body still writes. Then the program can still be rejected.
   std::string uses = {};
+  // Where today's compiler stops after the check of the corrected program.
+  std::string stops = {};
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -322,6 +326,68 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
        {"std::string_view<static> name()"},
        {},
        "Fixed::name"},
+      {"methods that rely on what the callee's result was",
+       "import std.string;\nimport std.vector;\nimport std.utility;\n"
+       "mut int64_t dropped = 0;\n"
+       "struct Entry {\n  mut std::string_view text = \"literal\";\n"
+       "  Entry() = default;\n  ~Entry() { dropped = dropped + 1; }\n};\n"
+       "class Holder {\npublic:\n"
+       "  mut std::vector<Entry> data{};\n"
+       "  Holder() = default;\n"
+       "  std::vector<Entry> replace(std::vector<Entry> next) mut {\n"
+       "    auto previous = std::move(this.data);\n"
+       "    this.data = std::move(next); return std::move(previous); }\n"
+       "  void exchange(mut Holder& other) mut {\n"
+       "    auto previous = std::move(this.data);\n"
+       "    this.data = other.replace(std::move(previous)); }\n};\n"
+       "int main() { std::string owner{\"text\"}; mut Holder keep{};\n"
+       "  { mut Holder scratch{}; scratch.data.push_back(Entry());\n"
+       "    scratch.data[0u64].text = owner.view();\n"
+       "    keep.exchange(scratch); }\n"
+       "  return int(keep.data[0u64].text.size()) - 4; }\n",
+       {"struct Entry<lifetime a>", "mut std::string_view<a> text",
+        "class Holder<lifetime a>", "mut std::vector<Entry<a>> data",
+        "std::vector<Entry<a>> replace(std::vector<Entry<a>> next) mut",
+        "void exchange(mut Holder<a>& other) mut"},
+       {},
+       "Holder::replace",
+       {},
+       {},
+       "owner-dependent return is missing its escaping loan"}, // #1446
+      {"a method that relies on the old result of a wrong one",
+       "import std.string;\nclass Slot {\n"
+       "  mut std::string_view label;\npublic:\n"
+       "  Slot(std::string_view l) : label(l) {}\n"
+       "  std::string_view pick(std::string_view other) mut {\n"
+       "    if (other.size() == 0u64) { return this.label; }\n"
+       "    return other;\n  }\n"
+       "  void keep(mut Slot& other) mut { this.label = other.pick(\"\"); }\n"
+       "  int size() { return int(this.label.size()); }\n};\n"
+       "int main() { std::string owner{\"text\"}; mut Slot kept{\"\"};\n"
+       "  { mut Slot scratch{owner.view()}; kept.keep(scratch); }\n"
+       "  return kept.size() - 4; }\n",
+       {"class Slot<lifetime a>", "mut std::string_view<a> label",
+        "Slot(std::string_view<a> l)",
+        "std::string_view<a> pick(std::string_view<a> other) mut",
+        "void keep(mut Slot<a>& other) mut"}},
+      {"a method that keeps a borrow of its argument itself",
+       "import std.string;\n"
+       "class Holder {\n  mut std::string own{\"own\"};\n"
+       "  mut std::string_view seen = \"\";\npublic:\n  Holder() {}\n"
+       "  std::string_view swap(std::string_view next) mut {\n"
+       "    std::string_view old = this.seen; this.seen = next; return old; }\n"
+       "  void look(Holder& other) mut { this.seen = other.own.view(); }\n};\n"
+       "int main() { std::string owner{\"text\"};\n"
+       "  mut std::string_view old = \"\";\n"
+       "  { mut Holder scratch{};\n"
+       "    std::string_view none = scratch.swap(owner.view());\n"
+       "    old = scratch.swap(\"\"); }\n"
+       "  return int(old.size()) - 4; }\n",
+       {"class Holder<lifetime a>", "mut std::string_view<a> seen",
+        "std::string_view<a> swap(std::string_view<a> next) mut",
+        "void look(Holder&<a> other) mut"},
+       {},
+       "Holder::swap"},
       {"a signature with comments on several lines",
        "import std.string;\n"
        "std::string_view<a> /* the {text; */ pick\n"
@@ -386,7 +452,10 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
     if (item.heads.empty() || !item.uses.empty())
       continue;
     const Checked second = check(first.corrected);
-    if (!second.diagnostics.empty() || second.rejected != 0)
+    if ((item.stops.empty()
+             ? !second.diagnostics.empty()
+             : !second.diagnostics.contains(item.stops) || !second.checked) ||
+        second.rejected != 0)
       fail("the corrected program is still rejected",
            first.corrected + second.diagnostics);
   }
