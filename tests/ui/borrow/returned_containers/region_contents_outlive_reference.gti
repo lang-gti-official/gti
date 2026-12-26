@@ -1,0 +1,36 @@
+// A container result whose region names only a reference parameter's elements outlives the referenced container.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+};
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> copy<lifetime a>(std::vector<Plain<a>>& items) { return items.clone(); }
+
+std::vector<Plain<a>> take<lifetime a>(mut std::vector<Plain<a>>& items) {
+  return std::exchange(items, std::vector<Plain<a>>());
+}
+
+int main() {
+  Owner o{};
+  mut std::vector<Plain<_>> copied{};
+  mut std::vector<Plain<_>> taken{};
+  {
+    mut std::vector<Plain<_>> source{};
+    source.push_back(Plain(o.n));
+    copied = copy(source);
+    taken = take(source);
+  }
+  return copied[0u64].get() + taken[0u64].get() - 82;
+}

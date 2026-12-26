@@ -1,0 +1,63 @@
+// A view, without an enum around it, of what a function returns from an object passed as an interface.
+// Changing or clearing the owner first is refused.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+interface Source {
+  int& ask(int& hint);
+};
+
+class Impl<lifetime a> : public Source {
+public:
+  mut int own;
+  int&<a> far;
+  Impl(int own, int&<a> far) : own(own), far(far) {}
+  int& ask(int& hint) override {
+    return this.own;
+  }
+};
+
+int&<s> ask<lifetime s>(Source&<s> s, int& hint) {
+  return s.ask(hint);
+}
+
+class ImplBox<lifetime a> {
+public:
+  mut Impl<a> impl;
+  ImplBox(Impl<a> impl) : impl(std::move(impl)) {}
+};
+
+int local_owner() {
+  int far = 3;
+  mut Impl<_> owner{4, far};
+  View<_> view = View<_>(ask(owner, far));
+  owner.own = 9;  //~ ERROR GTI-S2017
+  return view.value - 4;
+}
+
+int list_element() {
+  int far = 3;
+  mut std::vector<Impl<_>> owner{};
+  owner.push_back(Impl<_>(4, far));
+  View<_> view = View<_>(ask(owner[0u64], far));
+  owner.clear();  //~ ERROR GTI-S2017
+  return view.value - 4;
+}
+
+int field_owner() {
+  int far = 3;
+  mut ImplBox<_> owner{Impl<_>(4, far)};
+  View<_> view = View<_>(ask(owner.impl, far));
+  owner.impl.own = 9;  //~ ERROR GTI-S2017
+  return view.value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

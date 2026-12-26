@@ -63,8 +63,11 @@ def main():
         run("mutex-c-link", [args.cxx, *flags, output / "mutex.o", output / "mutex-c.o",
             "-o", output / "mutex-c"])
         run("mutex-c-execution", [output / "mutex-c"])
+        run("mutex-second-lock", [output / "mutex-c", "second"])
         run("mutex-controlled", [args.cxx, "-std=c++20", *flags,
             "-Dpthread_mutex_init=gti_test_mutex_init",
+            "-Dpthread_mutexattr_init=gti_test_mutexattr_init",
+            "-Dpthread_mutexattr_settype=gti_test_mutexattr_settype",
             "-Dpthread_mutex_lock=gti_test_mutex_lock",
             "-Dpthread_mutex_unlock=gti_test_mutex_unlock",
             "-Dpthread_mutex_destroy=gti_test_mutex_destroy", "-c",
@@ -73,7 +76,7 @@ def main():
             output / "mutex-c.o", "-o", output / "mutex-controlled"])
         run("mutex-controlled-execution", [output / "mutex-controlled"])
         run("mutex-lock-status", [output / "mutex-controlled", "lock"])
-        for fault in ("init", "unlock", "destroy"):
+        for fault in ("attributes", "kind", "init", "unlock", "destroy"):
             run(f"mutex-reject-{fault}", [output / "mutex-controlled", fault], death=True)
     if args.component == "mutex":
         return

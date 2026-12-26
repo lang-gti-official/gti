@@ -170,7 +170,7 @@ def compile_one(compiler, stdlib, directory, name, source):
     return result.returncode, codes, text
 
 
-REJECTED = {"computed-result-wrong-supplier": ["GTI-S2017"],
+REJECTED = {"computed-result-wrong-supplier": ["GTI-S2127"],
             "parameter-supplier-retained": ["GTI-S2017"]}
 
 

@@ -1,0 +1,51 @@
+// A consumed container's owners are free after any call that cannot keep it, also as an argument.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int take(std::vector<Guard> items) { return int(items.size()); }
+int set(mut int& value, int next) {
+  value = next;
+  return 0;
+}
+int add(int left, int right) { return left + right; }
+
+class Tally {
+public:
+  mut int seen = 0;
+  Tally() = default;
+  int count(std::vector<Guard> items) mut {
+    this.seen += int(items.size());
+    return this.seen;
+  }
+};
+
+int main() {
+  mut int n = 41;
+  int argument = add(take(guards(n)), set(n, 1));
+  mut Tally tally{};
+  int method = add(tally.count(guards(n)), set(n, 2));
+  auto size = [](std::vector<Guard> items) -> int { return int(items.size()); };
+  int lambda = add(size(guards(n)), set(n, 3));
+  mut int& again = n;
+  int reborrowed = add(take(guards(again)), set(again, 4));
+  std::vector<Guard> named = guards(again);
+  int moved = add(take(std::move(named)), set(again, 5));
+  return argument == 1 && method == 1 && lambda == 1 && reborrowed == 1 &&
+                 moved == 1 && n == 5 && observed == 41 + 1 + 2 + 3 + 4
+             ? 0
+             : 1;
+}

@@ -495,7 +495,23 @@ region supplies only the parts that the result's type stores in it: `first`
 holds `x` and `second` holds `y`, as with Rust's
 `fn make<'a, 'b>(x: &'a i32, y: &'b i32) -> Pair<'a, 'b>`. Callers keep every
 named supplier borrowed while the result is live, so writing `x` or `y` then
-is GTI-S2017. An argument for a region that the result does not name, such
+is GTI-S2017. The same holds when a part is a container or a nested
+aggregate, such as a `std::vector<Guard<b>>` field beside an `int&<a>`, and
+for a by-value parameter the body relays into the result
+(`Index<a> relay_add<lifetime a>(Index<a> ix, int&<a> y)`): every owner the
+parts reach stays borrowed while the result lives and is free once it has
+been consumed or has ended. A vector or an optional holding such a result
+keeps those owners borrowed while it lives. A reference returned through a
+reference parameter given such a vector, as `deep(v)` returning
+`v[0u64].plain[0u64].ref()` or `pickown(v)` returning `v[0u64].own` for a
+`std::vector<Both<a, b>>& v`, keeps the vector borrowed, and the owners its
+elements borrow with it: clearing, moving or replacing the vector while the
+reference is used is rejected, as in Rust. A written result region does not
+yet release the vector: `int&<b>` for `std::vector<Box2<a>>&<b> v` keeps it
+borrowed as Rust does, and so does `int&<a>`, where Rust would let the vector
+change while the reference lives. A carrier made from one part,
+as `Plain q{p.first}` or `Plain q{mk(x, y).first}`, borrows only that part's
+owner. An argument for a region that the result does not name, such
 as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,
 int&<b> y, int&<c> z)`, stays free. A body may fill each part with any of
 that part's suppliers, directly, through a helper or a local, or on any
@@ -533,6 +549,78 @@ an init-statement binding or a nested call, must outlive the result's region
 (GTI-S2127). With an elided result region, each must be the summarized
 parameter, never another parameter or a local (GTI-S2017). Using such a
 reference inside the body needs no such proof.
+
+A reference parameter has two kinds of region: the reference's own and those
+its referent's type carries. With `Pair<a>& p`, the referent and its value
+fields live for the reference's own, elided region; only what the referent
+stores in `a`, such as `p.v.value`, lives for `a`. A call result follows its
+signature the same way. These all borrow the argument's own storage, so none
+of them supplies `a` (GTI-S2127):
+- `own_of(p)` for `int& own_of<lifetime a>(Pair<a>& p)`;
+- `own_in(p)` for `int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p)`;
+- a method result that is elided or written in `this`, such as `p.own()`;
+- `relay(p.count)`, and the same forms through a nested field such as
+  `o.inner`.
+
+When the argument is a by-value parameter or a local, that storage ends with
+the call (GTI-S2017). `pick(p)` for `int&<a> pick<lifetime a>(Pair<a>& p)`
+does supply `a`, and so does `pick(q)` for `Pair<a>&<b> q`. A referent's
+regions outlive its reference, as Rust's implied bounds state: `Pair<a>&<b>`
+implies that `a` outlives `b`. The same rule applies where a carrier keeps
+the reference. A constructor parameter written `int&<a>` needs a reference
+valid for the region the constructed type gives `a`, so these are rejected:
+- a returned `View<a>(own_of(p))`, directly or through a local carrier;
+- `this.held = View<a>(own_of(p))` in a method, when the field `held` is a
+  `View<a>` of the class's region `a`.
+
+The check applies wherever such a value meets a written region, not only
+where it is returned:
+- through parentheses, `std::move` and a comma's right operand, as in
+  `return (x, own_of(p));` (a conditional of references or carriers is
+  already rejected as a temporary, GTI-S2017, or as a join of borrowed
+  state, GTI-S2051);
+- through a call returning a carrier, such as `mk(own_of(p))` for
+  `View<a> mk<lifetime a>(int&<a> r)`, or `mk(id(own_of(p)))`;
+- where a local, an assigned place or an out-parameter writes the region:
+  `int&<a> r = own_of(p);`, `View<a> w = mk(own_of(p));`, `out = mk(own_of(p))`
+  for `mut View<a>& out`;
+- where a call writes an explicit region argument, as in `id<a>(own_of(p))`
+  or `View<a>(own_of(p))`, even if the result is never used;
+- where a receiver's written type binds the element type, as in
+  `out.push_back(View<_>(own_of(p)))` for `std::vector<View<a>>& out`;
+- through a lambda's elided result, called through a local as in `g(p)` for
+  `auto g = [](Pair<a>& q) -> int& { return own_of(q); };`, or invoked
+  where it is written;
+- through a generic result `T`, which holds what the callee takes as `T` or
+  `T&`: `gid(View(own_of(p)))` for `T gid<T>(T t)`, and
+  `gid<View<a>>(View(own_of(p)))`, whose explicit type argument names `a`;
+- through a local carrier, which holds its initializer and, when mutable,
+  every value assigned to it before the use;
+- inside a lambda whose written result names a region of the function it is
+  written in, as a function's result is checked:
+  `[](Pair<a>& q) -> int&<a> { return own_of(q); }` is rejected.
+
+An element an owning container's subscript returns lives in the container's
+storage too: `int&<a> f(std::vector<Box2<a>>& v) { return v[0u64].own; }`
+is rejected, while `v[0u64].target`, a reference `Box2<a>` stores in `a`, is
+accepted. So does an array element, and the object an owning member points
+to: `*p.box` and `p.box->n` for a `std::unique_ptr` member, and the same
+through a `std::shared_ptr` or `std::optional`, live in `p`'s own storage.
+An `operator*` or `operator->` whose result is elided or written in `this`
+designates its operand's storage; one written in a region its class binds,
+such as an iterator's, designates what is stored there. A raw pointer's
+pointee has no region to check: the unsafe code that dereferences it vouches
+for it, as in Rust. An operator or member that a requirement gives a type
+parameter designates its operand's storage, as the instance's own does. A
+callable whose type writes its result's region, such as a requirement's
+call signature, supplies that region.
+
+Any other place the check cannot trace to its storage is rejected where it
+meets a written region (GTI-S2127), since callers rely on the region a
+signature writes.
+
+Rust rejects each of these forms ("lifetime may not live long enough", or
+E0515 for a local).
 
 A method result written in a region its class binds names the receiver's
 stored fields in that region. When nothing in the class stores the region,
@@ -823,11 +911,24 @@ What the list then holds stays tied to that owner. Moving the list, or an
 element of it, into a global, a capture, the caller's storage or the receiver is
 refused (`GTI-S2045`) unless the caller's own lifetimes declare that store.
 
-A constructor may set its object's fields from what its reference parameters
-refer to, or from what a by-value parameter it leaves unchanged carries,
-because its caller sees those borrows. A field cannot keep a borrow of the
-constructor's own local or of a by-value parameter itself (`GTI-S2045`): that
-storage ends when the constructor returns. Using such a borrow only while the
+A constructor may set its object's fields from what its caller lends the
+object: what a reference parameter refers to, or what a by-value parameter
+carries, when the construction ties the object to that parameter. A change
+to the parameter that stores no new borrow in it, such as bumping a counter
+field, leaves what it carries the caller's. So does a change made after the
+read. A field may also copy a reference another field already holds, or refer
+to immutable static data.
+
+A field cannot keep a borrow of the constructor's own local or of a by-value
+parameter itself (`GTI-S2045`): that storage ends when the constructor
+returns. Neither can it keep a call's result that may borrow such a parameter.
+`int& own_of(Pair<a>& p)` may return a reference into `p`, so
+`this.held = Pair<a>(own_of(p))` is refused. `int&<a> pick(Pair<a>& p)`
+returns only what `p` stores, so `this.held = Pair<a>(pick(p))` is allowed. A
+field also cannot keep what a parameter the object is not tied to refers to
+or carries (`GTI-S2045`). An example is `other` in
+`K(int&<a> x, int& other)`, whose referent may not live as long as the object.
+Rust reports the same store as E0621. Using such a borrow only while the
 constructor runs is allowed.
 
 A constructor may copy an initialized field containing shared references into
@@ -845,6 +946,14 @@ caller's list, a range variable and a `mut` reference are refused.
 An input written without a lifetime cannot be stored in a destination written
 with one. A destination written without lifetimes is unconstrained, and its
 callers still rely on the body.
+
+A method may still keep what its object holds where the object's references
+lead, as `flush() mut { this.out.push_back(Guard<a>(this.s)); }` puts a guard
+of `s` in the caller's vector. The object's borrows of `out` and of `s` end
+with the object, so the vector cannot be read, cleared or dropped after that,
+whether `s` was a local, an element (`xs[0u64]`, `xs.front()`) or a pointee
+(`*u`) (`GTI-S2017`). A store that an override makes, called through an
+interface reference, is not always seen yet (#1422).
 
 A constructor's lifetimes declare stores into the object it constructs the
 same way:
@@ -865,9 +974,12 @@ borrows. A parameter with no written region cannot be stored this way
 (GTI-S2045), and storing one in another region is GTI-S2127 where the
 element is built (`View<a>(y)` for `y` in `b`). Each argument must be the
 caller's own reference: an element of a local container
-(`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method.
-Package builds check the same declared stores even when the only calls
-to the constructor are in a consuming application.
+(`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method. Such an object
+may go into a container, which keeps its borrows: after
+`v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` or
+`v.insert(0, Idx<_>(x));`, writing `x` while `v` may still be read is
+GTI-S2017. Package builds check the same declared stores even when the only
+calls to the constructor are in a consuming application.
 
 Some constructor stores are still refused:
 
@@ -883,17 +995,13 @@ Some constructor stores are still refused:
 - A borrow cannot yet be read through an element such an object stores
   (`idx.items[0].ref()`, or `v.ref()` after `View<a> v = idx.items[0];`, is
   GTI-S2045). Reading a value through it (`idx.items[0].get()`) is accepted.
-- Such an object cannot yet go into a container through a call whose
-  stores the borrow checker cannot follow, because its borrows would end
-  there: `v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` and
-  `v.insert(0, Idx<_>(x));` are GTI-S2045. So is assigning it to an
-  existing element or to a field reached through one (`v[0] = Idx<_>(x);`,
-  `o.value() = Idx<_>(x);`), or passing it to a `mut` reference parameter
-  (`std::swap(t, v[0]);`), because `std::exchange` or `std::swap` can then
-  move it out of the container without its borrows. Allocating it
+- Such an object cannot yet be assigned to an existing element or to a
+  field reached through one (`v[0] = Idx<_>(x);`, `o.value() = Idx<_>(x);`),
+  or passed to a `mut` reference parameter (`std::swap(t, v[0]);`), because
+  `std::exchange` or `std::swap` can then move it out of the container
+  without its borrows (GTI-S2045). Allocating it
   (`std::make_unique<Idx<_>>(x)`, `std::make_shared<Idx<_>>(x)`) is
-  GTI-S2045 too. This lifts once a value moved into a container hands its
-  borrows to the container.
+  GTI-S2045 too.
 
 This does not yet cover parameter packs, or operations whose stores the
 borrow checker does not model. A call of unknown effect is refused
@@ -925,7 +1033,18 @@ accepts are still rejected, never the reverse:
 - A result naming several regions is rejected when it is relayed through a
   recursive call or a virtual call (`return m.make(x, y);`, GTI-S2127): MIR
   has no summary of the self-call or of the dispatched call to check the
-  result's parts against. The virtual method itself is accepted. Relaying
+  result's parts against. The virtual method itself is accepted, as is a
+  pure virtual one in an interface; each override's body is checked against
+  its own result regions. Each part of an override's result must borrow
+  only from the parameters its base borrows that part from, and the parts
+  together from all of the base's: `Pair<b, a>` for `Pair<a, b>`, or `b`
+  moved to another parameter, is GTI-S2042. `Pair<b, a>` over `int&<a> x,
+  int&<b> y` overrides `Pair<a, a>` over `int&<a> x, int&<a> y`. A virtual
+  method's elided result borrows its receiver, so an override may elide the
+  `this` its base writes (`std::vector<View>` for `std::vector<View<this>>`)
+  or write the `this` its base elides. An
+  override that leaves one of the base's suppliers unborrowed is rejected
+  too, though Rust accepts it. Relaying
   it through a generic by-value function (`return id(Pair<a, b>(x, y));`)
   or wrapping it in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`) is
   accepted: MIR follows each part through the callee's own shown flow. A method result naming its class's region
@@ -1563,6 +1682,46 @@ with the access the reference grants. So while a result obtained through a
 `mut` method on `this.o.v` is live, `this.tally = 2` and `this.o.tag = 3` are
 accepted, and `this.poke()`, `helper(this)` and `helper(this.o)` are rejected
 when `v` is a `mut View&`.
+
+A view made through an object keeps the storage that the object refers to
+borrowed, whichever way the view reaches its variable. `Holder` here holds
+`mut std::vector<int>& items`, and `near()` returns a reference into it:
+
+```gti
+mut Holder<_> holder{owner};
+mut View<_> view = View<_>(other);
+if (replace)
+  view = View<_>(holder.near());
+holder.items.clear();     // GTI-S2017: `view` is read below
+return view.get();
+```
+
+Whatever else could write through `holder` is rejected in the same place:
+
+- a call that takes it as `mut`, such as `holder.drop_all()` or
+  `reset(holder)`;
+- a `mut` reference to it or to its storage, as in
+  `mut std::vector<int>& items = holder.items;`, including a range loop over
+  `mut` elements;
+- a lambda that captures it by `mut` reference;
+- moving it.
+
+It makes no difference whether the view is initialized or assigned, on one
+path or in a loop, passed through a function, made from another view or
+through several objects in turn, or an element of a container. Nor does it
+matter whether the object is a local, a `mut Holder&` parameter, `this`, or a
+field of another object: while a view made through `pack.inner` is used,
+`pack.inner.drop_all()` and `reset(pack.inner)` are rejected and
+`pack.tag = 2` is accepted. The object may change again after the view's last
+use, or once the variable holds a view of something else. Reading the object
+beside a read-only view, and writing a field that the view does not borrow,
+follow the rules above.
+
+The result of a `mut` method keeps its object exclusively borrowed, as in
+Rust, and so does every view made from that result. While
+`view = View<_>(store.first());` is used, with `int& first() mut`, even a
+shared method such as `store.reset()` is rejected: it could replace the value
+behind the view through a cell.
 
 When the compiler cannot tell which input supplied a source, every input it
 may have come from counts. An input passed by value whose held borrows it
@@ -2704,6 +2863,12 @@ from another. GTI rejects a conversion that would hide such a store
 (`GTI-S2045`). When the target's effects are unknown, the compiler must
 rule out retention through its mutable arguments. An `unsafe` operation
 elsewhere in a lambda does not exempt the lambda from this check.
+A `std::function_ref` whose target, a lambda or a callable object, stores a
+borrowing argument through a mutable reference argument is rejected where
+the target is invoked (`GTI-S2017`). That includes moving a container whose
+elements borrow into another argument, or swapping two such containers. The
+thunk forwards its arguments as one pack, and a store through any of the
+pack's reference lanes counts as a store into the caller's storage.
 
 A signature whose result is `std::string_view` or `c_string` names no origin,
 so an invocation through the pointer or view returns ownerless text and keeps
@@ -3912,8 +4077,12 @@ text views, and records containing shared references, retain their external
 owners through checked storage. `std::meta::may_hold_borrow<T>()` reports
 the structural possibility of such a dependency. The vector's storage uses
 that fact to select tracked operations for payload enums; text retains its
-existing tracked path, and other aggregate storage retains its existing
-policy with MIR checks for unresolved stores.
+existing tracked path. An element that holds borrows no field of its own type
+names, such as a nested container whose elements borrow, is also kept through
+tracked operations, so the vector holds what that element borrows (see
+[Returning a container that holds borrows](#returning-a-container-that-holds-borrows)).
+Other aggregate storage retains its existing policy with MIR checks for
+unresolved stores.
 Deleted-move elements remain rejected. The storage field makes the vector
 itself move-only, so transfer uses `std::move` and an ordinary copy is rejected.
 No frontend or backend phase
@@ -4345,6 +4514,211 @@ differ](ranges.md#keeping-a-view-of-an-element).
 What is read through a reference field, as in `tag.label.text()`, borrows the
 field's referent. It may outlive `tag` unless the field is `mut`, where it
 borrows through the object that holds it.
+
+### Returning a container that holds borrows
+
+A by-value result may hold borrows where no reference field of its own type
+reaches them: the elements of a container, a nested container, an enum payload
+or a type argument of any generic owner. Its signature names their suppliers
+exactly as a borrowing record's does:
+
+```gti
+std::vector<Guard<a>> guards<lifetime a>(int&<a> x) {
+  mut std::vector<Guard<a>> items{};
+  items.push_back(Guard<a>(x));
+  return items;
+}
+
+std::vector<Guard> elided(int& x);       // the sole borrowed input supplies it
+std::vector<Guard<_>> inferred(int& x);  // `_` is elided too
+```
+
+An omitted result region follows the [elision rule](#lifetime-parameters-and-elision):
+the sole eligible input or the method receiver. Inputs that hold such borrows
+by value count as eligible, so `std::vector<Guard> pass(std::vector<Guard> v)`
+relays what `v` holds. With several eligible inputs and no named region, the
+result is ambiguous (GTI-S2017) and must name its suppliers, as in
+`std::vector<Guard<a>> two<lifetime a>(int&<a> x, int&<a> y)`.
+
+The views may be of any part of what an input lends: a field, an element, the
+pointee of an owned `std::unique_ptr`, or what an accessor returned. The sole
+input may be a `mut` reference. The result then keeps the owner exclusively
+borrowed, so the owner cannot even be read until the result ends:
+
+```gti
+std::vector<Guard> all(Store& store) { return guards(store.items[0u64]); }
+std::vector<Guard> next(mut Store& store) { return guards(store.advance()); }
+```
+
+A method's elided result borrows the receiver when the receiver's class holds
+no borrows itself, and for every interface or virtual method:
+
+```gti
+class Store {
+  mut int value = 1;
+public:
+  std::vector<Guard> all() { return guards(this.value); }  // borrows the Store
+};
+```
+
+In a class that does hold borrows, and in a generic class, an elided result
+relays what the receiver holds, as described below. Write
+`std::vector<Guard<this>>` to return views of such an object's own storage. An
+override must take its result from the same inputs as its base (GTI-S2042). A
+lambda states no suppliers for such a result, so it cannot return one that
+borrows its parameters or captures (GTI-S2017).
+
+A result that holds borrows only through a type parameter elides no region:
+what it holds comes from the type argument. In
+`std::vector<T> passed<T>(std::vector<T> items, int& count)` only `items`,
+whose type mentions `T`, supplies the result, so `count` may change while the
+result is live. A method such as `std::vector<T> make<T>()` does not borrow its
+receiver either. Rust reads these signatures in the same way.
+
+A function with a parameter pack takes its suppliers from each call's
+concrete lanes. Such a function skips the ambiguity check, as a pack function
+returning a borrowing record does, so the result borrows every eligible input
+of the call. `std::vector<Plain> collect<Args...>(int& x, Args... args)`
+called as `collect(n, Plain(m))` keeps both `n` and `m` borrowed, whichever
+of them its body returns. A method's elided result follows the receiver
+instead, so a method with a pack cannot return what its lanes hold without a
+named region (GTI-S2085).
+
+A result may also carry what a method's receiver, or the referent of a
+reference parameter, already holds without borrowing that receiver or
+referent. Rust's `fn clone(&self) -> Vec<T>` and `mem::replace(&mut T, T) -> T`
+relay the regions of `T` in the same way. A copy returned by `items.clone()`
+keeps the elements' referents borrowed, not `items`, so it may outlive `items`.
+After `Shelf old = std::exchange(left, Shelf());`, `left` may change while `old`
+is live. The caller takes what the result holds from the callee's body. When it
+cannot see the body, the result's owners are unknown and using it is rejected.
+A virtual call keeps the object borrowed instead, and with it what the object
+holds.
+
+Such contents are relayed only when the result's type cannot refer to the
+receiver's or referent's own storage. If it can, the body must name that input
+as a supplier, or the return is rejected (GTI-S2017 or GTI-S2085).
+
+A reference parameter that the result region names, as in
+`std::vector<Plain<a>> copy<lifetime a>(std::vector<Plain<a>>& items)`,
+supplies what its referent holds in the same way: the result keeps every
+borrow the referent holds, not the referent, so the copy may outlive
+`items`. This holds when the callee's body returns something from the
+parameter. When it returns nothing from it, the caller keeps the referent
+borrowed, as the signature says. When the result's type can refer to the
+referent's storage, the caller keeps the referent borrowed too.
+
+Sometimes the callee's body does not show which input the result came from.
+The body
+`std::vector<Plain<a>> take<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v)`
+returning `std::exchange(v[0], std::vector<Plain<a>>())` is one example. The
+caller then keeps every supplier borrowed. The result also carries what each
+reference supplier's referent holds, so after `auto r = take(v);` the owners of
+`v`'s elements stay borrowed while `r`, or anything `r` moves into, is live.
+An unknown origin never counts as an empty one. The callee may relay a
+reference parameter's contents in this way only when its result region names
+that parameter's contents. In the elided
+`std::vector<Plain> take(mut std::vector<std::vector<Plain>>& v)` the
+reference itself is the only eligible input, so the same body is rejected
+(GTI-S2085). Rust rejects the elided form too (E0106). A method with no
+other input relays what its receiver holds in the same way: after
+`auto r = h.take();`, where `take() mut` in `Holder<lifetime a>` returns
+`std::exchange(this.items[0], std::vector<View<a>>())`, `r` keeps the owners
+of the taken elements borrowed and `h` may change.
+
+A function may forward a borrowing input to another function that returns
+such a container. The input may be a by-value carrier parameter, as in
+`outer(Plain p) { return inner(p); }`, one lane of a parameter pack, as in
+`return emplaced(args...);`, or a generic `T t` instantiated with a borrowing
+type. The forwarded result holds what that input holds, and the outer caller
+keeps the same owners borrowed. A container taken out of a local's element
+with `std::exchange(v[0], ...)` holds what that element held, so it keeps the
+element's owners borrowed, not `v`. A carrier built from a shared reborrow of
+an owner's element, as in `int& x = owner[0];` followed by `wrap(Plain(x))`,
+keeps `owner` borrowed while the result is live.
+
+The body may return such a value only when every element dependency comes
+from a named supplier. An element that borrows a local, or an input the
+region does not name, is rejected (GTI-S2017), whether or not its destructor
+reads the borrow.
+
+A caller keeps every named supplier borrowed while the result, or any element
+of it, is live. That includes the elements' cleanup when the container drops:
+
+```gti
+mut Owner owner{};
+auto items = guards(owner.n);
+owner.n = 2;              // GTI-S2017: `items` is used or dropped later
+```
+
+The same holds for a temporary result until its full expression ends, also
+when it moves into another temporary, as in `Bag(guards(n)).count()`. A
+function that takes the container by value, returns no borrow and has nowhere
+to store one frees the owners when it returns, so `take(guards(n)) + set(n)`
+is accepted. A conditional expression such as `first ? guards(a) : guards(b)`
+keeps the owners of both arms borrowed. The rule also covers an element copied
+out of a temporary (`Plain p = plains(n)[0];` keeps `n` borrowed while `p` is
+live), and for a result relayed through further calls. A reference into a
+temporary container cannot outlive its full expression (GTI-S2045). A
+consuming method's result, such as `std::vector<Plain<a>> take() &&` in
+`Index<lifetime a>`, holds what the consumed receiver held, never the
+receiver's own storage.
+
+An element holding a `mut` reference makes the result an exclusive borrow of
+its supplier: the caller may neither read nor write that supplier while the
+result is live. A result whose elements hold both kinds keeps each supplier at
+its own access. The rule is structural and names no library type. Like Rust,
+it assumes that a type argument holding a borrow is stored, so `Tag<Guard>`
+keeps its supplier borrowed even when `Tag` stores only an `int`, as Rust
+assumes for `PhantomData<T>`. A class with no storage at all keeps no value of
+its type arguments: an interface such as the target of
+`std::move_only_function<void(mut int&)>`, a reflection descriptor such as
+`std::meta::type<T>`, or a tag with no fields.
+
+Moving such a value into other storage moves its borrows with it. After
+`outer.push_back(std::move(inner))`, `outer` keeps the owners of `inner`'s
+elements borrowed for as long as `outer`, or anything it is moved into, is
+live. The same holds for `insert`, `emplace_back`, assignment to an element,
+moving or swapping whole containers, and deeper nesting:
+
+```gti
+mut std::vector<int> owner{};
+owner.push_back(41);
+mut std::vector<View> inner{};
+inner.push_back(View(owner[0]));
+mut std::vector<std::vector<View>> outer{};
+outer.push_back(std::move(inner));
+owner.clear();            // GTI-S2017: `outer` is read below
+return outer[0][0].get();
+```
+
+Assigning a new container to a variable replaces what the variable keeps
+borrowed. After `kept = views(owner[0]);` the earlier owners may change, and
+`owner` stays borrowed while `kept` is used. When the assignment is on one
+path only, the owners of both values stay borrowed.
+
+A body may not move such a value holding a borrow of its own locals into a
+caller's container (GTI-S2045), nor return it inside a nested container
+(GTI-S2017). A call whose stores cannot be determined, but which receives
+such a value and can write to storage, is rejected (GTI-S2017). The
+compiler does not assume that the call stores nothing. Containers that keep
+their elements without tracked storage, currently `std::deque`, `std::list`,
+`std::forward_list` and `std::unordered_map`, therefore reject such elements,
+even while their owners stay unchanged. `std::map` and `std::ref_cell` also
+reject them, for a separate reason. `std::unique_ptr` keeps them:
+`std::make_unique<std::vector<View>>(std::move(inner))` holds `inner`'s
+borrows as `inner` did. A lambda that moves such a value into a container it
+captures by reference, as in `[mut &outer](std::vector<View> in) -> void {
+outer.push_back(std::move(in)); }`, makes the captured container keep those
+borrows, as a direct `outer.push_back` would.
+
+A method result of this kind cannot yet borrow the receiver's own fields
+(`std::vector<Plain> view()` storing `Plain(this.x)` is rejected,
+GTI-S2017). Nor can a free function's result borrow a field of a reference
+parameter's referent: `std::vector<Plain> view(Counter& c)` storing
+`Plain(c.n)` is rejected (GTI-S2017). A borrowing record result may do both,
+and Rust accepts the equivalent `fn view(&self) -> Vec<Plain<'_>>` and
+`fn view(c: &Counter) -> Vec<Plain<'_>>`.
 
 ### Owner-tracked view fields
 

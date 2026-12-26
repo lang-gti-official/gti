@@ -1,0 +1,88 @@
+// A moved container keeps its owner borrowed only while it can still be used.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+
+int first(std::vector<std::vector<View>>& outer) {
+  for (auto& inner : outer) {
+    for (auto& view : inner) {
+      return view.get();
+    }
+  }
+  return 0;
+}
+
+int dropped_before_change() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut int read = 0;
+  {
+    mut std::vector<View> inner{};
+    inner.push_back(View(owner[0]));
+    mut std::vector<std::vector<View>> outer{};
+    outer.push_back(std::move(inner));
+    read = first(outer);
+  }
+  owner.clear();
+  return read;
+}
+
+int disjoint_owner() {
+  int kept = 41;
+  mut int other = 1;
+  mut std::vector<View> inner{};
+  inner.push_back(View(kept));
+  mut std::vector<std::vector<View>> outer{};
+  outer.push_back(std::move(inner));
+  other = 2;
+  return first(outer) + other - 2;
+}
+
+int reshaped() {
+  int x = 41;
+  int y = 41;
+  mut std::vector<View> left{};
+  left.push_back(View(x));
+  mut std::vector<View> right{};
+  right.push_back(View(y));
+  mut std::vector<std::vector<View>> outer{};
+  outer.push_back(std::move(left));
+  outer.insert(0u64, std::move(right));
+  outer.shrink_to_fit();
+  outer.erase(1u64);
+  return first(outer);
+}
+
+int observed_then_changed() {
+  mut int owner = 41;
+  {
+    mut std::vector<Guard> guards{};
+    guards.push_back(Guard(owner));
+    mut std::vector<std::vector<Guard>> outer{};
+    outer.push_back(std::move(guards));
+  }
+  owner = 2;
+  return observed + owner - 2;
+}
+
+int main() {
+  int total = dropped_before_change() + disjoint_owner() + reshaped() +
+              observed_then_changed();
+  return total == 4 * 41 ? 0 : 1;
+}

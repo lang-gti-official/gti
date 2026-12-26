@@ -1,0 +1,48 @@
+// A container result built from a pack's lanes keeps every input of its call borrowed.
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> from_lanes<Args...>(int& x, Args... args) {
+  mut std::vector<Plain> items{};
+  items.emplace_back(args...);
+  return items;
+}
+
+std::vector<Plain> first_only<Args...>(Plain first, Args... rest) {
+  mut std::vector<Plain> items{};
+  items.push_back(first);
+  return items;
+}
+
+int referenced_lane() {
+  int n = 41;
+  mut int m = 1;
+  auto items = from_lanes<int&>(n, m);
+  m = 4;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 4;
+}
+
+int reference_input() {
+  mut int n = 41;
+  int m = 1;
+  auto items = from_lanes(n, Plain(m));
+  n = 4;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 1;
+}
+
+int unused_lane() {
+  int n = 41;
+  int m = 1;
+  mut int k = 2;
+  auto items = first_only(Plain(n), Plain(m), Plain(k));
+  k = 4;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int main() { return referenced_lane() + reference_input() + unused_lane(); }
