@@ -52,8 +52,7 @@ PackageEntrySymbols projectPackageEntries(
     const auto *s = model.database().findSymbol(step.symbol);
     // Only storage is shared. The consumer retains the source initializer.
     if (!s || step.storageKind != ProgramStorageKind::NamespaceGlobal ||
-        step.requiresActiveCleanup || step.nativeRetirement ||
-        step.sourceCleanup)
+        step.requiresActiveCleanup)
       continue;
     // Load-time data that never changes has no order to preserve.
     if (!s->mutableBinding && step.dataConstant) {
@@ -523,8 +522,7 @@ bool supportsCompiledStorage(const LoweredProgram &program) {
                (step.storageKind == ProgramStorageKind::NamespaceGlobal ||
                 step.storageKind == ProgramStorageKind::StaticField ||
                 step.storageKind == ProgramStorageKind::FunctionLocal) &&
-               !step.requiresActiveCleanup && !step.nativeRetirement &&
-               !step.sourceCleanup &&
+               !step.requiresActiveCleanup &&
                ((step.dataInitialization ==
                      MirProgramDataInitializationKind::ImplicitZero &&
                  step.storageKind != ProgramStorageKind::FunctionLocal &&

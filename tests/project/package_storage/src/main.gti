@@ -12,6 +12,7 @@ public:
 };
 
 int main() {
+    numbers::Closing closing{};
     std::function<void(int)> action{[](int i) -> void { numbers::log.add(i == 1 ? " one" : " other"); }};
     numbers::visit(action);
     numbers::Callback twice = numbers::twice;

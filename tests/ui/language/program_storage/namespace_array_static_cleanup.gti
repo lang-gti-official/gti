@@ -1,18 +1,16 @@
-// Fixed-array elements and class static owners use reverse construction order.
+// Fixed-array elements and class static owners are never destroyed.
 //@ run-pass
-//@ stdout: 3
-//@ stdout: 2
-//@ stdout: 1
+//@ stdout: 4
 class Marker {
   int value;
 public:
   Marker(int value) : value(value) {}
   ~Marker() { std::println(value); }
 };
-Marker roots[2] = {Marker(1), Marker(2)};
+Marker roots[2] = {Marker(1), Marker(2)}; //~ WARN GTI-S2143 never destroyed
 class Registry {
 public:
-  static Marker last{3};
+  static Marker last{3}; //~ WARN GTI-S2143 never destroyed
   Registry() = default;
 };
-int main() { return 0; }
+int main() { std::println(4); return 0; }
