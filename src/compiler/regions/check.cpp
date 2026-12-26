@@ -7,6 +7,7 @@
 // fixed point.
 
 #include "body.h"
+#include "globals.h"
 #include "override.h"
 #include "written.h"
 
@@ -97,7 +98,7 @@ std::string digest(const Problem &problem) {
     add(flow.at, flow.longer, flow.shorter);
   add(problem.loans.size());
   for (const Loan &loan : problem.loans) {
-    add(loan.region, loan.issued, loan.exclusive, loan.local);
+    add(loan.region, loan.issued, loan.exclusive, loan.local, loan.observe);
     place(loan.place);
   }
   add(problem.accesses.size());
@@ -151,6 +152,7 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    const auto globalRows = programGlobalEffects(hir, program, localGlobals);
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
         const auto signature = signatures.find(key);
@@ -159,6 +161,8 @@ public:
                 ? std::string()
                 : numbering(*signature->second),
             report.inferred, lending.contains(key));
+        if (const auto found = globalRows.find(key); found != globalRows.end())
+          report.row.globals = found->second;
       }
     RegionCheckReport result;
     for (const Key &key : listed)
@@ -179,6 +183,7 @@ private:
   const bool digests;
   TypeTable types;
   InferredTable inferred;
+  GlobalEffectsTable localGlobals;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
   // cursor: their bodies lend what it refers to, and were excused nothing. One
   // that did not once stays out, so that bodies which call each other settle.
@@ -729,6 +734,10 @@ private:
     start = Clock::now();
     report.verification = verifySolution(problem, solution);
     report.verifyMicroseconds += since(start);
+    localGlobals[key] = generated.unsupported.empty() && !report.verification &&
+                                !incomplete.contains(&body)
+                            ? bodyGlobalEffects(generated, solution, types, hir)
+                            : RegionGlobalEffects{};
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];

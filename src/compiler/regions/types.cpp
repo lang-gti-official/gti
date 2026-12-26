@@ -54,6 +54,70 @@ std::size_t TypeTable::TypeHash::operator()(const SemanticType &type) const {
   return hash;
 }
 
+const std::optional<RegionStorageDeclaration> &
+TypeTable::globalStorage(SymbolId symbol, const HirProgram &hir) {
+  const auto [entry, fresh] = globalStorages.try_emplace(symbol);
+  if (!fresh)
+    return entry->second;
+  entry->second = schemes.storageDeclaration(symbol);
+  if (!entry->second)
+    return entry->second;
+  // MIR Symbol roots do not carry an owner instance. Never alias two concrete
+  // static fields when one declaration has more than one owner here.
+  std::set<HirClassInstanceId> owners;
+  for (const auto &step : program.programInitializationPlan().steps)
+    if (step.symbol == symbol && step.ownerClass)
+      owners.insert(step.ownerClass);
+  if (owners.size() > 1) {
+    entry->second->identity.clear();
+  } else if (!owners.empty() && !entry->second->identity.empty()) {
+    if (!storageInstances)
+      storageInstances = schemes.instanceIdentities(hir);
+    const auto owner = *owners.begin();
+    if (owner > storageInstances->classes.size() ||
+        storageInstances->classes[owner - 1].empty()) {
+      entry->second->identity.clear();
+    } else {
+      const auto &identity = storageInstances->classes[owner - 1];
+      entry->second->identity +=
+          ":owner:" + std::to_string(identity.size()) + ":" + identity;
+    }
+  }
+  return entry->second;
+}
+
+std::optional<RegionGlobalProjection>
+TypeTable::globalProjection(const Projection &projection) {
+  using P = RegionGlobalProjection;
+  switch (projection.kind) {
+  case Projection::Kind::Part:
+    switch (projection.id % 4) {
+    case 0: {
+      const auto symbol = static_cast<SymbolId>(projection.id / 4);
+      const auto [entry, fresh] = globalMembers.try_emplace(symbol);
+      if (fresh)
+        entry->second = schemes.storageMemberIdentity(symbol);
+      if (!entry->second || entry->second->empty())
+        return std::nullopt;
+      return P{P::Kind::Field, *entry->second};
+    }
+    case 1:
+      return P{P::Kind::Base, std::to_string(projection.id / 4)};
+    case 2:
+      return P{P::Kind::Payload, std::to_string(projection.id / 4)};
+    default:
+      // A closure capture has no stable member identity in this inventory.
+      return std::nullopt;
+    }
+  case Projection::Kind::ConstantElement:
+    return P{P::Kind::ConstantIndex, std::to_string(projection.id)};
+  case Projection::Kind::Owner:
+    return P{P::Kind::Owner, {}};
+  default:
+    return std::nullopt;
+  }
+}
+
 TypeTable::TypeTable(const MirProgram &program, RegionSchemeProvider &schemes)
     : program(program), schemes(schemes) {
   for (const MirPayloadEnum &payload : program.payloadEnums())

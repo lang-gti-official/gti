@@ -174,6 +174,12 @@ public:
 
   void setReport(Report value) { report = std::move(value); }
 
+  // Declaration facts are cached independently of each body's access modes.
+  [[nodiscard]] const std::optional<RegionStorageDeclaration> &
+  globalStorage(SymbolId, const HirProgram &);
+  [[nodiscard]] std::optional<RegionGlobalProjection>
+  globalProjection(const Projection &);
+
   [[nodiscard]] const RegionScheme *scheme(SchemeOwner::Kind kind,
                                            std::size_t id);
   [[nodiscard]] const TypeLayout &layout(const SemanticType &type);
@@ -284,6 +290,10 @@ private:
   const MirProgram &program;
   RegionSchemeProvider &schemes;
   Report report;
+  std::map<SymbolId, std::optional<RegionStorageDeclaration>> globalStorages;
+  std::map<SymbolId, std::optional<std::string>> globalMembers;
+  std::optional<PersistentInstanceIdentities> storageInstances;
+
   ByType<TypeLayout> layouts;
   // Members with slot numbers, counted from 1, for regions.
   ByType<Members> memberShapes;

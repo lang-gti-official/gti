@@ -1621,6 +1621,16 @@ paths = [
   "src/compiler/region_global_effects.cpp",
   "include/gti/region_relations.h",
   "src/compiler/region_relations.cpp",
+  "src/compiler/regions/globals.h",
+  "src/compiler/regions/globals.cpp",
+  "src/compiler/regions/body.h",
+  "src/compiler/regions/body.cpp",
+  "src/compiler/regions/check.cpp",
+  "src/compiler/regions/types.h",
+  "src/compiler/regions/types.cpp",
+  "src/compiler/regions/problem.h",
+  "src/compiler/regions/solver.cpp",
+  "src/compiler/regions/solution_verifier.cpp",
 ]
 owners = ["gti_unit_tests"]
 consumers = ["gti_test_ui"]

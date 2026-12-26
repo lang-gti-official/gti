@@ -348,6 +348,9 @@ public:
   std::shared_ptr<RegionSchemes> regionSchemes;
   [[nodiscard]] RegionSchemes &regionSchemeBuilder();
   const RegionScheme &regionScheme(const SchemeOwner &owner);
+  std::optional<RegionStorageDeclaration> storageDeclaration(SymbolId) const;
+  std::optional<std::string> storageMemberIdentity(SymbolId) const;
+
   RegionTypes
   substituteRegionTypes(const std::vector<RegionType> &types,
                         const RegionSubstitution &substitution,

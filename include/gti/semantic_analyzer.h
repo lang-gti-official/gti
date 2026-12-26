@@ -246,6 +246,11 @@ public:
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
 
+  [[nodiscard]] std::optional<RegionStorageDeclaration>
+  storageDeclaration(SymbolId symbol) const override;
+  [[nodiscard]] std::optional<std::string>
+  storageMemberIdentity(SymbolId symbol) const override;
+
   // RFC 0021 lifetime schemes, built when asked for. Valid after check()
   // succeeded and until takeModel().
   [[nodiscard]] const RegionScheme &

@@ -194,6 +194,15 @@ const RegionScheme &SemanticVisitor::regionScheme(const SchemeOwner &owner) {
   return impl->regionScheme(owner);
 }
 
+std::optional<RegionStorageDeclaration>
+SemanticVisitor::storageDeclaration(SymbolId symbol) const {
+  return impl->storageDeclaration(symbol);
+}
+std::optional<std::string>
+SemanticVisitor::storageMemberIdentity(SymbolId symbol) const {
+  return impl->storageMemberIdentity(symbol);
+}
+
 PersistentInstanceIdentities
 SemanticVisitor::instanceIdentities(const HirProgram &program) const {
   return persistentInstanceIdentities(model(), program);

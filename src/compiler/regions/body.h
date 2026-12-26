@@ -44,8 +44,25 @@ needsInstruction(const MirConstructorInitializer &initializer) {
          !initializer.generatedDefault || !initializer.arguments.empty();
 }
 
+// Provenance retained by generation for ambient effects. References name the
+// same region graph the solver judges; no legacy MIR loan origin is consulted.
+struct GlobalObservation {
+  Point at = 0;
+  Place place;
+  AccessKind kind = AccessKind::Read;
+  std::vector<std::pair<std::size_t, Region>> references;
+  // The first overlapping union/payload selector, if any.
+  std::optional<std::size_t> widenAt;
+};
+
 struct GeneratedBody {
   Problem problem;
+  std::map<std::uint32_t, SymbolId> globalRoots;
+  std::vector<GlobalObservation> globalAccesses;
+  // Parallel to problem.loans; only the reference path is needed here.
+  std::vector<std::vector<std::pair<std::size_t, Region>>> loanReferences;
+  std::vector<std::optional<std::size_t>> loanWidenAt;
+
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;

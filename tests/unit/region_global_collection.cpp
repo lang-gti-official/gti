@@ -1,0 +1,77 @@
+// Actual body accesses and calls form global effects; caller-owned references
+// and local storage do not become ambient global roots.
+#include "gti/frontend.h"
+#include "gti/region_check.h"
+#include "unit_test.h"
+
+#include <iostream>
+#include <map>
+
+GTI_UNIT_TEST(region_global_effect_collection) {
+  using namespace lang;
+  RegionCheckReport report;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+  };
+  const auto result = Frontend(options).analyze("global-effects.gti", R"(
+mut int changed = 1;
+int fixed = 2;
+int readLeaf() { return changed; }
+int readChain() { return readLeaf(); }
+void writeLeaf() { changed = 3; }
+void writeChain() { writeLeaf(); }
+class Writer { public: ~Writer() { changed = 9; } };
+void cleanupWrite() { Writer instance{}; }
+int throughReference() { int& ref = fixed; return ref; }
+int inputReference(int& input) { return input; }
+int onlyLocal() { int local = 4; return local; }
+void empty() {}
+int callsEmpty() { empty(); return 1; }
+int recursiveB(int n);
+int recursiveA(int n) { if (n == 0) return changed; return recursiveB(n - 1); }
+int recursiveB(int n) { return recursiveA(n); }
+int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + callsEmpty() +
+  inputReference(fixed) + throughReference() + recursiveA(0); }
+)");
+  if (!result.canGenerateCode() || !result.mirValid || report.bodies.empty()) {
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.message << '\n';
+    return 1;
+  }
+  std::map<std::string, RegionGlobalEffects> rows;
+  for (const auto &body : report.bodies) {
+    if (body.verdict != RegionVerdict::Accepted) {
+      std::cerr << formatRegionReport({{body}}, true);
+      return 2;
+    }
+    rows.emplace(body.name, body.row.globals);
+  }
+  for (const char *name :
+       {"readLeaf", "readChain", "writeLeaf", "writeChain", "throughReference",
+        "inputReference", "onlyLocal", "callsEmpty", "recursiveA", "recursiveB",
+        "cleanupWrite"})
+    if (!rows.contains(name) || !rows.at(name).known) {
+      std::cerr << name << " has no complete effects\n";
+      return 3;
+    }
+  const auto &read = rows.at("readLeaf").accesses;
+  const auto &write = rows.at("writeLeaf").accesses;
+  if (read.reads.size() != 1 || !read.writes.empty() ||
+      write.writes.size() != 1 || read.reads[0] != write.writes[0] ||
+      rows.at("readChain").accesses != read ||
+      rows.at("writeChain").accesses != write ||
+      rows.at("cleanupWrite").accesses != write ||
+      rows.at("recursiveA").accesses != read ||
+      rows.at("recursiveB").accesses != read)
+    return 4;
+  for (const char *name : {"inputReference", "onlyLocal", "callsEmpty"})
+    if (rows.at(name).accesses != RegionGlobalAccesses{})
+      return 5;
+  const auto &alias = rows.at("throughReference").accesses;
+  if (alias.reads.size() != 1 || !alias.writes.empty() ||
+      alias.reads[0].storage == read.reads[0].storage)
+    return 6;
+  return 0;
+}

@@ -357,6 +357,8 @@ private:
       if (solved[l])
         continue;
       const Loan &loan = problem.loans[l];
+      if (loan.observe)
+        return fail("an observed borrow was not solved");
       if (loan.exclusive && accessed.contains(loan.place.root))
         return fail("an exclusive borrow was not solved");
       for (const std::uint32_t access : bodyEnds)

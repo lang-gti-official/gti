@@ -109,9 +109,23 @@ encoding distinguishes missing facts, a checked empty set, and conservative
 read-all/write-all effects. Stable storage projections, callback-family link
 obligations and global loan origins in result/mutable-input signature slots are
 preserved separately. Instantiating an origin requires an explicit slot mapping;
-a missing mapping cannot become an empty effect. The format and conflict queries
-exist; MIR effect collection and enforcement are still being integrated. An older
-relation row without global facts remains missing, even for a closed signature.
+a missing mapping cannot become an empty effect. An undetermined lifetime row
+cannot carry global facts that its encoding would discard. An older relation row
+without global facts remains missing, even for a closed signature.
+
+The opt-in check collects direct ambient accesses from its generated places and
+solved loan holdings. Declaration metadata supplies mutability and thread-local
+status; a body that only reads a declaration does not make it immutable. Dynamic
+indexes and overlapping union/payload selectors widen before persistence.
+Read-only global loans are propagated for origin observation even when no access
+can conflict, and the independent solution verifier requires their holdings.
+A separate invocation graph reaches a fixed point over actual calls, construction,
+cleanup and reached initializers. Merely converting a function is not an invocation.
+Missing identities, omitted bodies, unresolved callback inventories and output
+acquisition mappings leave the global row unknown. Runtime and virtual effects
+retain conservative reads and writes. Call-point enforcement, linked callback
+obligations and output acquisition are still being integrated; mutable process
+global borrows remain unsupported during this stage.
 
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.

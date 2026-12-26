@@ -500,7 +500,7 @@ private:
     std::vector<LoanIndex> order;
     for (LoanIndex l = 0; l < problem.loans.size(); ++l) {
       const auto root = onlyRead.find(problem.loans[l].place.root);
-      if ((ends && problem.loans[l].local) ||
+      if (problem.loans[l].observe || (ends && problem.loans[l].local) ||
           (root != onlyRead.end() &&
            (!root->second || problem.loans[l].exclusive)))
         order.push_back(l);

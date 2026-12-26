@@ -334,9 +334,31 @@ struct GenericBody {
   std::vector<const void *> sources;
 };
 
+// Semantic classification of a real storage declaration. An empty identity
+// prevents persistence; it does not turn a mutable or thread-local object into
+// immutable process storage. Concrete generic-static owner identity is added
+// by the MIR inventory, separately from this declaration's identity.
+struct RegionStorageDeclaration {
+  std::string identity;
+  bool mutableStorage = false;
+  bool threadLocal = false;
+  // Native declarations are not owned process roots; calls into C may access
+  // them independently of the GTI callback family.
+  bool foreignStorage = false;
+};
+
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  [[nodiscard]] virtual std::optional<RegionStorageDeclaration>
+  storageDeclaration(SymbolId) const {
+    return std::nullopt;
+  }
+  [[nodiscard]] virtual std::optional<std::string>
+  storageMemberIdentity(SymbolId) const {
+    return std::nullopt;
+  }
 
   // All in the program's own sources, in no order.
   [[nodiscard]] virtual std::vector<GenericBody> genericBodies() const {

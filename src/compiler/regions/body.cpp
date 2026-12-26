@@ -171,6 +171,7 @@ private:
     std::size_t named = 0;
     // Whether the path goes through a member of a union or a payload.
     bool alternative = false;
+    std::optional<std::size_t> widenAt;
   };
   // A two-phase borrow that has been reserved but not used.
   struct Reservation {
@@ -570,6 +571,8 @@ private:
       output.problem.variables.push_back(std::move(variable));
     }
     storage.typed.type = std::move(type);
+    if (root == Root::Symbol)
+      output.globalRoots.emplace(index, static_cast<SymbolId>(id));
     storages.push_back(std::move(storage));
     storageIndex.emplace(std::pair{root, id}, index);
     if ((root == Root::Temporary || root == Root::Value) && current != 0)
@@ -1462,8 +1465,11 @@ private:
                                  : std::nullopt;
         if (const auto owner = program.findClassByType(at.typed.type);
             payload || (owner != program.classInstances().end() &&
-                        owner->unionLayout.has_value()))
+                        owner->unionLayout.has_value())) {
           at.alternative = true;
+          if (!at.widenAt)
+            at.widenAt = at.place.projections.size();
+        }
         const bool any = !at.typed.regions.empty();
         Typed inner = types.field(at.typed, step.field);
         if (any && inner.type.kind == Kind::Unknown)
@@ -1559,7 +1565,10 @@ private:
                                                    kind == AccessKind::End);
     if (!replaces)
       use(place.storage, at);
-    // Nothing in this body borrows a global without being reported.
+    output.globalAccesses.push_back(
+        {at, place.place, kind, place.references, place.widenAt});
+    // Global conflicts are enabled with the transitive invocation effects.
+    // Until then, mutable process globals retain their unsupported verdict.
     if (storages[place.storage].root == Root::Symbol)
       return;
     if (!through && kind == AccessKind::Read)
@@ -1585,8 +1594,11 @@ private:
          .issued = at,
          .place = place.place,
          .exclusive = exclusive,
-         .local = root != Root::This && root != Root::Symbol});
+         .local = root != Root::This && root != Root::Symbol,
+         .observe = root == Root::Symbol});
     output.loans.push_back(current);
+    output.loanReferences.push_back(place.references);
+    output.loanWidenAt.push_back(place.widenAt);
     if (exclusive)
       exclusiveLoans[current] =
           static_cast<LoanIndex>(output.problem.loans.size() - 1);
@@ -1635,22 +1647,24 @@ private:
       }
     }
     if (storage.root == Root::Symbol) {
-      const MirPlace *mutablePlace = nullptr;
-      for (const MirPlace &other : body.places)
-        if (other.root == MirPlaceRootKind::Symbol &&
-            other.symbol == storage.id && other.access == AccessMode::Mutable)
-          mutablePlace = &other;
-      if (loaned && mutablePlace)
+      const auto &declaration = types.globalStorage(storage.id, hir);
+      if (!declaration)
+        unsupported("a global without declaration facts");
+      if (loaned && (!declaration || declaration->mutableStorage))
         unsupported("a borrow of a mutable global");
-      // It ends with its thread, which nothing `static` may outlive.
-      const auto &threads = hir.threadLocalStorage();
-      const auto owner = std::ranges::find(threads, storage.id,
-                                           &HirThreadLocalStorage::symbol);
-      if (loaned && owner != threads.end()) {
+      if (loaned) {
         const LoanIndex loan = addLoan(at, place, own, exclusive);
-        output.problem.loans[loan].local = true;
-        output.threadLocals.emplace(
-            loan, owner->source ? owner->source->name().lexeme : "");
+        // Even a read-only thread-local declaration ends with its thread.
+        if (!declaration || declaration->threadLocal) {
+          output.problem.loans[loan].local = true;
+          const auto &threads = hir.threadLocalStorage();
+          const auto owner = std::ranges::find(threads, storage.id,
+                                               &HirThreadLocalStorage::symbol);
+          output.threadLocals.emplace(loan,
+                                      owner != threads.end() && owner->source
+                                          ? owner->source->name().lexeme
+                                          : "");
+        }
       }
       return result;
     }
@@ -2202,8 +2216,10 @@ private:
          types.writingParts(place.typed.type)) {
       Place part = place.place;
       part.projections.insert(part.projections.end(), path.begin(), path.end());
+      output.globalAccesses.push_back(
+          {at, part, AccessKind::Exclusive, place.references, place.widenAt});
       if (storages[place.storage].root == Root::Symbol)
-        return;
+        continue;
       output.problem.accesses.push_back(
           {at, std::move(part), AccessKind::Exclusive, std::nullopt});
       output.accesses.push_back({current, "a destructor"});

@@ -18,6 +18,49 @@
 namespace lang {
 
 namespace {
+std::string regionStorageName(const SymbolRecord &symbol) {
+  if (symbol.generated || symbol.expansion || symbol.nameSpan.source.empty())
+    return {};
+  const auto &name =
+      symbol.qualifiedName.empty() ? symbol.name : symbol.qualifiedName;
+  if (name.empty())
+    return {};
+  // Length framing prevents path/name delimiters from identifying two roots.
+  return std::to_string(symbol.nameSpan.source.size()) + ":" +
+         symbol.nameSpan.source + std::to_string(name.size()) + ":" + name +
+         ":" + std::to_string(symbol.nameSpan.start);
+}
+} // namespace
+
+std::optional<RegionStorageDeclaration>
+SemanticVisitor::Impl::storageDeclaration(SymbolId id) const {
+  const auto *symbol = model().database().findSymbol(id);
+  if (!symbol)
+    return std::nullopt;
+  const bool planned =
+      std::ranges::any_of(model().programInitializationPlan().steps,
+                          [&](const auto &step) { return step.symbol == id; });
+  if (symbol->kind != SymbolKind::GlobalVariable &&
+      symbol->kind != SymbolKind::Enumerator && !symbol->staticMember &&
+      !symbol->threadLocal && !planned)
+    return std::nullopt;
+  const auto *foreign = model().findForeignStorage(id);
+  const auto identity = foreign ? "foreign:" + foreign->externalSymbol
+                                : regionStorageName(*symbol);
+  return RegionStorageDeclaration{identity, symbol->mutableBinding,
+                                  symbol->threadLocal, foreign != nullptr};
+}
+std::optional<std::string>
+SemanticVisitor::Impl::storageMemberIdentity(SymbolId id) const {
+  const auto *symbol = model().database().findSymbol(id);
+  if (!symbol || symbol->kind != SymbolKind::Field || symbol->staticMember)
+    return std::nullopt;
+  auto identity = regionStorageName(*symbol);
+  return identity.empty() ? std::nullopt
+                          : std::optional<std::string>(std::move(identity));
+}
+
+namespace {
 
 // Provisional numbers while a group of recursive classes and enums is built:
 // the slots the group shares, and the regions only one of them has.
