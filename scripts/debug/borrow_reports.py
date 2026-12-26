@@ -14,6 +14,7 @@ rejects everything fails as surely as one that accepts everything. Where a progr
 lives says what today's checker does with it:
 
     tests/ui/borrow/reports/NAME.gti    right today, so `gti-test` runs it as well
+    tests/slow/borrow/reports/NAME.gti  same verdict, larger execution budget
     borrow_reports/gaps/NAME.gti        wrong today
     borrow_reports/reviewer/NAME.gti    written by a reviewer from the rules of RFC 0021
     borrow_reports/rust/[reviewer/]NAME.rs    the Rust equivalent
@@ -83,6 +84,7 @@ from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, I
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
 RIGHT_TODAY = ROOT / "tests" / "ui" / "borrow" / "reports"
+SLOW_REPORTS = ROOT / "tests" / "slow" / "borrow" / "reports"
 CHECKERS = ("current", "new")
 WRONG_RESULT = "wrong result"
 WRONG_PLACE = "wrong place"
@@ -140,7 +142,7 @@ def reported() -> list[Entry]:
     entries = []
     for item in json.loads((DATA / "entries.json").read_text(encoding="utf-8")):
         file = f"{item['name']}.gti"
-        places = [d / file for d in (RIGHT_TODAY, DATA / "gaps") if (d / file).exists()]
+        places = [d / file for d in (RIGHT_TODAY, SLOW_REPORTS, DATA / "gaps") if (d / file).exists()]
         if len(places) != 1:
             raise ValueError(f"{item['name']}: one program expected, found {len(places)}")
         entries.append(Entry(program=places[0], **item))

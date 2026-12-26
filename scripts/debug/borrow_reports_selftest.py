@@ -45,6 +45,7 @@ class DataTest(unittest.TestCase):
         programs = {entry.program for entry in entries}
         rust = {entry.rust_file for entry in entries if "verdict" in entry.rust}
         for folder, pattern, known in ((tool.RIGHT_TODAY, "*.gti", programs),
+                                       (tool.SLOW_REPORTS, "*.gti", programs),
                                        (tool.DATA, "**/*.gti", programs),
                                        (tool.DATA, "**/*.rs", rust)):
             self.assertEqual({p for p in folder.glob(pattern)} - known, set())

@@ -728,10 +728,11 @@ python3 scripts/debug/borrow_reports.py run --checker new
 python3 scripts/debug/borrow_reports.py rust
 ```
 
-Programs that today's checker gets right are tests in `tests/ui/borrow/reports`. The
-others are in `scripts/debug/borrow_reports/gaps` and are listed in `known_gaps.json`,
+Programs that today's checker gets right live in exactly one of
+`tests/ui/borrow/reports` and `tests/slow/borrow/reports`, according to their CPU budget.
+The others are in `scripts/debug/borrow_reports/gaps` and are listed in `known_gaps.json`,
 with what the checker does instead. The list fails when an entry is fixed or changes.
-Then remove its line and move the program to `tests/ui`; `gti-test --bless` adds the
+Then remove its line and move the program to the appropriate test tier; `gti-test --bless` adds the
 annotations. `--checker new` uses the second list.
 
 While the new checker runs beside today's, its verdict comes only from its own report.

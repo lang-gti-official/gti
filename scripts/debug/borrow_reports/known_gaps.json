@@ -1646,41 +1646,6 @@
    "report": "#1538"
   },
   {
-   "name": "i1557_view_in_unjoined_thread",
-   "got": "wrong result",
-   "report": "#1557"
-  },
-  {
-   "name": "i1557_name_in_unjoined_thread",
-   "got": "wrong result",
-   "report": "#1557"
-  },
-  {
-   "name": "i1557_name_in_leaked_pool",
-   "got": "wrong result",
-   "report": "#1557"
-  },
-  {
-   "name": "i1557_name_in_blocking_job",
-   "got": "wrong result",
-   "report": "#1557"
-  },
-  {
-   "name": "i1557_name_in_exit_callback",
-   "got": "wrong result",
-   "report": "#1557"
-  },
-  {
-   "name": "i1558_element_added_later",
-   "got": "wrong result",
-   "report": "#1558"
-  },
-  {
-   "name": "i1559_borrow_of_later_global",
-   "got": "wrong result",
-   "report": "#1559"
-  },
-  {
    "name": "i1566_change_put",
    "got": "accept",
    "report": "#1566"
