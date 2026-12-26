@@ -35,13 +35,23 @@ GTI_UNIT_TEST(region_global_relation_roundtrip) {
        "borrow",
        "call"});
   row.globals.outputs.push_back(
-      {RegionGlobalOutput::Kind::Result, 0, {"module::root", {}}, false});
+      {RegionGlobalOutput::Kind::Result, 0, {"module::root", {}}, false, true});
   const auto text = encodeRegionRelations(row);
   if (text == legacy || decodeRegionRelations(text) != row)
     return 2;
   try {
     (void)decodeRegionRelations(legacy + " globals=?");
     return 3;
+  } catch (const std::invalid_argument &) {
+  }
+  auto oldEffects = text;
+  const auto effectsAt = oldEffects.find("globals=G2;");
+  if (effectsAt == std::string::npos)
+    return 7;
+  oldEffects.replace(effectsAt, 11, "globals=G1;");
+  try {
+    (void)decodeRegionRelations(oldEffects);
+    return 8;
   } catch (const std::invalid_argument &) {
   }
   try {

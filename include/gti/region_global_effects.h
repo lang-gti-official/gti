@@ -51,6 +51,9 @@ struct RegionGlobalOutput {
   std::size_t slot = 0;
   RegionGlobalPlace place;
   bool exclusive = false;
+  // The place is a conservative prefix (an unknown index or overlapping
+  // alternative). A later reborrow must not append selectors to this prefix.
+  bool widened = false;
   auto operator<=>(const RegionGlobalOutput &) const = default;
 };
 struct RegionGlobalEffects {
@@ -60,6 +63,13 @@ struct RegionGlobalEffects {
   std::vector<RegionGlobalOutput> outputs;
   bool operator==(const RegionGlobalEffects &) const = default;
 };
+
+// Extends a precise origin, stopping before the first overlapping/unknown
+// selector. An already widened origin never regains a narrower suffix.
+[[nodiscard]] RegionGlobalOutput
+projectRegionGlobalOutput(const RegionGlobalOutput &,
+                          std::span<const RegionGlobalProjection> suffix,
+                          std::optional<std::size_t> widenAt = std::nullopt);
 
 // Maps each source signature slot to its instantiated caller slot. A missing
 // mapping for an output origin is not an empty effect: the call is unproven.

@@ -111,7 +111,11 @@ obligations and global loan origins in result/mutable-input signature slots are
 preserved separately. Instantiating an origin requires an explicit slot mapping;
 a missing mapping cannot become an empty effect. An undetermined lifetime row
 cannot carry global facts that its encoding would discard. An older relation row
-without global facts remains missing, even for a closed signature.
+without global facts remains missing, even for a closed signature. The `G2`
+encoding preserves whether an output origin is precise or was widened to a
+containing prefix. Projection and slot remapping preserve that distinction;
+reborrowing from a widened origin cannot append a narrower suffix. Earlier `G1`
+records are rejected because they do not carry this fact.
 
 The opt-in check collects direct ambient accesses from its generated places and
 solved loan holdings. Declaration metadata supplies mutability and thread-local
@@ -125,9 +129,9 @@ does not carry overlapping-storage provenance.
 A separate invocation graph reaches a fixed point over actual calls, construction,
 cleanup and reached initializers. Merely converting a function is not an invocation:
 sealed intrinsic definitions keep stateless pointer formation free of runtime
-access effects. Each invocation retains the same fresh signature-slot mapping
+access effects. Each signature instantiation retains the same fresh slot mapping
 used by its ordinary argument/result flows, including separate maps for repeated
-calls of one callee.
+calls of one callee. Cleanup output acquisition still needs its receiver mapping.
 Missing identities, omitted bodies, unresolved callback inventories and output
 acquisition mappings leave the global row unknown. This includes global origins
 reaching private result-lifetime copies or unnamed caller-owned regions, not only

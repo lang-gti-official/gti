@@ -32,9 +32,9 @@ GTI_UNIT_TEST(region_global_effect_records) {
   row.obligations.push_back({RegionGlobalObligation::Family::NativeCallbacks,
                              field, false, "borrow-site", "call-site"});
   row.outputs.push_back(
-      {RegionGlobalOutput::Kind::MutableInput, 3, array, true});
+      {RegionGlobalOutput::Kind::MutableInput, 3, array, true, true});
   const auto text = encodeRegionGlobalEffects(row);
-  if (text.find_first_of(" \t\r\n") != text.npos)
+  if (!text.starts_with("G2;") || text.find_first_of(" \t\r\n") != text.npos)
     return 14;
   const auto decoded = decodeRegionGlobalEffects(text);
   if (encodeRegionGlobalEffects(decoded) != text ||
@@ -63,9 +63,15 @@ GTI_UNIT_TEST(region_global_effect_records) {
   callbacks.accesses.writes = {root};
   if (regionGlobalObligationsSatisfied(row, &callbacks, nullptr))
     return 9;
+  auto legacyOutput = text;
+  legacyOutput.replace(0, 3, "G1;");
+  auto badWidening = text;
+  badWidening[badWidening.size() - 2] = '2';
   for (const auto &bad :
        {std::string{}, std::string("?x"), text + "x",
-        text.substr(0, text.size() - 1), std::string("G1;2;0;0;0;0;0;")}) {
+        text.substr(0, text.size() - 1), text.substr(0, text.size() - 2),
+        std::string("G2;2;0;0;0;0;0;"), std::string("G1;0;0;0;0;0;0;"),
+        legacyOutput, badWidening}) {
     try {
       (void)decodeRegionGlobalEffects(bad);
       return 10;
@@ -75,6 +81,7 @@ GTI_UNIT_TEST(region_global_effect_records) {
   std::vector<std::optional<std::size_t>> slots{0, 1, 2, 7};
   const auto remapped = remapRegionGlobalEffects(&row, slots, 8);
   if (!remapped || remapped->outputs.front().slot != 7 ||
+      !remapped->outputs.front().widened ||
       remapRegionGlobalEffects(&unknown, slots, 8) ||
       remapRegionGlobalEffects(&row, slots, 7))
     return 12;
@@ -82,6 +89,30 @@ GTI_UNIT_TEST(region_global_effect_records) {
   if (remapRegionGlobalEffects(&row, slots, 8) ||
       !remapRegionGlobalEffects(&empty, {}, 0))
     return 13;
+  const std::vector<RegionGlobalProjection> suffix{
+      {RegionGlobalProjection::Kind::Field, "member"}};
+  RegionGlobalOutput precise{RegionGlobalOutput::Kind::Result, 0, root, false};
+  const auto extended = projectRegionGlobalOutput(precise, suffix);
+  if (extended.widened || extended.place.projections != suffix)
+    return 15;
+  const auto widened = projectRegionGlobalOutput(precise, suffix, 0);
+  if (!widened.widened || widened.place != root ||
+      projectRegionGlobalOutput(widened, suffix) != widened)
+    return 16;
+  const std::vector<RegionGlobalProjection> alternative{
+      {RegionGlobalProjection::Kind::Field, "outer"},
+      {RegionGlobalProjection::Kind::Payload, "variant"},
+      {RegionGlobalProjection::Kind::Field, "inner"}};
+  const auto payload = projectRegionGlobalOutput(precise, alternative, 1);
+  if (!payload.widened || payload.place.projections.size() != 1 ||
+      payload.place.projections.front() != alternative.front() ||
+      projectRegionGlobalOutput(payload, suffix) != payload)
+    return 17;
+  try {
+    (void)projectRegionGlobalOutput(precise, suffix, 2);
+    return 18;
+  } catch (const std::invalid_argument &) {
+  }
   unknown.accesses.writesAll = true;
   try {
     (void)encodeRegionGlobalEffects(unknown);

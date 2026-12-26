@@ -45,7 +45,7 @@ void place(const RegionGlobalPlace &value) {
   }
 }
 struct Writer {
-  std::string text = "G1;";
+  std::string text = "G2;";
   void number(std::size_t n) { text += std::to_string(n) + ";"; }
   void string(std::string_view s) {
     number(s.size());
@@ -160,13 +160,14 @@ std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
     w.number(o.slot);
     w.location(o.place);
     w.number(o.exclusive);
+    w.number(o.widened);
   }
   return w.text;
 }
 RegionGlobalEffects decodeRegionGlobalEffects(std::string_view text) {
   if (text == "?")
     return {};
-  if (!text.starts_with("G1;"))
+  if (!text.starts_with("G2;"))
     invalid();
   Reader r{text.substr(3)};
   RegionGlobalEffects row;
@@ -195,11 +196,31 @@ RegionGlobalEffects decodeRegionGlobalEffects(std::string_view text) {
     o.slot = r.number();
     o.place = r.location();
     o.exclusive = r.boolean();
+    o.widened = r.boolean();
     row.outputs.push_back(std::move(o));
   }
   if (!r.rest.empty() || encodeRegionGlobalEffects(row) != text)
     invalid();
   return row;
+}
+RegionGlobalOutput
+projectRegionGlobalOutput(const RegionGlobalOutput &origin,
+                          std::span<const RegionGlobalProjection> suffix,
+                          std::optional<std::size_t> widenAt) {
+  if (widenAt && *widenAt > suffix.size())
+    invalid();
+  auto result = origin;
+  place(result.place);
+  if (result.widened)
+    return result;
+  const auto count = widenAt.value_or(suffix.size());
+  if (count > 256 - result.place.projections.size())
+    invalid();
+  result.place.projections.insert(result.place.projections.end(),
+                                  suffix.begin(), suffix.begin() + count);
+  result.widened = widenAt.has_value();
+  place(result.place);
+  return result;
 }
 std::optional<RegionGlobalEffects>
 remapRegionGlobalEffects(const RegionGlobalEffects *row,
