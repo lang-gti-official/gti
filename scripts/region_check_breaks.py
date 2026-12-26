@@ -423,9 +423,9 @@ brk('a body does not know every function that it calls', CHECKED,
     '          if (instruction.functionTarget)\n            list.emplace_back(MirBodyKind::Function,',
     '          if (!BROKEN && instruction.functionTarget)\n            list.emplace_back(MirBodyKind::Function,')
 
-brk("a lifetime in a specialization's pattern is not the object's", 'src/compiler/regions/types.cpp',
-    '      if (!substitution.regions.contains(region))\n        unmatched',
-    '      if (BROKEN || !substitution.regions.contains(region))\n        unmatched')
+brk("a lifetime in a specialization's pattern is not the object's", TYPES,
+    '      if (!substitution.regions.contains(region)) {',
+    '      if (BROKEN || !substitution.regions.contains(region)) {')
 
 
 def broken_sources():

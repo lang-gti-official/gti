@@ -772,8 +772,10 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     if (info.kind == SchemeRegionKind::Bound) {
       // One in the pattern of a specialization, as the result's in
       // `function_ptr<R&(Args...)>`, is what the object's own type has there.
-      if (!substitution.regions.contains(region))
-        unmatched.insert(substitution.regions[region] = fresh());
+      if (!substitution.regions.contains(region)) {
+        substitution.regions[region] = fresh();
+        unmatched.insert(substitution.regions[region]);
+      }
       continue;
     }
     const auto known = substitution.regions.find(region);
