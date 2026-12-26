@@ -138,6 +138,9 @@ Origin queries distinguish ordinary caller sources from explicit ambient sources
 retain widening through aliases, and leave missing source holdings unknown.
 Each reference-load prefix is resolved through its preceding hops, so an ambient
 carrier read is retained even when the final referent is caller-owned.
+Canonical ambient-place interning uses fresh solver roots and widens mixed
+selector kinds at their common prefix. It preserves disjoint outer fields, storage
+roots and constant indices; ordinary reference flows retain the original loans.
 Cleanup output acquisition still needs its receiver mapping.
 Missing identities, omitted bodies, unresolved callback inventories and output
 acquisition mappings leave the global row unknown. This includes global origins

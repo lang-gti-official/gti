@@ -3,6 +3,13 @@
 #include "body.h"
 
 namespace lang::regions {
+// Intern one complete set of ambient places into fresh ordinary solver roots.
+// Mixed selector kinds at a common prefix widen there, preserving the effect
+// codec's overlap relation. Callers must reserve every returned root and reuse
+// this one table for loans and accesses; adding paths requires rebuilding it.
+[[nodiscard]] std::optional<std::vector<Place>>
+internGlobalPlaces(std::span<const RegionGlobalPlace>, std::uint32_t firstRoot);
+
 // Query a body only with its independently verified solution. These helpers
 // retain absence separately from a checked empty set of ambient origins.
 struct GlobalLoanOrigins {

@@ -4,10 +4,61 @@
 #include "gti/hir.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <stdexcept>
 
 namespace lang::regions {
+std::optional<std::vector<Place>>
+internGlobalPlaces(std::span<const RegionGlobalPlace> places,
+                   std::uint32_t firstRoot) {
+  using Kind = RegionGlobalProjection::Kind;
+  std::map<std::string, std::uint32_t> roots;
+  std::map<RegionGlobalProjection, std::uint64_t> selectors;
+  std::map<RegionGlobalPlace, std::set<Kind>> kinds;
+  try {
+    for (const auto &place : places) {
+      (void)projectRegionGlobalOutput(
+          {RegionGlobalOutput::Kind::Result, 0, place, false, false}, {});
+      roots.emplace(place.storage, 0);
+      RegionGlobalPlace prefix{place.storage, {}};
+      for (const auto &part : place.projections) {
+        kinds[prefix].insert(part.kind);
+        selectors.emplace(part, 0);
+        prefix.projections.push_back(part);
+      }
+    }
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+  if (!roots.empty() &&
+      roots.size() - 1 > std::numeric_limits<std::uint32_t>::max() - firstRoot)
+    return std::nullopt;
+  std::uint64_t next = firstRoot;
+  for (auto &[identity, root] : roots)
+    root = static_cast<std::uint32_t>(next++);
+  next = 0;
+  for (auto &[identity, selector] : selectors)
+    selector = next++;
+  std::vector<Place> result;
+  result.reserve(places.size());
+  for (const auto &place : places) {
+    Place value{roots.at(place.storage), {}};
+    RegionGlobalPlace prefix{place.storage, {}};
+    for (const auto &part : place.projections) {
+      if (kinds.at(prefix).size() != 1)
+        break;
+      value.projections.push_back({part.kind == Kind::Owner
+                                       ? Projection::Kind::Owner
+                                       : Projection::Kind::Part,
+                                   selectors.at(part)});
+      prefix.projections.push_back(part);
+    }
+    result.push_back(std::move(value));
+  }
+  return result;
+}
+
 namespace {
 class Origins {
   const GeneratedBody &body;

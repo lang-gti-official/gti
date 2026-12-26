@@ -63,6 +63,79 @@ public:
 GTI_UNIT_TEST(region_global_origins) {
   using namespace lang;
   using namespace lang::regions;
+  using GlobalKind = RegionGlobalProjection::Kind;
+  const std::vector<RegionGlobalPlace> paths{
+      {"first", {{GlobalKind::Field, "left"}, {GlobalKind::Field, "x"}}},
+      {"first", {{GlobalKind::Field, "left"}, {GlobalKind::Payload, "y"}}},
+      {"first", {{GlobalKind::Field, "right"}}},
+      {"second", {{GlobalKind::Field, "left"}}},
+      {"second", {{GlobalKind::Field, "right"}}},
+      {"array", {{GlobalKind::ConstantIndex, "0"}}},
+      {"array", {{GlobalKind::ConstantIndex, "1"}}},
+      {"array", {}},
+      {"owner", {{GlobalKind::Owner, ""}, {GlobalKind::Field, "value"}}},
+      {"owner", {}}};
+  const auto interned = internGlobalPlaces(paths, 100);
+  if (!interned || interned->size() != paths.size() ||
+      (*interned)[0].projections.size() != 1 ||
+      (*interned)[1].projections.size() != 1)
+    return 26;
+  for (std::size_t i = 0; i < paths.size(); ++i)
+    for (std::size_t j = 0; j < paths.size(); ++j) {
+      const bool numeric =
+          conflicts({.place = (*interned)[i], .exclusive = true},
+                    {.place = (*interned)[j]});
+      if (regionGlobalPlacesOverlap(paths[i], paths[j]) && !numeric)
+        return 27;
+    }
+  // Widening at a mixed selector preserves disjoint outer fields and roots.
+  for (const auto [a, b] : {std::pair{0u, 2u}, {0u, 3u}, {3u, 4u}, {5u, 6u}})
+    if (conflicts({.place = (*interned)[a], .exclusive = true},
+                  {.place = (*interned)[b]}))
+      return 28;
+  if (internGlobalPlaces(paths, ~std::uint32_t{0}) ||
+      internGlobalPlaces(std::vector<RegionGlobalPlace>{{"", {}}}, 0))
+    return 29;
+  if (internGlobalPlaces({}, 0) != std::vector<Place>{})
+    return 30;
+
+  // A branch merges possible reference origins, not access permissions.
+  // Original ambient loans stay live through the ordinary child flows; a call
+  // affecting one field conflicts only with that field's branch loan.
+  Problem branches;
+  branches.blocks = {{0, 0, {1, 2}}, {1, 2, {3}}, {3, 4, {3}}, {5, 6, {}}};
+  branches.pointCount = 7;
+  branches.regions = {
+      {.universal = true}, {.variable = 0}, {.variable = 2}, {.variable = 1}};
+  branches.variables = {{{1}, {}, {2}, {}, {}, {}},
+                        {{3}, {}, {4}, {}, {}, {}},
+                        {{2}, {}, {6}, {}, {}, {}}};
+  branches.loans = {{1, 1, (*interned)[0]}, {3, 3, (*interned)[2]}};
+  branches.flows = {{2, 1, 2}, {4, 3, 2}};
+  branches.accesses = {{5, (*interned)[0], AccessKind::Write}};
+  auto branchSolution = solve(branches);
+  if (verifySolution(branches, branchSolution) ||
+      branchSolution.conflicts.size() != 1 ||
+      branchSolution.conflicts[0].loan != 0)
+    return 31;
+  branches.accesses[0].place = (*interned)[2];
+  branchSolution = solve(branches);
+  if (verifySolution(branches, branchSolution) ||
+      branchSolution.conflicts.size() != 1 ||
+      branchSolution.conflicts[0].loan != 1)
+    return 32;
+  branches.accesses[0].place = (*interned)[3];
+  branchSolution = solve(branches);
+  if (verifySolution(branches, branchSolution) ||
+      !branchSolution.conflicts.empty())
+    return 33;
+  branches.accesses = {{5, (*interned)[0], AccessKind::Write},
+                       {5, (*interned)[2], AccessKind::Write}};
+  branchSolution = solve(branches);
+  if (verifySolution(branches, branchSolution) ||
+      branchSolution.conflicts.size() != 2)
+    return 34;
+
   HirProgram hir;
   MirProgram mir;
   Storage schemes;
