@@ -10518,12 +10518,28 @@ private:
               return capture.type;
       return std::nullopt;
     }
-    for (const auto &owner : program.classInstances())
-      if (owner.type == type)
-        for (const auto &member : owner.fields)
-          if (member.info.symbol == field)
-            return member.info.type;
-    return std::nullopt;
+    // Inherited fields are projected by their declaring symbol, without a
+    // separate base projection. Only a unique concrete path is evidence.
+    std::optional<SemanticType> found;
+    const auto visit = [&](const auto &self, const SemanticType &current,
+                           std::size_t depth) -> bool {
+      if (depth > 64)
+        return false;
+      const auto owner = program.findClassByType(current);
+      if (owner == program.classInstances().end())
+        return false;
+      for (const auto &member : owner->fields)
+        if (member.info.symbol == field) {
+          if (found)
+            return false;
+          found = member.info.type;
+        }
+      for (const auto &base : owner->bases)
+        if (!base.interface && !self(self, base.type, depth + 1))
+          return false;
+      return true;
+    };
+    return visit(visit, type, 0) ? found : std::nullopt;
   }
 
   // One reference a by-value type stores, reached through exact field
