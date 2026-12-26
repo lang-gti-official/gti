@@ -1831,6 +1831,21 @@
    "report": "#1571"
   },
   {
+   "name": "i1578_field_of_temporary_in_holder",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_field",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_list",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
    "name": "i1573_swapped_enum_alias",
    "got": "accept",
    "report": "#1573"
