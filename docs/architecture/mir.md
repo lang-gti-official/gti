@@ -1108,8 +1108,10 @@ inspection and replay; the retired private construction-preflight identity is
 not serialized.
 A class's stored-reference inventory includes each non-interface base's paths,
 named by the declaring base's field symbols: an inherited field is a `Field`
-projection of the derived place, so no separate base path kind exists. A base
-initializer whose selected constructor stores reference arguments stages like
+projection of the derived place, so no separate base path kind exists. When
+lowering a reborrow, resolve each field symbol through the concrete bases.
+Only a unique path can select a stored referent independently of its siblings.
+A base initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference

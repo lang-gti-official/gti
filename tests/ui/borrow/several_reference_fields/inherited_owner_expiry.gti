@@ -1,0 +1,30 @@
+// Saving an inherited reference cannot extend the selected local owner’s lifetime.
+import std.vector;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Base<lifetime a> {
+public:
+  mut int&<a> first;
+  mut int&<a> second;
+  Base(mut int&<a> first, mut int&<a> second) : first(first), second(second) {}
+};
+class Middle<lifetime a> : public Base<a> {
+public:
+  Middle(mut int&<a> x, mut int&<a> y) : Base<a>(x, y) {}
+};
+class Pair<lifetime a> : public Middle<a> {
+public:
+  Pair(mut int&<a> first, mut int&<a> second) : Middle<a>(first, second) {}
+};
+int main() {
+  mut int a = 1;
+  mut std::vector<View<_>> box{};
+  {
+    mut int b = 2;
+    Pair<_> pair = Pair<_>(a, b);
+    box.push_back(View<_>(pair.second));
+  }
+  return box[0u64].value - 2;  //~ ERROR GTI-S2017
+}
