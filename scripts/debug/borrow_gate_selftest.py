@@ -26,7 +26,7 @@ def report(*bodies: tuple[str, str, int], word: str = "region-check") -> str:
     count = {verdict: sum(v == verdict for _, v, _ in bodies) for verdict in ("accepted", "rejected", "unsupported")}
     numbers = f"accepted={count['accepted']} rejected={count['rejected']} unsupported={count['unsupported']}"
     lines = [f"{word} summary: mir=yes checked={len(bodies)} {numbers} errors=0 time-us=1"]
-    lines += [f"{word} reject: kind=relation-missing function={name} line={line} column=1 file=/x.gti"
+    lines += [f"{word} reject: kind=relation-missing function={name} line={line} column=1 file=/x.gti\nregion-check origin: borrow-file=-"
               for name, verdict, line in bodies if verdict == "rejected"]
     lines += [f"{word} body {name} [3 {n}]: {verdict} instructions=1 points=1" for n, (name, verdict, _) in enumerate(bodies)]
     lines += [f"{word} unsupported: closures: {count['unsupported']} bodies"] * bool(count["unsupported"])
@@ -436,22 +436,22 @@ class StrictQualification(unittest.TestCase):
             self.assertNotEqual(gate.as_default(Found("reject"), status, BORROW), "")
 
     def test_explicit_native_diagnostic_is_used_by_shadow_classification(self):
-        output = report(("f", "rejected", 7)) + "x.gti:7:1: error[GTI-S2144]: unproven borrow\n"
-        self.assertEqual(gate.judge(1, output, diagnostics={"GTI-S2144"}).kind, "reject")
+        output = report(("f", "rejected", 7)) + "x.gti:7:1: error[GTI-S2145]: unproven borrow\n"
+        self.assertEqual(gate.judge(1, output, diagnostics={"GTI-S2145"}).kind, "reject")
         self.assertEqual(gate.judge(1, output).kind, INVALID)
 
     def test_native_proof_matches_body_line_and_constraint_in_one_diagnostic(self):
         found = gate.judge(1, report(("f", "rejected", 7)))
         found.report.proofs = {"3 0": "782e677469"}
-        right = "/x.gti:7:1: error[GTI-S2144]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0\n"
-        self.assertEqual(gate.as_default(found, 1, right, {"GTI-S2144"}, True), "")
+        right = "/x.gti:7:1: error[GTI-S2127]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0 borrow-file=-\n"
+        self.assertEqual(gate.as_default(found, 1, right, {"GTI-S2127"}, True), "")
         for text in (right.replace(":7:", ":8:"), right.replace("body-owner=0", "body-owner=1"), right.replace("body-owner=0", "body-owner=01"),
                      right.replace("compilation=782e677469", "compilation=792e677469"),
                      right.replace("kind=relation-missing", "kind=not-static"),
                      right.replace("verdict=rejected kind=relation-missing", "verdict=unsupported\nhelp: region-proof body-owner=1 verdict=rejected kind=relation-missing"),
                      right.replace("body-owner=0", "body-owner=0 body-owner=1"),
-                     right.split("help: region-proof")[0] + "y.gti:8:1: error[GTI-S2144]: other\n" + right.split("\n", 1)[1]):
-            self.assertNotEqual(gate.as_default(found, 1, text, {"GTI-S2144"}, True), "")
+                     right.split("help: region-proof")[0] + "y.gti:8:1: error[GTI-S2127]: other\n" + right.split("\n", 1)[1]):
+            self.assertNotEqual(gate.as_default(found, 1, text, {"GTI-S2127"}, True), "")
 
     def test_proof_identity_disambiguates_duplicate_function_names(self):
         text = report(("same", "rejected", 7), ("same", "rejected", 9))
@@ -459,7 +459,7 @@ class StrictQualification(unittest.TestCase):
         # Real reports put each rejection immediately after its own body.
         lines = text.splitlines()
         rejected = [line for line in lines if line.startswith("region-check reject:")]
-        lines = [line for line in lines if not line.startswith("region-check reject:")]
+        lines = [line for line in lines if not line.startswith(("region-check reject:", "region-check origin:"))]
         expanded = []
         for line in lines:
             expanded.append(line)
@@ -467,16 +467,17 @@ class StrictQualification(unittest.TestCase):
                 owner = re.search(r"\[3 (\d+)\]", line)[1]
                 expanded.append(f"region-check proof: compilation=782e677469 body-kind=3 body-owner={owner} verdict=rejected")
                 expanded.append(rejected[int(owner)])
+                expanded.append("region-check origin: borrow-file=-")
         found = gate.judge(1, "\n".join(expanded))
         missing = [line for line in expanded if not (line.startswith("region-check reject:") and "line=9 " in line)]
         self.assertEqual(gate.judge(1, "\n".join(missing)).kind, NOT_JUDGED)
         mixed = "\n".join(expanded).replace("compilation=782e677469 body-kind=3 body-owner=1", "compilation=792e677469 body-kind=3 body-owner=1")
         self.assertEqual(gate.judge(1, mixed).kind, NOT_JUDGED)
         self.assertEqual([r.body for r in found.report.rejections], ["3 0", "3 1"])
-        first = "/x.gti:7:1: error[GTI-S2144]: borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0\n"
+        first = "/x.gti:7:1: error[GTI-S2127]: borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0 borrow-file=-\n"
         second = first.replace(":7:", ":9:").replace("body-owner=0", "body-owner=1")
-        self.assertEqual(gate.as_default(found, 1, first + second, {"GTI-S2144"}, True), "")
-        self.assertNotEqual(gate.as_default(found, 1, first + second.replace("body-owner=1", "body-owner=0"), {"GTI-S2144"}, True), "")
+        self.assertEqual(gate.as_default(found, 1, first + second, {"GTI-S2127"}, True), "")
+        self.assertNotEqual(gate.as_default(found, 1, first + second.replace("body-owner=1", "body-owner=0"), {"GTI-S2127"}, True), "")
 
     def test_partial_or_contradictory_proof_inventory_is_unjudged(self):
         good = GOOD + "region-check proof: compilation=782e677469 body-kind=3 body-owner=0 verdict=accepted\n"
@@ -561,6 +562,72 @@ class StrictQualification(unittest.TestCase):
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_negative_probe_parser_failure_never_proves_unknown_handling(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "entry.gti"
+            file.write_text("int main() { return 0; }")
+            args = argparse.Namespace(compiler=file, only=["*"], strict=True, default_setting="", default_diagnostic=[])
+            check = gate.Gate(args)
+            with mock.patch.object(gate, "invoke", return_value=(65, "region-check NOT JUDGED: incomplete\n")), mock.patch.object(check, "compile", return_value=(65, OTHER)):
+                found = check.check(file, "all", negative_probe=True)
+            self.assertTrue(found.default)
+            self.assertTrue(check.problems)
+
+    def test_retained_error_metadata_must_match_the_actual_site(self):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder) / "compiler"
+            compiler.touch()
+            check = gate.Gate(argparse.Namespace(compiler=compiler, strict=True, default_setting=""))
+            entry = {"program": "sample", "code": "GTI-S2045", "text": "lifetime", "lines": [7]}
+            with mock.patch.object(check, "compile", return_value=(65, "sample.gti:9:1: error[GTI-S2045]: lifetime\n")):
+                problems = check.programs_of_old_errors([entry])
+            self.assertIn("old_errors/sample: exact diagnostic code/source/sites differ", problems)
+
+    def test_mixed_native_decisions_and_origin_file_collision(self):
+        output = report(("f", "rejected", 7), ("g", "unsupported", 0))
+        output = output.replace("column=1 file=", "column=1 borrow-line=2 borrow-column=3 file=").replace("borrow-file=-", "borrow-file=612e677469")
+        found = gate.judge(1, output)
+        found.report.proofs = {"3 0": "782e677469", "3 1": "782e677469"}
+        error = "/x.gti:7:1: error[GTI-S2127]: rejected\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=2 borrow-column=3 borrow-file=612e677469\n"
+        unsupported = "/x.gti:8:1: error[GTI-S2145]: incomplete\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=1 verdict=unsupported\n"
+        self.assertEqual(gate.as_default(found, 65, error + unsupported, strict=True), "")
+        for bad in (error, unsupported, error + unsupported.replace("GTI-S2145", "GTI-S2127"),
+                    (error + unsupported).replace("borrow-file=612e677469", "borrow-file=622e677469")):
+            self.assertTrue(gate.as_default(found, 65, bad, strict=True))
+
+    def test_constant_keys_are_not_reconstructed_from_display_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder) / "compiler"
+            compiler.touch()
+            check = gate.Gate(argparse.Namespace(compiler=compiler, only=["*"], strict=True, record=False, output=None))
+            check.constants = {("view", "read"): 1}
+            with contextlib.redirect_stdout(io.StringIO()):
+                check.library_constants()
+            self.assertTrue(check.problems)
+            self.assertIn('library constants', check.evidence)
+
+    def test_origin_must_be_adjacent_unique_and_hex(self):
+        for output in (BAD + "region-check origin: borrow-file=61\n",
+                       BAD.replace("borrow-file=-", "borrow-file=GG"),
+                       BAD.replace("borrow-file=-", "borrow-file=- borrow-file=61")):
+            self.assertEqual(gate.judge(1, output).kind, NOT_JUDGED)
+
+    def test_instance_facts_have_explicit_address_and_source_identity(self):
+        facts = "region-check instance: body-kind=3 body-owner=0 file=612e677469 offset=0 instance=616263 constant=no omitted=no\n"
+        parsed = gate.region_check.read(GOOD + facts)
+        self.assertEqual(parsed.instances["3 0"]["file"], "612e677469")
+        for invalid in (facts + facts, facts.replace("owner=0", "owner=99"), facts.replace("constant=no", "constant=maybe"), facts.replace("instance=616263", "instance=GG")):
+            self.assertEqual(gate.judge(0, GOOD + invalid).kind, NOT_JUDGED)
+
+    def test_ignored_import_input_is_not_omitted_from_provenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "stdlib").mkdir()
+            (root / "stdlib" / "hidden.gti").write_text("int hidden;\n")
+            with mock.patch.object(gate.subprocess, "run", return_value=gate.subprocess.CompletedProcess([], 0, b"", b"")):
+                with self.assertRaises(ValueError):
+                    gate.source_inventory(root, ("stdlib",))
+
     def test_strict_report_cannot_override_an_inspection_gap_or_omission(self):
         self.assertEqual(gate.judge(0, GOOD + "region-check NOT JUDGED: incomplete\n", strict=True).kind, NOT_JUDGED)
         omitted = BAD.replace("program=2", "program=3").replace("omitted=0", "omitted=1")
@@ -570,32 +637,32 @@ class ReviewRegressions(unittest.TestCase):
     def test_native_proofs_are_exact_and_unique_not_quoted_source(self):
         found = gate.judge(1, report(("f", "rejected", 7)))
         found.report.proofs = {"3 0": "782e677469"}
-        note = "help: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0\n"
-        good = "/x.gti:7:1: error[GTI-S2144]: borrow\n" + note
-        self.assertEqual(gate.as_default(found, 65, good, {"GTI-S2144"}, True), "")
+        note = "help: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0 borrow-file=-\n"
+        good = "/x.gti:7:1: error[GTI-S2127]: borrow\n" + note
+        self.assertEqual(gate.as_default(found, 65, good, {"GTI-S2127"}, True), "")
         for invalid in (good.replace(":7:1:", ":7:2:"), good + note, good + good,
-                        good + "/x.gti:9:1: error[GTI-S2144]: other\n", good.replace("help:", "  7 | help:")):
-            self.assertNotEqual(gate.as_default(found, 65, invalid, {"GTI-S2144"}, True), "")
+                        good + "/x.gti:9:1: error[GTI-S2127]: other\n", good.replace("help:", "  7 | help:")):
+            self.assertNotEqual(gate.as_default(found, 65, invalid, {"GTI-S2127"}, True), "")
 
     def test_distinct_borrow_origins_at_same_error_site(self):
         text = report(("f", "rejected", 7))
         original = next(line for line in text.splitlines() if line.startswith("region-check reject:"))
-        first = original.replace(" file=", " borrow-line=2 borrow-column=4 file=")
+        first = original.replace(" file=", " borrow-line=2 borrow-column=4 file=") + "\nregion-check origin: borrow-file=612e677469"
         second = original.replace(" file=", " borrow-line=3 borrow-column=5 file=")
-        found = gate.judge(1, text.replace(original, first + "\n" + second))
+        found = gate.judge(1, text.replace(original, first + "\n" + second).replace("region-check origin: borrow-file=-", "region-check origin: borrow-file=612e677469"))
         found.report.proofs = {"3 0": "782e677469"}
-        one = "/x.gti:7:1: error[GTI-S2144]: proof\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=2 borrow-column=4\n"
+        one = "/x.gti:7:1: error[GTI-S2127]: proof\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=2 borrow-column=4 borrow-file=612e677469\n"
         two = one.replace("borrow-line=2 borrow-column=4", "borrow-line=3 borrow-column=5")
         self.assertEqual(gate.as_default(found, 65, one + two, strict=True), "")
         self.assertTrue(gate.as_default(found, 65, one + one, strict=True))
         self.assertTrue(gate.as_default(found, 65, one + two.replace("borrow-column=5", "borrow-column=6"), strict=True))
 
     def test_native_code_must_match_verdict(self):
-        for verdict, code, other in (("rejected", "GTI-S2144", "GTI-S2145"),
-                                     ("unsupported", "GTI-S2145", "GTI-S2144")):
+        for verdict, code, other in (("rejected", "GTI-S2127", "GTI-S2145"),
+                                     ("unsupported", "GTI-S2145", "GTI-S2127")):
             found = gate.judge(1, report(("f", verdict, 7)))
             found.report.proofs = {"3 0": "782e677469"}
-            kind = " kind=relation-missing borrow-line=0 borrow-column=0" if verdict == "rejected" else ""
+            kind = " kind=relation-missing borrow-line=0 borrow-column=0 borrow-file=-" if verdict == "rejected" else ""
             text = f"/x.gti:7:1: error[{code}]: proof\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict={verdict}{kind}\n"
             self.assertEqual(gate.as_default(found, 65, text, strict=True), "")
             self.assertTrue(gate.as_default(found, 65, text.replace(code, other), strict=True))

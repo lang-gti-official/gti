@@ -8,8 +8,10 @@ that is the verdict of the other checker.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
+import hashlib
+from pathlib import Path
 
 ENVIRONMENT = "GTI_REGION_CHECK=all"
 VERDICTS = ("accepted", "rejected", "unsupported")
@@ -50,6 +52,7 @@ class Rejection:
     column: int = 0
     borrow_line: int = 0
     borrow_column: int = 0
+    borrow_file: str = ""
 
 
 @dataclass
@@ -71,6 +74,7 @@ class Report:
     constant_only: list[tuple[str, str]] = field(default_factory=list)
     # Address -> compilation qualifier. Kept separate from names, which may repeat.
     proofs: dict[str, str] = field(default_factory=dict)
+    instances: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def taken_back(self) -> bool:
@@ -143,7 +147,14 @@ def read(output: str) -> Report:
     report.omitted = _count(total, ELSEWHERE) if ELSEWHERE in total else 0
     report.constant_only = [(found[1], found[2]) for line in lines if (found := CONSTANT.fullmatch(line))]
     current_body = ""
-    for line in lines:
+    for index, line in enumerate(lines):
+        if line.startswith("region-check origin:"):
+            if not index or not lines[index - 1].startswith(REJECTION):
+                raise NotJudged("origin is not adjacent to a rejection")
+            origin = _numbers(line).get("borrow-file", "")
+            if origin != "-" and not re.fullmatch(r"(?:[0-9a-f]{2})+", origin):
+                raise NotJudged("malformed borrow origin")
+            report.rejections[-1] = replace(report.rejections[-1], borrow_file=origin)
         if line.startswith(REJECTION):
             place = _numbers(line)
             if not place.get("kind") or not place.get("function"):
@@ -152,6 +163,19 @@ def read(output: str) -> Report:
                                                (re.search(r" file=(.*)$", line)[1] if " file=" in line else ""),
                                                _count(place, "line") or None, current_body, int(place.get("column", "0")),
                                                int(place.get("borrow-line", "0")), int(place.get("borrow-column", "0"))))
+        if line.startswith("region-check instance:"):
+            facts = _numbers(line)
+            address = f"{_count(facts, 'body-kind')} {_count(facts, 'body-owner')}"
+            if address in report.instances:
+                raise NotJudged("repeated instance identity")
+            for key in ("file", "instance"):
+                value = facts.get(key, "")
+                if value != "-" and not re.fullmatch(r"(?:[0-9a-f]{2})+", value):
+                    raise NotJudged("malformed instance identity")
+            _count(facts, "offset")
+            if any(facts.get(key) not in ("yes", "no") for key in ("constant", "omitted")):
+                raise NotJudged("missing instance declaration facts")
+            report.instances[address] = facts
         if line.startswith("region-check proof:"):
             proof = _numbers(line)
             address = f"{_count(proof, 'body-kind')} {_count(proof, 'body-owner')}"
@@ -175,7 +199,9 @@ def read(output: str) -> Report:
         candidates = [address for address, (name, verdict) in report.bodies.items()
                       if name.replace(" ", "-") == rejection.function and verdict == "rejected"]
         body = rejection.body if rejection.body in candidates else candidates[0] if len(candidates) == 1 else ""
-        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body, rejection.column, rejection.borrow_line, rejection.borrow_column))
+        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body, rejection.column, rejection.borrow_line, rejection.borrow_column, rejection.borrow_file))
+    if report.instances.keys() - report.bodies.keys():
+        raise NotJudged("instance facts without enumerated body")
     report.rejections = rejections
     if report.proofs and report.proofs.keys() != report.bodies.keys():
         raise NotJudged("body proof identities do not cover the listed bodies")
@@ -275,3 +301,25 @@ def check_coverage(report: Report, source: str, mir: str | None) -> None:
     # A rejection stands, whatever else has no verdict.
     if not report.counts["rejected"] and (said := left_out(report)):
         raise NotJudged(said)
+
+
+def rejection_evidence(report: Report, entry: Path, library: Path | None = None) -> list[dict]:
+    """Portable rejection identity with exact contents for entry and imported sources."""
+    def source(name: str) -> dict:
+        if not name or name == "-":
+            return {"source": "-"}
+        path = Path(name)
+        path = (entry.parent / path).resolve() if not path.is_absolute() else path.resolve()
+        if path == entry.resolve():
+            label = "entry"
+        elif library and path.is_relative_to(library.resolve()):
+            label = "stdlib/" + str(path.relative_to(library.resolve()))
+        elif path.is_relative_to(entry.parent.resolve()):
+            label = "input/" + str(path.relative_to(entry.parent.resolve()))
+        else:
+            raise ValueError("rejection source is outside pinned inputs")
+        return {"source": label, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    return [{"kind": r.kind, "function": r.function, "line": r.line, "column": r.column,
+             "borrow_line": r.borrow_line, "borrow_column": r.borrow_column,
+             "file": source(r.file), "borrow_file": source(bytes.fromhex(r.borrow_file).decode() if r.borrow_file not in ("", "-") else "-")}
+            for r in report.rejections]

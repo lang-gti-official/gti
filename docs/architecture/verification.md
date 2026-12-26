@@ -521,7 +521,7 @@ diagnostic emission.
 A native error's note must carry the same fields, followed by its verdict:
 
 ```text
-help: region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0
+help: region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0 borrow-file=-
 help: region-proof compilation=612e677469 body-kind=3 body-owner=18 verdict=unsupported
 ```
 
@@ -532,12 +532,20 @@ and output after removing just the proof hint lines. A source excerpt or arbitra
 line is not a proof. Each error must have exactly one proof note, and duplicate
 or unmatched errors fail.
 
-Strict replay recognizes `GTI-S2144` only for `rejected` and `GTI-S2145`
-only for `unsupported`; neither is added to exploratory legacy diagnostics.
-Every distinct origin site is retained. Rejected hints include `borrow-line=N`
-and `borrow-column=N`, matching the report's existing fields (both zero when
-missing). These fields distinguish multiple borrow origins at one error site.
-Ambiguous or duplicate full identities fail.
+Strict replay requires `GTI-S2017` for place conflicts, `GTI-S2045` for
+`lifetime-too-short` and `not-static`, `GTI-S2127` for `relation-missing`, and
+`GTI-S2145` only for `unsupported`. Mixed rejected and unsupported bodies each
+require their own matching native error. Rejected hints include `borrow-line`,
+`borrow-column` and `borrow-file` (lowercase hex filename bytes, or `-` for an
+absent origin). The report supplies that source identity on an adjacent line:
+
+```text
+region-check origin: borrow-file=612e677469
+```
+
+It follows its `region-check reject:` line immediately. Matching coordinates
+in different source files remain distinct origins. Missing origin source at
+nonzero coordinates, duplicate full identities and unrelated diagnostics fail.
 
 For a rejection, the native diagnostic must also have the same file, line and column
 and stable rejection kind as that body's shadow rejection. Proof fields from
@@ -561,6 +569,38 @@ language differences, failed execution and unknown results remain blockers.
 Previous source/stdlib build provenance, source import identity and exact
 reviewed-decision propagation through the comparison layer still require
 completion before a final qualification claim.
+
+Declaration evidence is separate from proof hints. The planned compiler record
+is parsed without inferring identity from a function's display name:
+
+```text
+region-check instance: body-kind=3 body-owner=17 file=612e677469 offset=0 instance=616263 constant=no omitted=no
+```
+
+`file` and `instance` are lowercase hex byte strings, or `-` when unknown;
+`offset` is a zero-based source byte offset. One record describes each enumerated
+MIR body. Missing source/instance identities cannot establish declaration or
+constant coverage. Uninstantiated generics are counted separately; a fixture's
+filename cannot prove lifetime-bearing instantiation. Constant-only functions
+need the same source/offset/instance in an independently judged nonconstant body.
+
+Strict source provenance also requires `--previous-source`,
+`--previous-source-commit`, `--build-record` and `--previous-build-record`.
+Each externally supplied optimized-build record has `source_commit`,
+`compiler_sha256`, `stdlib_sha256`, `configuration` (Release, RelWithDebInfo or
+MinSizeRel) and `llvm_version`. The stdlib digest is SHA256 over sorted compact
+JSON mapping tracked source input paths to their content SHA256s. Both source
+trees must be clean, their libraries must belong to them, and candidate/tool
+corpus content must agree. Extra ignored source inputs fail provenance.
+Rejection replay also compares exact placement and imported-source content.
+These records bind evidence to an externally established build; a JSON claim
+alone does not authenticate the compiler's origin.
+
+Exact reviewed decisions are passed to the comparison layer. They may excuse
+only their matching completed language disagreement, never a process error or
+unknown result. A required or previously compiling case additionally needs an
+explicit `compatibility_review` reference before a rejection can be approved.
+No decisions are manufactured by the tooling.
 
 ## Breaking the checker on purpose
 

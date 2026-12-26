@@ -210,6 +210,8 @@ class Verdict:
     accepted: list[str] = field(default_factory=list)
     unjudged: list[str] = field(default_factory=list)
 
+    rejection_sites: list[dict] | None = None
+
 
 @dataclass
 class Result:
@@ -669,6 +671,11 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
     status, output = ask(",beside-errors")
     new, _ = judge_new(status, output, source,
                        mir.read_text(encoding="utf-8") if mir.exists() else None)
+    try:
+        new.rejection_sites = region_check.rejection_evidence(region_check.read(output), file,
+                                                             Path(tools.new_library) if tools.new_library else None)
+    except (region_check.NotJudged, ValueError, OSError):
+        new.rejection_sites = None
     refused, broken = Verdict(""), judge_beside_error(output)
     if new.kind in (NOT_REACHED, TAKEN_BACK) or new.kind == ICE and broken.kind in ("", "no MIR"):
         _, output = ask(",past-refusals,beside-errors")
@@ -1578,8 +1585,22 @@ def run(args: argparse.Namespace) -> int:
               "what it excused must be rejected now" for entry in over]
     # The reviewed list is about today's checker. The new one may accept none of these, but
     # for an entry that says so and ends by itself.
+    approved = set()
+    if getattr(args, "decisions", None):
+        from debug.borrow_gate import load_decisions, decision_matches
+        decisions = load_decisions(Path(args.decisions))
+        for result in results:
+            decision = decisions.get(result.key)
+            if not decision:
+                continue
+            program = render(parse_key(result.key))
+            actual = asdict(result) | {"elsewhere": result.rejected_elsewhere, "accepted_wrong": result.accepted_wrong}
+            if decision_matches(actual, decision, program.gti, program.rust):
+                approved.add(result.key)
+            else:
+                kinds.append(f"reviewed decision does not match completed comparison: {result.key}")
     kinds += [f"{r.new_outcome} {NEW} accepts {r.key}" for r in results
-              if r.new_outcome in (UNSOUND, RELATION) and not excused(r, entries)]
+              if r.new_outcome in (UNSOUND, RELATION) and not excused(r, entries) and r.key not in approved]
     if named_excuses := [r.key for r in results if excused(r, entries)]:
         print(f"\n{len(named_excuses)} wrong pairs that {NEW} accepts for a reviewed reason that ends by itself:")
         print("\n".join(f"  {key}" for key in named_excuses))
@@ -1600,7 +1621,8 @@ def run(args: argparse.Namespace) -> int:
               for r in results if r.new_outcome == TAKEN_BACK and r.rust.kind == REJECT]
     kinds += [f"required: {NEW} says {r.new.kind} and rustc {r.rust.kind}: {r.key}"
               for r in results if r.new and r.new.kind != r.rust.kind
-              and find_route(parse_key(r.key).route).required]
+              and find_route(parse_key(r.key).route).required
+              and not (r.key in approved and decisions[r.key].get("compatibility_review", "").strip())]
     kinds += [f"{UNCHECKED}: {r.key}" for r in results if r.new_outcome == UNCHECKED]
     # A checker that sees only one of two faults would still be right about the program.
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
@@ -1660,6 +1682,7 @@ def main() -> int:
     runner.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     runner.add_argument("--keep", help="write the programs to this directory")
     runner.add_argument("--json", help="write every result to this file")
+    runner.add_argument("--decisions", type=Path, help="exact reviewed language decisions; never excuses process failures")
     runner.add_argument("--problems", metavar="FILE", help="write what fails the run to this file")
     runner.add_argument("--all", action="store_true", help="also list explained differences")
     runner.add_argument("--check", choices=("unsound", "all"),

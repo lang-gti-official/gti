@@ -200,6 +200,7 @@ class Run:
     wanted: int = 0
     report: region_check.Report | None = None
     status: int = 0
+    compilation: str = ""
 
 
 def _open(output: str) -> dict[str, str]:
@@ -222,6 +223,7 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},second,records", f"GTI_STDLIB_PATH={copy}", str(compiler),
                                  str(copy / file), "--execution-profile", "concurrent", "--emit-mir", "-o", str(mir)], copy, 120)
         text = mir.read_text(encoding="utf-8") if status == 0 else ""
+    run.compilation = str((copy / file).resolve()).encode().hex()
     run.status = status
     if status not in (0, 1, 65) or f"error[{GTI_ICE}]" in output or status == 0 and "error[" in output:
         run.problem = f"compiler failed with status {status}"
@@ -230,6 +232,8 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         report = region_check.read(output)
         region_check.check_coverage(report, "", text or None)
         run.report = report
+        if gap := region_check.left_out(report):
+            raise region_check.NotJudged(gap)
         if status and not report.counts["rejected"] and not report.counts["unsupported"]:
             raise region_check.NotJudged("compiler failed after an accepted report")
     except region_check.NotJudged as reason:
@@ -237,12 +241,13 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         return run
     # Match actual declaration sites from this source, not a same-named
     # imported helper or another overload. Positions are source byte offsets.
-    locations = {int(position) for position in re.findall(
-        rf"^region-check record: (?:accepted|rejected|unsupported) .*? \({re.escape(str(copy / file))}:(\d+)\) row=", output, re.M)}
+    locations = {int(facts["offset"]) for facts in report.instances.values()
+                 if facts["file"] == str((copy / file).resolve()).encode().hex()
+                 and facts["instance"] != "-" and facts["omitted"] == "no"}
     functions = [function for function in scan(source).functions if not function.generic]
     run.wanted = len(functions)
     wanted = Counter(function.key for function in functions)
-    judged = Counter(function.key for function in functions if any(function.start <= position <= function.end for position in locations))
+    judged = Counter(function.key for function in functions if any(len(source[:function.start].encode()) <= position <= len(source[:function.end].encode()) for position in locations))
     run.missing = {name: [count, judged[name]] for name, count in wanted.items() if judged[name] < count}
     run.open = _open(output)
     return run
@@ -255,6 +260,7 @@ def judge_program(compiler: Path, library: Path, program: Path) -> Run:
     threads = ["--execution-profile", "concurrent"] if re.search(r"^import std\.(thread|async|atomic|mutex)\b", source, re.M) else []
     status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},records", f"GTI_STDLIB_PATH={library}", str(compiler),
                         str(program), *(borrow_reports.profile(source) or threads), "--emit-llvm", "-o", os.devnull], program.parent, 120)
+    run.compilation = str(program.resolve()).encode().hex()
     run.status = status
     if status not in (0, 1, 65) or f"error[{GTI_ICE}]" in output or status == 0 and "error[" in output:
         run.problem = f"compiler failed with status {status}"
@@ -263,6 +269,8 @@ def judge_program(compiler: Path, library: Path, program: Path) -> Run:
         report = region_check.read(output)
         region_check.check_coverage(report, source, None)
         run.report = report
+        if gap := region_check.left_out(report):
+            raise region_check.NotJudged(gap)
         if status and not report.counts["rejected"] and not report.counts["unsupported"]:
             raise region_check.NotJudged("compiler failed after an accepted report")
     except region_check.NotJudged as reason:
@@ -299,7 +307,7 @@ def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
         used = list(pool.map(lambda p: judge_program(compiler, library, p), programs))
     result = Result({})
     result.evidence = [{"name": run.name, "status": run.status, "bodies": run.report.bodies if run.report else {},
-                        "proofs": run.report.proofs if run.report else {}} for run in plain + used]
+                        "proofs": run.report.proofs if run.report else {}, "instances": run.report.instances if run.report else {}, "compilation": run.compilation} for run in plain + used]
     result.problems = [f"{program}: there is no such file" for program in programs if not program.exists()]
     result.problems += [f"{run.name}: {run.problem}" for run in plain + used if run.problem]
     for run in plain:

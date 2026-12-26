@@ -173,7 +173,10 @@ def source_reasons(folder: Path) -> dict[str, str]:
 
 
 # Native RFC diagnostics are accepted only by explicit strict replay.
-STRICT_NATIVE_CODES = {"rejected": "GTI-S2144", "unsupported": "GTI-S2145"}
+STRICT_NATIVE_CODES = {"unsupported": "GTI-S2145", "relation-missing": "GTI-S2127",
+    "lifetime-too-short": "GTI-S2045", "not-static": "GTI-S2045",
+    **{kind: "GTI-S2017" for kind in ("borrowed-while-mutably-borrowed", "written-while-borrowed",
+       "moved-while-borrowed", "destroyed-while-borrowed", "mutably-borrowed-while-borrowed", "conflict")}}
 
 
 def as_default(found: Found, status: int, output: str, diagnostics: set[str] | None = None,
@@ -199,44 +202,32 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
         if report is None or report.proofs.keys() != report.bodies.keys() or "-" in report.proofs.values():
             return "no complete source-qualified body proof is available for the default rejection"
 
-        def matches(body: str, verdict: str, text: str, rejection_kind: str | None = None, borrow_line: int = 0, borrow_column: int = 0) -> bool:
-            if body not in report.proofs:
-                return False
+        expected = []
+        def identity(body: str, verdict: str) -> dict[str, str]:
             kind, owner = body.split()
-            required = {"compilation": report.proofs[body], "body-kind": kind, "body-owner": owner, "verdict": verdict}
-            if rejection_kind is not None:
-                required.update(kind=rejection_kind, **{"borrow-line": str(borrow_line), "borrow-column": str(borrow_column)})
-            return any(all(proof.get(key) == value for key, value in required.items()) for proof in native_proofs(text))
-
-
+            return {"compilation": report.proofs[body], "body-kind": kind, "body-owner": owner, "verdict": verdict}
         def absolute(file: str) -> Path:
             return (Path(file) if Path(file).is_absolute() else (cwd or Path.cwd()) / file).resolve()
-
-        if report.rejections:
-            if len(blocks) != len(report.rejections):
-                return "native errors do not correspond one-to-one to shadow rejections"
-            used = set()
-            for rejection in report.rejections:
-                matching = [n for n, (file, line, column, code, text) in enumerate(blocks)
-                            if line == rejection.line and column == rejection.column and code == STRICT_NATIVE_CODES["rejected"]
-                            and absolute(file) == absolute(rejection.file)
-                            and len(native_proofs(text)) == 1
-                            and matches(rejection.body, "rejected", text, rejection.kind, rejection.borrow_line, rejection.borrow_column)]
-                if len(matching) != 1 or matching[0] in used:
-                    return "native rejection identity/location is missing, duplicate or ambiguous"
-                used.add(matching[0])
-
-        elif found.kind == "reject" or found.places:
-            return "no body-specific checker rejection is available for the default proof"
-        elif report.counts["unsupported"]:
-            if len(blocks) != report.counts["unsupported"] or any(len(native_proofs(text)) != 1 for *_, text in blocks):
-                return "native errors do not correspond one-to-one to unsupported bodies"
-            for body, (_, verdict) in report.bodies.items():
-                if verdict == "unsupported" and not any(code == STRICT_NATIVE_CODES["unsupported"] and matches(body, verdict, text)
-                                                         for _, _, _, code, text in blocks):
-                    return f"the default rejection lacks an unsupported-body proof for [{body}]"
-        else:
-            return "no body-specific checker proof is available for the default rejection"
+        for rejection in report.rejections:
+            code = STRICT_NATIVE_CODES.get(rejection.kind)
+            if not code or not rejection.borrow_file or (rejection.borrow_file == "-" and (rejection.borrow_line or rejection.borrow_column)):
+                return "missing rejection kind or source-qualified borrow origin"
+            proof = identity(rejection.body, "rejected") | {"kind": rejection.kind,
+                "borrow-line": str(rejection.borrow_line), "borrow-column": str(rejection.borrow_column), "borrow-file": rejection.borrow_file}
+            expected.append((code, proof, (absolute(rejection.file), rejection.line, rejection.column)))
+        for body, (_, verdict) in report.bodies.items():
+            if verdict == "unsupported":
+                expected.append((STRICT_NATIVE_CODES["unsupported"], identity(body, verdict), None))
+        if not expected or len(blocks) != len(expected):
+            return "native errors do not correspond one-to-one to shadow decisions"
+        used = set()
+        for code, proof, location in expected:
+            matching = [n for n, (file, line, column, actual_code, text) in enumerate(blocks)
+                        if actual_code == code and native_proofs(text) == [proof]
+                        and (location is None or location == (absolute(file), line, column))]
+            if len(matching) != 1 or matching[0] in used:
+                return "native rejection identity/location is missing, duplicate or ambiguous"
+            used.add(matching[0])
 
     return ""
 
@@ -359,6 +350,7 @@ class Gate:
         self.evidence: dict[str, dict] = {}
         self.body_evidence: dict[str, dict] = {}
         self.body_refs: dict[str, str] = {}
+        self.judged_instances: set[tuple[str, str, str]] = set()
         decisions = getattr(args, "decisions", None)
         self.decisions = load_decisions(decisions) if decisions else {}
         self.tool_commit = ""
@@ -403,7 +395,7 @@ class Gate:
         self.note(found.report)
         if self.args.default_setting is not None:
             answer = self.compile(source, arguments, self.args.default_setting)
-            found.default = ("" if negative_probe and found.kind == NOT_JUDGED and answer[0] in (1, 65) and re.search(r"^.+:\d+:\d+: error\[GTI-", answer[1], re.M) else self.default_proof(found, *answer, cwd=source.parent))
+            found.default = self.default_proof(found, *answer, cwd=source.parent)
             if found.default:
                 self.problems.append(f"as the default: {source.parent.name}/{source.name}: {found.default}")
         if self.strict:
@@ -413,10 +405,13 @@ class Gate:
                 "independent_mir": found.counted, "normal_proof": found.default,
                 "bodies": found.report.bodies if found.report else {},
                 "proofs": found.report.proofs if found.report else {},
+                "instances": found.report.instances if found.report else {},
                 "rejections": [vars(rejection) | {"file": Path(rejection.file).name} for rejection in found.report.rejections] if found.report else []}
             if found.report and (found.report.proofs.keys() != found.report.bodies.keys()
                                  or any(value != str(source.resolve()).encode("utf-8").hex() for value in found.report.proofs.values())):
                 self.problems.append(f"coverage: {source.name}: incomplete or wrong source-qualified body inventory")
+            if found.report and found.report.instances.keys() != found.report.bodies.keys():
+                self.problems.append(f"coverage: {source.name}: incomplete independent declaration inventory")
             if found.kind == "accept" and not found.counted:
                 self.problems.append(f"coverage: {source.name}: accepted without an independent MIR inventory")
             if not negative_probe and found.report and found.report.counts["unsupported"]:
@@ -429,19 +424,29 @@ class Gate:
     def note(self, report: region_check.Report | None) -> None:
         if report:
             self.judged |= {name for name, _ in report.bodies.values()}
+            represented = Counter()
+            for body, facts in report.instances.items():
+                if facts["file"] == "-" or facts["instance"] == "-":
+                    continue
+                key = (facts["file"], facts["offset"], facts["instance"])
+                if facts["constant"] == "yes":
+                    self.constants[key] = self.constants.get(key, 0) + 1
+                    represented[(bytes.fromhex(facts["file"]).decode("utf-8", errors="replace"), report.bodies[body][0])] += 1
+                elif facts["omitted"] == "no" and report.bodies[body][1] in ("accepted", "rejected"):
+                    self.judged_instances.add(key)
             for name, file in set(report.constant_only):
-                if region_check.of_the_library(file):
-                    key = Path(file).name.strip("<>").removesuffix(".gti"), name
+                if region_check.of_the_library(file) and represented[(file, name)] != 1:
+                    key = (file, name)
                     self.constants[key] = self.constants.get(key, 0) + 1
 
     def library_constants(self) -> None:
         """The library's functions that only constants run. Another program has to judge each."""
         if not self.constants or self.args.only != ["*"]:
             return
-        self.report("library constants", {f"{file}: {name}": "accept" for file, name in self.constants}, {
-            f"{file}: {name}": (RIGHT, "") if not self.strict and name.split()[-1] in {one.split("::")[-1] for one in self.judged}
-            else (NOT_JUDGED, f"in {programs} programs, and no other judges a body of this name")
-            for (file, name), programs in sorted(self.constants.items())})
+        labels = {json.dumps(key): key for key in self.constants}
+        self.report("library constants", {label: "accept" for label in labels}, {
+            label: (RIGHT, "") if key in self.judged_instances else
+            (NOT_JUDGED, "no independently judged identical declaration and instance") for label, key in labels.items()})
 
     def compile(self, source: Path, arguments: list[str], setting: str) -> tuple[int, str]:
         """As a user compiles it: without a report, and through the backend."""
@@ -524,12 +529,12 @@ class Gate:
             for side, count in counts.items() if count), flush=True)
         self.now[name] = {p: what for p, (what, _) in sorted(results.items()) if what not in (RIGHT, DECIDED)}
         known = self.known.get(name, {})
-        for problem in worse(name, self.now[name], {} if self.args.record else known, self.strict):
-            program = problem.split(": ")[1]
-            if self.args.record and results[program][0] not in NEVER_KNOWN:
-                continue
-            self.problems.append(problem)
-            print(f"  FAIL {problem.removeprefix(name + ': ')}\n       {results[program][1]}")
+        for program, (what, why) in results.items():
+            for problem in worse(name, {program: what}, {} if self.args.record else known, self.strict):
+                if self.args.record and what not in NEVER_KNOWN:
+                    continue
+                self.problems.append(problem)
+                print(f"  FAIL {problem.removeprefix(name + ': ')}\n       {why}")
         if better := [p for p in known if p in results and p not in self.now[name]]:
             print(f"  right now, so run --record: {', '.join(better)}")
         if gone := [p for p in known if p not in results]:
@@ -571,7 +576,7 @@ class Gate:
             if not found.evidence:
                 self.problems.append("library: no body inventory was measured")
             for run in found.evidence:
-                if not run["bodies"] or run["bodies"].keys() != run["proofs"].keys() or "-" in run["proofs"].values():
+                if not run["bodies"] or run["bodies"].keys() != run["proofs"].keys() or set(run["proofs"].values()) != {run["compilation"]} or run["instances"].keys() != run["bodies"].keys():
                     self.problems.append(f"library: {run['name']}: incomplete source-qualified body evidence")
             for kind in ("unjudged", "unborrowed"):
                 self.problems += [f"library: {name}: {count} {kind} bodies" for name, count in sorted(getattr(found, kind).items()) if count]
@@ -666,13 +671,20 @@ class Gate:
                 status, output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")
                 if status not in (1, 65):
                     problems.append(f"old_errors/{one['program']}: no normal compiler rejection")
-                if self.strict and not one.get("lines"):
-                    problems.append(f"old_errors/{one['program']}: no pinned diagnostic source site")
+                if self.strict:
+                    sites = diagnostic_blocks(output)
+                    expected = set(one.get("lines", []))
+                    source = (folder / f"{one['program']}.gti").resolve()
+                    actual = {line for file, line, _, code, _ in sites
+                              if code == one["code"] and (folder / file).resolve() == source}
+                    if not expected or actual != expected or any(code != one["code"] for _, _, _, code, _ in sites):
+                        problems.append(f"old_errors/{one['program']}: exact diagnostic code/source/sites differ")
                 parts = [part for part in one["text"].split("|") if len(part) > 3]
-                if not any(part in output for part in parts):
+                headers = [block.splitlines()[0] for *_, block in diagnostic_blocks(output)]
+                if not any(part in header for part in parts for header in headers):
                     problems.append(f"old_errors/{one['program']}: today's compiler doesn't say {one['text']!r}")
             if "wrong" in one:
-                status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors", self.compiler, f"{one['wrong']}.gti",
+                status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ("" if self.strict else ",past-refusals,beside-errors"), self.compiler, f"{one['wrong']}.gti",
                                  "--emit-mir", "-o", os.devnull], folder)
                 if status not in (0, 1, 65) or (self.strict and judge(status, output, strict=True).kind != "reject"):
                     problems.append(f"old_errors/{one['wrong']}: no complete ordinary rejection evidence")
@@ -835,6 +847,7 @@ class Gate:
                      "--new", self.compiler,
                      *(["--library", str(self.args.previous_library), "--new-library", str(self.args.library), "--execute-accepted"] if self.strict else []), "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
                      "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
+                     *(["--decisions", self.args.decisions] if getattr(self.args, "decisions", None) else []),
                      *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
                 results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
                 if run.returncode:
@@ -868,10 +881,11 @@ class Gate:
             for result in results:
                 if decision := self.decisions.get(result["key"]):
                     rendered = render(all_cases[result["key"]])
-                    if decision_matches(result, decision, rendered.gti, rendered.rust):
+                    if decision_matches(result, decision, rendered.gti, rendered.rust) and (not stays or result["new"]["kind"] == "accept" or decision.get("compatibility_review", "").strip()):
                         found[result["key"]] = (DECIDED, decision["rationale"] + " (" + decision["review"] + ")")
                     else:
                         self.problems.append(f"{name}: {result['key']}: reviewed decision does not match the complete comparison")
+            self.evidence[name + " completed comparisons"] = results
             self.report(name, {r["key"]: r["rust"]["kind"] for r in results}, found)
             self.problems += without_judged(name, {r["key"]: r["rust"]["kind"] for r in results}, {key: what for key, (what, _) in found.items()})
             if stays:
@@ -892,6 +906,12 @@ class Gate:
                     found = self.check(file, "all")
                     if found.kind != result["new"]["kind"]:
                         return "fresh replay disagrees with the recorded generated verdict"
+                    try:
+                        sites = region_check.rejection_evidence(found.report, file, self.args.library) if found.report else None
+                    except (ValueError, OSError):
+                        return "fresh replay lacks pinned rejection source evidence"
+                    if sites is None or sites != result["new"].get("rejection_sites"):
+                        return "fresh replay rejection placement/import contents differ"
                     if result.get("gti_sha256") != hashlib.sha256(file.read_bytes()).hexdigest():
                         return "fresh replay source differs from recorded generated source"
                     self.body_refs[name + ":" + result["key"]] = body_evidence_key(file, "all")
@@ -982,6 +1002,7 @@ class Gate:
                 "compiler_sha256": hashlib.sha256(Path(self.compiler).read_bytes()).hexdigest(),
                 "rust_verdicts_sha256": hashlib.sha256(self.args.rust_verdicts.read_bytes()).hexdigest() if self.args.rust_verdicts else None,
                 "rust_version": load_rust(self.args.rust_verdicts)[0] if self.args.rust_verdicts else None,
+                "build_records": {label: json.loads(path.read_text()) for label, path in (("candidate", self.args.build_record), ("previous", self.args.previous_build_record))} if self.strict else {},
                 "decision_sha256": hashlib.sha256(self.args.decisions.read_bytes()).hexdigest() if getattr(self.args, "decisions", None) else None,
                 "evidence": self.evidence, "body_evidence": self.body_evidence, "body_refs": self.body_refs, "problems": self.problems}, indent=1) + "\n", encoding="utf-8")
         return 1 if self.problems else 0
@@ -995,7 +1016,7 @@ def load_decisions(path: Path) -> dict[str, dict]:
     found = {}
     fields = {"key", "gti_sha256", "rust_sha256", "outcomes", "rationale", "review"}
     for entry in entries:
-        if set(entry) != fields or not entry["key"] or entry["key"] in found:
+        if set(entry) - {"compatibility_review"} != fields or not entry["key"] or entry["key"] in found:
             raise ValueError("malformed or repeated reviewed decision")
         if any(not re.fullmatch(r"[0-9a-f]{64}", entry[field]) for field in ("gti_sha256", "rust_sha256")):
             raise ValueError("reviewed decision requires exact source hashes")
@@ -1027,11 +1048,48 @@ def inventory_problems(name: str, expected: set[str], observed: list[str]) -> li
             + [f"{name}: repeated inventory member {key}" for key, count in sorted(counts.items()) if count != 1])
 
 
+def source_inventory(root: Path, directories: tuple[str, ...]) -> dict[str, str]:
+    """Hash tracked inputs, reject extra source inputs even when gitignored."""
+    run = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *directories], capture_output=True)
+    if run.returncode:
+        raise ValueError("cannot enumerate source inventory")
+    names = {name for name in run.stdout.decode().split("\0") if name and Path(name).suffix in (".gti", ".toml", ".json")}
+    actual = {str(file.relative_to(root)) for directory in directories for file in (root / directory).rglob("*")
+              if file.is_file() and file.suffix in (".gti", ".toml", ".json")}
+    if actual != names:
+        raise ValueError("source input inventory differs from tracked files")
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in sorted(names)}
+
+
+def inventory_digest(inventory: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def qualification_identity(args: argparse.Namespace, tool_commit: str) -> list[str]:
     """Pin the measured binary and its owning clean source; paths alone are not provenance."""
     problems = []
     if not args.previous_compiler.exists() or hashlib.sha256(args.previous_compiler.read_bytes()).hexdigest() != args.previous_sha256:
         problems.append("provenance: previous compiler does not match its pinned hash")
+    try:
+        corpus = ("examples", "tests", "scripts/debug")
+        if source_inventory(ROOT, corpus) != source_inventory(args.source, corpus):
+            problems.append("provenance: tool corpus differs from candidate source inputs")
+        for label, root, commit, library, binary, record_path in (
+                ("candidate", args.source, args.source_commit, args.library, args.compiler, args.build_record),
+                ("previous", args.previous_source, args.previous_source_commit, args.previous_library, args.previous_compiler, args.previous_build_record)):
+            actual_head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+            dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal"], capture_output=True, text=True)
+            if actual_head.returncode or actual_head.stdout.strip() != commit or dirty.returncode or dirty.stdout.strip():
+                problems.append(f"provenance: {label} source is not the pinned clean head")
+            if library.resolve() != (root / "stdlib").resolve():
+                problems.append(f"provenance: {label} library is not owned by its source")
+            record = json.loads(record_path.read_text())
+            expected = {"source_commit": commit, "compiler_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                        "stdlib_sha256": inventory_digest(source_inventory(root, ("stdlib",)))}
+            if any(record.get(key) != value for key, value in expected.items()) or record.get("configuration") not in ("Release", "RelWithDebInfo", "MinSizeRel") or not record.get("llvm_version"):
+                problems.append(f"provenance: {label} optimized build record does not match")
+    except (ValueError, OSError, AttributeError) as error:
+        problems.append(f"provenance: incomplete source/build record: {error}")
     inherited = sorted(name for name in os.environ if name.startswith("GTI_REGION_"))
     if inherited:
         problems.append("provenance: inherited checker settings: " + ", ".join(inherited))
@@ -1109,6 +1167,10 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--record", action="store_true", help="write known.json from this run")
     parser.add_argument("--strict", action="store_true", help="qualification: all inventory, exact proof, no known-gap exemptions")
     parser.add_argument("--default-diagnostic", action="append", default=[], metavar="CODE", help="native checker diagnostic allowed for the matching rejection")
+    parser.add_argument("--previous-source", type=Path)
+    parser.add_argument("--previous-source-commit")
+    parser.add_argument("--build-record", type=Path)
+    parser.add_argument("--previous-build-record", type=Path)
     parser.add_argument("--previous-compiler", type=Path)
     parser.add_argument("--previous-library", type=Path)
     parser.add_argument("--previous-sha256")
@@ -1117,6 +1179,8 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
     args = parser.parse_args(arguments)
     if args.strict:
+        if not all((args.previous_source, args.previous_source_commit, args.build_record, args.previous_build_record)):
+            parser.error("--strict needs candidate/previous build records and pinned previous source")
         if not args.previous_compiler or not args.previous_library or not args.previous_sha256:
             parser.error("--strict needs a pinned --previous-compiler, --previous-library and --previous-sha256")
         if args.default_setting:
