@@ -97,6 +97,20 @@ class ModelTest(unittest.TestCase):
 
 
 class VerdictTest(unittest.TestCase):
+    def test_execution_audit_never_promotes_unknown_or_unreviewed_results(self):
+        record = {"gti": {"kind": "accept"}, "new": {"kind": "accept"}, "rust": {"kind": "accept"},
+                  "execution": {side: {"build_status": 0, "run_status": 0} for side in ("previous", "candidate")}}
+        self.assertEqual(comparison.audit_classes(record), ["completed_exact_comparison"])
+        unknown = dict(record, new={"kind": "unsupported"})
+        self.assertIn("new:unsupported", comparison.audit_classes(unknown, reviewed=True))
+        disagreement = dict(record, rust={"kind": "reject"})
+        self.assertIn("candidate_rust_disagreement_requires_review", comparison.audit_classes(disagreement))
+        self.assertNotIn("candidate_rust_disagreement_requires_review", comparison.audit_classes(disagreement, reviewed=True))
+        record["execution"]["candidate"]["run_status"] = 4
+        self.assertIn("candidate:execution_requires_result_oracle", comparison.audit_classes(record))
+        record["execution"]["candidate"]["build_status"] = 65
+        self.assertIn("candidate:execution_build_failed_or_missing", comparison.audit_classes(record))
+
     def gti(self, status: int, *errors: str) -> str:
         return comparison.classify_gti(
             status, "\n".join(f"t.gti:1:1: error[{e}]: text" for e in errors)).kind

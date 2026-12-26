@@ -559,7 +559,10 @@ The comparison runner can pin separate previous and candidate binaries and
 libraries with `--compiler`, `--library`, `--new` and `--new-library`.
 `--execute-accepted` retains separate LLVM O0 build and execution results for
 each accepted side. Generated results also retain both program hashes and the
-model's structural approximation label. Approximate comparisons require a
+model's structural approximation label. Completed result records include explicit `audit_classes`. With
+`--execute-accepted`, unresolved classifications make the command fail even if
+the exploratory legacy comparison listed no problems. Nonzero generated-main
+returns require a result oracle; they are not automatically called crashes. Approximate comparisons require a
 separate audit and never silently count as exact agreement. Negative probes of
 unsupported handling are separate from qualifying corpus judgments.
 

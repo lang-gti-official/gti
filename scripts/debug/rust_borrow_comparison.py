@@ -1358,6 +1358,43 @@ def find_clang(args: argparse.Namespace) -> str | None:
     return None
 
 
+def audit_classes(record: dict, reviewed: bool = False) -> list[str]:
+    """Disposition tags for completed comparison evidence; never a gate qualification."""
+    tags = []
+    for side in ("gti", "new", "rust"):
+        kind = (record.get(side) or {}).get("kind", "missing")
+        if kind not in (ACCEPT, REJECT):
+            tags.append(f"{side}:{kind}")
+    if record.get("approximate"):
+        tags.append("structural_approximation_requires_audit")
+    if record.get("elsewhere") or record.get("agreed_place") or record.get("not_compared"):
+        tags.append("rejection_placement_requires_exact_review")
+    if record.get("accepted_wrong"):
+        tags.append("accepted_wrong_body")
+    candidate, reference = (record.get("new") or {}).get("kind"), record.get("rust", {}).get("kind")
+    if candidate in (ACCEPT, REJECT) and reference in (ACCEPT, REJECT) and candidate != reference and not reviewed:
+        tags.append("candidate_rust_disagreement_requires_review")
+    previous = record.get("gti", {}).get("kind")
+    if previous in (ACCEPT, REJECT) and candidate in (ACCEPT, REJECT) and previous != candidate:
+        tags.append("old_new_difference_requires_audit")
+    for label, side in (("previous", "gti"), ("candidate", "new")):
+        if (record.get(side) or {}).get("kind") != ACCEPT:
+            continue
+        execution = record.get("execution", {}).get(label, {})
+        if execution.get("build_status") != 0:
+            tags.append(f"{label}:execution_build_failed_or_missing")
+        elif execution.get("run_status") != 0:
+            # Generated main may intentionally return a value; a missing result
+            # oracle is unresolved, not proof that a nonzero return is a crash.
+            tags.append(f"{label}:execution_requires_result_oracle")
+    return sorted(set(tags)) or ["completed_exact_comparison"]
+
+
+def comparison_record(result: Result) -> dict:
+    return asdict(result) | {"elsewhere": result.rejected_elsewhere, "accepted_wrong": result.accepted_wrong,
+                            "agreed_place": result.agreed_place, "not_compared": result.not_compared}
+
+
 def record_rust(args: argparse.Namespace) -> int:
     """Writes what rustc says of every selected program, for a run on a machine without it."""
     rustc = shutil.which(args.rustc)
@@ -1547,10 +1584,6 @@ def run(args: argparse.Namespace) -> int:
             example = next(r.key for r in results if r.outcome == INVALID and reason in
                           (r.gti.message[:100], ("rust: " + r.rust.message)[:100]))
             print(f"  {count:>5}  {reason}\n         {example}")
-    if args.json:
-        Path(args.json).write_text(
-            json.dumps([asdict(r) | {"elsewhere": r.rejected_elsewhere, "accepted_wrong": r.accepted_wrong}
-                        for r in results], indent=1) + "\n", encoding="utf-8")
     if omitted := left_out(results, checkers):
         print("\nleft out of a check, or excused by a list:")
         print("\n".join(omitted))
@@ -1630,6 +1663,14 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated
               and shape_of(parse_key(r.key)) not in LACKS_RELATION]
+    if getattr(args, "execute_accepted", False):
+        kinds += [f"audit unresolved {tag}: {result.key}" for result in results
+                  for tag in audit_classes(comparison_record(result), result.key in approved)
+                  if tag != "completed_exact_comparison"]
+    if args.json:
+        Path(args.json).write_text(
+            json.dumps([comparison_record(r) | {"audit_classes": audit_classes(comparison_record(r), r.key in approved)}
+                        for r in results], indent=1) + "\n", encoding="utf-8")
     if getattr(args, "problems", None):
         Path(args.problems).write_text(json.dumps(kinds) + "\n", encoding="utf-8")
     if kinds:
