@@ -19,7 +19,7 @@ public:
     if (this.table.has(key)) { return this.table.at(key); }
     return fallback;
   }
-  int&<a> other_region<lifetime b>(int&<b> other) { return other; }  //~ ERROR GTI-S2017
+  int&<a> other_region<lifetime b>(int&<b> other) { return other; }  //~ ERROR GTI-S2127
   int&<a> elided(int& other) { return other; }  //~ ERROR GTI-S2017
   int&<a> owned_storage(int&<a> fallback) { return this.owned; }  //~ ERROR GTI-S2127
   int&<a> local_storage(int&<a> fallback) {
@@ -30,7 +30,7 @@ public:
 
 int&<a> local_fallback<lifetime a>(Table&<a> table) {
   int local = 3;
-  return View(table).take_or(uint64_t(9), local);  //~ ERROR GTI-S2127
+  return View(table).take_or(uint64_t(9), local);  //~ ERROR GTI-S2017
 }
 int temporary_receiver() {
   Table table{};

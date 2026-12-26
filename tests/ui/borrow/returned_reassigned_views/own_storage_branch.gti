@@ -19,9 +19,9 @@ struct Wrap<lifetime a> {
 View<a> assigned<lifetime a>(int&<a> x, Wrap<a>& wrap) {
   mut View<_> view = View<_>(x);
   if (x == 1) {
-    view = View<_>(wrap.count);
+    view = View<_>(wrap.count);  //~ ERROR GTI-S2127
   }
-  return view;  //~ ERROR GTI-S2017
+  return view;
 }
 
 int main() {

@@ -1,0 +1,27 @@
+// Elements holding exclusive references make a container result an exclusive borrow.
+//@ run-pass
+import std.vector;
+
+class Counter {
+  mut int& value;
+public:
+  Counter(mut int& value) : value(value) {}
+  void bump() mut { this.value += 1; }
+};
+
+std::vector<Counter> counters(mut int& x) {
+  mut std::vector<Counter> items{};
+  items.push_back(Counter(x));
+  return items;
+}
+
+std::vector<Counter> pass(std::vector<Counter> items) { return items; }
+
+int main() {
+  mut int n = 40;
+  {
+    mut std::vector<Counter> items = pass(counters(n));
+    items[0u64].bump();
+  }
+  return n - 41;
+}

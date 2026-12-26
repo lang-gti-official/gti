@@ -1,0 +1,37 @@
+// A `mut` interface method whose result names the interface's lifetime leaves the object free once it returns.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Take<lifetime a> {
+  std::vector<View<a>> take() mut;
+};
+class Taker<lifetime a> : public Take<a> {
+public:
+  mut std::vector<View<a>> kept;
+  Taker(std::vector<View<a>> kept) : kept(std::move(kept)) {}
+  std::vector<View<a>> take() mut override {
+    return std::exchange(this.kept, std::vector<View<a>>());
+  }
+  int other() mut { return int(this.kept.size()); }
+};
+
+int main() {
+  int x = 41;
+  mut Taker<_> taker{views(x)};
+  { std::vector<View<_>> first = taker.take(); }
+  return taker.other();
+}

@@ -1,0 +1,32 @@
+// A conditionally created temporary vector keeps its owner borrowed for its full expression.
+import std.vector;
+
+mut int observed = 0;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+  mut Owner& get() mut { return this; }
+  int set(int v) mut { this.n = v; return v; }
+};
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+int main() {
+  mut Owner owner{};
+  bool c = owner.n == 41;
+  bool r = (c ? guards(owner.get().n).size() : 0u64) == 1u64 && owner.set(4) == 4;  //~ ERROR GTI-S2017
+  return r ? 0 : 1;
+}

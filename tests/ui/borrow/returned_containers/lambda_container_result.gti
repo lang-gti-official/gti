@@ -1,0 +1,34 @@
+// A lambda states no suppliers for a returned container, so its views may not leave it.
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+
+int main() {
+  mut int value = 1;
+  auto shared = [](int& number) {
+    return guards(number);  //~ ERROR GTI-S2017
+  };
+  auto exclusive = [](mut int& number) {
+    return guards(number);  //~ ERROR GTI-S2017
+  };
+  std::vector<Guard> first = shared(value);
+  int seen = int(first.size());
+  std::vector<Guard> second = exclusive(value);
+  value = 2;
+  return seen + int(second.size());
+}

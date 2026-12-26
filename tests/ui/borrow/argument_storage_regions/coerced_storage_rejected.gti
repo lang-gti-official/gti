@@ -1,0 +1,83 @@
+// A borrow of an argument's own storage meets a written region wherever it flows: through a comma, a move, a helper call, a local or assignment written with the region, an explicit region argument, an out-parameter, a container's element type, a lambda, or an element's value field (accepted before).
+//@ check-fail
+import std.vector;
+import std.utility;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+int&<a> id<lifetime a>(int&<a> r) { return r; }
+struct Box2<lifetime a> {
+  int&<a> target;
+  mut int own = 9;
+  Box2(int&<a> t) : target(t) {}
+};
+
+int&<a> comma<lifetime a>(Pair<a>& p, int&<a> x) { return (x, own_of(p)); }  //~ ERROR GTI-S2127
+View<a> carrier_comma<lifetime a>(Pair<a>& p, int&<a> x) { return (x, View<_>(own_of(p))); }  //~ ERROR GTI-S2127
+View<a> moved<lifetime a>(Pair<a>& p) {
+  View<_> v = View<_>(own_of(p));  //~ ERROR GTI-S2127
+  return std::move(v);
+}
+View<a> helper<lifetime a>(Pair<a>& p) { return mk(own_of(p)); }  //~ ERROR GTI-S2127
+View<a> explicit_helper<lifetime a>(Pair<a>& p) { return mk<a>(own_of(p)); }  //~ ERROR GTI-S2127
+View<a> nested_helper<lifetime a>(Pair<a>& p) { return mk(id(own_of(p))); }  //~ ERROR GTI-S2127
+View<a> helper_local<lifetime a>(Pair<a>& p) {
+  View<_> v = mk(own_of(p));  //~ ERROR GTI-S2127
+  return v;
+}
+int&<a> written_local<lifetime a>(Pair<a>& p, int&<a> x) {
+  int&<a> r = own_of(p);  //~ ERROR GTI-S2127
+  return x;
+}
+View<a> written_carrier<lifetime a>(Pair<a>& p, int&<a> x) {
+  View<a> w = mk(own_of(p));  //~ ERROR GTI-S2127
+  return View<a>(x);
+}
+int&<a> explicit_unused<lifetime a>(Pair<a>& p, int&<a> x) {
+  int& r = id<a>(own_of(p));  //~ ERROR GTI-S2127
+  return x;
+}
+void out_parameter<lifetime a>(mut View<a>& out, Pair<a>& p) {
+  out = mk(own_of(p));  //~ ERROR GTI-S2127
+}
+void element<lifetime a>(mut std::vector<View<a>>& out, Pair<a>& p) {
+  out.push_back(View<_>(own_of(p)));  //~ ERROR GTI-S2127
+}
+class Keep<lifetime a> {
+public:
+  mut View<a> held;
+  Keep(int&<a> r) : held(View<a>(r)) {}
+  void set(Pair<a>& p) mut { this.held = mk(own_of(p)); }  //~ ERROR GTI-S2127
+};
+int&<a> lambda<lifetime a>(Pair<a>& p) {
+  auto g = [](Pair<a>& q) -> int& { return own_of(q); };
+  return g(p);  //~ ERROR GTI-S2127
+}
+int&<a> element_field<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }  //~ ERROR GTI-S2127
+int main() { return 0; }
