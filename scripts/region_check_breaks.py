@@ -233,8 +233,7 @@ brk('a variable counts as a type of its name', WRITTEN,
 brk('a borrow outlives the reference it goes through', BODY, '    retireLoans();\n    findElementSource', '    if (!BROKEN)\n      retireLoans();\n    findElementSource')
 brk('overwriting a variable ends the borrows of itself', BODY,
     '            return step.kind == Projection::Kind::MutableReference;\n          }))\n        continue;',
-    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;',
-    'overwriting a variable always conflicts with a borrow of the variable itself')
+    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;')
 brk('overwriting any variable ends a borrow', BODY,
     '        for (const Point at : output.problem.variables[variable].definitions)\n          output.problem.retired.emplace_back(loan, at);',
     '        for (const Variable &other : output.problem.variables)\n          for (const Point at : other.definitions)\n            if (BROKEN || &other == &output.problem.variables[variable])\n              output.problem.retired.emplace_back(loan, at);')
@@ -275,8 +274,7 @@ brk('an operand borrows the receiver in its first block only', BODY,
     '        earlyReceivers[instruction.id].push_back(&call);',
     '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;',
     unnoticed='a choice evaluates its condition first, even a constant one, so the first block always runs')
-brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
-    unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
+brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;')
 
 brk('a function pointer hides what its function needs', BODY,
     '    if (kind == IntrinsicKind::FunctionPointerFromItem) {', '    if (!BROKEN && kind == IntrinsicKind::FunctionPointerFromItem) {')
@@ -313,11 +311,9 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('a consumed object lends what one of its alternatives holds', BODY,
-    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
-    unnoticed='only a payload or union member that is itself a `mut` reference would show it, and no program with one gets MIR')
+    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||')
 brk('the end of a consumed object is not looked for', BODY,
-    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))',
-    unnoticed='MIR drops every consumed object that has a destructor in the body that consumes it')
+    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))')
 brk('what a closure writes in its signature is not described', WRITTEN,
     '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
 brk('a closure owns the lifetimes of what is around it', WRITTEN,
@@ -407,8 +403,7 @@ brk('the constraints of a body depend on numbers of the whole program', CHECKED,
 brk('what a closure captured is looked for outside it', BODY,
     'source && (!source->projections.empty() || isCaptured(*source))', 'source && (!source->projections.empty() || (!BROKEN && isCaptured(*source)))')
 brk('a captured variable without its closure is a variable of its own', BODY,
-    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
-    unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
+    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from')
 brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
     '  if (symbol->kind != SymbolKind::Enumerator &&', '  if (!BROKEN && symbol->kind != SymbolKind::Enumerator &&')
 brk("a closure's result cannot come from a capture", 'src/compiler/semantic_region_schemes.cpp',
