@@ -1449,11 +1449,27 @@ bool hasWord(const std::string &setting, std::string_view word) {
   return (',' + setting + ',').find(',' + std::string(word) + ',') !=
          std::string::npos;
 }
+
+RegionRecordMode recordMode(const std::string &setting) {
+  if (!hasWord(setting, "records"))
+    return RegionRecordMode::Disabled;
+  // New modes must explicitly opt into recording.
+  std::string_view words = setting;
+  for (;;) {
+    const auto comma = words.find(',');
+    const auto word = words.substr(0, comma);
+    if (word != "all" && word != "records")
+      return RegionRecordMode::CompareOnly;
+    if (comma == std::string_view::npos)
+      return RegionRecordMode::Store;
+    words.remove_prefix(comma + 1);
+  }
+}
 } // namespace
 
-bool regionRecordsRequested() {
+RegionRecordMode regionRecordMode() {
   const char *const setting = std::getenv("GTI_REGION_CHECK");
-  return setting && hasWord(setting, "records");
+  return setting ? recordMode(setting) : RegionRecordMode::Disabled;
 }
 
 void printUnreachedTarget(std::string_view target) {
@@ -1533,7 +1549,8 @@ std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
 
 void BuildRegionCheck::record(FrontendResult &result, bool part) {
   if (state->asks("records") && state->report && result.hirValid)
-    std::cerr << recordRegionRows(result, *state->report, part);
+    std::cerr << recordRegionRows(result, *state->report, part,
+                                  recordMode(state->setting));
 }
 
 std::optional<std::set<std::string>> printRegionCheck(
@@ -1583,7 +1600,8 @@ std::optional<std::set<std::string>> printRegionCheck(
   FrontendResult checked = analyze(options);
   std::set<std::string> judged = state.print(checked);
   if (state.asks("records") && state.report && checked.hirValid)
-    std::cerr << recordRegionRows(checked, *state.report, false);
+    std::cerr << recordRegionRows(checked, *state.report, false,
+                                  RegionRecordMode::CompareOnly);
   return judged;
 }
 

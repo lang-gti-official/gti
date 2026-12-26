@@ -8,16 +8,14 @@
 Each break drops one flow, inverts one rule or skips one step of the checker,
 its solver or its verifier. It works like region_scheme_breaks.py, which has
 the breaks of the lifetime schemes: one build holds all of them, and the
-sources are restored when that build ends.
+original sources stay unchanged.
 
 Run it after changing the checker. A break is done with the first unit case
 that catches it. The exit status is 1 when none does, unless the list below
-says why the two cannot be told apart yet.
+says why the two cannot be told apart yet. Use --strict for switch qualification.
 """
 
 import concurrent.futures
-import os
-import subprocess
 import sys
 import time
 
@@ -356,8 +354,9 @@ brk('only one variable of a scope ends with it', LOWERING,
 brk('a stored row relates nothing', BODY,
     '        recorded.insert_or_assign(key, std::move(*needs));',
     '        recorded.insert_or_assign(key, BROKEN ? RegionRelationPairs{} : std::move(*needs));')
-brk('a body without a usable row is taken for an accepted one', BODY,
-    '    if (!shape.canInfer() && !doubted)', '    if (BROKEN || (!shape.canInfer() && !doubted))')
+brk('a closed callee without a usable row is taken for an accepted one', BODY,
+    '    if (source && !callee.blocks.empty())',
+    '    if ((BROKEN && shape.unwritten.empty()) || (source && !callee.blocks.empty()))')
 brk('a body that was not accepted gets a row', CHECKED,
     '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
     '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
@@ -515,15 +514,6 @@ def broken_sources():
     return {path: GUARDED + text for path, text in texts.items()}
 
 
-def fails(binary, case, number):
-    environment = dict(os.environ, GTI_REGION_BREAK=str(number))
-    try:
-        return subprocess.run([binary, "--test", case], cwd=ROOT, env=environment,
-                              capture_output=True, timeout=300).returncode != 0
-    except subprocess.TimeoutExpired:
-        return True
-
-
 order = []
 
 
@@ -532,13 +522,13 @@ def caught_by(binary, cases, number):
         # Without a break, all of them; the quickest are asked first later.
         def timed(case):
             start = time.monotonic()
-            return fails(binary, case, 0), time.monotonic() - start, case
+            return shared.fails(binary, case, 0, timeout=60), time.monotonic() - start, case
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             results = sorted(pool.map(timed, cases), key=lambda result: result[1])
-        order.extend(case for _, _, case in results)
+        order[:] = [case for _, _, case in results]
         return [case for failed, _, case in results if failed]
     for case in order:
-        if fails(binary, case, number):
+        if shared.fails(binary, case, number, timeout=60):
             return [case]
     name = breaks[number - 1][0]
     return [shared.NOTHING_YET + known[name]] if name in known else []

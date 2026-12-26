@@ -17,6 +17,14 @@
 
 namespace lang {
 
+RegionVariance joinRegionVariance(RegionVariance left, RegionVariance right) {
+  if (left == RegionVariance::Unused || left == right)
+    return right;
+  if (right == RegionVariance::Unused)
+    return left;
+  return RegionVariance::Invariant;
+}
+
 namespace {
 
 // Provisional numbers while a group of recursive classes and enums is built:
@@ -133,15 +141,6 @@ void collectRegions(const RegionType &type,
   if (outer == RegionVariance::Invariant || inner == RegionVariance::Invariant)
     return RegionVariance::Invariant;
   return outer == RegionVariance::Covariant ? inner : flip(inner);
-}
-
-[[nodiscard]] RegionVariance strictest(RegionVariance left,
-                                       RegionVariance right) {
-  if (left == RegionVariance::Unused || left == right)
-    return right;
-  if (right == RegionVariance::Unused)
-    return left;
-  return RegionVariance::Invariant;
 }
 
 // What a compiler-owned type does with its type argument. Its storage is not
@@ -3248,7 +3247,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
     RegionScheme &scheme, bool &changed, bool signature) {
   const auto use = [&](SchemeRegion region, RegionVariance at) {
     RegionVariance &recorded = scheme.regions[region].variance;
-    const RegionVariance joined = strictest(recorded, at);
+    const RegionVariance joined = joinRegionVariance(recorded, at);
     changed |= joined != recorded;
     recorded = joined;
   };
@@ -3309,7 +3308,8 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
     }
     for (SchemeTypeParameter &parameter : scheme.typeParameters)
       if (parameter.id == type.erased.genericParameterId) {
-        const RegionVariance joined = strictest(parameter.variance, variance);
+        const RegionVariance joined =
+            joinRegionVariance(parameter.variance, variance);
         const bool keeps =
             parameter.held || (held && variance != RegionVariance::Unused);
         const bool mentioned =

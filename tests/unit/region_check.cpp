@@ -770,6 +770,8 @@ void putWritten<lifetime a, lifetime b>(mut View<a>&<b> to, View<a> value);
 int look(View<_> value);
 int lookWritten<lifetime a>(View<a> value);
 int count(int value);
+int identity(int value) { return value; }
+extern "C" { c_int other_count(c_int value); }
 int unknown() {
   int y = 1; mut View<_> seen{y};
   { int x = 2; put(seen, View<_>(x)); }
@@ -788,6 +790,8 @@ int writtenOwn() {
 int looked() { int x = 2; return look(View<_>(x)); }
 int lookedWritten() { int x = 2; return lookWritten(View<_>(x)); }
 int counted() { return count(1); }
+int fromBody() { return identity(1); }
+int external() { unsafe { return int(other_count(c_int(1))); } }
 int conflict() {
   mut int x = 1; View<_> seen{x};
   int first = look(seen);
@@ -809,16 +813,20 @@ int both() {
 }
 int main() {
   return unknown() + written() + writtenOwn() + looked() + lookedWritten() +
-         counted() + conflict() + both();
+         counted() + fromBody() + external() + conflict() + both();
 }
 )",
                {{"unknown", unsupported},
                 {"written", rejected, "conflicts"},
-                {"writtenOwn", accepted},
+                // Written lifetimes constrain the call even if nobody has
+                // checked that the callee satisfies its declaration.
+                {"writtenOwn", unsupported},
                 // `look` could keep its argument in a global.
                 {"looked", unsupported},
-                {"lookedWritten", accepted},
-                {"counted", accepted},
+                {"lookedWritten", unsupported},
+                {"counted", unsupported},
+                {"fromBody", accepted},
+                {"external", accepted},
                 // No body of `look` could undo these two errors.
                 {"conflict", rejected, "conflicts"},
                 {"Two::crossed", rejected, "'b' must outlive 'a'"},
