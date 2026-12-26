@@ -1,7 +1,6 @@
-// A never-returning call producing a class value terminates program initialization without publishing or destroying that global.
+// A never-returning call producing a class value terminates program initialization without publishing that global. The one before it is not destroyed.
 //@ run-fail
 //@ exit-code: 70
-//@ stdout: 1
 //@ stdout: 1
 //@ stderr-contains: class initializer failed
 import std.format;
@@ -13,6 +12,6 @@ public:
   ~Marker() { std::println(value); }
 };
 [[noreturn]] Marker make() { std::panic("class initializer failed"); }
-Marker first{1};
-Marker second = make();
+Marker first{1};  //~ WARN GTI-S2143 the destructor of 'Marker' never runs
+Marker second = make();  //~ WARN GTI-S2143 the destructor of 'Marker' never runs
 int main() { return 0; }

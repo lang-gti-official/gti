@@ -443,7 +443,7 @@ MIR_LABELED_RECORD(MirProgramInitializationLocal, MIR_PROGRAM_INITIALIZATION_LOC
 MIR_RECEIPT_FIELDS(MirProgramInitializationPlan, units, steps, terminalStep)
 #define MIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
   id, idOf(HostSource, sourceUnit), storageKind, role, idOf(Symbol, symbol), ownerClass, \
-      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      requiresActiveCleanup, binding, \
       storagePlace, entryBlock, storageInitialization, dataInitialization, \
       dataConstant, statement, initializer, fullExpression, locals, \
       nestedFullExpressions

@@ -306,6 +306,15 @@
     "arguments": 2
   },
   {
+    "id": "GlobalNeverDestroyed",
+    "code": "GTI-S2143",
+    "phase": "Semantics",
+    "severity": "Warning",
+    "group": "global-destructor",
+    "format": "'{0}' is never destroyed, so {1}.",
+    "arguments": 2
+  },
+  {
     "id": "RegionBorrowConflict",
     "code": "GTI-S2017",
     "phase": "Semantics",
