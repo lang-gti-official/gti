@@ -2128,7 +2128,7 @@ private:
     for (const auto &loan : output.loans) {
       if (loan.access != AccessMode::ReadOnly) {
         record(loan.source);
-        for (const auto place : mirLoanProtectedSources(output, loan.id))
+        for (const auto place : mirPossibleLoanSources(output, loan.id))
           record(place);
       }
       for (const auto &dependency : loan.additionalDependencies)
