@@ -1,0 +1,56 @@
+// A reference taken out of a borrowing object may stay with the caller. It
+// names what the object refers to, not the object.
+//@ run-pass
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+struct Pair<lifetime a> {
+  View<a> view;
+  int count = 77;
+  Pair(int&<a> value) : view(View<a>(value)) {}
+  int&<a> first() { return this.view.value; }
+};
+
+int&<a> pick<lifetime a>(Pair<a>& pair) { return pair.view.value; }
+View<a> make<lifetime a>(int&<a> value) { return View<a>(value); }
+
+struct Holder<lifetime a> {
+  mut View<a> held;
+  Holder(int&<a> value) : held(View<a>(value)) {}
+  void set(Pair<a>& pair) mut { this.held = View<a>(pick(pair)); }
+};
+
+void from_method<lifetime a>(mut View<a>& view, Pair<a>& pair) {
+  view = View<a>(pair.first());
+}
+void from_call<lifetime a>(mut std::vector<View<a>>& views, Pair<a>& pair) {
+  views.push_back(View<_>(pick(pair)));
+}
+void from_factory<lifetime a>(mut View<a>& view, Pair<a>& pair) {
+  view = make(pick(pair));
+}
+void by_value<lifetime a>(mut View<a>& view, Pair<a> pair) {
+  view = make(pick(pair));
+}
+
+int main() {
+  int x = 5;
+  int y = 6;
+  mut std::vector<View> views{};
+  mut View first = View(y);
+  mut View second = View(y);
+  mut View third = View(y);
+  mut Holder holder{y};
+  Pair pair{x};
+  from_call(views, pair);
+  from_method(first, pair);
+  from_factory(second, pair);
+  by_value(third, pair);
+  holder.set(pair);
+  return views[0u64].value + first.value + second.value + third.value +
+         holder.held.value - 25;
+}

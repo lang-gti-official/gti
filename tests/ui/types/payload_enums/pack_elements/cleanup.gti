@@ -1,0 +1,28 @@
+// An enum with a reference and an owned object is destroyed once.
+//@ run-pass
+//@ stdout: drop
+//@ stdout: drop
+import std.io;
+import std.utility;
+import std.vector;
+class Noisy {
+public:
+  Noisy() = default;
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  ~Noisy() { std::println("drop"); }
+};
+enum class Slot { none, held(int& value, Noisy noisy) };
+int take(Slot slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value, auto& noisy): return value;
+  }
+}
+int forward<Args...>(Args... args) { return take(args...); }
+int main() {
+  int number = 7;
+  mut std::vector<Slot> slots{};
+  slots.emplace_back(Slot::held(number, Noisy()));
+  return forward(Slot::held(number, Noisy())) - 7;
+}

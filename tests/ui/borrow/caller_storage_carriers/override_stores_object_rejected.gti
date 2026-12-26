@@ -1,0 +1,184 @@
+// #1369: An override that stores a borrow of an object it receives by
+// reference is refused at the store. A call through the interface cannot tell
+// its caller to keep that object, and each `ended` and `changed` reads it after
+// it ended or changed.
+import std.memory;
+import std.vector;
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+
+struct Pair {
+  int& held;
+  mut int count = 1;
+  Pair(int& held) : held(held) {}
+  int& own() { return this.count; }
+  void bump() mut { this.count = 9; }
+};
+
+struct Owner {
+  int& held;
+  mut std::unique_ptr<int> box;
+  Owner(int& held) : held(held), box(std::make_unique<int>(1)) {}
+  void bump() mut { this.box = std::make_unique<int>(9); }
+};
+
+class Base {
+public:
+  int& held;
+  mut int count = 1;
+  Base(int& held) : held(held) {}
+};
+
+class Derived : public Base {
+public:
+  Derived(int& held) : Base(held) {}
+  void bump() mut { this.count = 9; }
+};
+
+int& own_of(Pair& pair) { return pair.count; }
+int& base_own(Base& base) { return base.count; }
+
+class PairSink {
+public:
+  PairSink() = default;
+  virtual void add(mut std::vector<View>& out, Pair& pair) {}
+};
+
+class ByFunction : public PairSink {
+public:
+  ByFunction() = default;
+  void add(mut std::vector<View>& out, Pair& pair) override {
+    out.push_back(View(own_of(pair)));  //~ ERROR GTI-S2045
+  }
+};
+
+class ByMethod : public PairSink {
+public:
+  ByMethod() = default;
+  void add(mut std::vector<View>& out, Pair& pair) override {
+    out.push_back(View(pair.own()));  //~ ERROR GTI-S2045
+  }
+};
+
+class OwnerSink {
+public:
+  OwnerSink() = default;
+  virtual void add(mut std::vector<View>& out, Owner& owner) {}
+};
+
+class ByBox : public OwnerSink {
+public:
+  ByBox() = default;
+  void add(mut std::vector<View>& out, Owner& owner) override {
+    out.push_back(View(*owner.box));  //~ ERROR GTI-S2045
+  }
+};
+
+class ListSink {
+public:
+  ListSink() = default;
+  virtual void add(mut std::vector<View>& out, std::vector<Pair>& pairs) {}
+};
+
+class ByElement : public ListSink {
+public:
+  ByElement() = default;
+  void add(mut std::vector<View>& out, std::vector<Pair>& pairs) override {
+    out.push_back(View(own_of(pairs[0u64])));  //~ ERROR GTI-S2045
+  }
+};
+
+class DerivedSink {
+public:
+  DerivedSink() = default;
+  virtual void add(mut std::vector<View>& out, Derived& object) {}
+};
+
+class ByBase : public DerivedSink {
+public:
+  ByBase() = default;
+  void add(mut std::vector<View>& out, Derived& object) override {
+    out.push_back(View(base_own(object)));  //~ ERROR GTI-S2045
+  }
+};
+
+int function_ended() {
+  int x = 7;
+  mut std::vector<View> out{};
+  { Pair pair{x}; ByFunction sink{}; sink.add(out, pair); }
+  return out[0u64].value;
+}
+int function_changed() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  ByFunction sink{};
+  sink.add(out, pair);
+  pair.bump();
+  return out[0u64].value;
+}
+int method_ended() {
+  int x = 7;
+  mut std::vector<View> out{};
+  { Pair pair{x}; ByMethod sink{}; sink.add(out, pair); }
+  return out[0u64].value;
+}
+int method_changed() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  ByMethod sink{};
+  sink.add(out, pair);
+  pair.bump();
+  return out[0u64].value;
+}
+int box_ended() {
+  int x = 7;
+  mut std::vector<View> out{};
+  { Owner owner{x}; ByBox sink{}; sink.add(out, owner); }
+  return out[0u64].value;
+}
+int box_changed() {
+  int x = 7;
+  mut Owner owner{x};
+  mut std::vector<View> out{};
+  ByBox sink{};
+  sink.add(out, owner);
+  owner.bump();
+  return out[0u64].value;
+}
+int element_ended() {
+  int x = 7;
+  mut std::vector<View> out{};
+  { mut std::vector<Pair> pairs{}; pairs.push_back(Pair(x)); ByElement sink{}; sink.add(out, pairs); }
+  return out[0u64].value;
+}
+int element_changed() {
+  int x = 7;
+  mut std::vector<Pair> pairs{};
+  pairs.push_back(Pair(x));
+  mut std::vector<View> out{};
+  ByElement sink{};
+  sink.add(out, pairs);
+  pairs.clear();
+  return out[0u64].value;
+}
+int base_ended() {
+  int x = 7;
+  mut std::vector<View> out{};
+  { Derived object{x}; ByBase sink{}; sink.add(out, object); }
+  return out[0u64].value;
+}
+int base_changed() {
+  int x = 7;
+  mut Derived object{x};
+  mut std::vector<View> out{};
+  ByBase sink{};
+  sink.add(out, object);
+  object.bump();
+  return out[0u64].value;
+}
+int main() { return 0; }

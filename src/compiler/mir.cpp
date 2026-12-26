@@ -1102,6 +1102,31 @@ bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,
 
 namespace {
 
+// Whether a value of `type` can hold no borrow at all: a built-in scalar.
+// Any other type may hold one, including containers of borrowing records
+// whose traits do not report it.
+bool mirBuiltInScalar(const SemanticType &type) {
+  switch (type.kind) {
+  case SemanticType::Int8:
+  case SemanticType::Int16:
+  case SemanticType::Int32:
+  case SemanticType::Int64:
+  case SemanticType::UInt8:
+  case SemanticType::UInt16:
+  case SemanticType::UInt32:
+  case SemanticType::UInt64:
+  case SemanticType::Float:
+  case SemanticType::Double:
+  case SemanticType::Bool:
+  case SemanticType::Char:
+  case SemanticType::NullPtr:
+  case SemanticType::Void:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // mirCallBorrowsExclusiveInput. Without `countLentShared`, a loan taken
 // exclusively that an input lent shared (a shared receiver, or an argument
 // to a `T&` parameter) does not make the result exclusive; every other
@@ -1134,30 +1159,6 @@ bool callBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
   const auto mutableReference = [](const SemanticType &type) {
     return type.kind == SemanticType::Reference &&
            type.referenceAccess == AccessMode::Mutable;
-  };
-  // Whether a value of `type` can hold no borrow at all: a built-in scalar.
-  // Any other type may hold one, including containers of borrowing records
-  // whose traits do not report it.
-  const auto holdsNoBorrow = [](const SemanticType &type) {
-    switch (type.kind) {
-    case SemanticType::Int8:
-    case SemanticType::Int16:
-    case SemanticType::Int32:
-    case SemanticType::Int64:
-    case SemanticType::UInt8:
-    case SemanticType::UInt16:
-    case SemanticType::UInt32:
-    case SemanticType::UInt64:
-    case SemanticType::Float:
-    case SemanticType::Double:
-    case SemanticType::Bool:
-    case SemanticType::Char:
-    case SemanticType::NullPtr:
-    case SemanticType::Void:
-      return true;
-    default:
-      return false;
-    }
   };
   // Whether a loan an input holds was taken exclusively: exclusive access
   // produced it or a loan it derives from. That is a flagged loan, a mutable
@@ -1474,7 +1475,7 @@ bool callBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
     if (const auto detached = passesDetachedExclusive(operand))
       return *detached;
     return operand.kind != MirOperandKind::BorrowRead &&
-           !holdsNoBorrow(operandType(operand));
+           !mirBuiltInScalar(operandType(operand));
   };
   // A receiver's held borrows, narrowed to the receiver fields the call
   // relays (BorrowedFieldOrigin entries from the receiver). `anyField`
@@ -1522,7 +1523,7 @@ bool callBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
   const auto consumedReceiverHoldsExclusive = [&](const MirOperand &operand) {
     if (const auto relayed = relaysHeldExclusive(operand, true))
       return *relayed;
-    return !holdsNoBorrow(operandType(operand));
+    return !mirBuiltInScalar(operandType(operand));
   };
   // A shared call on a receiver that holds a mutable stored reference can
   // still relay that reference's region (`int&<o> first()` over
@@ -1789,15 +1790,40 @@ bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
   const auto *loan = body.findLoan(id);
   if (body.referentStores.empty() || !loan ||
       loan->access != AccessMode::ReadOnly || loan->escapes ||
-      loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
+      loan->lifecycleBound || loan->twoPhase)
     return false;
+  // A referent that itself holds a borrow brings that borrow along. Its caller
+  // supplied it with the parameter, so only the parameter's own entry group
+  // qualifies.
+  const auto ownContents = [&](const MirLoan &borrow, HirBindingId formal) {
+    if (!borrow.storedDependency)
+      return true;
+    const auto *contents = body.findLoan(borrow.storedDependency);
+    const auto *held = contents ? body.findPlace(contents->source) : nullptr;
+    return held && contents->entry && contents->kind == MirLoanKind::Stored &&
+           held->root == MirPlaceRootKind::Binding && held->binding == formal;
+  };
+  // Whether every ancestor borrows that same formal.
+  const auto leadsTo = [&](MirLoanId parent, HirBindingId formal) {
+    for (MirLoanId child = id; parent != 0;) {
+      const auto *borrow = body.findLoan(parent);
+      if (parent >= child || !borrow ||
+          borrow->access != AccessMode::ReadOnly || borrow->escapes ||
+          borrow->lifecycleBound || borrow->twoPhase ||
+          !borrow->additionalDependencies.empty() ||
+          mirReferentFormalPlace(body, borrow->source) != formal ||
+          !ownContents(*borrow, formal))
+        return false;
+      child = parent;
+      parent = borrow->parent;
+    }
+    return true;
+  };
   // An object can refer to several parameters. Each referent needs its own
   // declared store: one that is declared says nothing about the others.
   const auto declared = [&](MirPlaceId source, MirLoanId parent) {
     const auto formal = mirReferentFormalPlace(body, source);
-    return formal &&
-           (!parent ||
-            (parent < id && mirReferentFormal(body, parent) == formal)) &&
+    return formal && ownContents(*loan, *formal) && leadsTo(parent, *formal) &&
            std::any_of(
                body.referentStores.begin(), body.referentStores.end(),
                [&](const MirReferentStore &store) {
@@ -4850,6 +4876,20 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     }
     return {taken, staged};
   };
+  // Whether the result of `callee` never borrows the referent of this staged
+  // input itself, only what that object holds.
+  const auto lendsStored = [](const MirFunctionInstance *callee,
+                              const MirInstruction *staged) {
+    if (callee == nullptr)
+      return false;
+    if (callee->resultBorrowsContentsOnly)
+      return true;
+    const auto &arguments = callee->storedOnlyResultParameters;
+    return staged != nullptr && staged->callInputRole &&
+           *staged->callInputRole == MirCallInputRole::Argument &&
+           std::find(arguments.begin(), arguments.end(),
+                     staged->callInputIndex) != arguments.end();
+  };
   // Whether `call` makes its result from what `binding` holds rather than
   // from a borrow of its storage: it takes no input that borrows the
   // binding, once staging is looked through, except as an argument whose
@@ -4880,14 +4920,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       case MirOperandKind::Address: {
         if (!rootedAt(taken->place, binding))
           return true;
-        const bool argument =
-            staged && staged->callInputRole &&
-            *staged->callInputRole == MirCallInputRole::Argument;
-        return argument && callee != nullptr &&
-               std::find(callee->storedOnlyResultParameters.begin(),
-                         callee->storedOnlyResultParameters.end(),
-                         staged->callInputIndex) !=
-                   callee->storedOnlyResultParameters.end();
+        return lendsStored(callee, staged);
       }
       default:
         return true;
@@ -5035,14 +5068,160 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                   self(self, dependency.parent, depth - 1)));
                        });
   };
-  // An object holding a reference this body took, such as `View(formal)`,
-  // kept where only the caller could protect the referent. A constructor can
-  // set its own fields from what its parameters refer to: its caller sees
-  // what they borrow. What the constructor owns, such as a local, does not
-  // outlive it.
+  // Whether every borrow of `id` reaches what a parameter or the receiver
+  // holds, not the storage of that object. The caller supplied what it holds:
+  // it is the parameter's entry group, a referent reached through a reference
+  // field, or the result of a call whose signature draws it only from the
+  // references its argument stores, as `pick(formal)` does for
+  // `int&<a> pick(Pair<a>& p)`. An elided result, as of `int& own(Pair& p)`,
+  // may name a field of the object. Anything unproved counts as the object.
+  //
+  // This says only that the referent is not the object's own storage. Which of
+  // the object's lifetimes a referent needs is not checked here.
+  const auto heldByFormal = [&](const auto &self, MirLoanId id,
+                                std::size_t depth) -> bool {
+    const auto *loan = body.findLoan(id);
+    if (!loan || depth == 0)
+      return false;
+    if (loan->entry)
+      return loan->kind == MirLoanKind::Stored;
+    const auto earlier = [&](MirLoanId other) {
+      return other < id && self(self, other, depth - 1);
+    };
+    const auto *producer = producerOf(id);
+    if (producer == nullptr)
+      return false;
+    // Whether an input is a value of its own. A copied reference still names
+    // the object it refers to.
+    const auto ownValue = [&](const MirOperand &input) {
+      if (input.kind == MirOperandKind::Constant)
+        return true;
+      if (input.kind != MirOperandKind::Copy &&
+          input.kind != MirOperandKind::Move)
+        return false;
+      const auto *place = body.findPlace(input.place);
+      const auto *value = body.findValue(input.value);
+      const auto &type = place   ? place->type
+                         : value ? value->info.type
+                                 : input.type;
+      return type.kind != SemanticType::Unknown &&
+             type.kind != SemanticType::Reference;
+    };
+    // Whether one input is known not to lend the storage of `root`.
+    const auto lendsContents = [&](const MirOperand &operand,
+                                   const MirCarrierRoot &root) {
+      const auto [taken, staged] = inputOf(operand);
+      if (taken == nullptr)
+        return loan->parent != 0 && earlier(loan->parent);
+      if (ownValue(*taken) ||
+          (program != nullptr && !mir_detail::mirCallResultMayNamePart(
+                                     body, *program, *producer, operand)))
+        return true;
+      const auto *callee =
+          producer->kind == MirInstructionKind::Call &&
+                  producer->functionTarget && program != nullptr
+              ? program->findFunctionInstance(*producer->functionTarget)
+              : nullptr;
+      if (lendsStored(callee, staged))
+        return true;
+      if (taken->kind == MirOperandKind::Loan)
+        return earlier(taken->loan);
+      // An input the loan does not name, such as a copy of the object. It is
+      // safe only as a scalar of its own: anything else can hold a borrow, or
+      // refer to the object, and lend that.
+      const auto *place = body.findPlace(taken->place);
+      return (taken->kind == MirOperandKind::BorrowRead ||
+              taken->kind == MirOperandKind::BorrowWrite) &&
+             place && !place->capture &&
+             MirCarrierRoot{place->root, place->binding} != root &&
+             mirBuiltInScalar(place->type) &&
+             std::none_of(place->projections.begin(), place->projections.end(),
+                          [](const MirPlaceProjection &part) {
+                            return part.kind == MirProjectionKind::Dereference;
+                          });
+    };
+    const auto held = [&](MirPlaceId source) {
+      const auto *place = body.findPlace(source);
+      if (place && place->root == MirPlaceRootKind::Loan) {
+        // The object a reference parameter names is that parameter's referent.
+        const auto *through = body.findLoan(place->loan);
+        if (!through || !through->entry ||
+            through->kind != MirLoanKind::Parameter ||
+            !place->projections.empty())
+          return earlier(place->loan);
+        place = body.findPlace(through->source);
+        if (!place || place->root != MirPlaceRootKind::Binding ||
+            !place->projections.empty())
+          return false;
+      }
+      if (!place || place->capture)
+        return false;
+      const bool receiver = place->root == MirPlaceRootKind::This;
+      if (!receiver && place->root != MirPlaceRootKind::Binding)
+        return false;
+      const MirPlace *formal = nullptr;
+      if (!receiver) {
+        for (const auto &candidate : body.places)
+          if (candidate.root == MirPlaceRootKind::Binding &&
+              candidate.binding == place->binding && !candidate.capture &&
+              candidate.projections.empty() && candidate.initiallyAvailable)
+            formal = &candidate;
+        if (formal == nullptr)
+          return false;
+      }
+      const bool byValue =
+          formal != nullptr && formal->type.kind != SemanticType::Reference;
+      if (byValue && formalReplaced(place->binding, producer))
+        return false;
+      // The first dereference of a reference parameter only names its object. A
+      // later one follows a reference that the object holds.
+      bool part = false;
+      for (const auto &projection : place->projections) {
+        if (projection.kind != MirProjectionKind::Dereference)
+          part = true;
+        else if (part)
+          return true;
+      }
+      // The reference itself, before it is followed.
+      if (part && place->type.kind == SemanticType::Reference)
+        return true;
+      if (producer->kind != MirInstructionKind::Call &&
+          producer->kind != MirInstructionKind::Construct)
+        return false;
+      const MirCarrierRoot root{place->root, place->binding};
+      return (!producer->receiver ||
+              lendsContents(*producer->receiver, root)) &&
+             std::all_of(producer->operands.begin(), producer->operands.end(),
+                         [&](const MirOperand &operand) {
+                           return lendsContents(operand, root);
+                         });
+    };
+    return held(loan->source) &&
+           std::all_of(loan->additionalDependencies.begin(),
+                       loan->additionalDependencies.end(),
+                       [&](const MirLoanDependency &dependency) {
+                         return held(dependency.source);
+                       });
+  };
+  // A reference to an object that itself holds a borrow, such as `Slot(view)`
+  // storing `std::string_view&` or `View(own(pair))`. Its stored dependency or
+  // parent keeps what the object holds; the loan still names the object's own
+  // storage, which ends with this body like any other.
+  const auto carrierReference = [&](MirLoanId id) {
+    const auto *loan = body.findLoan(id);
+    return loan && loan->kind == MirLoanKind::Stored && !loan->entry &&
+           !loan->escapes && !loan->lifecycleBound && !loan->twoPhase &&
+           !heldByFormal(heldByFormal, id, 8);
+  };
+  // An object or enum holding a reference this body took, such as
+  // `View(formal)` or `Slot::held(formal)`, kept where only the caller could
+  // protect the referent. A constructor can set its own fields from what its
+  // parameters refer to: its caller sees what they borrow. What the constructor
+  // owns, such as a local, does not outlive it.
   const auto bodyReference = [&](const MirInstruction &instruction,
                                  const MirCarrierRoot &target, MirLoanId id) {
-    if (!mirCallerStorage(body, target) || !mirBodyDependency(body, id, true) ||
+    if (!mirCallerStorage(body, target) ||
+        (!mirBodyDependency(body, id, true) && !carrierReference(id)) ||
         (body.kind != MirBodyKind::Function &&
          body.kind != MirBodyKind::Destructor &&
          body.kind != MirBodyKind::Lambda &&
@@ -5052,11 +5231,32 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
            callerReferent(callerReferent, id, 8)))))
       return false;
     const auto *loan = body.findLoan(id);
+    // An enum built from a view parameter's text holds that text, which the
+    // caller supplied and sees stored, as `keep(view)` does with the view
+    // itself. The view may arrive by value or by reference. A payload that
+    // refers to the view object publishes no text, so it is no exception.
+    const auto *source = body.findPlace(loan->source);
+    const bool referencedView =
+        source && source->root == MirPlaceRootKind::Binding &&
+        !source->capture && source->initiallyAvailable &&
+        source->projections.empty() &&
+        source->type.kind == SemanticType::Reference &&
+        source->type.arguments.size() == 1 &&
+        textType(source->type.arguments.front()) &&
+        loan->additionalDependencies.empty();
+    if (referencedView || viewOfFormal(viewOfFormal, id, 8))
+      for (const auto &block : body.blocks)
+        for (const auto &producer : block.instructions)
+          if (!producer.tombstone && producer.loan == id &&
+              producer.kind == MirInstructionKind::Compute &&
+              producer.operation == MirOperation::PayloadConstruct)
+            return !producer.dependentTextPublication;
     return loan->producedBy != 0 &&
            std::any_of(body.values.begin(), body.values.end(),
                        [&](const MirValue &value) {
                          return value.sourceValue == loan->producedBy &&
-                                value.info.type.kind == SemanticType::Class;
+                                (value.info.type.kind == SemanticType::Class ||
+                                 value.info.type.kind == SemanticType::Enum);
                        });
   };
   std::unordered_map<MirInstructionId,
@@ -18749,7 +18949,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           ((source->type.kind == SemanticType::Reference &&
             source->type.referenceAccess == loan.access &&
             loan.kind == MirLoanKind::Parameter) ||
-           (source->type.kind == SemanticType::Class &&
+           ((source->type.kind == SemanticType::Class ||
+             source->type.kind == SemanticType::Enum) &&
             source->traits.containsBorrowedState &&
             loan.kind == MirLoanKind::Stored &&
             !loan.designatedFields.empty()) ||

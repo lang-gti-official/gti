@@ -529,7 +529,8 @@ A value whose written type names regions flows only into places whose written
 regions it outlives, as in Rust. A constructor or call argument, a field
 assignment in a constructor, a local initialized from a value of its own type,
 and a returned value are each checked against the destination's written
-regions. A call's receiver fixes its class's regions only when the method is
+regions. An alternative's payload counts as a constructor argument, also inside a
+type argument: `Option<Slot<a>>`. A call's receiver fixes its class's regions only when the method is
 `mut`; a shared receiver may be read at shorter regions. What a function or
 method body stores in a `mut` place is checked against its declared stores
 instead (GTI-S2045).

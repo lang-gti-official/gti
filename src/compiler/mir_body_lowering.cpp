@@ -11114,6 +11114,9 @@ private:
     }();
     if (value.info.type.kind == SemanticType::StringView ||
         value.info.type.kind == SemanticType::CString ||
+        // A payload enum holding a reference is a carrier with a shell too.
+        (value.info.type.kind == SemanticType::Enum &&
+         value.info.traits.containsBorrowedState) ||
         ((value.info.type.kind == SemanticType::Class ||
           value.info.type.kind == SemanticType::Lambda) &&
          (value.info.traits.containsBorrowedState ||
@@ -13086,7 +13089,11 @@ private:
             sourceArgument = {.kind = MirOperandKind::BorrowRead,
                               .place = elementPlace,
                               .type = parameter};
-          } else if (expansion.kind == HirCallInputKind::MoveValue) {
+          } else if (expansion.kind == HirCallInputKind::MoveValue ||
+                     (expansion.kind == HirCallInputKind::Value &&
+                      !expansion.traits.copyable && expansion.traits.movable)) {
+            // An enum without cleanup is staged as a plain value, but one that
+            // holds a `mut` reference is still move-only.
             ExpressionInfo movedInfo{.type = element,
                                      .category = ValueCategory::Value,
                                      .access = AccessMode::ReadOnly,

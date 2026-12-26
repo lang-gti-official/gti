@@ -1,0 +1,58 @@
+// Through a reference to a base class, the object may be of a derived class
+// that owns what the result names. The base alone does not list it.
+struct Point {
+  mut int y;
+  Point(int y) : y(y) {}
+};
+
+struct At {
+  Point& point;
+  At(Point& point) : point(point) {}
+};
+
+class Base {
+public:
+  Point& point;
+  Base(Point& point) : point(point) {}
+  virtual Point& get() { return this.point; }
+};
+
+class Derived : public Base {
+public:
+  Point mine;
+  Derived(Point& point) : Base(point), mine(Point(3)) {}
+  Point& get() override { return this.mine; }
+};
+
+class Abstract {
+public:
+  Point& point;
+  Abstract(Point& point) : point(point) {}
+  virtual Point& get() = 0;
+};
+
+class Concrete : public Abstract {
+public:
+  Point mine;
+  Concrete(Point& point) : Abstract(point), mine(Point(3)) {}
+  Point& get() override { return this.mine; }
+};
+
+Point& relay(Base& base) { return base.get(); }
+
+void by_method(mut At& at, Derived own) {
+  Base& base = own;
+  at = At(base.get());  //~ ERROR GTI-S2045
+}
+void by_function(mut At& at, Derived own) {
+  Base& base = own;
+  at = At(relay(base));  //~ ERROR GTI-S2045
+}
+void by_abstract(mut At& at, Concrete own) {
+  Abstract& base = own;
+  at = At(base.get());  //~ ERROR GTI-S2045
+}
+void by_parameter(mut At& at, Base& base) {
+  at = At(base.get());  //~ ERROR GTI-S2045
+}
+int main() { return 0; }

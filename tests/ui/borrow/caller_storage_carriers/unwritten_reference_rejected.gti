@@ -1,0 +1,243 @@
+// A `Flat&` without a written lifetime names an object that the caller may end
+// before `out`. A reference into the object's own storage is refused in `out`
+// however it is obtained. Each `dead_` caller ends only the object. rustc accepts
+// the `live_` callers, which keep it; they are refused until RFC 0021 lets a
+// signature's unwritten lifetimes reach the caller's check. rustc rejects the
+// `write_` callers, which change the object while `out` still borrows it.
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Flat<lifetime a> {
+public:
+  int&<a> held;
+  mut int count = 1;
+  Flat(int&<a> r) : held(r) {}
+  int& own() { return this.count; }
+};
+
+int& own_of<lifetime a>(Flat<a>& p) { return p.count; }
+
+int&<a> id<lifetime a>(int&<a> r) { return r; }
+
+void push_method(mut std::vector<View>& out, Flat& p) {
+  out.push_back(View<_>(p.own()));  //~ ERROR GTI-S2045
+}
+
+int dead_push_method() {
+  int x = 5;
+  mut std::vector<View<_>> out{};
+  {
+    Flat<_> p{x};
+    push_method(out, p);
+  }
+  return out[0u64].value - 1;
+}
+
+int live_push_method() {
+  int x = 5;
+  Flat<_> p{x};
+  mut std::vector<View<_>> out{};
+  push_method(out, p);
+  return out[0u64].value - 1;
+}
+
+int write_push_method() {
+  int x = 5;
+  mut Flat<_> p{x};
+  mut std::vector<View<_>> out{};
+  push_method(out, p);
+  p.count = 9;
+  return out[0u64].value - 1;
+}
+
+void push_helper(mut std::vector<View>& out, Flat& p) {
+  out.push_back(View<_>(own_of(p)));  //~ ERROR GTI-S2045
+}
+
+int dead_push_helper() {
+  int x = 5;
+  mut std::vector<View<_>> out{};
+  {
+    Flat<_> p{x};
+    push_helper(out, p);
+  }
+  return out[0u64].value - 1;
+}
+
+int live_push_helper() {
+  int x = 5;
+  Flat<_> p{x};
+  mut std::vector<View<_>> out{};
+  push_helper(out, p);
+  return out[0u64].value - 1;
+}
+
+int write_push_helper() {
+  int x = 5;
+  mut Flat<_> p{x};
+  mut std::vector<View<_>> out{};
+  push_helper(out, p);
+  p.count = 9;
+  return out[0u64].value - 1;
+}
+
+void push_relay(mut std::vector<View>& out, Flat& p) {
+  out.push_back(View<_>(id(own_of(p))));  //~ ERROR GTI-S2045
+}
+
+int dead_push_relay() {
+  int x = 5;
+  mut std::vector<View<_>> out{};
+  {
+    Flat<_> p{x};
+    push_relay(out, p);
+  }
+  return out[0u64].value - 1;
+}
+
+int live_push_relay() {
+  int x = 5;
+  Flat<_> p{x};
+  mut std::vector<View<_>> out{};
+  push_relay(out, p);
+  return out[0u64].value - 1;
+}
+
+int write_push_relay() {
+  int x = 5;
+  mut Flat<_> p{x};
+  mut std::vector<View<_>> out{};
+  push_relay(out, p);
+  p.count = 9;
+  return out[0u64].value - 1;
+}
+
+void assign_method(mut View& out, Flat& p) {
+  out = View<_>(p.own());  //~ ERROR GTI-S2045
+}
+
+int dead_assign_method() {
+  int x = 5;
+  int y = 6;
+  mut View<_> out{y};
+  {
+    Flat<_> p{x};
+    assign_method(out, p);
+  }
+  return out.value - 1;
+}
+
+int live_assign_method() {
+  int x = 5;
+  int y = 6;
+  Flat<_> p{x};
+  mut View<_> out{y};
+  assign_method(out, p);
+  return out.value - 1;
+}
+
+int write_assign_method() {
+  int x = 5;
+  int y = 6;
+  mut Flat<_> p{x};
+  mut View<_> out{y};
+  assign_method(out, p);
+  p.count = 9;
+  return out.value - 1;
+}
+
+void assign_helper(mut View& out, Flat& p) {
+  out = View<_>(own_of(p));  //~ ERROR GTI-S2045
+}
+
+int dead_assign_helper() {
+  int x = 5;
+  int y = 6;
+  mut View<_> out{y};
+  {
+    Flat<_> p{x};
+    assign_helper(out, p);
+  }
+  return out.value - 1;
+}
+
+int live_assign_helper() {
+  int x = 5;
+  int y = 6;
+  Flat<_> p{x};
+  mut View<_> out{y};
+  assign_helper(out, p);
+  return out.value - 1;
+}
+
+int write_assign_helper() {
+  int x = 5;
+  int y = 6;
+  mut Flat<_> p{x};
+  mut View<_> out{y};
+  assign_helper(out, p);
+  p.count = 9;
+  return out.value - 1;
+}
+
+void assign_relay(mut View& out, Flat& p) {
+  out = View<_>(id(own_of(p)));  //~ ERROR GTI-S2045
+}
+
+int dead_assign_relay() {
+  int x = 5;
+  int y = 6;
+  mut View<_> out{y};
+  {
+    Flat<_> p{x};
+    assign_relay(out, p);
+  }
+  return out.value - 1;
+}
+
+int live_assign_relay() {
+  int x = 5;
+  int y = 6;
+  Flat<_> p{x};
+  mut View<_> out{y};
+  assign_relay(out, p);
+  return out.value - 1;
+}
+
+int write_assign_relay() {
+  int x = 5;
+  int y = 6;
+  mut Flat<_> p{x};
+  mut View<_> out{y};
+  assign_relay(out, p);
+  p.count = 9;
+  return out.value - 1;
+}
+
+int main() {
+  mut int bad = 0;
+  bad += dead_push_method();
+  bad += live_push_method();
+  bad += write_push_method();
+  bad += dead_push_helper();
+  bad += live_push_helper();
+  bad += write_push_helper();
+  bad += dead_push_relay();
+  bad += live_push_relay();
+  bad += write_push_relay();
+  bad += dead_assign_method();
+  bad += live_assign_method();
+  bad += write_assign_method();
+  bad += dead_assign_helper();
+  bad += live_assign_helper();
+  bad += write_assign_helper();
+  bad += dead_assign_relay();
+  bad += live_assign_relay();
+  bad += write_assign_relay();
+  return bad;
+}

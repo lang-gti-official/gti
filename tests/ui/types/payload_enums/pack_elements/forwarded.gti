@@ -1,0 +1,36 @@
+// A pack forwards enums with several, nested and wrapped references.
+//@ run-pass
+enum class Slot { none, both(int& left, int& right) };
+struct Pair {
+  int& value;
+  Pair(int& value) : value(value) {}
+};
+enum class Inner { none, held(Pair pair) };
+struct Outer {
+  Slot slot;
+  Outer(Slot slot) : slot(slot) {}
+};
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::both(auto& left, auto& right): return left * 10 + right;
+  }
+}
+int sum(Slot slot, Inner inner, Outer outer) {
+  switch (inner) {
+    case Inner::none: return 100;
+    case Inner::held(auto& pair):
+      return read(slot) + pair.value + read(outer.slot);
+  }
+}
+int by_value<Args...>(Args... args) { return sum(args...); }
+int sum_borrowed(Slot& slot, Inner& inner, Outer& outer) { return sum(slot, inner, outer); }
+int by_reference<Args...>(Args&... args) { return sum_borrowed(args...); }
+int main() {
+  int left = 1;
+  int right = 2;
+  Slot slot = Slot::both(left, right);
+  Inner inner = Inner::held(Pair(right));
+  Outer outer = Outer(Slot::both(right, left));
+  return by_value(slot, inner, outer) + by_reference(slot, inner, outer) - 70;
+}

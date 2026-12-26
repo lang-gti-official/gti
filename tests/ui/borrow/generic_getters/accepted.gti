@@ -1,0 +1,130 @@
+// A by-value result written as a type parameter borrows what the object holds,
+// not the object's own storage, so a function may store it for its caller.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+  mut int own = 9;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() { return this.item; }
+  T through_local() {
+    T kept = this.item;
+    return kept;
+  }
+  T after_steps() {
+    mut int step = 0;
+    while (step < 2) {
+      step = step + 1;
+    }
+    if (this.own > step) {
+      return this.item;
+    }
+    return this.item;
+  }
+  T counted() mut {
+    this.own = this.own + 1;
+    this.own += 1;
+    return this.item;
+  }
+  T& peek() { return this.item; }
+  void pull(Cell<T>& from) mut { this.set(from.get()); }
+  void assign(mut Cell<T>& from) mut { this.item = from.get(); }
+};
+
+class Taken<T> {
+  mut T item;
+
+public:
+  Taken(T item) : item(std::move(item)) {}
+  T take() && { return std::move(this.item); }
+};
+class Kept<T> {
+  mut T item;
+
+public:
+  Kept(T item) : item(std::move(item)) {}
+  void set(T next) mut { this.item = std::move(next); }
+  T& peek() { return this.item; }
+};
+void taken<T>(mut Kept<T>& to, Taken<T> from) { to.set(std::move(from).take()); }
+
+void shared<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }
+void exclusive<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.get()); }
+void local_getter<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.through_local()); }
+void local<T>(mut Cell<T>& to, Cell<T>& from) {
+  T kept = from.get();
+  to.set(kept);
+}
+void inferred<T>(mut Cell<T>& to, Cell<T>& from) {
+  auto kept = from.get();
+  to.set(kept);
+}
+void after_steps<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.after_steps()); }
+void counted<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.counted()); }
+void by_value<T>(mut Cell<T>& to, Cell<T> from) { to.set(from.get()); }
+void pushed<std::vector_element T>(mut std::vector<T>& to, Cell<T>& from) {
+  to.push_back(from.get());
+}
+void one_lifetime<lifetime a>(mut Cell<Num<a>>& to, Cell<Num<a>>& from) {
+  to.set(from.get());
+}
+void two_lifetimes<lifetime a, lifetime b>(mut Cell<Num<a>>& to, Cell<Num<b>>& from)
+    requires outlives<b, a> {
+  to.set(from.get());
+}
+
+int main() {
+  int first = 1;
+  int second = 2;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(first));
+  mut std::vector<Num<_>> list{};
+  mut int sum = 0;
+  {
+    mut Cell<Num<_>> from = Cell<Num<_>>(Num<_>(second));
+    shared(to, from);
+    exclusive(to, from);
+    local_getter(to, from);
+    local(to, from);
+    inferred(to, from);
+    after_steps(to, from);
+    counted(to, from);
+    one_lifetime(to, from);
+    two_lifetimes(to, from);
+    to.pull(from);
+    to.assign(from);
+    pushed(list, from);
+    by_value(to, std::move(from));
+  }
+  sum += to.peek().value + list[0u64].value;
+
+  mut Cell<int> number = Cell<int>(1);
+  {
+    Cell<int> from = Cell<int>(3);
+    shared(number, from);
+  }
+  sum += number.peek();
+
+  std::string text = std::string("a text long enough for the heap, not inline");
+  mut Cell<std::string_view<_>> view = Cell<std::string_view<_>>("");
+  {
+    Cell<std::string_view<_>> from = Cell<std::string_view<_>>(text.view());
+    shared(view, from);
+  }
+  mut Kept<std::string> owned = Kept<std::string>(std::string("a"));
+  {
+    mut Taken<std::string> from = Taken<std::string>(std::string("b"));  //~ WARN GTI-S2096
+    taken(owned, std::move(from));
+  }
+  return sum == 7 && owned.peek()[0u64] == 'b' && view.peek().size() == text.size() ? 0 : 1;
+}

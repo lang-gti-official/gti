@@ -1,0 +1,39 @@
+// The elements swapped into a node keep their owner borrowed.
+import std.memory;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Node<T> {
+  mut T value;
+  mut std::unique_ptr<Node<T>> next;
+  Node(T value, std::unique_ptr<Node<T>> next) : value(std::move(value)), next(std::move(next)) {}
+};
+
+class Chain<T> {
+  mut std::unique_ptr<Node<T>> head{};
+public:
+  Chain() = default;
+  void push(T value) mut {
+    this.head = std::make_unique<Node<T>>(std::move(value), std::move(this.head));
+  }
+  mut T& front() mut { return (*this.head).value; }
+};
+
+int main() {
+  mut Chain<std::vector<View>> chain{};
+  {
+    int owner = 41;
+    mut std::vector<View> views{};
+    views.push_back(View(owner));
+    chain.push(std::vector<View>());
+    chain.front().swap(views);
+  }
+  return chain.front()[0u64].get() - 41;  //~ ERROR GTI-S2017
+}

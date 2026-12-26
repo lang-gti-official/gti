@@ -4579,6 +4579,23 @@ auto SemanticVisitor::Impl::mayCarryBorrow(const SemanticType &type) const
   return borrowCapacity(type, visiting, results);
 }
 
+auto SemanticVisitor::Impl::reportEnumBorrowInRawStorage(
+    const Token &token, const SemanticType &element, const SemanticType &owner)
+    -> bool {
+  if (element.kind != SemanticType::Enum || !containsBorrowedState(element) ||
+      containsOpenTypeParameter(owner) || mayCarryBorrow(owner) ||
+      holdsOpaqueBorrows(owner))
+    return false;
+  report(token,
+         "Cannot store '" + typeSpelling(element) + "' in raw storage of '" +
+             typeSpelling(owner) +
+             "': the enum can hold a reference, and no field of that type "
+             "can.",
+         "GTI-S2019");
+  currentType = SemanticType::Unknown;
+  return true;
+}
+
 auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
     const SemanticType &type) const -> bool {
   // Text fields can carry value-specific external dependencies without a
@@ -12112,7 +12129,8 @@ auto SemanticVisitor::Impl::recordParameterEntryDependency(
         // Pack elements are individually identified, but cannot be named or
         // reassigned independently by source. Do not overwrite the whole
         // pack binding's single-carrier flow entry with its last element.
-        if (element.kind == SemanticType::Class &&
+        if ((element.kind == SemanticType::Class ||
+             element.kind == SemanticType::Enum) &&
             !loan.designatedFields.empty())
           semanticModel.recordPackStoredEntry(symbol, index);
         carrier->packElementDependencies.resize(carrier->type.arguments.size());
@@ -15431,6 +15449,8 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     }
     const auto element = arguments[2];
     const auto ownerType = arguments[1];
+    if (reportEnumBorrowInRawStorage(expr.paren(), element, ownerType))
+      return;
     arguments[1] = SemanticType::referenceTo(ownerType, AccessMode::Mutable);
     currentType = SemanticType::Void;
     semanticModel.record(
@@ -15591,6 +15611,9 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
         currentType = SemanticType::Unknown;
         return;
       }
+      if (ownedConstruction &&
+          reportEnumBorrowInRawStorage(expr.paren(), element, arguments[1]))
+        return;
       if (!ownedConstruction && (element.kind == SemanticType::StringView ||
                                  element.kind == SemanticType::CString)) {
         for (std::size_t index = argumentOffset;

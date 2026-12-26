@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "getters"
+version = "0.1.0"
