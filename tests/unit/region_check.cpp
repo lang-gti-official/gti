@@ -2491,6 +2491,77 @@ int main() { return 0; }
                {}, {}, true) != 0;
 }
 
+GTI_UNIT_TEST(region_check_closure_result_forms) {
+  return check("more results of closures", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int noParameterEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k]() -> int& { return k; };
+    keep = V<_>(l());
+  }
+  return keep.n;
+}
+int noParameterUsed() {
+  int k = 2;
+  auto l = [&k]() -> int& { return k; };
+  V<_> keep = V<_>(l());
+  return keep.n;
+}
+int roundEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i += 1) {
+    sum += keep.n;
+    int k = i;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return sum;
+}
+int roundUsed() {
+  int g = 1;
+  int k = 2;
+  mut V<_> keep{g};
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i += 1) {
+    sum += keep.n;
+    int x = i;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(x));
+  }
+  return sum;
+}
+class M<lifetime a> { public: mut int&<a> n; M(mut int&<a> n) : n(n) {} };
+int ownerChanged() {
+  mut int k = 2;
+  mut auto l = [mut &k]() -> mut int& { return k; };
+  mut M<_> kept = M<_>(l());
+  k = 5;
+  kept.n = 4;
+  return k;
+}
+int ownerUnchanged() {
+  mut int k = 2;
+  mut auto l = [mut &k]() -> mut int& { return k; };
+  mut M<_> kept = M<_>(l());
+  kept.n = 4;
+  return k;
+}
+int main() { return 0; }
+)",
+               {{"noParameterEnded", rejected, "the end of its storage"},
+                {"noParameterUsed", accepted},
+                {"roundEnded", rejected, "the end of its storage"},
+                {"roundUsed", accepted},
+                {"ownerChanged", rejected, "an assignment"},
+                {"ownerUnchanged", accepted}},
+               {}, {}, true) != 0;
+}
+
 // What a global holds counts as `static`. A parameter, a local and a captured
 // variable have a symbol too, and none of them may pass for a global.
 GTI_UNIT_TEST(region_check_local_is_no_global) {
