@@ -1,0 +1,30 @@
+// #1558: An element that is added at run time has a destructor that reads another global. Neither is destroyed at the end.
+//@ run-pass
+import std.panic;
+import std.vector;
+
+void check();
+
+class Last {
+public:
+  Last() {}
+  ~Last() { check(); }
+};
+
+std::vector<int> numbers() {
+  mut std::vector<int> all{};
+  all.push_back(41);
+  return all;
+}
+
+mut std::vector<Last> held{};  //~ WARN GTI-S2143 the destructor of 'Last' never runs
+std::vector<int> name = numbers();
+
+void check() {
+  if (name.size() != uint64_t(1)) { std::panic("a destroyed global is read"); }
+}
+
+int main() {
+  [[discard]] held.emplace_back();
+  return 0;
+}

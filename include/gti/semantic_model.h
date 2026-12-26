@@ -775,8 +775,6 @@ struct ProgramInitializationStep {
   SymbolId symbol = 0;
   ClassId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  bool requiresNativeRetirement = false;
-  bool requiresSourceCleanup = false;
   bool threadLocal = false;
   FunctionId ownerFunction = 0;
   DefinedFailureOperation ensureFailure;
@@ -790,8 +788,6 @@ struct ProgramInitializationStep {
            left.declaration == right.declaration &&
            left.symbol == right.symbol && left.ownerClass == right.ownerClass &&
            left.requiresActiveCleanup == right.requiresActiveCleanup &&
-           left.requiresNativeRetirement == right.requiresNativeRetirement &&
-           left.requiresSourceCleanup == right.requiresSourceCleanup &&
            left.threadLocal == right.threadLocal &&
            left.ownerFunction == right.ownerFunction &&
            left.ensureFailure == right.ensureFailure &&
@@ -1001,6 +997,8 @@ struct FunctionCodegenAttributes {
   friend auto operator<=>(const FunctionCodegenAttributes &,
                           const FunctionCodegenAttributes &) = default;
 };
+
+struct GenericBody;
 
 struct FunctionInfo {
   FunctionId id = 0;
@@ -3054,6 +3052,11 @@ public:
   };
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
+
+  // Functions, constructors and destructors of `unit` that have a body and are
+  // generic themselves or by their class.
+  void collectGenericBodies(SourceUnitId unit,
+                            std::vector<GenericBody> &found) const;
 
   // The trusted async completion hook, when the program declares one.
   [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {
