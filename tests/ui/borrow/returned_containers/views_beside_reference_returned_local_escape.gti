@@ -1,0 +1,47 @@
+// A returned object cannot hold views beside its reference field of storage the function owns or of an input its region does not name.
+//@ check-fail
+import std.vector;
+import std.utility;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Mixed<lifetime a, lifetime b> {
+  int&<a> r;
+  mut std::vector<Plain<b>> v;
+  Mixed(int&<a> r, std::vector<Plain<b>> v) : r(r), v(std::move(v)) {}
+};
+
+Mixed<a, a> local_view<lifetime a>(int&<a> x) {
+  int local = 7;
+  mut std::vector<Plain<_>> v{};
+  v.push_back(Plain<_>(local));
+  return Mixed<a, a>(x, std::move(v)); //~ ERROR GTI-S2017
+}
+
+Mixed<a, a> heap_view<lifetime a>(int&<a> x) {
+  mut std::vector<int> local{};
+  local.push_back(7);
+  mut std::vector<Plain<_>> v{};
+  v.push_back(Plain<_>(local[0u64]));
+  return Mixed<a, a>(x, std::move(v)); //~ ERROR GTI-S2017
+}
+
+Mixed<a, a> unnamed_view<lifetime a>(int&<a> x, int& y) {
+  mut std::vector<Plain<_>> v{};
+  v.push_back(Plain<_>(y));
+  return Mixed<a, a>(x, std::move(v)); //~ ERROR GTI-S2017
+}
+
+int main() {
+  int x = 1;
+  int y = 2;
+  Mixed<_, _> a = local_view(x);
+  Mixed<_, _> b = heap_view(x);
+  Mixed<_, _> c = unnamed_view(x, y);
+  return a.v[0u64].get() + b.v[0u64].get() + c.v[0u64].get();
+}

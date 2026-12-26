@@ -1,0 +1,11 @@
+// Replaces the vector while an object whose constructor keeps its element lives.
+import holder;
+import std.vector;
+int main() {
+  mut std::vector<int> xs{};
+  xs.push_back(4);
+  mut std::vector<int> other{};
+  holder::Idx<_> idx{xs[0u64]};
+  xs = std::move(other);
+  return idx.at(0u64);
+}

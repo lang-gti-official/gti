@@ -1,11 +1,6 @@
 {
  "current": [
   {
-   "name": "implied_bound_field_return",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
    "name": "i46_constructor_makes_view_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
@@ -34,71 +29,6 @@
    "name": "i910_store_through_reference_field_ok",
    "got": "reject",
    "report": "#910"
-  },
-  {
-   "name": "i1092_erased_assigned_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_captured_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_function_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_in_field_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_in_vector_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_named_swap_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_push_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_returns_int_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_std_swap_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_swap_after_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_swap_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1092_erased_through_function_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "i1433_view_in_closure_beside_unsafe_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
   },
   {
    "name": "i921_store_class_referent_ok",
@@ -161,14 +91,14 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "i1092_exchange_with_opaque_destructor",
+   "name": "i1092_constructor_beside_unsafe",
    "got": "accept",
    "report": "#1092"
   },
   {
-   "name": "i1092_constructor_beside_unsafe",
-   "got": "accept",
-   "report": "#1092"
+   "name": "i1092_erased_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
   },
   {
    "name": "i1101_push_back_ok",
@@ -236,13 +166,8 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "i1217_map_of_lists",
-   "got": "ice",
-   "report": "#1207"
-  },
-  {
    "name": "i1217_map_of_lists_ok",
-   "got": "ice",
+   "got": "reject",
    "report": "#1207"
   },
   {
@@ -258,11 +183,6 @@
   {
    "name": "i1303_payload_lifetimes_swapped_named",
    "got": "accept",
-   "report": "#1303"
-  },
-  {
-   "name": "i1303_list_object_lifetimes_match",
-   "got": "reject",
    "report": "#1303"
   },
   {
@@ -301,16 +221,6 @@
    "report": "#1315"
   },
   {
-   "name": "i1317_list_of_borrows_nested",
-   "got": "accept",
-   "report": "#1317"
-  },
-  {
-   "name": "i1317_list_of_enums_nested",
-   "got": "ice",
-   "report": "#1317"
-  },
-  {
    "name": "i1318_reference_to_view_parameter",
    "got": "accept",
    "report": "#1318"
@@ -341,11 +251,6 @@
    "report": "PR #1324"
   },
   {
-   "name": "i1331_own_field_written_lifetimes",
-   "got": "accept",
-   "report": "#1331"
-  },
-  {
    "name": "i1331_own_field",
    "got": "accept",
    "report": "#1331"
@@ -354,11 +259,6 @@
    "name": "i1338_destructor_reads_dead_scalar",
    "got": "accept",
    "report": "#1338"
-  },
-  {
-   "name": "i1340_captured_list",
-   "got": "reject",
-   "report": "#1340"
   },
   {
    "name": "i1343_reference_to_view_field",
@@ -416,26 +316,6 @@
    "report": "#1351"
   },
   {
-   "name": "pr1177_rebuilt_from_nested_reference_ok",
-   "got": "ice",
-   "report": "#1230"
-  },
-  {
-   "name": "pr1177_element_through_nested_reference_ok",
-   "got": "ice",
-   "report": "#1230"
-  },
-  {
-   "name": "i1352_constructor_keeps_undeclared_argument",
-   "got": "accept",
-   "report": "#1352"
-  },
-  {
-   "name": "i1352_constructor_keeps_dead_local",
-   "got": "accept",
-   "report": "#1352"
-  },
-  {
    "name": "i1219_awaited_list_owner_unchanged",
    "got": "reject",
    "report": "#1219"
@@ -471,11 +351,6 @@
    "report": "#1381"
   },
   {
-   "name": "i1382_nested_field_under_held_lifetime",
-   "got": "accept",
-   "report": "#1382"
-  },
-  {
    "name": "i1385_part_of_object_holding_reference",
    "got": "accept",
    "report": "#1385"
@@ -484,16 +359,6 @@
    "name": "i935_stored_through_pointer_to_global",
    "got": "accept",
    "report": "#935"
-  },
-  {
-   "name": "i1387_untyped_address",
-   "got": "accept",
-   "report": "#1387"
-  },
-  {
-   "name": "i1389_function_returns_argument_ok",
-   "got": "reject",
-   "report": "#1389"
   },
   {
    "name": "reviewer/lc2_cross_boxes_ok",
@@ -534,11 +399,6 @@
    "name": "reviewer/lc8_dropck_reject",
    "got": "accept",
    "report": "#1338"
-  },
-  {
-   "name": "reviewer/lc9_capture_store_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
   },
   {
    "name": "reviewer/lc9_generic_run_type_args_ok",
@@ -669,6 +529,86 @@
    "name": "reviewer/lc6_method_text_from_param",
    "got": "accept",
    "report": "#1372"
+  },
+  {
+   "name": "i1317_list_of_caller_borrows_unwritten",
+   "got": "reject",
+   "report": "#1317; RFC 0021 accepts it"
+  },
+  {
+   "name": "i1317_list_of_enums_nested",
+   "got": "ice",
+   "report": "#1317"
+  },
+  {
+   "name": "i1092_erased_assigned_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1387_untyped_address",
+   "got": "accept",
+   "report": "#1387"
+  },
+  {
+   "name": "i1389_function_returns_argument_ok",
+   "got": "reject",
+   "report": "#1389"
   },
   {
    "name": "review_temporary_arrow_ok",
@@ -1873,6 +1813,36 @@
  ],
  "new": [
   {
+   "name": "reviewer/lc1_unique_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_unique_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_raw_owner_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_dead",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
+   "name": "reviewer/lc1_optional_holder_ok",
+   "got": "not reached",
+   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+  },
+  {
    "name": "i1385_own_part_object_of_element",
    "got": "ice",
    "report": "#1385"
@@ -2601,36 +2571,6 @@
    "name": "reviewer/lc11_one_body_for_all_callers",
    "got": "not reached",
    "report": "refused before the checker (GTI-S2127)"
-  },
-  {
-   "name": "reviewer/lc1_optional_holder_dead",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
-  },
-  {
-   "name": "reviewer/lc1_optional_holder_ok",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
-  },
-  {
-   "name": "reviewer/lc1_raw_owner_holder_dead",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
-  },
-  {
-   "name": "reviewer/lc1_raw_owner_holder_ok",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
-  },
-  {
-   "name": "reviewer/lc1_unique_holder_dead",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
-  },
-  {
-   "name": "reviewer/lc1_unique_holder_ok",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
   },
   {
    "name": "reviewer/lc2_base_caller_ok",

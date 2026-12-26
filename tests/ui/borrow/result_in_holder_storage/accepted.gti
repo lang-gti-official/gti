@@ -1,0 +1,206 @@
+// A reference into an object that also stores a reference is used while the object
+// is unchanged. One that the object stores outlives it when its lifetime is written.
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+// Refers to one list and owns another.
+class Keeper<lifetime a> {
+public:
+  int&<a> item;
+  mut std::vector<int> own{};
+  Keeper(int&<a> item) : item(item) { this.own.push_back(4); }
+};
+
+class Derived<lifetime a> : public Keeper<a> {
+public:
+  Derived(int&<a> item) : Keeper<a>(item) {}
+};
+
+struct Outer<lifetime a> {
+  mut Keeper<a> inner;
+  Outer(int&<a> item) : inner(Keeper<a>(item)) {}
+};
+
+class Guard<lifetime a> {
+public:
+  int&<a> item;
+  mut std::vector<int> own{};
+  Guard(int&<a> item) : item(item) { this.own.push_back(4); }
+  ~Guard() {}
+};
+
+int& get(Keeper& k) { return k.own[0u64]; }
+int& inner(Outer& o) { return o.inner.own[0u64]; }
+int& guarded(Guard& g) { return g.own[0u64]; }
+int& either(Keeper& k, bool own) {
+  if (own) {
+    return k.own[0u64];
+  }
+  return k.item;
+}
+int&<k> named<lifetime k, lifetime a>(Keeper<a>&<k> k) { return k.own[0u64]; }
+int&<a> held<lifetime a>(Keeper<a>& k) { return k.item; }
+int& generic<T>(Keeper& k, T unused) { return k.own[0u64]; }
+
+void take(Keeper k) {}
+void takeOuter(Outer o) {}
+void takeGuard(Guard g) {}
+
+int endsFirst() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Keeper<_> k = Keeper<_>(list[0u64]);
+    out.push_back(View<_>(held(k)));
+  }
+  return out[0u64].value;
+}
+
+int fromElement() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Keeper<_> k = Keeper<_>(list[0u64]);
+    out.push_back(View<_>(get(k)));
+    int seen = out[0u64].value;
+    take(std::move(k));
+    return seen;
+  }
+}
+
+int fromReference() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  int& element = list[0u64];
+  mut std::vector<View<_>> out{};
+  {
+    Keeper<_> k = Keeper<_>(element);
+    out.push_back(View<_>(get(k)));
+    int seen = out[0u64].value;
+    take(std::move(k));
+    return seen;
+  }
+}
+
+int fromParameter(int& start) {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Keeper<_> k = Keeper<_>(start);
+    out.push_back(View<_>(get(k)));
+    int seen = out[0u64].value;
+    return seen;
+  }
+}
+
+int derived() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    mut Derived<_> k = Derived<_>(list[0u64]);
+    out.push_back(View<_>(get(k)));
+    int seen = out[0u64].value;
+    k.own.clear();
+    return seen;
+  }
+}
+
+int nested() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Outer<_> o = Outer<_>(list[0u64]);
+    out.push_back(View<_>(inner(o)));
+    int seen = out[0u64].value;
+    takeOuter(std::move(o));
+    return seen;
+  }
+}
+
+int nestedPart() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Outer<_> o = Outer<_>(list[0u64]);
+    out.push_back(View<_>(get(o.inner)));
+    int seen = out[0u64].value;
+    takeOuter(std::move(o));
+    return seen;
+  }
+}
+
+int withDestructor() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  Guard<_> g = Guard<_>(list[0u64]);
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(guarded(g)));
+  return out[0u64].value;
+}
+
+int eitherOne() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Keeper<_> k = Keeper<_>(list[0u64]);
+    out.push_back(View<_>(either(k, true)));
+    int seen = out[0u64].value;
+    take(std::move(k));
+    return seen;
+  }
+}
+
+int writtenLifetime() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    mut Keeper<_> k = Keeper<_>(list[0u64]);
+    out.push_back(View<_>(named(k)));
+    int seen = out[0u64].value;
+    k.own.clear();
+    return seen;
+  }
+}
+
+int genericCall() {
+  mut std::vector<int> list{};
+  list.push_back(1);
+  mut std::vector<View<_>> out{};
+  {
+    Keeper<_> k = Keeper<_>(list[0u64]);
+    out.push_back(View<_>(generic(k, 1)));
+    int seen = out[0u64].value;
+    take(std::move(k));
+    return seen;
+  }
+}
+
+int main() {
+  int start = 1;
+  int sum = fromElement() +
+            fromReference() +
+            fromParameter(start) +
+            derived() +
+            nested() +
+            nestedPart() +
+            withDestructor() +
+            eitherOne() +
+            writtenLifetime() +
+            genericCall();
+  return sum + endsFirst() - 41;
+}

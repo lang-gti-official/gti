@@ -5,6 +5,7 @@
 #include "mir_verification_support.h"
 
 #include <algorithm>
+#include <ranges>
 #include <string_view>
 
 namespace lang::mir_detail {
@@ -265,13 +266,13 @@ KeptInputs::overrides(const MirFunctionInstance &method) {
 
 namespace {
 // In a package's record: every store of the function is one the record names.
-constexpr std::string_view everyStoreNamed = " n";
+constexpr std::string_view everyStoreNamed = "n";
 
 bool namesEveryStore(std::string_view record) {
-  const auto end = record.find(everyStoreNamed);
-  return end != std::string_view::npos &&
-         (end + everyStoreNamed.size() == record.size() ||
-          record[end + everyStoreNamed.size()] == ' ');
+  return std::ranges::any_of(
+      record | std::views::split(' '), [](const auto &entry) {
+        return std::ranges::equal(entry, everyStoreNamed);
+      });
 }
 } // namespace
 
@@ -281,7 +282,9 @@ KeptInputs::packageRecord(const MirFunctionInstance &function,
   auto record = packageRetention(program, function, effects);
   if (!record || !effects.complete)
     return record;
-  // As for an input that is lent, the wider question.
+  // As for an input that is lent. `lent` only adds views of the input's own
+  // storage to what counts, and `direct` only leaves out calls that are given
+  // nothing but this body's locals. So a no here is a no for a direct call too.
   const auto kept = [&](std::size_t input, const SemanticType &type) {
     return (mirTypeMayCarryTextOrReference(program, type) || lendsText(type)) &&
            ask({MirBodyKind::Function,
@@ -298,7 +301,7 @@ KeptInputs::packageRecord(const MirFunctionInstance &function,
     if (kept(index, function.parameterTypes[index]))
       return std::nullopt;
   if (!effects.effects.empty())
-    *record += everyStoreNamed;
+    record->append(" ").append(everyStoreNamed);
   return record;
 }
 

@@ -1,0 +1,35 @@
+// A list of views made through a reference into a local that a destructor clears
+// cannot be returned (rustc: E0515).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Guard() {
+    this.owner.clear();
+    this.owner.shrink_to_fit();
+  }
+};
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+
+int&<a> first<lifetime a, lifetime b>(Guard<a>&<b> g)
+  requires outlives<b, a> { return g.owner[0u64]; }
+
+std::vector<View<a>> fromLocal<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  mut std::vector<View<a>> w{};
+  int& e = first(v);
+  w.push_back(View<_>(e));
+  return w;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }
