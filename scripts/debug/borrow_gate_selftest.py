@@ -53,6 +53,8 @@ class RulesThatStay(unittest.TestCase):
         self.assertEqual(fails("GTI-S2061", (1, {"GTI-S2061"}), (0, set())), [])
         self.assertIn("is gone", fails("GTI-S2061", (0, set()), (0, set()))[0])
         self.assertIn("not by GTI-S2061 alone", fails("GTI-S2061", (1, {"GTI-S2061", "GTI-S2068"}), (0, set()))[0])
+        self.assertEqual(fails("GTI-S2061", (1, {"GTI-S2061", "GTI-S2057"}), (0, set()), beside="GTI-S2057"), [])
+        self.assertIn("stopped by GTI-S2057", fails("GTI-S2061", (1, {"GTI-S2057"}), (0, set()), beside="GTI-S2057")[0])
         self.assertIn("no error", fails("GTI-S2061", (139, set()), (0, set()))[0])
         self.assertIn("twin", fails("GTI-S2061", (1, {"GTI-S2061"}), (1, {"GTI-S2061"}))[0])
         self.assertEqual(fails("GTI-S2045", (1, {"GTI-S2045"}), (1, {"GTI-S2045"}), True), [])

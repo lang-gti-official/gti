@@ -1708,90 +1708,37 @@
   {
    "name": "i1557_view_in_unjoined_thread",
    "got": "wrong result",
-   "report": "#1557",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "#1557"
   },
   {
    "name": "i1557_name_in_unjoined_thread",
    "got": "wrong result",
-   "report": "#1557",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_leaked_pool",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_blocking_job",
+   "got": "wrong result",
+   "report": "#1557"
+  },
+  {
+   "name": "i1557_name_in_exit_callback",
+   "got": "wrong result",
+   "report": "#1557"
   },
   {
    "name": "i1558_element_added_later",
    "got": "wrong result",
-   "report": "#1558",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "#1558"
   },
   {
    "name": "i1559_borrow_of_later_global",
    "got": "wrong result",
-   "report": "#1559",
-   "reading": {
-    "globals": "compiles"
-   }
-  },
-  {
-   "name": "i1557_view_in_unjoined_thread",
-   "got": "accept",
-   "report": "#1557",
-   "reading": {
-    "globals": "refused"
-   }
-  },
-  {
-   "name": "i1557_name_in_unjoined_thread",
-   "got": "accept",
-   "report": "#1557",
-   "reading": {
-    "globals": "refused"
-   }
-  },
-  {
-   "name": "i1558_element_added_later",
-   "got": "accept",
-   "report": "#1558",
-   "reading": {
-    "globals": "refused"
-   }
-  },
-  {
-   "name": "i1559_borrow_of_later_global",
-   "got": "accept",
-   "report": "#1559",
-   "reading": {
-    "globals": "refused"
-   }
-  },
-  {
-   "name": "i1557_view_in_joined_thread",
-   "got": "accept",
-   "report": "#1557",
-   "reading": {
-    "globals": "refused"
-   }
-  },
-  {
-   "name": "i1557_name_in_joined_thread",
-   "got": "accept",
-   "report": "#1557",
-   "reading": {
-    "globals": "refused"
-   }
-  },
-  {
-   "name": "i1559_borrow_of_earlier_global",
-   "got": "accept",
-   "report": "#1559",
-   "reading": {
-    "globals": "refused"
-   }
+   "report": "#1559"
   },
   {
    "name": "i1566_change_put",
@@ -2958,34 +2905,37 @@
   {
    "name": "i1557_view_in_unjoined_thread",
    "got": "unsupported",
-   "report": "starting a thread is not supported yet",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "starting a thread is not supported yet"
   },
   {
    "name": "i1557_name_in_unjoined_thread",
    "got": "unsupported",
-   "report": "starting a thread is not supported yet",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "starting a thread is not supported yet"
   },
   {
    "name": "i1557_view_in_joined_thread",
    "got": "unsupported",
-   "report": "starting a thread is not supported yet",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "starting a thread is not supported yet"
   },
   {
    "name": "i1557_name_in_joined_thread",
    "got": "unsupported",
-   "report": "starting a thread is not supported yet",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_leaked_pool",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_blocking_job",
+   "got": "unsupported",
+   "report": "starting a thread is not supported yet"
+  },
+  {
+   "name": "i1557_name_in_exit_callback",
+   "got": "wrong result",
+   "report": "#1557"
   },
   {
    "name": "i1557_literal_in_unjoined_thread_ok",
@@ -2995,10 +2945,7 @@
   {
    "name": "i1558_element_added_later",
    "got": "unsupported",
-   "report": "a borrow of a mutable global is not supported yet",
-   "reading": {
-    "globals": "compiles"
-   }
+   "report": "a borrow of a mutable global is not supported yet"
   },
   {
    "name": "i1558_element_added_later_ok",

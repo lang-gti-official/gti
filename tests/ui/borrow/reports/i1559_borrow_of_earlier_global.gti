@@ -1,4 +1,5 @@
-// #1559: The borrowed global is destroyed after the vector. The strict reading refuses it too, unless the order counts for a borrow that a global stores.
+// #1559: A global vector holds a borrow of a global that is declared before it.
+//@ run-pass
 import std.memory;
 import std.panic;
 import std.vector;

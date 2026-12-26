@@ -1,4 +1,5 @@
-// #1557: The thread is joined before the program ends. No type says so, which is why the strict reading refuses it too.
+// #1557: The same, and the thread names the global.
+//@ run-pass
 //@ execution-profile: concurrent
 import std.atomic;
 import std.memory;
@@ -25,10 +26,9 @@ std::string name{"a text that is far too long to be kept inside the string itsel
 std::atomic<bool> started{false};
 
 void watch() {
-  std::string_view text = name.view();
   started.store(true);
   for (mut int i = 0; i < 1000; ++i) {
-    if (text[0] != 'a') {
+    if (name.size() != uint64_t(63)) {
       abort();
     }
   }
@@ -36,6 +36,6 @@ void watch() {
 
 int main() {
   // Joined at the end of its scope.
-  mut std::thread run = std::thread::start([]() -> void { watch(); }).value();
+  std::thread run = std::thread::start([]() -> void { watch(); }).value();
   return 0;
 }

@@ -1,15 +1,17 @@
 {
- "about": "Errors of today's compiler that the borrow checker of RFC 0021 doesn't replace. For each a program that only this error stops (`NAME_bad.gti`), and one beside it that compiles (`NAME_ok.gti`). `stay`: the checker replaces nothing of this code. `split`: it replaces other messages of the code, so this one needs a code of its own first. `until`: the checker still lacks a rule. `lost`: the switch loses the error, and no memory error follows from that. `without` says what happens if the error is gone. `old_errors.json` says it for each message. `valid_twin` is `refused` where the rule stops the valid program too: a loss as long as the rule stays.",
+ "about": "Errors of today's compiler that the borrow checker of RFC 0021 doesn't replace. For each a program that only this error stops (`NAME_bad.gti`), and one beside it that compiles (`NAME_ok.gti`). `stay`: the checker replaces nothing of this code. `split`: it replaces other messages of the code, so this one needs a code of its own first. `until`: the checker still lacks a rule. `lost`: the switch loses the error, and no memory error follows from that. `without` says what happens if the error is gone. `old_errors.json` says it for each message. `beside` is another code that stops the same program. `valid_twin` is `refused` where the rule stops the valid program too: a loss as long as the rule stays.",
  "stay": [
   {
-   "program": "destructor_reads_thread_local",
+   "program": "constant_with_destructor",
    "code": "GTI-S2061",
-   "without": "A global's destructor would read storage that is already destroyed. #1558 shows it for elements the rule doesn't see. No longer needed if globals are never destroyed."
+   "beside": "GTI-S2057",
+   "message": "constexpr program storage cannot retain runtime ownership",
+   "without": "Nothing is lost as long as GTI-S2057 stops the same constants; this message says the reason. Every other use of this code goes: globals are never destroyed."
   },
   {
    "program": "initializer_reads_later_global",
    "code": "GTI-S2068",
-   "without": "A global would be read before it is initialized. This stays even if globals are never destroyed."
+   "without": "A global would be read before it is initialized. That globals are never destroyed changes nothing here."
   },
   {
    "program": "thread_takes_view",
@@ -271,8 +273,8 @@
   {
    "program": "global_holds_borrow",
    "code": "GTI-S2045",
-   "without": "A global would hold a borrow of something that ends or changes before it. #1559 shows it for the elements of a container.",
-   "needs": "a rule of the new checker: a global borrows only from an immutable global that isn't destroyed before it",
+   "without": "A global would hold a borrow of something that ends or changes while the program still runs.",
+   "needs": "a rule of the new checker: a global borrows only from an immutable global",
    "message": "cannot have global or static storage duration"
   },
   {

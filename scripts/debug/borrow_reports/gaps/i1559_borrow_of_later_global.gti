@@ -1,4 +1,4 @@
-// #1559: A global vector holds a borrow of a global that is destroyed before it.
+// #1559: A global vector holds a borrow of a global that is declared after it. Neither is destroyed at the end.
 import std.memory;
 import std.panic;
 import std.vector;

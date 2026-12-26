@@ -1,4 +1,4 @@
-// #1557: A thread that nobody joins holds a view of a global while the program destroys it.
+// #1557: A thread that nobody joins holds a view of a global when `main` returns. Globals are never destroyed.
 //@ execution-profile: concurrent
 import std.atomic;
 import std.memory;

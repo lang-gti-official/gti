@@ -52,34 +52,10 @@ class DataTest(unittest.TestCase):
 
     def test_known_gaps_are_where_the_programs_are(self):
         known = tool.gaps("current")
-        open_ones = {item["name"] for item in json.loads((tool.DATA / "entries.json").read_text())
-                     if "readings" in item}
         for entry in tool.reported():
-            self.assertEqual(entry.program.parent.name == "gaps", entry.name in known or entry.name in open_ones, entry.name)
+            self.assertEqual(entry.program.parent.name == "gaps", entry.name in known, entry.name)
         for name, gap in known.items():
             self.assertTrue(gap["report"], name)
-
-    def test_each_reading_of_an_open_question_is_complete(self):
-        asked = tool.questions()
-        used = {item["question"] for item in json.loads((tool.DATA / "entries.json").read_text()) if "readings" in item}
-        self.assertEqual(used, set(asked))
-        for name, question in asked.items():
-            expected = []
-            for reading in question["readings"]:
-                chosen = tool.answers([f"{name}={reading}"])
-                entries = tool.load(chosen=chosen)
-                expected.append({entry.name: entry.expect for entry in entries})
-                for checker in tool.CHECKERS:
-                    self.assertLessEqual(tool.gaps(checker, chosen).keys(), expected[-1].keys())
-            self.assertNotEqual(*expected)
-
-    def test_only_a_known_reading_can_be_chosen(self):
-        for choice, problem in (("globals=maybe", "no reading"), ("elsewhere=refused", "no such question")):
-            with self.assertRaisesRegex(ValueError, problem):
-                tool.answers([choice])
-        item = {"name": "a", "question": "globals", "readings": {"refused": {"expect": "reject"}}}
-        with self.assertRaisesRegex(ValueError, "for each reading"):
-            tool.read_as(item, tool.answers())
 
     def test_the_order_of_globals_tells_two_programs_apart(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -14,17 +14,12 @@ rejects everything fails as surely as one that accepts everything. Where a progr
 lives says what today's checker does with it:
 
     tests/ui/borrow/reports/NAME.gti    right today, so `gti-test` runs it as well
-    borrow_reports/gaps/NAME.gti        wrong today, or depends on an open question
+    borrow_reports/gaps/NAME.gti        wrong today
     borrow_reports/reviewer/NAME.gti    written by a reviewer from the rules of RFC 0021
     borrow_reports/rust/[reviewer/]NAME.rs    the Rust equivalent
 
 `borrow_reports/elsewhere.json` lists the reports that need more than one source file or
 a forged compiler state, with the test that covers each.
-
-`borrow_reports/questions.json` holds the questions of the language that are not decided and
-on which the expectation of a program depends. It is the only place that says which
-reading applies; the programs give theirs for each in `readings`, and so do gaps that
-exist in one reading only. `--reading QUESTION=ANSWER` tries another one.
 
 `borrow_reports/known_gaps.json` lists, for each checker, the entries it gets wrong
 and what it does instead. `run` fails on a wrong verdict that is not listed, on a
@@ -141,40 +136,9 @@ class Entry:
         return DATA / "rust" / (f"reviewer/{name}.rs" if name != self.name else f"{name}.rs")
 
 
-def questions() -> dict[str, dict]:
-    return json.loads((DATA / "questions.json").read_text(encoding="utf-8"))["questions"]
-
-
-def answers(chosen: list[str] = ()) -> dict[str, str]:
-    """The reading of each question that applies: the file's, or the caller's."""
-    asked = questions()
-    found = {name: question["reading"] for name, question in asked.items()}
-    for choice in chosen:
-        name, _, answer = choice.partition("=")
-        if name not in asked:
-            raise ValueError(f"{name}: no such question")
-        found[name] = answer
-    for name, answer in found.items():
-        if answer not in asked[name]["readings"]:
-            raise ValueError(f"{name}: no reading {answer!r}, only {', '.join(asked[name]['readings'])}")
-    return found
-
-
-def read_as(item: dict, chosen: dict[str, str]) -> dict:
-    """An entry in the reading that applies."""
-    if "readings" not in item:
-        return item
-    readings = item["readings"]
-    if readings.keys() != questions()[item["question"]]["readings"].keys():
-        raise ValueError(f"{item['name']}: give an expectation for each reading of {item['question']}")
-    return {key: value for key, value in item.items() if key not in ("question", "readings")} | readings[chosen[item["question"]]]
-
-
-def reported(chosen: dict[str, str] | None = None) -> list[Entry]:
+def reported() -> list[Entry]:
     entries = []
-    chosen = answers() if chosen is None else chosen
     for item in json.loads((DATA / "entries.json").read_text(encoding="utf-8")):
-        item = read_as(item, chosen)
         file = f"{item['name']}.gti"
         places = [d / file for d in (RIGHT_TODAY, DATA / "gaps") if (d / file).exists()]
         if len(places) != 1:
@@ -201,8 +165,8 @@ def reviewed(directory: Path) -> list[Entry]:
     return entries
 
 
-def load(reviewer: Path = DATA / "reviewer", chosen: dict[str, str] | None = None) -> list[Entry]:
-    entries = reported(chosen) + reviewed(reviewer)
+def load(reviewer: Path = DATA / "reviewer") -> list[Entry]:
+    entries = reported() + reviewed(reviewer)
     check(entries)
     return entries
 
@@ -303,13 +267,10 @@ def check(entries: list[Entry]) -> None:
                              "and only that")
 
 
-def gaps(checker: str, chosen: dict[str, str] | None = None) -> dict[str, dict]:
-    chosen = answers() if chosen is None else chosen
+def gaps(checker: str) -> dict[str, dict]:
     listed = json.loads((DATA / "known_gaps.json").read_text(encoding="utf-8"))[checker]
     found: dict[str, dict] = {}
     for item in listed:
-        if any(chosen[name] != answer for name, answer in item.get("reading", {}).items()):
-            continue
         if item["name"] in found:
             raise ValueError(f"known_gaps.json: {item['name']} twice for {checker}")
         found[item["name"]] = item
@@ -479,7 +440,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
-    entries = [e for e in load(args.reviewer, answers(args.reading))
+    entries = [e for e in load(args.reviewer)
                if any(fnmatchcase(e.name, pattern) for pattern in args.only or ["*"])]
     if not entries:
         raise ValueError("no entry matches")
@@ -487,9 +448,8 @@ def select(args: argparse.Namespace) -> list[Entry]:
 
 
 def run(args: argparse.Namespace) -> int:
-    chosen = answers(args.reading)
-    entries, known = select(args), gaps(args.checker, chosen)
-    everything = load(args.reviewer, chosen)
+    entries, known = select(args), gaps(args.checker)
+    everything = load(args.reviewer)
     if unknown := known.keys() - {entry.name for entry in everything}:
         raise ValueError(f"known_gaps.json names no entry: {', '.join(sorted(unknown))}")
     new = args.checker == "new"
@@ -523,8 +483,6 @@ def run(args: argparse.Namespace) -> int:
              or known.get(e.name, {}).get("got") == e.expect]
     print(f"{len(entries)} programs, {len({e.report for e in entries})} reports; "
           f"checker: {args.checker}")
-    for name, question in questions().items():
-        print(f"  open question, `{name}`: {question['about']} Read as `{chosen[name]}`.")
     for expect in (REJECT, ACCEPT):
         counts = Counter(results[e.name] for e in entries if e.expect == expect)
         print(f"  must {expect}: {counts.pop(expect, 0)} right"
@@ -633,8 +591,6 @@ def main(arguments: list[str] | None = None) -> int:
         command.set_defaults(handler=handler)
         command.add_argument("--reviewer", type=Path, default=DATA / "reviewer")
         command.add_argument("--jobs", type=int, default=4)
-        command.add_argument("--reading", action="append", default=[], metavar="QUESTION=ANSWER",
-                             help="read an open question unlike borrow_reports/questions.json")
         if name == "show":
             command.add_argument("only", nargs="+", help="glob over entry names")
             continue

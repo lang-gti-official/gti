@@ -20,5 +20,15 @@
  {"name": "block_end", "match": "*/block_end.*", "pairs": 160},
  {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80},
  {"name": "global_writer", "match": "*/global_writer.*", "pairs": 144},
+ {"name": "holder_form", "match": "*/holder_form.*/once/none/*", "pairs": 1282},
+ {"name": "library_calls_closure", "match": "*/library_calls_closure.*/once/none/*", "pairs": 53},
+ {"name": "closure_over_storage", "match": "*/closure_over_storage.*/once/none/*", "pairs": 90},
+ {"name": "two_interfaces", "match": "*/two_interfaces.*/once/none/*", "pairs": 40},
+ {"name": "chain_interfaces", "match": "*/chain_interfaces.*/once/none/*", "pairs": 52},
+ {"name": "interface_sinks", "match": "*/interface_sinks.*/once/none/*", "pairs": 24},
+ {"name": "conformance", "match": "*/conformance.*/once/none/*", "pairs": 36},
+ {"name": "disjoint_halves", "match": "*/disjoint_halves.*/once/none/*", "pairs": 42},
+ {"name": "small_forms", "match": "*/small_forms.*/once/none/*", "pairs": 22},
+ {"name": "each_field", "match": "*/each_field.*/once/none/*", "pairs": 22},
  {"name": "must_compile", "keys": "must_compile.keys", "pairs": 379, "stays_valid": true}
 ]

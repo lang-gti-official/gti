@@ -169,12 +169,13 @@ def replaced_errors(source: Path) -> set[str]:
     return set(re.findall(r"GTI-\w+", found[1])) if found else set()
 
 
-def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]], refused: bool = False) -> list[str]:
-    """What is wrong with a rule that has to stay. Another error beside it would hide that it is gone."""
+def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]], refused: bool = False,
+               beside: str = "") -> list[str]:
+    """What is wrong with a rule that has to stay. Another error beside it would hide that it is gone, unless it is listed."""
     wrong = []
     if bad[0] == 0:
         wrong.append(f"compiles, so {code} is gone")
-    elif bad[1] != {code}:
+    elif bad[1] != ({code, beside} if beside else {code}):
         wrong.append(f"stopped by {', '.join(sorted(bad[1])) or 'no error'}, not by {code} alone")
     if refused:
         if not good[0]:
@@ -403,7 +404,7 @@ class Gate:
                 status, output = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting or "")
                 said.append((status, set(re.findall(r"error\[(GTI-\w+)\]", output))))
                 message = message or output
-            wrong = rule_fails(one["code"], *said, one.get("valid_twin") == "refused")
+            wrong = rule_fails(one["code"], *said, one.get("valid_twin") == "refused", one.get("beside", ""))
             if not wrong and one.get("message", "") not in message:
                 wrong.append(f"{one['code']} doesn't say {one['message']!r}")
             if one in listed["stay"] and one["code"] in replaced:

@@ -154,7 +154,7 @@
   "Bodies that read only constants are judged like any other.",
   "Part D changes what an unwritten lifetime means in signatures, conversions, calls and bodies in one step. A call through a pointer isn't opened before it.",
   "The library's `mutable_span` says that its results can't outlive what it views (PR #1523). Until then its `subspan`, `first` and `last` are rejected, and so is `*` of the mutable cursors of `map` and `unordered_map`, which every loop that changes their values uses.",
-  "No accepted program reads a global that is already destroyed (#1557, #1558, #1559). A thread that borrows for `static` stays unsupported until it is decided what happens to globals at the end. A global that borrows may only borrow from one that is destroyed after it.",
+  "Globals are never destroyed at the end of the program, as in Rust (#1557, #1558, #1559). Until then, a program that only reads globals can read dead storage. Values that are `thread_local` still end with their thread, so no borrow of one is `static`.",
   "A bound on a type that a program can write for what a generic function needs (#1560), or an error that says what to do instead."
  ],
  "reasons": [

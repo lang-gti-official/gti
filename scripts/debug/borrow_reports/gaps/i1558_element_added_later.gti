@@ -1,4 +1,4 @@
-// #1558: An element that is added at run time has a destructor that reads a global destroyed earlier.
+// #1558: An element that is added at run time has a destructor that reads another global. Neither is destroyed at the end.
 import std.panic;
 import std.vector;
 

@@ -1,4 +1,4 @@
-// #1558: The global that the destructor reads is destroyed after the elements.
+// #1558: The destructor reads a global that is declared before the elements.
 //@ check-pass
 import std.panic;
 import std.vector;
