@@ -465,7 +465,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|erased|solver|verifier|place)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
