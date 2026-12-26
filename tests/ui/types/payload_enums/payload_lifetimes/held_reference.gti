@@ -1,0 +1,29 @@
+// The reference that an owner holds may leave in a payload, and it may outlive the owner.
+//@ run-pass
+import std.vector;
+
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  Own(int&<a> link) : link(link), count(link) {}
+};
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+Slot<a> make<lifetime a>(Own<a>& own) { return Slot<_>::some(own.link); }
+
+int read(Slot<_>& slot) {
+  switch (slot) {
+    case Slot::some(auto& value): return value;
+    case Slot::none: return -1;
+  }
+}
+
+int main() {
+  int number = 3;
+  mut std::vector<Slot<_>> kept{};
+  if (number == 3) {
+    Own<_> own{number};
+    kept.push_back(make(own));
+  }
+  return read(kept[0u64]) == 3 ? 0 : 1;
+}

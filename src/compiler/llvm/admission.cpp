@@ -5923,6 +5923,15 @@ public:
               opaqueReferent(place.type) && !place.projections.empty() &&
               place.projections.back().kind == MirProjectionKind::Dereference);
     };
+    const auto nativeOwner = [&](const MirPlace &place) {
+      const auto &type = place.type.kind == SemanticType::Reference &&
+                                 place.type.arguments.size() == 1
+                             ? place.type.arguments.front()
+                             : place.type;
+      return nativeBorrowOrigin(place) ||
+             (dispatchProofs.related(type) &&
+              dispatchProofs.metadata(type).has_value());
+    };
     for (const auto &loan : mir.loans) {
       const auto *origin = mir.findPlace(loan.source);
       const auto nativeConditions = [&](const auto &conditions) {
@@ -5947,7 +5956,22 @@ public:
         nativeBorrow &= value && nativeValue(value->info.type) &&
                         nativeConditions(loan.referenceSelection->conditions);
       }
-      const auto borrowShape = nativeBorrow
+      // A stored loan with several owners has no address of its own: the value
+      // that a call returned holds its reference. An owner that belongs to a
+      // class hierarchy is metadata like any other.
+      const bool nativeOwners =
+          !nativeBorrow && loan.kind == MirLoanKind::Stored && !loan.entry &&
+          !loan.referenceSelection && !loan.twoPhase &&
+          !loan.additionalDependencies.empty() && origin &&
+          nativeConditions(loan.conditions) && nativeOwner(*origin) &&
+          std::all_of(loan.additionalDependencies.begin(),
+                      loan.additionalDependencies.end(),
+                      [&](const MirLoanDependency &dependency) {
+                        const auto *source = mir.findPlace(dependency.source);
+                        return source && nativeOwner(*source) &&
+                               nativeConditions(dependency.conditions);
+                      });
+      const auto borrowShape = nativeBorrow || nativeOwners
                                    ? std::optional(Shape::NativeBorrowMetadata)
                                    : std::nullopt;
       const bool selected = origin && passiveReference(origin->type) &&

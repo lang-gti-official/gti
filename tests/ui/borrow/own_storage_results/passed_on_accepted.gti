@@ -1,0 +1,203 @@
+// A view of an object's own storage can be passed on, and the object is free
+// again after the last use of the view.
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  View<a> same() { return View<_>(this.value); }
+};
+
+class Holder<lifetime a> {
+public:
+  View<a> view;
+  Holder(View<a> view) : view(view) {}
+  View<a> got() { return this.view; }
+};
+
+enum class Case<lifetime a> { none, some(int&<a> value) };
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::vector<int> list{};
+  Ref(int&<a> item) : item(item) { this.list.push_back(4); }
+  View whole() { return View<_>(this.own); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View element(Ref& ref) {
+  return View<_>(ref.list[0]);
+}
+
+Case boxed(Ref& ref) {
+  return Case<_>::some(ref.own);
+}
+
+View<a> pass<lifetime a>(View<a> view) {
+  return view;
+}
+
+T generic<T>(T value) {
+  return value;
+}
+
+Holder<a> hold<lifetime a>(View<a> view) {
+  return Holder<_>(view);
+}
+
+int inner(Case& value) {
+  switch (value) {
+    case Case::none:
+      return 0;
+    case Case::some(auto& found):
+      return found;
+  }
+}
+
+void take(Ref ref) {}
+
+int passed_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(get(ref));
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int generic_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(get(ref));
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int method_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = ref.whole().same();
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int stored_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(get(ref)).got();
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int pass_method_stored_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(pass(get(ref)).same()).got();
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int generic_stored_method_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(generic(ref.whole())).got().same();
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int stored_generic_pass_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(generic(hold(get(ref)).got()));
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int element_three_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(pass(element(ref).same()));
+  int seen = view.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int named_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> first = get(ref);
+  View<_> second = first.same();
+  View<_> third = pass(second);
+  int seen = third.value;
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int payload_read() {
+  mut int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  Case<_> value = generic(boxed(ref));
+  int seen = inner(value);
+  ref.own = 9;
+  ref.list.push_back(5);
+  take(std::move(ref));
+  item = 5;
+  return seen - 4;
+}
+
+int main() {
+  mut int total = 0;
+  total = total + passed_read();
+  total = total + generic_read();
+  total = total + method_read();
+  total = total + stored_read();
+  total = total + pass_method_stored_read();
+  total = total + generic_stored_method_read();
+  total = total + stored_generic_pass_read();
+  total = total + element_three_read();
+  total = total + named_read();
+  total = total + payload_read();
+  return total;
+}

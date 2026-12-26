@@ -1,0 +1,169 @@
+// #1369: A function that stores a borrow of an object it receives by reference
+// is refused at the store, however its callers read the list afterwards. Some
+// of these reads compiled, others stopped the compiler.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Pair {
+  int& held;
+  mut int count = 1;
+  Pair(int& held) : held(held) {}
+  void bump() mut { this.count = 9; }
+};
+
+int& own_of(Pair& pair) { return pair.count; }
+
+struct Hold {
+  std::vector<View> v;
+  Hold(std::vector<View> v) : v(std::move(v)) {}
+  int first() { return this.v[0u64].value; }
+};
+
+int readall(std::vector<View>& v) { return v[0u64].value; }
+int readone(View& v) { return v.value; }
+int take(std::vector<View> v) { return v[0u64].value; }
+
+void add(mut std::vector<View>& out, Pair& pair) {
+  out.push_back(View(own_of(pair)));  //~ ERROR GTI-S2045
+}
+
+int box_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  Hold h{std::move(out)};
+  return h.first();
+}
+
+int copy_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  View v = out[0u64];
+  return v.value;
+}
+
+int front_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  return out.front().value;
+}
+
+int iter_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  return (*out.begin()).value;
+}
+
+int lambda_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  auto f = [&out]() -> int { return readall(out); }; return f();
+}
+
+int loop_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  mut int r = 0; for (auto& v : out) r = v.value; return r;
+}
+
+int loopval_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  mut int r = 0; for (View v : out) r = v.value; return r;
+}
+
+int meth_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  return out[0u64].get();
+}
+
+int moved_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  std::vector<View> w = std::move(out);
+  return w[0u64].value;
+}
+
+int movepass_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  return take(std::move(out));
+}
+
+int pass_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  return readall(out);
+}
+
+int passview_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  return readone(out[0u64]);
+}
+
+int ref_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  View& v = out[0u64];
+  return v.value;
+}
+
+int swap_read() {
+  int x = 7;
+  mut Pair pair{x};
+  mut std::vector<View> out{};
+  add(out, pair);
+  pair.bump();
+  mut std::vector<View> w{};
+  w.swap(out);
+  return w[0u64].value;
+}
+
+int main() { return 0; }

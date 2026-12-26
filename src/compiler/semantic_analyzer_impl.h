@@ -2842,6 +2842,12 @@ private:
   // Whether a value of `type` can hold a reference or a view of text, judged
   // from its structure alone.
   [[nodiscard]] bool mayCarryBorrow(const SemanticType &type) const;
+  // Reports a payload enum that can hold a reference and that is stored in raw
+  // storage of an object whose type cannot say so. That type is all that later
+  // code sees of what the storage holds.
+  bool reportEnumBorrowInRawStorage(const Token &token,
+                                    const SemanticType &element,
+                                    const SemanticType &owner);
   [[nodiscard]] bool borrowCapacity(
       const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
       std::vector<std::pair<SemanticType, bool>> &capacityResults) const;
@@ -3495,6 +3501,27 @@ private:
   storedReferenceReferent(const SemanticType &type) const;
 
   [[nodiscard]] bool isBorrowReturningType(const SemanticType &type) const;
+  // RFC 0003 M6: a value may hold a borrow that no stored-reference field
+  // path describes, such as an element in storage a type argument names.
+  [[nodiscard]] bool holdsOpaqueBorrows(const SemanticType &type) const;
+  // With `access`, only an opaque borrow of that permission counts.
+  [[nodiscard]] bool
+  holdsOpaqueBorrows(const SemanticType &type,
+                     std::vector<SemanticType> &visiting,
+                     std::optional<AccessMode> access = std::nullopt) const;
+  [[nodiscard]] bool
+  computeHoldsOpaqueBorrows(const SemanticType &type,
+                            std::vector<SemanticType> &visiting,
+                            std::optional<AccessMode> access) const;
+  // Whether an elided opaque result of a method of `owner` borrows the
+  // receiver, rather than relaying what the receiver holds.
+  [[nodiscard]] bool elidedOpaqueBorrowsReceiver(ClassId owner) const;
+  // A by-value result whose borrows the result contract must name: one with
+  // stored-reference paths, or one that holds opaque borrows.
+  [[nodiscard]] bool isBorrowCarryingResult(const SemanticType &type) const;
+  // A borrowing result's primary permission: a carrier's borrowAccess, or
+  // the strongest permission of the borrows an opaque result holds.
+  [[nodiscard]] AccessMode resultBorrowAccess(const SemanticType &type) const;
   [[nodiscard]] bool isConditionalBorrowResult(const SemanticType &type) const;
 
   [[nodiscard]] FunctionReturnBorrowSummary functionReturnBorrowSummary(
@@ -3502,7 +3529,8 @@ private:
       const std::vector<SemanticType> &parameterTypes, ClassId ownerClass,
       bool staticMember, IntrinsicKind intrinsic,
       std::optional<std::size_t> exactReturnParameter = std::nullopt,
-      bool allowReadOnlyReferenceReborrow = false) const;
+      bool allowReadOnlyReferenceReborrow = false,
+      const FunctionDecl *declaration = nullptr) const;
 
   void applyFunctionReturnBorrowSummary(CallableCandidate &function) const;
 
@@ -3546,6 +3574,20 @@ private:
   explicitLifetimeResult(const FunctionDecl &syntax,
                          std::span<const SemanticType> parameterTypes,
                          ClassId ownerClass) const;
+  // What supplies each region a by-value result writes, in the order the
+  // result writes them: `static` or `this`, or else the expanded parameter
+  // positions carrying that region. `Pair<a, b> make(int&<a> x, int&<b> y)`
+  // gives {0}, {1} and `Pair<b, a>` over the same parameters {1}, {0}.
+  // Empty when the result is a reference, or names `_` or a class binder,
+  // whose suppliers are not written as parameter positions.
+  struct ResultRegionSupplier {
+    std::string fixed; // `static` or `this`; empty for parameters
+    std::vector<std::size_t> parameters;
+  };
+  [[nodiscard]] std::optional<std::vector<ResultRegionSupplier>>
+  resultRegionLayout(const FunctionDecl &syntax,
+                     std::span<const SemanticType> parameterTypes,
+                     ClassId ownerClass) const;
   // The region, in the written result's own names, that a stored reference
   // path of a by-value result belongs to: read through each carrier field's
   // lifetime arguments from the class the result names. Empty when the walk
@@ -3593,6 +3635,8 @@ private:
   // concepts (alternatives excluded: none is guaranteed).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   declaredOutlives(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<std::pair<std::string, std::string>>
+  declaredOutlives(const std::optional<RequiresClause> &clause) const;
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
@@ -3605,6 +3649,18 @@ private:
                  std::span<const GenericParameter> genericParameters,
                  const std::optional<RequiresClause> &requiresClause,
                  ClassId ownerClass, bool receiver, bool mutableReceiver) const;
+  // Reference parameters whose referent a written result region never names
+  // (FunctionInfo::storedOnlyResultParameters).
+  [[nodiscard]] std::vector<std::size_t>
+  storedOnlyResultParameters(const FunctionDecl &syntax) const;
+  // Whether a value of `type` can hold a borrow only inside a value of one of
+  // its type parameters, as `T`, `std::vector<T>` or `Pair<T, int>`.
+  [[nodiscard]] bool
+  borrowsOnlyThroughTypeParameters(const SemanticType &type) const;
+  // FunctionInfo::resultBorrowsContentsOnly, as far as the signature says it.
+  // The fields of every class must be known.
+  [[nodiscard]] bool
+  resultBorrowsContentsOnly(const FunctionInfo &function) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;
@@ -3631,9 +3687,97 @@ private:
   // A returned call whose result region several caller regions supply lives
   // as long as the shortest; each must outlive the declared result region.
   const Symbol *regionExpressionSymbol(const Variable &variable);
-  bool validateReturnedCallRegion(const FunctionDecl &syntax,
+  // A region a borrowed value must outlive other than the declared reference
+  // result's: a region argument of a returned carrier, or of a field the
+  // receiver stores the value in.
+  // `bound`: a region a local, an assigned place or an explicit region
+  // argument writes, outliving the body. `calleeRegion`: the region of the
+  // flowing call's result that meets `region`, when not its first.
+  struct RegionDemand {
+    std::string region;
+    bool stored = false;
+    bool bound = false;
+    std::optional<Token> calleeRegion;
+  };
+  // A lambda whose written result names a region of the function it is
+  // written in: its own parameters supply the result, while the enclosing
+  // function's region parameters and requires clause name and relate the
+  // regions.
+  struct LambdaRegionScope {
+    const Lambda &lambda;
+    const FunctionDecl &enclosing;
+    [[nodiscard]] const std::vector<Parameter> &parameters() const {
+      return lambda.parameters();
+    }
+    [[nodiscard]] const TypeRef &returnType() const {
+      return lambda.returnType();
+    }
+    [[nodiscard]] std::vector<GenericParameter> lifetimeParameters() const {
+      return enclosing.lifetimeParameters();
+    }
+    [[nodiscard]] const std::optional<RequiresClause> &requiresClause() const {
+      return enclosing.requiresClause();
+    }
+  };
+  // The lambda whose body is being analyzed, when its written result names
+  // a region of the enclosing function.
+  [[nodiscard]] std::optional<LambdaRegionScope> lambdaRegionScope() const;
+  // `Declaration` is the FunctionDecl or ConstructorDecl whose parameters
+  // and requires clause name the regions, or a LambdaRegionScope
+  // (explicitly instantiated for each).
+  template <class Declaration>
+  bool validateReturnedCallRegion(const Declaration &syntax,
                                   const ExprPtr &value,
-                                  std::vector<const Expr *> visited = {});
+                                  std::vector<const Expr *> visited = {},
+                                  const RegionDemand *demand = nullptr) {
+    return validateRegionFlow(syntax, value.get(), std::move(visited), demand);
+  }
+  template <class Declaration>
+  bool validateRegionFlow(const Declaration &syntax, const Expr *value,
+                          std::vector<const Expr *> visited = {},
+                          const RegionDemand *demand = nullptr);
+  // A carrier returned, stored in a field of the receiver, bound to a
+  // written local, assigned, or passed where a written type binds it: each
+  // reference the constructor (or the returning call) takes in one of the
+  // class's regions must outlive the region the written type gives it
+  // (GTI-S2127), as a returned reference must outlive the result's region.
+  template <class Declaration>
+  void validateConstructedRegions(const Declaration &syntax,
+                                  const ExprPtr &value, const TypeRef &written,
+                                  bool stored,
+                                  std::vector<const Expr *> visited = {}) {
+    validateConstructedFlow(syntax, value.get(), written, stored,
+                            std::move(visited), false);
+  }
+  template <class Declaration>
+  void validateConstructedFlow(const Declaration &syntax, const Expr *value,
+                               const TypeRef &written, bool stored,
+                               std::vector<const Expr *> visited, bool bound);
+  // The expressions whose value a place receives from `expression`: through
+  // parentheses, an explicit move, a comma's right operand and both arms of
+  // a conditional.
+  std::vector<const Expr *> regionFlowSources(const Expr *expression) const;
+  // The regions a body names: its own and, in a method, its class's.
+  template <class Declaration>
+  std::vector<std::string> bodyRegionNames(const Declaration &syntax) const;
+  // Coercions to a written region outside returns and receiver stores: a
+  // local's written type, an assignment's target type, a call's explicit
+  // region arguments and the element type a receiver's written type binds.
+  void validateBoundRegions(const VariableDecl &declaration);
+  void validateAssignedRegions(const Assign &assign, const Symbol *target);
+  void validateCallRegionCoercions(const Call &call);
+  // Calls whose explicit region arguments validateCallRegionCoercions has
+  // already checked, so a return or store of them does not report again.
+  std::unordered_set<const Expr *> explicitRegionCalls;
+  // The values assigned so far to each local carrier, which a return of the
+  // local also returns.
+  std::unordered_map<const VariableDecl *, std::vector<const Expr *>>
+      localCarrierAssignments;
+  // Constructors GTI-S2045 rejects for not binding a borrowed field from an
+  // exact parameter; their field initializers are not checked again.
+  std::unordered_set<const ConstructorDecl *> unboundBorrowConstructors;
+  // The lambda a call invokes: written in place, or through a local in scope.
+  const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the
   // receiver stores in that region, never by storage the receiver owns or a
   // reference stored in another region (GTI-S2127).
@@ -3643,6 +3787,8 @@ private:
   // r in the caller, by a declared or implied bound (GTI-S2127).
   void validateCallTypeOutlives(const Call &call, const FunctionDecl &callee);
   [[nodiscard]] std::string callerRegionOf(const FunctionDecl &caller,
+                                           const ExprPtr &argument);
+  [[nodiscard]] std::string callerRegionOf(std::span<const Parameter> caller,
                                            const ExprPtr &argument);
   // A call proves each relation its callee requires in the caller's regions
   // (GTI-S2127).
@@ -3744,8 +3890,11 @@ private:
   // parameter: per declared parameter, whether its written type mentions it.
   [[nodiscard]] static std::optional<std::vector<bool>>
   typeParameterResultSuppliers(const FunctionInfo &function);
-  // Narrows an unannotated base result origin to those suppliers.
-  static void narrowToTypeParameterSuppliers(FunctionInfo &function);
+  // Narrows an unannotated base result origin to those suppliers, and one
+  // whose declared type holds borrows only through type parameters to the
+  // inputs `declared` writes in them.
+  void narrowToTypeParameterSuppliers(FunctionInfo &function,
+                                      const FunctionInfo &declared) const;
   // RFC 0004: whether an unannotated free or static function's carrier result
   // that no input can supply is implicitly `static`.
   [[nodiscard]] bool
@@ -5201,6 +5350,15 @@ private:
   // The enums whose fields are being proved comparable, in this analysis and
   // in the queries that started it. A field can own its enclosing enum.
   mutable std::vector<SemanticType> activePayloadComparisons;
+  // Walks of holdsOpaqueBorrows cut short at a type already being walked. A
+  // negative answer reached without one is complete and may be remembered.
+  mutable std::size_t opaqueBorrowCycleCuts = 0;
+  // Walks that gave up on a type whose nested types never repeat.
+  mutable std::size_t opaqueBorrowLimitHits = 0;
+  // Open types that the current walk proved to hold no opaque borrow of an
+  // access.
+  mutable std::vector<std::pair<SemanticType, std::optional<AccessMode>>>
+      opaqueBorrowFreeTypes;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
@@ -6037,6 +6195,7 @@ private:
   [[nodiscard]] bool holdsTask(const SemanticType &type,
                                std::size_t depth = 0) const;
   [[nodiscard]] bool lendsResult(const SemanticType &task) const;
+  [[nodiscard]] bool holdsOpaqueResultBorrows(const SemanticType &result) const;
   [[nodiscard]] ResolvedCallInfo taskTakeCall(const SemanticType &task) const;
   [[nodiscard]] bool awaitedTaskLends(const ExprPtr &operand,
                                       const SemanticType &task);
@@ -7391,6 +7550,10 @@ private:
   [[nodiscard]] std::optional<ResolvedTypeAlias>
   resolveMemberTypeAlias(ClassId owner, const std::string &name) const;
 
+  // `type` with each alias replaced by the type it names, given the lifetimes
+  // and types that the use supplies.
+  [[nodiscard]] TypeRef withoutTypeAliases(TypeRef type) const;
+
   [[nodiscard]] std::optional<ResolvedTypeAlias>
   resolveTypeAliasPath(const TypeRef &type,
                        const std::vector<std::string> &fromScope) const;
@@ -8211,6 +8374,11 @@ private:
       std::optional<bool> activeCleanup;
       std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
       std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
+      // RFC 0003 M6: holdsOpaqueBorrows, with no access, read-only access
+      // and mutable access.
+      std::optional<bool> opaqueBorrows;
+      std::optional<bool> opaqueReadBorrows;
+      std::optional<bool> opaqueMutableBorrows;
       // Generic enums among its parts, which each model asked must record.
       std::vector<SemanticType> enums;
     };

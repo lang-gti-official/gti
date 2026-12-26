@@ -1,0 +1,28 @@
+// A reference payload read from a borrowing object's field keeps what that
+// object borrows, and outlives the object itself (#1373).
+//@ run-pass
+import std.vector;
+
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+};
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+Slot<a> make<lifetime a>(Own<a>& own) { return Slot<_>::some(own.link); }
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::some(auto& value): return value;
+  }
+}
+
+int main() {
+  int number = 3;
+  mut std::vector<Slot<_>> out{};
+  if (number == 3) {
+    Own<_> own{number};
+    out.push_back(make(own));
+  }
+  return read(out[0u64]) == 3 ? 0 : 1;
+}

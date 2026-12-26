@@ -1,0 +1,36 @@
+// A constructor cannot store an enum around an object that borrows its local, a
+// by-value parameter or a parameter with another lifetime (#1395).
+//@ check-fail
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+class Local<lifetime a> {
+  mut std::vector<Wrap<a>> items{};
+public:
+  Local(int&<a> x) {
+    int local = 2;
+    this.items.push_back(Wrap<a>::some(View<a>(local)));  //~ ERROR GTI-S2045
+  }
+};
+class ByValue<lifetime a> {
+  mut std::vector<Wrap<a>> items{};
+public:
+  ByValue(int&<a> x, int copy) { this.items.push_back(Wrap<a>::some(View<a>(copy))); }  //~ ERROR GTI-S2045
+};
+class Unrelated<lifetime a> {
+  mut std::vector<Wrap<a>> items{};
+public:
+  Unrelated(int&<a> x, int& other) { this.items.push_back(Wrap<a>::some(View<a>(other))); }  //~ ERROR GTI-S2045
+};
+
+int main() {
+  int number = 1;
+  Local<_> local{number};
+  ByValue<_> by_value{number, 2};
+  Unrelated<_> unrelated{number, number};
+  return 0;
+}

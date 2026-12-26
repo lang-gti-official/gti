@@ -1,0 +1,49 @@
+// The unsafe twins of object_field.gti, and a store that needs a relation the
+// signature does not state (#1373, rustc rejects it too).
+//@ check-fail
+import std.vector;
+
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+};
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+Slot<a> make<lifetime a>(Own<a>& own) { return Slot<_>::some(own.link); }
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::some(auto& value): return value;
+  }
+}
+
+void keep(mut std::vector<Slot>& out, Own& own) { out.push_back(Slot<_>::some(own.link)); }  //~ ERROR GTI-S2045
+
+int changed(bool flag) {
+  mut int number = 3;
+  mut std::vector<Slot<_>> out{};
+  if (flag) {
+    Own<_> own{number};
+    out.push_back(make(own));
+  }
+  number = 4;  //~ ERROR GTI-S2017
+  return read(out[0u64]);
+}
+int ended(bool flag) {
+  mut std::vector<Slot<_>> out{};
+  if (flag) {
+    int number = 3;
+    Own<_> own{number};
+    out.push_back(make(own));
+  }
+  return read(out[0u64]);  //~ ERROR GTI-S2017
+}
+int cleared() {
+  mut std::vector<int> list{};
+  list.push_back(3);
+  Own<_> own{list[0u64]};
+  Slot<_> slot = make(own);
+  list.clear();  //~ ERROR GTI-S2017
+  return read(slot);
+}
+int main() { return 0; }

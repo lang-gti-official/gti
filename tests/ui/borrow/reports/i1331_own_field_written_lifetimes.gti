@@ -1,0 +1,20 @@
+// #1331: A call returns the parameter's own field, and a view of it is stored in the
+// caller's list.
+import std.vector;
+struct Pair<lifetime a> {
+  int&<a> held;
+  int count = 0;
+  Pair(int&<a> held) : held(held) {}
+};
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int& part<lifetime a>(Pair<a>& pair) { return pair.count; }
+void keep<lifetime a>(mut std::vector<View<a>>& out, Pair<a> pair) { out.push_back(View<_>(part(pair))); }  //~ ERROR GTI-S2017
+int main() {
+  int owner = 0;
+  mut std::vector<View<_>> out{};
+  keep(out, Pair<_>(owner));
+  return out[0u64].value;
+}

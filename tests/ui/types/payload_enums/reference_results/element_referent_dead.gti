@@ -1,0 +1,18 @@
+// An element cannot be used after its stored referent ends.
+import std.vector;
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  mut std::vector<Slot> slots{};
+  {
+    int number = 7;
+    slots.push_back(Slot::held(number));
+  }
+  Slot& element = slots[0u64]; //~ ERROR GTI-S2017
+  return read(element);
+}

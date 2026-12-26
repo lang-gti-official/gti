@@ -1,0 +1,74 @@
+// A container a forwarded carrier parameter or pack lane supplies keeps the carrier's owner borrowed.
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> inner<lifetime a>(Plain<a> p) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(p);
+  return items;
+}
+
+std::vector<Plain<a>> outer<lifetime a>(Plain<a> p) { return inner(p); }
+
+std::vector<Plain> emplaced<Args...>(Args... args) {
+  mut std::vector<Plain> items{};
+  items.emplace_back(args...);
+  return items;
+}
+
+std::vector<Plain> forwarded<Args...>(Args... args) { return emplaced(args...); }
+
+std::vector<Plain> local_lane<Args...>(Args... args) {
+  int x = 1;
+  return emplaced(Plain(x));  //~ ERROR GTI-S2017
+}
+
+std::vector<Plain> second<A, B>(A a, B b) { return forwarded(b); }
+
+int cleared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  auto items = outer(Plain<_>(owner[0u64]));
+  owner.clear();  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int packed_cleared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  auto items = forwarded(Plain(owner[0u64]));
+  owner.clear();  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int packed_scope() {
+  mut std::vector<Plain> items{};
+  {
+    int n = 41;
+    items = forwarded(Plain(n));
+  }
+  return items[0u64].get() - 41;  //~ ERROR GTI-S2017
+}
+
+int second_lane_scope() {
+  int n = 41;
+  mut std::vector<Plain> items{};
+  {
+    int m = 7;
+    items = second(Plain(n), Plain(m));
+  }
+  return items[0u64].get() - 7;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int n = 41;
+  auto local = local_lane(Plain(n));
+  return cleared() + packed_cleared() + packed_scope() + second_lane_scope() +
+         local[0u64].get();
+}

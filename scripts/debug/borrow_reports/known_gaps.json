@@ -1,11 +1,6 @@
 {
  "current": [
   {
-   "name": "implied_bound_field_return",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
-  },
-  {
    "name": "i46_constructor_makes_view_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
@@ -96,11 +91,6 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "i1092_exchange_with_opaque_destructor",
-   "got": "accept",
-   "report": "#1092"
-  },
-  {
    "name": "i1092_constructor_beside_unsafe",
    "got": "accept",
    "report": "#1092"
@@ -176,13 +166,8 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "i1217_map_of_lists",
-   "got": "ice",
-   "report": "#1207"
-  },
-  {
    "name": "i1217_map_of_lists_ok",
-   "got": "ice",
+   "got": "reject",
    "report": "#1207"
   },
   {
@@ -191,114 +176,19 @@
    "report": "#1354"
   },
   {
-   "name": "i1303_payload_lifetimes_swapped",
-   "got": "accept",
-   "report": "#1303"
-  },
-  {
-   "name": "i1303_payload_lifetimes_swapped_named",
-   "got": "accept",
-   "report": "#1303"
-  },
-  {
-   "name": "i1303_list_object_lifetimes_match",
-   "got": "reject",
-   "report": "#1303"
-  },
-  {
-   "name": "i1303_list_enum_lifetimes_swapped",
-   "got": "accept",
-   "report": "#1303"
-  },
-  {
    "name": "i1309_constructor_stores_other_argument",
    "got": "reject",
    "report": "#1309"
   },
   {
-   "name": "i1315_enum_of_local",
-   "got": "accept",
-   "report": "#1315"
-  },
-  {
-   "name": "i1315_enum_of_local_read",
-   "got": "ice",
-   "report": "#1315"
-  },
-  {
-   "name": "i1315_enum_of_local_emplace",
-   "got": "ice",
-   "report": "#1315"
-  },
-  {
-   "name": "i1315_enum_of_dead_caller_value",
-   "got": "ice",
-   "report": "#1315"
-  },
-  {
    "name": "i1315_enum_of_caller_value",
-   "got": "ice",
+   "got": "reject",
    "report": "#1315"
-  },
-  {
-   "name": "i1317_list_of_borrows_nested",
-   "got": "accept",
-   "report": "#1317"
-  },
-  {
-   "name": "i1317_list_of_enums_nested",
-   "got": "ice",
-   "report": "#1317"
-  },
-  {
-   "name": "i1318_reference_to_view_parameter",
-   "got": "accept",
-   "report": "#1318"
-  },
-  {
-   "name": "i1318_enum_reference_to_view_parameter",
-   "got": "ice",
-   "report": "#1318"
-  },
-  {
-   "name": "pr1324_reference_to_local_view",
-   "got": "accept",
-   "report": "PR #1324"
-  },
-  {
-   "name": "pr1324_reference_to_object_parameter",
-   "got": "accept",
-   "report": "PR #1324"
-  },
-  {
-   "name": "pr1324_reference_to_local_object",
-   "got": "accept",
-   "report": "PR #1324"
-  },
-  {
-   "name": "pr1324_reference_to_dead_caller_view",
-   "got": "accept",
-   "report": "PR #1324"
-  },
-  {
-   "name": "i1331_own_field_written_lifetimes",
-   "got": "accept",
-   "report": "#1331"
-  },
-  {
-   "name": "i1331_own_field",
-   "got": "accept",
-   "report": "#1331"
   },
   {
    "name": "i1338_destructor_reads_dead_scalar",
    "got": "accept",
    "report": "#1338"
-  },
-  {
-   "name": "i1340_captured_list",
-   "got": "reject",
-   "report": "#1340"
   },
   {
    "name": "i1343_reference_to_view_field",
@@ -356,26 +246,6 @@
    "report": "#1351"
   },
   {
-   "name": "pr1177_rebuilt_from_nested_reference_ok",
-   "got": "ice",
-   "report": "#1230"
-  },
-  {
-   "name": "pr1177_element_through_nested_reference_ok",
-   "got": "ice",
-   "report": "#1230"
-  },
-  {
-   "name": "i1352_constructor_keeps_undeclared_argument",
-   "got": "accept",
-   "report": "#1352"
-  },
-  {
-   "name": "i1352_constructor_keeps_dead_local",
-   "got": "accept",
-   "report": "#1352"
-  },
-  {
    "name": "i1219_awaited_list_owner_unchanged",
    "got": "reject",
    "report": "#1219"
@@ -411,11 +281,6 @@
    "report": "#1381"
   },
   {
-   "name": "i1382_nested_field_under_held_lifetime",
-   "got": "accept",
-   "report": "#1382"
-  },
-  {
    "name": "i1385_part_of_object_holding_reference",
    "got": "accept",
    "report": "#1385"
@@ -434,11 +299,6 @@
    "name": "reviewer/lc2_generic_move_ok",
    "got": "ice",
    "report": "#1339"
-  },
-  {
-   "name": "reviewer/lc3_enum_local",
-   "got": "accept",
-   "report": "#1315"
   },
   {
    "name": "reviewer/lc3_param_into_box_ok",
@@ -464,11 +324,6 @@
    "name": "reviewer/lc8_dropck_reject",
    "got": "accept",
    "report": "#1338"
-  },
-  {
-   "name": "reviewer/lc9_capture_store_ok",
-   "got": "reject",
-   "report": "RFC 0021 accepts it"
   },
   {
    "name": "reviewer/lc9_generic_run_type_args_ok",
@@ -586,11 +441,6 @@
    "report": "#1363"
   },
   {
-   "name": "reviewer/lc7_own_storage_unwritten_dead",
-   "got": "accept",
-   "report": "#1369"
-  },
-  {
    "name": "reviewer/lc7_own_storage_written_ok",
    "got": "reject",
    "report": "#1329"
@@ -599,6 +449,21 @@
    "name": "reviewer/lc6_method_text_from_param",
    "got": "accept",
    "report": "#1372"
+  },
+  {
+   "name": "i1318_reference_to_caller_view_unwritten",
+   "got": "reject",
+   "report": "#1318; RFC 0021 accepts it"
+  },
+  {
+   "name": "reviewer/lc7_own_storage_unwritten_ok",
+   "got": "reject",
+   "report": "#1369; its unsafe twin is refused as well"
+  },
+  {
+   "name": "i1317_list_of_caller_borrows_unwritten",
+   "got": "reject",
+   "report": "#1317; RFC 0021 accepts it"
   }
  ],
  "new": [

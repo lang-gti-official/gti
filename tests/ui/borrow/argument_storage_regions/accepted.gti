@@ -1,0 +1,77 @@
+// A result in a region the argument's type stores, or in the argument reference's own region where that outlives the result's, is accepted wherever it goes.
+//@ run-pass
+//@ exit-code: 0
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+
+int&<a> stored<lifetime a>(Pair<a>& p) { return pick(p); }
+int&<a> stored_through_written<lifetime a, lifetime b>(Pair<a>&<b> p) { return pick(p); }
+int&<a> stored_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return pick_in(p); }
+int&<b> own_region<lifetime a, lifetime b>(Pair<a>&<b> p) { return own_of(p); }
+int&<b> own_written<lifetime a, lifetime b>(Pair<a>&<b> p) { return own_in(p); }
+int&<a> declared<lifetime a, lifetime b>(Pair<a>&<b> p) requires outlives<b, a> { return own_of(p); }
+int&<b> implied<lifetime a, lifetime b>(Pair<a>&<b> p) { return pick(p); }
+int&<b> implied_method<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.ref(); }
+int&<a> by_value<lifetime a>(Pair<a> p) { return pick(p); }
+int&<a> local<lifetime a>(int&<a> x) {
+  Pair<a> p = Pair<a>(x);
+  return pick(p);
+}
+int&<a> nested<lifetime a>(Outer<a>& o) { return pick(o.inner); }
+View<a> carrier<lifetime a>(Pair<a>& p) { return View<a>(pick(p)); }
+View<a> carrier_method<lifetime a>(Pair<a>& p) { return View<a>(p.ref()); }
+View<b> carrier_own_region<lifetime a, lifetime b>(Pair<a>&<b> p) { return View<b>(own_of(p)); }
+Pair<a> constructor_argument<lifetime a>(Pair<a>& p) { return Pair<a>(pick(p)); }
+View<a> local_carrier<lifetime a>(Pair<a>& p) {
+  View<a> w = View<a>(pick(p));
+  return w;
+}
+
+int main() {
+  int x = 5;
+  Pair<_> p = Pair<_>(x);
+  Outer<_> o = Outer<_>(x);
+  if (stored(p) != 5) { return 1; }
+  if (stored_through_written(p) != 5) { return 2; }
+  if (stored_in(p) != 5) { return 3; }
+  if (own_region(p) != 77) { return 4; }
+  if (own_written(p) != 77) { return 5; }
+  if (declared(p) != 77) { return 6; }
+  if (implied(p) != 5) { return 7; }
+  if (implied_method(p) != 5) { return 8; }
+  if (by_value(Pair<_>(x)) != 5) { return 9; }
+  if (local(x) != 5) { return 10; }
+  if (nested(o) != 5) { return 11; }
+  if (carrier(p).get() != 5) { return 12; }
+  if (carrier_method(p).get() != 5) { return 13; }
+  if (carrier_own_region(p).get() != 77) { return 14; }
+  if (constructor_argument(p).ref() != 5) { return 15; }
+  if (local_carrier(p).get() != 5) { return 16; }
+  return 0;
+}

@@ -1,0 +1,60 @@
+// A view of a part of an object ends with the object, also when the object
+// itself refers to something that stays valid. This function's parameter or
+// local ends here, and a parameter reference says nothing about how long its
+// object lives.
+//@ check-fail
+import std.vector;
+
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  Pair(int&<a> held) : held(held) {}
+  int& own() { return this.count; }
+};
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+
+View make(int& value) { return View(value); }
+int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
+
+void by_value(mut std::vector<View>& out, Pair pair) {
+  out.push_back(View(own_of(pair))); //~ ERROR GTI-S2045 outlives this function
+}
+void by_reference(mut std::vector<View>& out, Pair& pair) {
+  out.push_back(View(own_of(pair))); //~ ERROR GTI-S2045 outlives this function
+}
+void from_method(mut std::vector<View>& out, Pair pair) {
+  out.push_back(View(pair.own())); //~ ERROR GTI-S2045 outlives this function
+}
+void from_factory(mut std::vector<View>& out, Pair pair) {
+  out.push_back(make(own_of(pair))); //~ ERROR GTI-S2045 outlives this function
+}
+void from_reference(mut std::vector<View>& out, Pair pair) {
+  int& part = own_of(pair);
+  out.push_back(View(part)); //~ ERROR GTI-S2045 outlives this function
+}
+void from_copy(mut std::vector<View>& out, Pair pair) {
+  Pair copy = pair;
+  out.push_back(View(own_of(copy))); //~ ERROR GTI-S2045 outlives this function
+}
+void from_local(mut std::vector<View>& out, int& value) {
+  Pair pair{value};
+  out.push_back(View(own_of(pair))); //~ ERROR GTI-S2045 outlives this function
+}
+
+int main() {
+  int value = 5;
+  mut std::vector<View> out{};
+  Pair pair{value};
+  by_value(out, pair);
+  by_reference(out, pair);
+  from_method(out, pair);
+  from_factory(out, pair);
+  from_reference(out, pair);
+  from_copy(out, pair);
+  from_local(out, value);
+  return out[0u64].value;
+}

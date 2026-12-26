@@ -1,0 +1,49 @@
+// A valid call can also leave a borrow of a local's own storage in it: its two
+// arguments are separate fields with one declared lifetime. Returning the local
+// is still an error. The same store in a constructor or a lambda is rejected
+// where it is written, so those callers are only in call_writes.gti.
+class Reading<lifetime a> {
+  int&<a> value;
+
+public:
+  Reading(int&<a> value) : value(value) {}
+};
+
+class Entry<lifetime a> {
+public:
+  mut Reading<a> reading;
+  mut int number;
+  Entry(Reading<a> reading, int number) : reading(reading), number(number) {}
+};
+
+void set<lifetime a>(mut Reading<a>& reading, int&<a> number) {
+  reading = Reading<a>(number);
+}
+
+Entry<a> assigned<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  entry = Entry<_>(Reading<_>(y), 2);
+  set(entry.reading, entry.number);
+  return entry;  //~ ERROR GTI-S2017
+}
+
+Entry<a> one_branch<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  if (k) {
+    entry = Entry<_>(Reading<_>(y), 2);
+  }
+  set(entry.reading, entry.number);
+  return entry;  //~ ERROR GTI-S2017
+}
+
+Entry<a> copied<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  if (k) {
+    entry = Entry<_>(Reading<_>(y), 2);
+  }
+  set(entry.reading, entry.number);
+  mut Entry<_> copy = entry;  //~ WARN GTI-S2096
+  return copy;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

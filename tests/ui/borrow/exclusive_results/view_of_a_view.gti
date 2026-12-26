@@ -1,0 +1,82 @@
+// A `mut` method's result keeps its object exclusively borrowed while any view made from it is in use.
+import std.ref_cell;
+import std.vector;
+
+std::vector<int> filled(int value) {
+  mut std::vector<int> values{};
+  values.push_back(value);
+  return values;
+}
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+  int& ref() { return this.value; }
+};
+class Store {
+  mut std::ref_cell<std::vector<int>> cell;
+
+public:
+  Store() : cell(std::ref_cell<std::vector<int>>(filled(41))) {}
+  int& first() mut { return this.cell.get_mut()[0u64]; }
+  void reset() { std::vector<int> old = this.cell.replace(filled(0)); }
+};
+class Holder<lifetime a> {
+public:
+  mut Store&<a> store;
+  Holder(mut Store&<a> store) : store(store) {}
+  int& first() mut { return this.store.first(); }
+  void reset() { this.store.reset(); }
+};
+View<a> wrap<lifetime a>(int&<a> value) { return View<a>(value); }
+
+int view_of_a_view() {
+  mut Store store{};
+  int other = 0;
+  mut View<_> view = View<_>(other);
+  View<_> first = wrap(store.first());
+  view = wrap(first.ref());
+  store.reset();  //~ ERROR GTI-S2017
+  return view.get();
+}
+int view_of_a_view_of_a_held_object() {
+  mut Store store{};
+  int other = 0;
+  mut Holder<_> holder{store};
+  mut View<_> view = View<_>(other);
+  View<_> first = wrap(holder.first());
+  view = wrap(first.ref());
+  holder.reset();  //~ ERROR GTI-S2017
+  return view.get();
+}
+int object_held_by_the_receiver() {
+  mut Store store{};
+  int other = 0;
+  mut Holder<_> holder{store};
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.first());
+  holder.store.reset();  //~ ERROR GTI-S2017
+  return view.get();
+}
+int holder_of_the_receiver() {
+  mut Store store{};
+  int other = 0;
+  mut Holder<_> holder{store};
+  int start = holder.first();
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.store.first());
+  holder.reset();  //~ ERROR GTI-S2017
+  return start - view.get();
+}
+int pushed_from_the_receiver_of_a_holder() {
+  mut Store store{};
+  mut Holder<_> holder{store};
+  int start = holder.first();
+  mut std::vector<View<_>> views{};
+  views.push_back(wrap(holder.store.first()));
+  holder.reset();  //~ ERROR GTI-S2017
+  return start - views[0u64].get();
+}
+
+int main() { return 0; }

@@ -1,0 +1,58 @@
+// An enum behind an alias takes its lifetimes in the order the alias gives them
+// (rustc: lifetime may not live long enough).
+//@ check-fail
+
+enum class Both<lifetime a, lifetime b> { none, some(int&<a> first, int&<b> second) };
+
+using Same<lifetime a, lifetime b> = Both<a, b>;
+using Flip<lifetime a, lifetime b> = Both<b, a>;
+using Twice<lifetime a> = Both<a, a>;
+using Back<lifetime a, lifetime b> = Flip<b, a>;
+using Again<lifetime a, lifetime b> = Same<b, a>;
+
+class Names {
+public:
+  using Member<lifetime a, lifetime b> = Both<b, a>;
+};
+
+Same<a, b> same<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(right, left);  //~ ERROR GTI-S2127
+}
+
+Flip<a, b> flip<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(left, right);  //~ ERROR GTI-S2127
+}
+
+Back<a, b> back<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(right, left);  //~ ERROR GTI-S2127
+}
+
+Again<a, b> again<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(left, right);  //~ ERROR GTI-S2127
+}
+
+Names::Member<a, b> member<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(left, right);  //~ ERROR GTI-S2127
+}
+
+Twice<a> twice<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(left, right);  //~ ERROR GTI-S2045
+}
+
+Flip<a, b> through_local<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  Flip<a, b> both = Both<_, _>::some(left, right);  //~ ERROR GTI-S2127
+  //~^ ERROR GTI-S2127
+  return both;
+}
+
+Flip<a, b> good_flip<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>::some(right, left);
+}
+
+Both<a, b> through_call<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return good_flip(left, right);  //~ ERROR GTI-S2127
+}
+
+int main() {
+  return 0;
+}

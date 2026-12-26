@@ -1,0 +1,104 @@
+// The unsafe twins of references.gti: the element goes, or the text's owner
+// does, while a reference to the element is still used.
+//@ check-fail
+import std.optional;
+import std.string;
+import std.string_view;
+import std.vector;
+
+enum class Slot { none, text(std::string_view view) };
+
+int size(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::text(auto& view): return int(view.size());
+  }
+}
+Slot& same(Slot& slot) { return slot; }
+
+class Holder {
+public:
+  mut Slot slot;
+  Holder(Slot slot) : slot(slot) {}
+  Slot& get() { return this.slot; }
+};
+
+int cleared() {
+  std::string owner = std::string("abc");
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::text(owner.view()));
+  Slot& element = slots[0u64];
+  slots.clear();  //~ ERROR GTI-S2017
+  return size(element);
+}
+int grown() {
+  std::string owner = std::string("abc");
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::text(owner.view()));
+  Slot& element = same(slots[0u64]);
+  slots.push_back(Slot::none);  //~ ERROR GTI-S2017
+  return size(element);
+}
+int assigned_again() {
+  std::string owner = std::string("abc");
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::text(owner.view()));
+  Slot& element = slots[0u64];
+  slots[0u64] = Slot::none;  //~ ERROR GTI-S2017
+  return size(element);
+}
+int payload_assigned_again() {
+  std::string owner = std::string("abc");
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::text(owner.view()));
+  Slot& element = slots[0u64];
+  switch (element) {
+    case Slot::none: return 0;
+    case Slot::text(auto& view): {
+      slots[0u64] = Slot::none;  //~ ERROR GTI-S2017
+      return int(view.size());
+    }
+  }
+}
+int member_assigned_again() {
+  std::string owner = std::string("abc");
+  mut Holder holder{Slot::text(owner.view())};
+  Slot& element = holder.get();
+  holder.slot = Slot::none;  //~ ERROR GTI-S2017
+  return size(element);
+}
+int reset() {
+  std::string owner = std::string("abc");
+  mut std::optional<Slot> optional{Slot::text(owner.view())};
+  Slot& element = optional.value();
+  optional.reset();  //~ ERROR GTI-S2017
+  return size(element);
+}
+int owner_changed() {
+  mut std::string owner = std::string("abc");
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::text(owner.view()));
+  Slot& element = slots[0u64];
+  mut std::string_view text = "";
+  switch (element) {
+    case Slot::none: break;
+    case Slot::text(auto& view): text = view; break;
+  }
+  owner = std::string("x");  //~ ERROR GTI-S2017
+  return int(text.size());
+}
+int owner_dead() {
+  mut std::string_view text = "";
+  {
+    std::string owner = std::string("abc");
+    mut std::vector<Slot> slots{};
+    slots.push_back(Slot::text(owner.view()));
+    Slot& element = slots[0u64];
+    switch (element) {
+      case Slot::none: break;
+      case Slot::text(auto& view): text = view; break;
+    }
+  }
+  return int(text.size());  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

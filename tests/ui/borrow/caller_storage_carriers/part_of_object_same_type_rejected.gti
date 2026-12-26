@@ -1,0 +1,46 @@
+// An unwritten result may name a part of the object when the object owns a
+// value of that type, at any depth.
+struct Point {
+  mut int y;
+  Point(int y) : y(y) {}
+};
+
+struct At {
+  Point& point;
+  At(Point& point) : point(point) {}
+};
+
+struct Own {
+  Point& point;
+  Point mine;
+  Own(Point& point) : point(point), mine(Point(3)) {}
+  Point& get() { return this.mine; }
+};
+
+struct Deep {
+  Own own;
+  Deep(Own own) : own(own) {}
+};
+
+struct Derived : public Point {
+  Point& point;
+  Derived(Point& point) : Point(4), point(point) {}
+};
+
+Point& get(Own& own) { return own.mine; }
+Point& deep(Deep& deep) { return deep.own.mine; }
+Point& base(Derived& derived) { return derived; }
+
+void by_call(mut At& at, Own own) {
+  at = At(get(own));  //~ ERROR GTI-S2045
+}
+void by_method(mut At& at, Own own) {
+  at = At(own.get());  //~ ERROR GTI-S2045
+}
+void by_field(mut At& at, Deep object) {
+  at = At(deep(object));  //~ ERROR GTI-S2045
+}
+void by_base(mut At& at, Derived object) {
+  at = At(base(object));  //~ ERROR GTI-S2045
+}
+int main() { return 0; }

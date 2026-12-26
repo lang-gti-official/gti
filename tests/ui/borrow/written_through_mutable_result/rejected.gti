@@ -1,0 +1,34 @@
+// `slot` would keep the view of `second` written through the result, and is read
+// after `second` ends (rustc: E0597). Callers do not see that write, so a
+// mutable result of a borrowing type needs its lifetimes' relation declared,
+// although rustc accepts the function itself.
+//@ check-fail
+
+import std.utility;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Linked<lifetime a, lifetime b> {
+public:
+  mut View<a>&<b> item;
+  Linked(mut View<a>&<b> item) : item(item) {}
+};
+
+mut View<a>&<s> get<lifetime a, lifetime b, lifetime s>(
+    mut Linked<a, b>&<s> linked) {
+  return linked.item;  //~ ERROR GTI-S2127
+}
+
+int main() {
+  int first = 1;
+  mut View<_> slot = View<_>(first);
+  {
+    mut int second = 2;
+    mut Linked<_, _> linked{slot};
+    get(linked) = View<_>(second);
+  }
+  return slot.value;
+}

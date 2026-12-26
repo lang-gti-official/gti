@@ -78,6 +78,7 @@ public:
     replacementBody = &changed;
     prepareModuleStorage(false);
     processPendingInstances();
+    settleContentsOnlyResults();
     finishSourceDebugInventory();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
@@ -263,6 +264,7 @@ public:
       }
       processPendingInstances();
     }
+    settleContentsOnlyResults();
     finishSourceDebugInventory();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
@@ -525,6 +527,7 @@ private:
       finalizeLifetimes(output.program.moduleBody, *baseModel, bindings);
       finishInitializerSourceDebug(output.program.moduleBody);
     }
+    settleContentsOnlyResults();
     finishSourceDebugInventory();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
@@ -1092,6 +1095,8 @@ private:
          .parameterTypes = std::move(parameterTypes),
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
+         .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
+         .resultBorrowsContentsOnly = declaration.resultBorrowsContentsOnly,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -1960,6 +1965,7 @@ private:
     } else if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
+      construction.borrowAccess = AccessMode::ReadOnly;
       if (referents.size() > 1)
         construction.borrowArguments = std::move(referents);
     }
@@ -4352,6 +4358,93 @@ private:
                                          ? *value.source->writtenOrigin()
                                          : SourceSpan{}});
     }
+  }
+
+  // Whether running `body` can do no more than read and copy values that are
+  // there. This is a list of what is allowed: anything else may run code that
+  // makes a value from the storage of an input, as a call, a compile-time
+  // branch, a closure or a destructor can. `std::move` is not on it.
+  // A copy of a T is not a call here. Once copy constructors with a body are
+  // supported (#1498), such a copy has to end the trust.
+  [[nodiscard]] static bool onlyPassesValues(const HirBody &body) {
+    return body.contextualConstructions.empty() &&
+           body.emptyReturnConstructions.empty() &&
+           std::ranges::all_of(body.statements,
+                               [](const HirStatement &statement) {
+                                 switch (statement.kind) {
+                                 case HirStatementKind::Block:
+                                   return !statement.unsafeBlock;
+                                 case HirStatementKind::Break:
+                                 case HirStatementKind::Continue:
+                                 case HirStatementKind::DoWhile:
+                                 case HirStatementKind::Empty:
+                                 case HirStatementKind::Expression:
+                                 case HirStatementKind::For:
+                                 case HirStatementKind::If:
+                                 case HirStatementKind::Return:
+                                 case HirStatementKind::Variable:
+                                 case HirStatementKind::While:
+                                   return true;
+                                 default:
+                                   return false;
+                                 }
+                               }) &&
+           std::ranges::none_of(
+               body.dropObligations,
+               [](const HirDropObligation &obligation) {
+                 return obligation.dropType.requiresActiveCleanup;
+               }) &&
+           std::ranges::all_of(body.values, [](const HirValue &value) {
+             if (value.functionTarget || value.constructorTarget ||
+                 value.lambdaTarget || value.regionBody || value.callPlan ||
+                 value.intrinsic != IntrinsicKind::None ||
+                 value.unsafeOperation != UnsafeOperationKind::None)
+               return false;
+             switch (value.kind) {
+             case HirValueKind::Assignment:
+             case HirValueKind::MemberSet:
+               // An object's assignment also ends its old value, which can run
+               // a destructor.
+               return value.info.type.kind >= SemanticType::Int8 &&
+                      value.info.type.kind <= SemanticType::Char;
+             case HirValueKind::Binary:
+             case HirValueKind::Conditional:
+             case HirValueKind::Grouping:
+             case HirValueKind::Literal:
+             case HirValueKind::Logical:
+             case HirValueKind::MemberAccess:
+             case HirValueKind::Postfix:
+             case HirValueKind::This:
+             case HirValueKind::Unary:
+             case HirValueKind::Variable:
+               return true;
+             default:
+               return false;
+             }
+           });
+  }
+
+  // A generic body is checked for every T, so what it only passes on as a T
+  // is what an input holds, not a borrow of the input's storage. An override
+  // answers for the method it overrides.
+  void settleContentsOnlyResults() {
+    auto &functions = output.program.functions;
+    std::unordered_set<FunctionId> refused;
+    for (auto &function : functions) {
+      const bool abstract = function.pureVirtual && !function.bodyOmitted;
+      if (function.resultBorrowsContentsOnly &&
+          (abstract ||
+           (!function.bodyOmitted && onlyPassesValues(function.body))))
+        continue;
+      function.resultBorrowsContentsOnly = false;
+      refused.insert(function.virtualRoots.begin(),
+                     function.virtualRoots.end());
+    }
+    for (auto &function : functions)
+      if (std::ranges::any_of(function.virtualRoots, [&](FunctionId root) {
+            return refused.contains(root);
+          }))
+        function.resultBorrowsContentsOnly = false;
   }
 
   void finishSourceDebugInventory() {
@@ -8382,7 +8475,8 @@ private:
           const SemanticType &element = value.info.type.arguments[index];
           const SemanticTypeTraits traits =
               instanceProvider->traitsFor(element);
-          const bool storedEntry = element.kind == SemanticType::Class &&
+          const bool storedEntry = (element.kind == SemanticType::Class ||
+                                    element.kind == SemanticType::Enum) &&
                                    model.isPackStoredEntry(value.symbol, index);
           HirCallInputKind inputKind = HirCallInputKind::Value;
           if (element.kind == SemanticType::Reference) {

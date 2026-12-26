@@ -1,0 +1,63 @@
+// A view of a local object's own storage is returned.
+import std.string;
+import std.string_view;
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::string text;
+  Ref(int&<a> item) : item(item), text(std::string("own")) {}
+  std::string_view name() { return this.text.view(); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View get_mut(mut Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View<b> written<lifetime a, lifetime b>(Ref<a>&<b> ref) {
+  return View<_>(ref.own);
+}
+
+std::string_view text(Ref& ref) {
+  return ref.text.view();
+}
+
+View<a> returned<lifetime a>(int&<a> item) {
+  Ref<_> ref = Ref<_>(item);
+  return get(ref);  //~ ERROR GTI-S2017
+}
+
+View<a> returned_local<lifetime a>(int&<a> item) {
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> returned_copy<lifetime a>(int&<a> item) {
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  View<_> copy = view;
+  return copy;  //~ ERROR GTI-S2017
+}
+
+View<a> returned_parameter<lifetime a>(Ref<a> ref) {
+  return get(ref);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int item = 1;
+  return returned(item).value + returned_local(item).value +
+         returned_copy(item).value + returned_parameter(Ref<_>(item)).value;
+}

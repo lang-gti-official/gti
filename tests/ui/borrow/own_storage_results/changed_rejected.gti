@@ -1,0 +1,125 @@
+// The object is changed or moved while a view of its own storage is in use.
+import std.string;
+import std.string_view;
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::string text;
+  Ref(int&<a> item) : item(item), text(std::string("own")) {}
+  std::string_view name() { return this.text.view(); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View get_mut(mut Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View<b> written<lifetime a, lifetime b>(Ref<a>&<b> ref) {
+  return View<_>(ref.own);
+}
+
+std::string_view text(Ref& ref) {
+  return ref.text.view();
+}
+
+void take(Ref ref) {}
+
+int changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int changed_after_mutable() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = get_mut(ref);
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int changed_after_written() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = written(ref);
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int changed_text() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  std::string_view view = text(ref);
+  ref.text = std::string("another");  //~ ERROR GTI-S2017
+  return int(view.size());
+}
+
+int changed_name() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  std::string_view view = ref.name();
+  ref.text = std::string("another");  //~ ERROR GTI-S2017
+  return int(view.size());
+}
+
+int changed_after_copy() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  View<_> copy = view;
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return copy.value;
+}
+
+int changed_after_one_path() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  mut View<_> view = View<_>(item);
+  if (item == 1) {
+    view = get(ref);
+  }
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int item_changed() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int main() {
+  return changed() +
+         changed_after_mutable() +
+         changed_after_written() +
+         changed_text() +
+         changed_name() +
+         changed_after_copy() +
+         changed_after_one_path() +
+         moved() +
+         item_changed();
+}

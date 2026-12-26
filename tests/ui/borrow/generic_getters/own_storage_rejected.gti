@@ -1,0 +1,103 @@
+// A getter that lends the object's own storage by value: storing its result
+// leaves a reference to an object that only the caller could protect.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+struct Text<lifetime a> {
+  std::string_view<a> value;
+  Text(std::string_view<a> value) : value(value) {}
+};
+struct Tagged<T> {
+  T item;
+  int& tag;
+  Tagged(T item, int& tag) : item(item), tag(tag) {}
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+};
+class Own<lifetime a> {
+  mut int number = 4;
+  int&<a> link;
+
+public:
+  Own(int&<a> link) : link(link) {}
+  Num get() { return Num(this.number); }
+  Num second() { return this.get(); }
+};
+class Named {
+  mut std::string name = std::string("a name long enough for the heap, not inline");
+
+public:
+  Named() = default;
+  std::string_view get() { return this.name.view(); }
+  std::string_view second() { return this.get(); }
+};
+class Marked<T> {
+  T item;
+  int tag = 3;
+
+public:
+  Marked(T item) : item(item) {}
+  Tagged<T> get() { return Tagged<T>(this.item, this.tag); }
+};
+
+void direct<lifetime a>(mut Cell<Num<a>>& to, Own<a>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+void second<lifetime a>(mut Cell<Num<a>>& to, Own<a>& from) {
+  to.set(from.second());  //~ ERROR GTI-S2045
+}
+void local<lifetime a>(mut Cell<Num<a>>& to, Own<a>& from) {
+  Num<_> kept = from.get();
+  to.set(kept);  //~ ERROR GTI-S2045
+}
+void inferred<lifetime a>(mut Cell<Num<a>>& to, mut Own<a>& from) {
+  auto kept = from.get();
+  to.set(kept);  //~ ERROR GTI-S2045
+}
+void text<lifetime a>(mut Cell<std::string_view<a>>& to, Named& from) {
+  to.set(from.get());  //~ ERROR GTI-S2017
+}
+void second_text<lifetime a>(mut Cell<std::string_view<a>>& to, Named& from) {
+  to.set(from.second());  //~ ERROR GTI-S2017
+}
+void local_text<lifetime a>(mut Cell<std::string_view<a>>& to, Named& from) {
+  std::string_view<_> kept = from.get();
+  to.set(kept);  //~ ERROR GTI-S2017
+}
+// The result holds a T and a reference of its own.
+void tagged<T>(mut Cell<Tagged<T>>& to, Marked<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  int number = 1;
+  mut Cell<Num<_>> numbers = Cell<Num<_>>(Num<_>(number));
+  mut Cell<std::string_view<_>> views = Cell<std::string_view<_>>("");
+  mut Cell<Tagged<int>> marks = Cell<Tagged<int>>(Tagged<int>(1, number));
+  {
+    mut Own<_> own = Own<_>(number);
+    Named named{};
+    Marked<int> marked = Marked<int>(2);
+    direct(numbers, own);
+    second(numbers, own);
+    local(numbers, own);
+    inferred(numbers, own);
+    text(views, named);
+    second_text(views, named);
+    local_text(views, named);
+    tagged(marks, marked);
+  }
+  return 0;
+}

@@ -1,0 +1,86 @@
+// A call whose stores stay unknown, as a recursive function's while its
+// summary is derived, a lambda's or a constructor's that stores through a
+// `mut` reference field, is not a call that stores nothing. Given `mut`
+// access to an input, it may keep what any input holds wherever any input
+// reaches, so the caller keeps those owners borrowed together (Rust's E0502).
+// The same store by an override, through an interface reference, is issue
+// #1422.
+// The error in `Through` is false: `fl` cannot keep `y` itself, but the compiler
+// cannot tell that yet.
+//@ check-fail
+import std.vector;
+import std.string;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+class Sink<lifetime a> {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+int rec(mut Sink<_>& y, int n) { if (n == 0) { return y.flush(); } return rec(y, n - 1); }
+int other(mut Sink<_>& y, int n);
+int mutual(mut Sink<_>& y, int n) { if (n == 0) { return y.flush(); } return other(y, n - 1); }
+int other(mut Sink<_>& y, int n) { return mutual(y, n); }
+int iife(mut Sink<_>& y) { return [](mut Sink<_>& z) -> int { return z.flush(); }(y); }
+int captured(mut Sink<_>& y) { mut auto f = [mut &y]() -> int { return y.flush(); }; return f(); }
+struct Inner { mut Sink<_>& y; Inner(mut Sink<_>& y) : y(y) {} int fl() mut { return this.y.flush(); } };
+struct Nested { mut Inner i; Nested(mut Sink<_>& y) : i(Inner(y)) { int d = this.i.y.flush(); } };
+struct Through { mut Inner i; Through(mut Sink<_>& y) : i(Inner(y)) { int d = this.i.fl(); } };  //~ ERROR GTI-S2045
+int nested(mut Sink<_>& y) { Nested f{y}; return 0; }
+int through(mut Sink<_>& y) { Through f{y}; return 0; }
+
+int recursive() {  //~ ERROR GTI-S2017
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = rec(b, 2); }
+  xs.clear();
+  return 0;
+}
+int mutually_recursive() {  //~ ERROR GTI-S2017
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = mutual(b, 2); }
+  xs.clear();
+  return 0;
+}
+int lambda_argument() {  //~ ERROR GTI-S2017
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = iife(b); }
+  xs.clear();
+  return 0;
+}
+int lambda_capture() {  //~ ERROR GTI-S2017
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = captured(b); }
+  xs.clear();
+  return 0;
+}
+int nested_field() {  //~ ERROR GTI-S2017
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = nested(b); }
+  xs.clear();
+  return 0;
+}
+int member_method() {  //~ ERROR GTI-S2017
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = through(b); }
+  xs.clear();
+  return 0;
+}
+int main() { return recursive() + mutually_recursive() + lambda_argument() + lambda_capture() + nested_field() + member_method(); }

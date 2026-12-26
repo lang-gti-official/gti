@@ -1,0 +1,28 @@
+// An object whose method stored a borrowed element keeps the owner borrowed after moving into a container.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Index<lifetime a> {
+  mut std::vector<View<a>> items;
+public:
+  Index() = default;
+  void add(int&<a> value) mut { this.items.push_back(View<a>(value)); }
+  int first() { return this.items[0].get(); }
+};
+
+int main() {
+  mut int owner = 1;
+  mut Index<_> index{};
+  index.add(owner);
+  mut std::vector<Index<_>> kept{};
+  kept.push_back(std::move(index));
+  owner = 2;  //~ ERROR GTI-S2017
+  return kept[0].first() - 1;
+}

@@ -1,0 +1,22 @@
+// PR #1324: The object refers to a local copy of such a parameter.
+import std.string;
+import std.vector;
+class Holder {
+public:
+  int& value;
+  Holder(int& value) : value(value) {}
+};
+struct Slot {
+  Holder& holder;
+  Slot(Holder& holder) : holder(holder) {}
+};
+void keep(mut std::vector<Slot>& slots, Holder source) {
+  Holder local = source;
+  slots.push_back(Slot(local));  //~ ERROR GTI-S2045
+}
+int main() {
+  int owner = 7;
+  mut std::vector<Slot> slots{};
+  keep(slots, Holder(owner));
+  return slots[0u64].holder.value == 7 ? 0 : 1;
+}

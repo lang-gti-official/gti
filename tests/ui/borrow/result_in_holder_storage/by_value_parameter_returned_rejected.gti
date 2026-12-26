@@ -1,0 +1,18 @@
+// A function returns a reference into an object it was given by value, through
+// another function (rustc: E0515).
+//@ check-fail
+
+import std.vector;
+
+class Keeper<lifetime a> {
+public:
+  int&<a> item;
+  mut std::vector<int> own{};
+  Keeper(int&<a> item) : item(item) { this.own.push_back(4); }
+};
+
+int& get(Keeper& k) { return k.own[0u64]; }
+
+int& use(Keeper<_> k) { return get(k); }  //~ ERROR GTI-S2085
+
+int main() { return 0; }

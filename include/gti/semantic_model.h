@@ -1061,6 +1061,16 @@ struct FunctionInfo {
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // Reference parameters, by position, whose referent the result never
+  // borrows itself: the result is written in a region the reference's own
+  // region is not declared to outlive, so only references the referent
+  // stores can supply it, as in `int&<a> pick(Pair<a>& p)` (RFC 0004).
+  std::vector<std::size_t> storedOnlyResultParameters;
+  // Whether the by-value result can borrow only through its type parameters,
+  // as for `T get()` of a `Cell<T>`. A generic body makes such a value from
+  // values of T it was given, not from the storage of an input. Lowering clears
+  // this where a concrete body can make one otherwise.
+  bool resultBorrowsContentsOnly = false;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;

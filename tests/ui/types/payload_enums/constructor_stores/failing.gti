@@ -1,0 +1,44 @@
+// A constructor that stored enums around borrowing objects fails: what it finished is destroyed, as for a class.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: at 0
+//@ stdout: drop 1
+//@ stdout: at 9
+//@ stdout: drop 1
+//@ stderr-contains: GTI-R0007
+import std.format;
+import std.vector;
+
+class View<lifetime a> { public: int&<a> value; int id; View(int&<a> value, int id) : value(value), id(id) {} };
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+class Loud {
+public:
+  int id;
+  Loud(int id) : id(id) {}
+  ~Loud() { std::println("drop {}", this.id); }
+};
+int at(std::vector<int>& list, int index) {
+  std::println("at {}", index);
+  return list[uint64(index)];
+}
+class Sink<lifetime a> {
+  Loud first;
+  mut std::vector<Wrap<a>> items{};
+public:
+  Sink(int&<a> x, std::vector<int>& list, int index) : first(Loud(1)) {
+    this.items.push_back(Wrap<_>::some(View<_>(x, 2)));
+    this.items.push_back(Wrap<_>::some(View<_>(x, at(list, index))));
+  }
+};
+
+int main() {
+  int number = 5;
+  mut std::vector<int> list{};
+  list.push_back(7);
+  {
+    Sink<_> made{number, list, 0};
+  }
+  Sink<_> failed{number, list, 9};
+  std::println("unreachable");
+  return 0;
+}

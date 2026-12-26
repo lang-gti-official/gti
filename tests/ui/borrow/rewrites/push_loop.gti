@@ -1,0 +1,57 @@
+// Enums are made and pushed in a loop.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+enum class Slot<lifetime a> {
+  none, some(int&<a> value)
+};
+
+int seen(Slot& slot) {
+  switch (slot) {
+    case Slot::some(value): {
+      return value;
+    }
+    case Slot::none: {
+      return 0;
+    }
+  }
+}
+
+int local_owner() {
+  mut int owner = 4;  //~ WARN GTI-S2096
+  mut std::vector<Slot<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    out.push_back(Slot<_>::some(owner));
+  }
+  return seen(out[0u64]) - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  mut std::vector<Slot<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    out.push_back(Slot<_>::some(owner[0u64]));
+  }
+  return seen(out[0u64]) - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};  //~ WARN GTI-S2096
+  mut std::vector<Slot<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    out.push_back(Slot<_>::some(owner.value));
+  }
+  return seen(out[0u64]) - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

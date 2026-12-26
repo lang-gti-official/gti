@@ -1,0 +1,25 @@
+// A container result cloned through a read-only reference parameter keeps the elements' referents, not the parameter.
+//@ run-pass
+import std.vector;
+
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+std::vector<Reading> readings(int& x) {
+  mut std::vector<Reading> items{};
+  items.push_back(Reading(x));
+  return items;
+}
+
+std::vector<Reading> duplicate(std::vector<Reading>& items) { return items.clone(); }
+
+int main() {
+  int n = 41;
+  std::vector<Reading> source = readings(n);
+  std::vector<Reading> copy = duplicate(source);
+  return copy[0u64].read() + source[0u64].read() - 82;
+}
