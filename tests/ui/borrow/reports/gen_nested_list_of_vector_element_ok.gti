@@ -1,0 +1,36 @@
+// #1315: The vector gets new storage before the list borrows from it.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+void take_vector(std::vector<int> value) {}
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+int read(Wrap& c) { switch (c) {
+    case Wrap::none: return 9;
+    case Wrap::some(auto& view): return view.value;
+  } }
+void keep(mut std::vector<std::vector<Wrap>>& out, int& x) {
+  mut std::vector<Wrap<_>> part{};
+  part.push_back(Wrap<_>::some(View<_>(x)));
+  out.push_back(std::move(part));
+}
+
+int main() {
+  mut std::vector<int> p{};
+  p.push_back(1);
+  mut std::vector<int> o{};
+  o.push_back(1);
+  mut std::vector<std::vector<Wrap<_>>> out{};
+  o.reserve(4096u64);
+  o[0u64] = 2;
+  keep(out, o[0u64]);
+  int seen = (out.size() > 0u64 ? 1 : 2);
+  return seen - 1;
+}

@@ -1,0 +1,187 @@
+// Uses of `mutable_span`, with a borrowed number as the element.
+import std.span;
+import std.vector;
+
+/// A number that is borrowed. It compares and hashes like a number.
+class Num<lifetime a> {
+public:
+  int&<a> of;
+  Num(int&<a> of) : of(of) {}
+  bool operator==(Num<_>& other) { return this.of == other.of; }
+  bool operator!=(Num<_>& other) { return this.of != other.of; }
+  bool operator<(Num<_>& other) { return this.of < other.of; }
+  bool operator<=(Num<_>& other) { return this.of <= other.of; }
+  bool operator>(Num<_>& other) { return this.of > other.of; }
+  bool operator>=(Num<_>& other) { return this.of >= other.of; }
+  uint64_t hash() { return uint64_t(this.of); }
+};
+
+int worth(int value) { return value; }
+int worth(Num<_>& value) { return value.of; }
+
+int use_1() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.size());
+  return n;
+}
+
+int use_2() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  if (s.empty()) { n += 1; };
+  return n;
+}
+
+int use_3() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += worth(s.front()) + worth(s.back());
+  return n;
+}
+
+int use_4() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += worth(s.at(0));
+  return n;
+}
+
+int use_10() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.first(1).size());
+  return n;
+}
+
+int use_11() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.last(1).size());
+  return n;
+}
+
+int use_12() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.subspan(1, 1).size());
+  return n;
+}
+
+int use_13() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.as_span().size());
+  return n;
+}
+
+int use_14() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> o{};
+  o.push_back(v1);
+  o.push_back(v2);
+  o.push_back(v3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  unsafe { n += worth(s.get_unchecked(0)); };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  return sum >= 0 ? 0 : 1;
+}

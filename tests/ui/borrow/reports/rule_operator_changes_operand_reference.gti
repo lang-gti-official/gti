@@ -1,0 +1,16 @@
+// RFC 0021 LC-5: The operand of a declared operator is the object that the operator changes, both through one reference.
+//@ check-fail
+class Num {
+public:
+  mut int n;
+  Num(int n) : n(n) {}
+  void operator+=(Num& o) mut { this.n = this.n + o.n; }
+};
+void twice(mut Num& x) {
+  x += x;  //~ ERROR GTI-S2017
+}
+int main() {
+  mut Num x{1};
+  twice(x);
+  return x.n - 2;
+}

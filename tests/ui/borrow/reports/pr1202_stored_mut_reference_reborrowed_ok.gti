@@ -1,0 +1,17 @@
+// PR #1202: The result lives as long as the borrow of the argument.
+//@ check-pass
+import std.vector;
+class Quiet<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Quiet(mut std::vector<int>&<a> owner) : owner(owner) {}
+};
+int&<b> through<lifetime a, lifetime b>(mut Quiet<a>&<b> object) {
+  return object.owner[0u64];
+}
+int main() {
+  mut std::vector<int> list{};
+  list.push_back(7);
+  mut Quiet<_> object{list};
+  return through(object) - 7;
+}

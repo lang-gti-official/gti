@@ -1,0 +1,7 @@
+//@ execution-profile: concurrent
+import std.string;
+import std.string_view;
+
+thread_local std::string name{"a text"};
+std::string_view<static> text() { return name.view(); }
+int main() { std::string_view<static> kept = text(); return kept[0] == 'a' ? 0 : 9; }

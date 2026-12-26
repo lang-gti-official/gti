@@ -1,0 +1,16 @@
+concept named<T> { int&<a> number<lifetime a>(T&<a> value); };
+class Home {
+public:
+  mut int n = 1;
+  Home() = default;
+};
+for concept named<Home> {
+  int&<a> number<lifetime a>(Home&<a> value) { return value.n; }
+};
+int& read<T>(T& value) requires named<T> { return named<T>::number(value); }
+int main() {
+  mut Home home{};
+  int& kept = read(home);
+  home.n = 2;
+  return kept - 1;
+}

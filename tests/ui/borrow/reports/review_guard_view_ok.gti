@@ -1,0 +1,19 @@
+// RFC 0021: The view is used before its guard ends.
+//@ check-pass
+import std.ref_cell;
+import std.string;
+import std.string_view;
+
+struct Text {
+  mut std::string value{};
+  Text() = default;
+  std::string_view view() { return this.value.view(); }
+};
+
+int main() {
+  std::ref_cell<Text> cell{Text()};
+  cell.borrow_mut()->value = std::string("a text long enough for the heap, yes");
+  bool same = cell.borrow()->view() == "a text long enough for the heap, yes";
+  cell.borrow_mut()->value = std::string("another text, longer than the first one, so it needs new storage");
+  return same ? 0 : 1;
+}

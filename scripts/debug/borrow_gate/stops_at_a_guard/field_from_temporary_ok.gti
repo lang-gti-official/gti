@@ -1,0 +1,9 @@
+class Own { public: mut int n = 1; Own() = default; int value() { return this.n; } };
+class K<lifetime a> { public: int k = Own().value(); int&<a> r; K(int&<a> r) : r(r) {} };
+int main() {
+  mut int n = 1;
+  K<_> k{n};
+  int m = k.r + k.k;
+  n = 2;
+  return m - 2;
+}

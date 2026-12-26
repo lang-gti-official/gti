@@ -1,0 +1,16 @@
+// #1516: The object is destroyed before the reference is returned.
+//@ check-pass
+class Late<lifetime a> {
+public:
+  mut int&<a> n;
+  Late(mut int&<a> n) : n(n) {}
+  ~Late() { this.n = 2; }
+};
+int&<a> escape<lifetime a>(mut int&<a> n) {
+  { mut Late<_> late = Late<_>(n); }  //~ WARN GTI-S2096
+  return n;
+}
+int main() {
+  mut int n = 1;
+  return escape(n) - 2;
+}

@@ -1,0 +1,6 @@
+//@ execution-profile: concurrent
+import std.string;
+import std.string_view;
+
+thread_local std::string name{"a text"};
+int main() { std::string& kept = name; std::string_view text = kept.view(); return text.size() == 6 ? 0 : 1; }

@@ -1,0 +1,10 @@
+// RFC 0021: An enum keeps text whose owner is replaced.
+//@ check-fail
+import std.string;
+import std.string_view;
+enum Word { text(std::string_view t), none };
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int size(Word w) { switch (w) { case Word::text(auto& t): return int(t.size()); case Word::none: return 0; } }
+int main() { mut std::string s = long_text(); mut Word w = Word::none; w = Word::text(s.view()); s = other_text(); return size(w) - 36; }  //~ ERROR GTI-S2017

@@ -1,0 +1,6 @@
+export module mac;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  auto n = std::syntax::size(input); auto at = std::syntax::location(input, 0u64, n);
+  return std::syntax::parse(std::syntax::join(std::syntax::join(std::syntax::slice(input, 1u64, 5u64), std::syntax::keyword("static", at)), std::syntax::slice(input, 6u64, n - 1u64)));
+}

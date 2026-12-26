@@ -1,0 +1,16 @@
+// #1304: An enum that holds text stays with the caller: an assignment to the caller's enum.
+import std.string;
+import std.string_view;
+import std.vector;
+enum class V { none, r(std::string_view t) };
+int get(V a) { switch (a) { case V::none: return 0; case V::r(auto& t): return int(t.size()); } }
+void f(mut V& o, std::string_view s) {
+  std::string l = std::string("a local text that is long enough for the heap");
+  o = V::r(l.view());
+}
+int main() {
+  std::string z = std::string("0123456789");
+  mut V o = V::none;
+  f(o, z.view());
+  return get(o) - 10;
+}

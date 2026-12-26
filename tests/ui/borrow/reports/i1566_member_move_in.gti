@@ -1,0 +1,48 @@
+// #1566: A method writes its text parameter into the raw bytes of a field, and the caller's string ends, by `initialize_owned_at`.
+//@ check-fail
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+enum class Slot { none, some(std::string_view value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 9;
+    case Slot::some(auto& value): return value[0u64] == 'a' ? 1 : 7;
+  }
+}
+struct Words {
+  mut int64_t first = 0;
+  mut int64_t second = 0;
+  mut int64_t third = 0;
+  mut int64_t fourth = 0;
+  Words() = default;
+};
+class Bytes {
+  mut std::uninitialized<Words> bytes{};
+
+public:
+  Bytes() {}
+  void move_in<std::layout_queryable T>(mut T value) mut requires std::move_constructible<T> {
+    unsafe { std::initialize_owned_at(std::typed_address<T>(std::erase_address(this.bytes.data())), this, std::move(value)); }
+  }
+  T& get<std::layout_queryable T>() {
+    unsafe { return std::assume_ref(std::typed_address<T>(std::erase_address(this.bytes.data())), this); }
+  }
+};
+class Outer {
+public:
+  mut Bytes b{};
+  Outer() {}
+  void set(std::string_view t) mut { this.b.move_in(Slot::some(t)); }
+};
+int main() {
+  mut Outer s{};
+  {
+    std::string o = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+    s.set(o.view());
+    }
+    int seen = read(s.b.get<Slot>());  //~ ERROR GTI-S2017
+    return seen - 1;
+}
