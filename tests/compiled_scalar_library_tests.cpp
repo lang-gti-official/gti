@@ -172,7 +172,7 @@ export int choose(int x) {
                                      MirProgramDataInitializationKind::Constant;
                             }) == 2,
           "fixture must exercise both zero and constant object storage");
-      for (int mutation = 0; mutation < 7; ++mutation) {
+      for (int mutation = 0; mutation < 6; ++mutation) {
         auto changed = bound;
         auto &step =
             MirProgramTestAccess::steps(LoweredProgramTestAccess::mir(changed))
@@ -184,12 +184,10 @@ export int choose(int x) {
         if (mutation == 2)
           step.requiresActiveCleanup = true;
         if (mutation == 3)
-          step.nativeRetirement = MirDropType{};
-        if (mutation == 4)
           step.dataInitialization = MirProgramDataInitializationKind::None;
-        if (mutation == 5)
+        if (mutation == 4)
           step.dataInitialization = MirProgramDataInitializationKind::Constant;
-        if (mutation == 6)
+        if (mutation == 5)
           step.dataConstant = steps[2].dataConstant;
         expect(!verifyCompiledScalarUnit(changed).empty() &&
                    !verifyLoweredProgram(changed).empty(),

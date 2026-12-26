@@ -641,8 +641,6 @@ enum class MirInstructionKind {
   EnsureThreadLocal,
   DrainThreadLocals,
   BeginThreadLocals,
-  RetireProgramStorage,
-  CleanupProgramStorage,
   // Draft RFC 0015: the running async frame's waker. Only an async body's
   // await lowering produces it.
   AsyncCurrentWaker,
@@ -1238,6 +1236,23 @@ struct MirSourceDebugTables {
                          const MirSourceDebugTables &) = default;
 };
 
+struct MirScopeEnd {
+  HirBindingId binding = 0;
+  MirDebugPoint point;
+};
+
+// Where the storage of the body's variables ends, for the lifetime check.
+// Lowering records it only if its `recordScopeEnds` is set. It changes nothing
+// about the body, so comparisons, verification keys and archives leave it out:
+// a body from an archive has none recorded.
+struct MirScopeEnds {
+  bool recorded = false;
+  std::vector<MirScopeEnd> ends;
+  friend bool operator==(const MirScopeEnds &, const MirScopeEnds &) {
+    return true;
+  }
+};
+
 // Where an async body's await stands in the source, for failure reports
 // (draft RFC 0015 question 16): the `await`, or the `?` whose exit waits.
 struct MirAwaitLocation {
@@ -1295,6 +1310,7 @@ struct MirBody {
   std::vector<MirValue> values;
   std::vector<std::vector<MirValueUse>> valueUses;
   SourceDebugRecord<MirSourceDebugTables> sourceDebug;
+  MirScopeEnds scopeEnds;
 
   [[nodiscard]] const MirBlock *findBlock(MirBlockId id) const {
     return id == 0 || id > blocks.size() ? nullptr : &blocks[id - 1];
@@ -2068,12 +2084,6 @@ struct MirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  // Only infallible native retirement, never source destruction or release of
-  // owning payloads. The endpoint retires published roots in reverse order.
-  std::optional<MirDropType> nativeRetirement;
-  // Exact ordinary cleanup recipe, never treated as infallible native
-  // retirement.
-  std::optional<MirDropType> sourceCleanup;
   HirBindingId binding = 0;
   MirPlaceId storagePlace = 0;
   MirBlockId entryBlock = 0;
@@ -2164,8 +2174,6 @@ enum class MirHostedStartupOperationKind {
   EndCThreadRuntime,
   DrainThreadLocals,
   BeginThreadLocals,
-  RetireProgramStorage,
-  CleanupProgramStorage,
   Count,
 };
 
@@ -2710,11 +2718,15 @@ mirRangePublishedInstruction(const MirBody &body,
 [[nodiscard]] const MirRangeIteration *
 mirRangePublishedElementOwner(const MirBody &body, MirPlaceId place);
 
-// Complete protected-place set, preserving deterministic first-seen order.
-// Missing/malformed loan or dependency identities yield an empty set so
-// consumers cannot accidentally treat incomplete provenance as disjoint.
-[[nodiscard]] std::vector<MirPlaceId>
+// Exact protected places, in deterministic first-seen order. A missing
+// answer cannot support disjointness or justify removing a use.
+[[nodiscard]] std::optional<std::vector<MirPlaceId>>
 mirLoanProtectedSources(const MirBody &body, MirLoanId loan);
+
+// For may-alias and retention analyses only. When the set is unknown,
+// every place in this body may be protected.
+[[nodiscard]] std::vector<MirPlaceId>
+mirPossibleLoanSources(const MirBody &body, MirLoanId loan);
 
 // Conservative same-block lifecycle proof. A moved-from shell still needs
 // retirement, but cannot invoke its source destructor. Zero means block end.

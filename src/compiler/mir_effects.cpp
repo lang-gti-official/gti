@@ -96,11 +96,6 @@ constexpr auto instructionEffects = std::to_array<MirEffectTraits>({
     unknownEffects(), // EnsureThreadLocal invokes the exact initializer once.
     unknownEffects(), // DrainThreadLocals runs exact initialized TLS cleanup.
     unknownEffects(), // BeginThreadLocals attaches the hosted thread lifetime.
-    MirEffectTraits{.writesUnknownMemory = true,
-                    .invokesRuntime = true,
-                    .mayTrap = true,
-                    .dropsValue = true}, // RetireProgramStorage is native-only.
-    unknownEffects(), // CleanupProgramStorage invokes exact source cleanup.
     harmless(),       // AsyncCurrentWaker names the running frame.
     // Frame state is private to the frame this body runs in. AsyncComplete's
     // schedule call can run only on a later resumption, after the awaiter
@@ -683,8 +678,6 @@ constexpr auto instructionNames = std::to_array<std::string_view>({
     "ensure-thread-local",
     "drain-thread-locals",
     "begin-thread-locals",
-    "retire-program-storage",
-    "cleanup-program-storage",
     "async-current-waker",
     "async-load-state",
     "async-store-state",
@@ -2908,44 +2901,6 @@ mirOwnedStoragePayloadInitialization(
   return MirOwnedStoragePayloadInitialization{payload, parameter.id, drop.id};
 }
 
-bool mirDropIsNativeRetirement(const MirProgram &program,
-                               const MirDropType &type) {
-  const auto exact = mirUniqueCleanupType(program, type.type);
-  if (!exact || *exact != type)
-    return false;
-  const auto native = [&](const auto &self, const MirDropType &drop) -> bool {
-    if (!drop.requiresActiveCleanup || drop.destructor ||
-        drop.recursiveCleanup || drop.polymorphicCleanup ||
-        drop.uniquePointeeClass ||
-        drop.type.kind == SemanticType::UniqueOwner ||
-        drop.type.kind == SemanticType::SharedPointer)
-      return false;
-    bool shell = false;
-    if (drop.type.kind == SemanticType::Class) {
-      const auto *owner = drop.classInstance
-                              ? program.findClassInstance(*drop.classInstance)
-                              : nullptr;
-      if (!owner || owner->destructor || owner->traits.containsBorrowedState ||
-          (owner->compilerCapability != CompilerCapabilityTypeKind::None &&
-           owner->compilerCapability !=
-               CompilerCapabilityTypeKind::MutexStorage &&
-           owner->compilerCapability !=
-               CompilerCapabilityTypeKind::OptionalStorage))
-        return false;
-      shell =
-          owner->compilerCapability == CompilerCapabilityTypeKind::MutexStorage;
-    } else if (drop.type.kind != SemanticType::Array &&
-               drop.type.kind != SemanticType::Enum &&
-               drop.type.kind != SemanticType::Lambda) {
-      return false;
-    }
-    return (shell || !drop.aggregate.empty()) &&
-           std::all_of(drop.aggregate.begin(), drop.aggregate.end(),
-                       [&](const auto &child) { return self(self, child); });
-  };
-  return native(native, type);
-}
-
 bool mirDropMayRaiseDefinedFailure(const MirProgram &program,
                                    const MirDropType &type) {
   if (mirDropHasPolymorphicCleanup(type))
@@ -3223,7 +3178,14 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
         continue;
       }
       const auto origins = mirLoanProtectedSources(*node.body, loan.id);
-      for (const MirPlaceId origin : origins) {
+      if (!origins) {
+        // An escaping borrow with incomplete provenance can expose any
+        // input and can reach storage outside this function.
+        node.local.traits = merge(node.local.traits, unknownEffects());
+        node.unknownBoundary = true;
+        continue;
+      }
+      for (const MirPlaceId origin : *origins) {
         const MirPlace *sourcePlace = node.body->findPlace(origin);
         if (sourcePlace == nullptr) {
           continue;

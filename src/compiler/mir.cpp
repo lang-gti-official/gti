@@ -202,41 +202,61 @@ bool isMirNativeIndirectCall(const MirProgram &program, const MirBody &body,
   return true;
 }
 
-std::vector<MirPlaceId> mirLoanProtectedSources(const MirBody &body,
-                                                MirLoanId id) {
+std::optional<std::vector<MirPlaceId>>
+mirLoanProtectedSources(const MirBody &body, MirLoanId id) {
   const MirLoan *loan = body.findLoan(id);
   if (loan == nullptr || loan->id != id)
-    return {};
+    return std::nullopt;
   std::vector<MirPlaceId> sources;
   const auto append = [&](MirPlaceId source) {
-    if (body.findPlace(source) == nullptr)
+    const auto *place = body.findPlace(source);
+    if (!place || place->id != source)
       return false;
     if (std::find(sources.begin(), sources.end(), source) == sources.end())
       sources.push_back(source);
     return true;
   };
   const auto appendLoan = [&](const MirLoan &record) {
-    return append(record.source) &&
+    const auto validParent = [&](MirLoanId parent) {
+      if (!parent)
+        return true;
+      const auto *row = body.findLoan(parent);
+      return parent != record.id && row && row->id == parent;
+    };
+    return validParent(record.parent) && append(record.source) &&
            std::all_of(record.additionalDependencies.begin(),
                        record.additionalDependencies.end(),
                        [&](const auto &dependency) {
-                         return dependency.source == 0 ||
-                                append(dependency.source);
+                         return validParent(dependency.parent) &&
+                                (dependency.source
+                                     ? append(dependency.source)
+                                     : !dependency.designatedFields.empty());
                        });
   };
   std::unordered_set<MirLoanId> visited;
   while (loan != nullptr) {
     if (!visited.insert(loan->id).second || !appendLoan(*loan))
-      return {};
+      return std::nullopt;
     const MirLoanId dependency = loan->storedDependency;
     if (dependency == 0)
       break;
     loan = body.findLoan(dependency);
     if (loan == nullptr || loan->id != dependency ||
         loan->kind != MirLoanKind::Stored)
-      return {};
+      return std::nullopt;
   }
   return sources;
+}
+
+std::vector<MirPlaceId> mirPossibleLoanSources(const MirBody &body,
+                                               MirLoanId id) {
+  if (auto sources = mirLoanProtectedSources(body, id))
+    return std::move(*sources);
+  std::vector<MirPlaceId> all;
+  all.reserve(body.places.size());
+  for (std::size_t index = 0; index < body.places.size(); ++index)
+    all.push_back(static_cast<MirPlaceId>(index + 1));
+  return all;
 }
 
 const std::vector<MirValueUse> &MirBody::usesOf(MirValueId id) const {
@@ -12096,7 +12116,10 @@ mir_detail::deriveMirSourceValueEvents(const MirBody &body) {
                !(instruction.kind == MirInstructionKind::Assign &&
                  instruction.operation == MirOperation::Assign)) ||
               instruction.operands.size() != 1 ||
-              instruction.operands.front().kind != MirOperandKind::Value) {
+              instruction.operands.front().kind != MirOperandKind::Value ||
+              // A converting store does not store the operand's value.
+              instruction.operands.front().type !=
+                  body.findPlace(*instruction.destination)->type) {
             excluded.insert(found->second);
           } else {
             events.push_back({found->second,
@@ -13530,9 +13553,6 @@ validFailureInstructionShape(const MirInstruction &instruction) {
            instruction.bodyTarget.has_value();
   case FailurePropagationKind::Destructor:
     return instruction.kind == MirInstructionKind::Drop ||
-           ((instruction.kind == MirInstructionKind::CleanupProgramStorage ||
-             instruction.kind == MirInstructionKind::DrainThreadLocals) &&
-            instruction.hostedStartupOperation != 0) ||
            (instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
             instruction.replacementCleanup) ||
            (instruction.kind == MirInstructionKind::Call &&
@@ -14254,46 +14274,7 @@ verifyMirHostedStartupBodyStructure(const MirBody &body, std::size_t owner) {
         const bool failureBoundary =
             instruction.kind == MirInstructionKind::Lifecycle &&
             instruction.cleanupBoundaryEnd != 0;
-        // Native lifetime shutdown is a closed suffix, not arbitrary work in
-        // a failure block. Program verification seals the C-thread target and
-        // native-only recipes in addition to this body-local ordering proof.
-        bool nativeShutdown = false;
-        if (block.terminator.kind == MirTerminatorKind::ContainFailure &&
-            !block.instructions.empty() &&
-            block.instructions.back().kind ==
-                MirInstructionKind::RetireProgramStorage) {
-          auto suffix = block.instructions.rbegin();
-          nativeShutdown = suffix->id == instruction.id;
-          ++suffix;
-          if (suffix != block.instructions.rend() &&
-              suffix->kind == MirInstructionKind::Call &&
-              suffix->functionTarget && suffix->definedFailure.empty() &&
-              suffix->info.type == SemanticType::Void && !suffix->result &&
-              suffix->operands.empty()) {
-            nativeShutdown = nativeShutdown || suffix->id == instruction.id;
-            ++suffix;
-          }
-          if (suffix != block.instructions.rend() &&
-              suffix->kind == MirInstructionKind::DrainThreadLocals)
-            nativeShutdown = nativeShutdown || suffix->id == instruction.id;
-        }
-        const bool hasSourceShutdown =
-            std::any_of(block.instructions.begin(), block.instructions.end(),
-                        [](const auto &candidate) {
-                          return candidate.kind ==
-                                 MirInstructionKind::CleanupProgramStorage;
-                        });
-        const bool sourceShutdown =
-            hasSourceShutdown && instruction.hostedStartupOperation != 0 &&
-            instruction.definedFailure.empty() &&
-            (instruction.kind == MirInstructionKind::CleanupProgramStorage ||
-             instruction.kind == MirInstructionKind::DrainThreadLocals ||
-             (instruction.kind == MirInstructionKind::Call &&
-              instruction.functionTarget &&
-              instruction.info.type == SemanticType::Void &&
-              !instruction.result && instruction.operands.empty()));
-        if (!failureDrop && !failureBoundary && !nativeShutdown &&
-            !sourceShutdown) {
+        if (!failureDrop && !failureBoundary) {
           return failure(body, owner,
                          "hosted-startup active-failure block contains a "
                          "non-cleanup instruction",
@@ -14416,10 +14397,6 @@ verifyMirHostedStartupBodyStructure(const MirBody &body, std::size_t owner) {
            (producer->kind == MirInstructionKind::CallBody &&
             producer->definedFailure.propagation ==
                 FailurePropagationKind::BodyCall) ||
-           ((producer->kind == MirInstructionKind::CleanupProgramStorage ||
-             producer->kind == MirInstructionKind::DrainThreadLocals) &&
-            producer->definedFailure.propagation ==
-                FailurePropagationKind::Destructor) ||
            (block.activeFailure != 0 &&
             producer->kind == MirInstructionKind::Drop &&
             producer->definedFailure.propagation ==
@@ -18418,19 +18395,6 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
              (instruction.definedFailure.propagation ==
                   FailurePropagationKind::BodyCall ||
               instruction.definedFailure.empty());
-    case MirInstructionKind::CleanupProgramStorage:
-    case MirInstructionKind::DrainThreadLocals:
-      return body.kind == MirBodyKind::HostedStartup && noOperation &&
-             !hasResult && !instruction.destination && !instruction.receiver &&
-             instruction.operands.empty() &&
-             instruction.parameterTypes.empty() && !instruction.loan &&
-             !instruction.functionTarget && !instruction.constructorTarget &&
-             !instruction.lambdaTarget && !instruction.bodyTarget &&
-             (instruction.definedFailure.empty() ||
-              instruction.definedFailure.propagation ==
-                  FailurePropagationKind::Destructor) &&
-             instruction.info.type == SemanticType::Void &&
-             instruction.lifecycle.empty();
     case MirInstructionKind::AsyncCurrentWaker:
       // The running frame's identity: an operand-free value of the waker
       // capability, formed only in an async body.
@@ -18475,7 +18439,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                 .functionTarget = instruction.functionTarget,
                                 .info = {.type = SemanticType::Void}};
     case MirInstructionKind::BeginThreadLocals:
-    case MirInstructionKind::RetireProgramStorage:
+    case MirInstructionKind::DrainThreadLocals:
       return body.kind == MirBodyKind::HostedStartup && noOperation &&
              !hasResult && !instruction.destination && !instruction.receiver &&
              instruction.operands.empty() &&

@@ -300,6 +300,9 @@ public:
   bool keepForLaterCarriers = true;
   mir_detail::VerificationSession *verificationSession = nullptr;
 
+  // Fill MirBody::scopeEnds.
+  void recordScopeEnds(bool wanted) { output.scopeEnds.recorded = wanted; }
+
   MirBodyLowerer(
       const HirProgram &program, const FailureMetadata &failureMetadata,
       const HirBody &source, MirBodyKind kind, SemanticType returnType,
@@ -1303,6 +1306,7 @@ private:
     std::vector<MirPlaceId> drops;
     std::vector<MirLoanId> loans;
     std::size_t sourceLocals = 0;
+    std::size_t scopeBindings = 0;
     // The local bindings declared in this scope.
     std::vector<HirBindingId> bindings;
   };
@@ -1313,6 +1317,13 @@ private:
   // Scope snapshots retain immutable indices into one flat transient list.
   std::vector<SourceScopeLocal> sourceScopeLocals;
 
+  struct ScopeBinding {
+    HirBindingId binding = 0;
+    std::size_t previous = 0;
+  };
+  // As sourceScopeLocals, for MirBody::scopeEnds.
+  std::vector<ScopeBinding> scopeBindings;
+
   void captureSourceDebug() {
     if (!isValidSourceDebugRecord(source.sourceDebug)) {
       valid = false;
@@ -1322,6 +1333,16 @@ private:
   }
 
   void registerSourceLocal(HirBindingId binding) {
+    if (output.scopeEnds.recorded && !scopes.empty()) {
+      auto &head = scopes.back().scopeBindings;
+      bool present = false;
+      for (auto index = head; index; index = scopeBindings[index - 1].previous)
+        present |= scopeBindings[index - 1].binding == binding;
+      if (!present) {
+        scopeBindings.push_back({binding, head});
+        head = scopeBindings.size();
+      }
+    }
     if (!output.sourceDebug.tables || scopes.empty())
       return;
     for (const auto &local : output.sourceDebug.tables->locals)
@@ -1339,7 +1360,8 @@ private:
   }
 
   void recordSourceLocalEnds(std::size_t keepScopes) {
-    if (!output.sourceDebug.tables || terminated())
+    if ((!output.sourceDebug.tables && !output.scopeEnds.recorded) ||
+        terminated())
       return;
     const auto *block = currentBlock();
     if (!block)
@@ -1350,6 +1372,14 @@ private:
             block->instructions.empty() ? 0 : block->instructions.back().id,
         .after = !block->instructions.empty(),
         .blockEntry = block->instructions.empty()};
+    if (output.scopeEnds.recorded)
+      for (auto depth = scopes.size(); depth > keepScopes; --depth)
+        for (auto index = scopes[depth - 1].scopeBindings; index;
+             index = scopeBindings[index - 1].previous)
+          output.scopeEnds.ends.push_back(
+              {scopeBindings[index - 1].binding, point});
+    if (!output.sourceDebug.tables)
+      return;
     auto &ends = output.sourceDebug.tables->localEnds;
     for (auto depth = scopes.size(); depth > keepScopes; --depth)
       for (auto index = scopes[depth - 1].sourceLocals; index;
@@ -2098,7 +2128,7 @@ private:
     for (const auto &loan : output.loans) {
       if (loan.access != AccessMode::ReadOnly) {
         record(loan.source);
-        for (const auto place : mirLoanProtectedSources(output, loan.id))
+        for (const auto place : mirPossibleLoanSources(output, loan.id))
           record(place);
       }
       for (const auto &dependency : loan.additionalDependencies)
@@ -15043,6 +15073,35 @@ private:
           for (auto &alternative : selectedAlternatives(mapping))
             published.additionalDependencies.push_back(std::move(alternative));
         }
+        // A plain reference into the argument's own storage has no field for
+        // what the argument holds. The argument's group names those owners, at
+        // the same access or a stronger one, and stays the result's stored
+        // dependency, as for a call without a map.
+        const MirLoan *group = output.findLoan(published.storedDependency);
+        if (kind == MirLoanKind::CallResult && group != nullptr &&
+            group->kind == MirLoanKind::Stored && argumentLendsStorage(value) &&
+            published.source == origin && published.designatedFields.empty() &&
+            value.borrowFields.front().sourceFields.empty() &&
+            std::all_of(
+                published.additionalDependencies.begin(),
+                published.additionalDependencies.end(),
+                [&](const MirLoanDependency &dependency) {
+                  const auto names = [&](MirPlaceId source, AccessMode access) {
+                    return source != 0 && source == dependency.source &&
+                           (access == AccessMode::Mutable ||
+                            access == dependency.access);
+                  };
+                  return dependency.designatedFields.empty() &&
+                         dependency.conditions.empty() &&
+                         (names(group->source, group->access) ||
+                          std::any_of(group->additionalDependencies.begin(),
+                                      group->additionalDependencies.end(),
+                                      [&](const MirLoanDependency &owner) {
+                                        return names(owner.source,
+                                                     owner.access);
+                                      }));
+                }))
+          published.additionalDependencies.clear();
       }
       if (inlineSources && !inlineSources->empty()) {
         auto &published = output.loans[loan - 1];
@@ -23347,30 +23406,19 @@ private:
 
       const HirBinding *binding = findBinding(step.binding);
       const MirPlaceId storagePlace = placeForBinding(step.binding);
-      MirProgramInitializationStep lowered{
-          .id = step.id,
-          .sourceUnit = step.sourceUnit,
-          .storageKind = step.kind,
-          .role = step.role,
-          .symbol = step.symbol,
-          .ownerClass = step.ownerClass,
-          .requiresActiveCleanup = step.requiresActiveCleanup,
-          .nativeRetirement =
-              step.nativeRetirement
-                  ? std::optional{lowerDropType(*step.nativeRetirement)}
-                  : std::nullopt,
-          .sourceCleanup =
-              step.sourceCleanup
-                  ? std::optional{lowerDropType(*step.sourceCleanup)}
-                  : std::nullopt,
-          .binding = step.binding,
-          .storagePlace = storagePlace,
-          .entryBlock = entryBlock};
+      MirProgramInitializationStep lowered{.id = step.id,
+                                           .sourceUnit = step.sourceUnit,
+                                           .storageKind = step.kind,
+                                           .role = step.role,
+                                           .symbol = step.symbol,
+                                           .ownerClass = step.ownerClass,
+                                           .requiresActiveCleanup =
+                                               step.requiresActiveCleanup,
+                                           .binding = step.binding,
+                                           .storagePlace = storagePlace,
+                                           .entryBlock = entryBlock};
       if (binding == nullptr || binding->info.symbol != step.symbol ||
-          storagePlace == 0 ||
-          step.requiresActiveCleanup != (step.nativeRetirement.has_value() ||
-                                         step.sourceCleanup.has_value()) ||
-          (step.nativeRetirement && step.sourceCleanup)) {
+          storagePlace == 0) {
         valid = false;
       }
 
@@ -26722,6 +26770,7 @@ MirBody MirLowerer::lowerBody(
         programInitialization, loweredProgramInitialization, constructorOwner,
         destructor);
     lowerer->shareFailureCleanupEnabled = shareFailureCleanup_;
+    lowerer->recordScopeEnds(recordScopeEnds);
     lowerer->retainingProgram = retainingProgram;
     lowerer->retainingAnalysis = retainingAnalysis;
     if (inputs)
@@ -26747,6 +26796,7 @@ MirBody MirLowerer::lowerBody(
           programInitialization, loweredProgramInitialization, constructorOwner,
           destructor);
       lowerer->shareFailureCleanupEnabled = shareFailureCleanup_;
+      lowerer->recordScopeEnds(recordScopeEnds);
       lowerer->retainingProgram = retainingProgram;
       lowerer->retainingAnalysis = retainingAnalysis;
       if (inputs)

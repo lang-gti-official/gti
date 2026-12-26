@@ -47,6 +47,10 @@ struct Typed {
           (std::uint64_t{variant} << 20 | element) * 4 + 2};
 }
 
+[[nodiscard]] inline Projection capturePart(std::size_t position) {
+  return {Projection::Kind::Part, std::uint64_t{position} * 4 + 3};
+}
+
 struct TypeLayout {
   // Slots the constructor itself adds.
   std::size_t own = 0;
@@ -71,9 +75,15 @@ struct SignatureShape {
   // slots of each type argument. Inferred relations name them by position.
   // LC-7: whether nothing written names the lifetime.
   std::vector<bool> unwritten;
+  // Whether it is the written lifetime of the class that a constructor makes,
+  // and no parameter names it. As long as `names`.
+  std::vector<bool> ofClass;
   // The scheme's own come first, with the names they are written with.
   std::vector<std::string> names;
   std::vector<std::pair<Region, Region>> declared;
+  // The slots of type arguments that something in `declared` is about and that
+  // no input has. Only what the call writes says what they are.
+  std::vector<Region> hidden;
   // The parameters that come from a pack: the first, and how many.
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
@@ -82,11 +92,31 @@ struct SignatureShape {
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
 
+  // LC-3: what the program can write for this signature, with numbers as
+  // above. The slots of the type arguments a call can write, in order; a pack
+  // takes all that are left. Then the lifetimes it can write, and the slots of
+  // the class before the `::` of a static member.
+  struct Argument {
+    std::vector<Region> regions;
+    bool pack = false;
+  };
+  std::vector<Argument> arguments;
+  std::vector<Region> lifetimes;
+  std::optional<std::vector<Region>> owner;
+  // What the scheme's lifetimes and type parameters are inside the body.
+  RegionSubstitution substitution;
+
   // Whether a body could relate an unwritten lifetime at all. A checked body
   // shows whether it does.
   [[nodiscard]] bool mayRelate() const {
     return std::find(unwritten.begin(), unwritten.end(), true) !=
            unwritten.end();
+  }
+
+  // Whether a caller has to know that the body was accepted. A pointer in the
+  // result can hide what a body does with it, too.
+  [[nodiscard]] bool mayBeDoubted() const {
+    return mayRelate() || (result && !result->regions.empty());
   }
 
   // LC-7: whether a body could need a relation that this does not write. An
@@ -103,14 +133,17 @@ struct SignatureShape {
 
   // Whether the callers can have to provide that a position is `static`, or
   // outlives another one (LC-7). A slot of a type argument is their choice in
-  // any case.
+  // any case. `K(int& x)` may need `x` to outlive the `a` of its `K<a>`, and
+  // `K<lifetime b>(int&<b> x)` has to say so.
   [[nodiscard]] bool inferableStatic(std::size_t longer) const {
     if (longer >= names.size())
       return true;
     return unwritten[longer] && input[longer];
   }
-  [[nodiscard]] bool inferableOutlives(std::size_t shorter) const {
-    return unwritten[shorter];
+  [[nodiscard]] bool inferableOutlives(std::size_t longer,
+                                       std::size_t shorter) const {
+    return unwritten[shorter] ||
+           (shorter < ofClass.size() && ofClass[shorter] && unwritten[longer]);
   }
   // All that a body with this signature could ask of its callers.
   [[nodiscard]] InferredRelations everyNeed() const {
@@ -119,7 +152,7 @@ struct SignatureShape {
       if (inferableStatic(longer))
         needs.emplace_back(longer, staticSlotPosition);
       for (std::size_t shorter = 0; shorter < unwritten.size(); ++shorter)
-        if (longer != shorter && inferableOutlives(shorter))
+        if (longer != shorter && inferableOutlives(longer, shorter))
           needs.emplace_back(longer, shorter);
     }
     return needs;
@@ -205,9 +238,23 @@ public:
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
 
+  // That of a closure's call, with the closure as its receiver.
+  [[nodiscard]] const SignatureShape *
+  signature(const MirLambdaInstance &closure);
+
   [[nodiscard]] const IntrinsicShape &
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
+
+  // LC-7, LC-9: one call through a value of the callable type `signature`, as
+  // if nothing were written in it. Each lifetime has a number of its own, and
+  // `declared` is what the signature says about them.
+  [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
+
+  // LC-3: a type written in a body with this signature, for its instance. Its
+  // own lifetimes have numbers beyond the signature's.
+  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
+                                             const RegionType &type);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
@@ -257,9 +304,13 @@ private:
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::map<std::pair<MirBodyKind, std::size_t>, std::optional<SignatureShape>>
       signatures;
+  ByType<std::optional<SignatureShape>> callables;
+  ByType<std::set<std::string>> callableFailures;
   // Why a cached signature or member list is not supported.
   std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
       signatureFailures;
+  [[nodiscard]] std::optional<SignatureShape>
+  makeCallable(const SemanticType &signature);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;
@@ -294,6 +345,9 @@ private:
     if (report)
       report(std::move(reason));
   }
+  [[nodiscard]] const SignatureShape *
+  signature(const std::pair<MirBodyKind, std::size_t> &key,
+            const std::function<std::optional<SignatureShape>()> &make);
   [[nodiscard]] TypeLayout makeLayout(const SemanticType &type);
   [[nodiscard]] const RegionScheme *declaration(const SemanticType &type);
   [[nodiscard]] const Members &memberShape(const SemanticType &type);
@@ -332,6 +386,9 @@ private:
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
 };
+
+// All of a signature that relations between its positions depend on, as text.
+[[nodiscard]] std::string numbering(const SignatureShape &signature);
 
 [[nodiscard]] bool sameShape(const SemanticType &a, const SemanticType &b);
 [[nodiscard]] Typed renamed(const Typed &shape,

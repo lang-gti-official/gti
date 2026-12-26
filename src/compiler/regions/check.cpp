@@ -13,12 +13,17 @@
 #include "gti/hir.h"
 #include "gti/mir_printer.h"
 #include "gti/region_check.h"
+#include "gti/support.h"
+#include "gti/work_census.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include <deque>
 #include <iostream>
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/BLAKE3.h>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -45,11 +50,79 @@ using Key = std::pair<MirBodyKind, std::size_t>;
 constexpr std::string_view notLoweredCompletely =
     "a body that was not lowered completely";
 
+// All of a problem. Symbols and run-time indexes are numbered across the
+// program, so they count in the order in which they appear.
+std::string digest(const Problem &problem) {
+  std::vector<std::uint64_t> all;
+  std::map<std::pair<Projection::Kind, std::uint64_t>, std::uint64_t> seen;
+  const auto add = [&](auto... values) {
+    (all.push_back(static_cast<std::uint64_t>(values)), ...);
+  };
+  const auto list = [&](const auto &values) {
+    add(values.size());
+    for (const auto value : values)
+      add(value);
+  };
+  const auto place = [&](const Place &one) {
+    add(one.root, one.projections.size());
+    for (const Projection &step : one.projections) {
+      const bool numbered =
+          step.id != 0 && (step.kind == Projection::Kind::Part ||
+                           step.kind == Projection::Kind::Element);
+      add(step.kind,
+          numbered ? seen.try_emplace({step.kind, step.id}, seen.size() + 1)
+                         .first->second
+                   : step.id);
+    }
+  };
+  add(problem.entry, problem.pointCount, problem.blocks.size());
+  for (const Block &block : problem.blocks) {
+    add(block.first, block.last);
+    list(block.successors);
+  }
+  add(problem.regions.size());
+  for (const RegionInfo &region : problem.regions)
+    add(region.variable, region.universal, region.writable);
+  add(problem.variables.size());
+  for (const regions::Variable &variable : problem.variables) {
+    list(variable.regions);
+    list(variable.observed);
+    list(variable.uses);
+    list(variable.definitions);
+    list(variable.moves);
+    list(variable.drops);
+  }
+  add(problem.flows.size());
+  for (const Flow &flow : problem.flows)
+    add(flow.at, flow.longer, flow.shorter);
+  add(problem.loans.size());
+  for (const Loan &loan : problem.loans) {
+    add(loan.region, loan.issued, loan.exclusive, loan.local);
+    place(loan.place);
+  }
+  add(problem.accesses.size());
+  for (const Access &access : problem.accesses) {
+    add(access.at, access.kind, access.through.has_value(),
+        access.through.value_or(0));
+    place(access.place);
+  }
+  for (const auto *pairs : {&problem.retired, &problem.known}) {
+    add(pairs->size());
+    for (const auto &[first, second] : *pairs)
+      add(first, second);
+  }
+  const auto *const bytes = reinterpret_cast<const std::uint8_t *>(all.data());
+  return llvm::toHex(llvm::BLAKE3::hash<16>(llvm::ArrayRef<std::uint8_t>(
+                         bytes, all.size() * sizeof(std::uint64_t))),
+                     true);
+}
+
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
-               RegionSchemeProvider &schemes)
-      : hir(hir), program(program), types(program, schemes),
+               RegionSchemeProvider &schemes, bool digests)
+      : hir(hir), program(program), schemes(schemes), digests(digests),
+        types(program, schemes),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -66,8 +139,9 @@ public:
       queued.erase(key);
       RegionBodyReport &report = reports[key];
       const std::size_t before = report.inferred.size();
+      const bool lent = lending.contains(key);
       check(key, report);
-      if (report.inferred.size() == before)
+      if (report.inferred.size() == before && lent == lending.contains(key))
         continue;
       inferred[key] = report.inferred;
       for (const Key &caller : callers[key])
@@ -77,10 +151,21 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    for (auto &[key, report] : reports)
+      if (report.verdict == RegionVerdict::Accepted) {
+        const auto signature = signatures.find(key);
+        report.row = determinedRegionRelations(
+            signature == signatures.end() || !signature->second
+                ? std::string()
+                : numbering(*signature->second),
+            report.inferred, lending.contains(key));
+      }
     RegionCheckReport result;
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
+    countMissingConstants(result);
+    nameUninstantiated(result);
     // An empty override is listed only for its signature.
     if (listed.size() != order.size())
       result.skipped["empty"] -= listed.size() - order.size();
@@ -90,9 +175,20 @@ public:
 private:
   const HirProgram &hir;
   const MirProgram &program;
+  RegionSchemeProvider &schemes;
+  const bool digests;
   TypeTable types;
   InferredTable inferred;
+  // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
+  // cursor: their bodies lend what it refers to, and were excused nothing. One
+  // that did not once stays out, so that bodies which call each other settle.
+  std::set<Key> lending;
+  std::set<Key> keeping;
   std::map<Key, std::vector<Key>> callers;
+  // Every body that is judged, with those it calls or converts, in order.
+  std::map<Key, std::vector<Key>> callees;
+  // The bodies that make each closure.
+  std::map<HirLambdaId, std::vector<Key>> makers;
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
@@ -102,6 +198,7 @@ private:
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
+  std::map<Key, BodyWrites> writes;
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
@@ -221,6 +318,47 @@ private:
     }
   }
 
+  // What a constant runs and the program does not have. No body may be left
+  // out in silence, so each counts as one that could not be checked.
+  void countMissingConstants(RegionCheckReport &result) const {
+    const HirConstantInstances *const constants = schemes.constantInstances();
+    if (!constants)
+      return;
+    for (const auto &one : constants->missingFrom(hir)) {
+      RegionBodyReport body;
+      body.address.kind = MirBodyKind::Function;
+      body.name =
+          "constant " + std::visit(
+                            [](const auto *source) {
+                              return source->name().lexeme + ':' +
+                                     std::to_string(source->name().line);
+                            },
+                            one.source);
+      body.verdict = RegionVerdict::Unsupported;
+      body.unsupported["a body that only a constant runs, without MIR"] = 1;
+      result.bodies.push_back(std::move(body));
+      ++result.programBodies;
+    }
+  }
+
+  void nameUninstantiated(RegionCheckReport &result) const {
+    std::unordered_set<const void *> made;
+    for (const HirFunctionInstance &one : hir.functionInstances())
+      made.insert(one.source);
+    for (const HirConstructorInstance &one : hir.constructorInstances())
+      made.insert(one.source);
+    for (const HirDestructorInstance &one : hir.destructorInstances())
+      made.insert(one.source);
+    for (const GenericBody &body : schemes.genericBodies())
+      if (std::ranges::none_of(body.sources, [&](const void *source) {
+            return source && made.contains(source);
+          }))
+        result.uninstantiated.push_back(
+            body.name + " (" + std::string(body.place->source.text()) + ":" +
+            std::to_string(body.place->line) + ")");
+    std::ranges::sort(result.uninstantiated);
+  }
+
   // From the program's own tables, so that a body the loop above misses shows.
   void countBodies(RegionCheckReport &result) const {
     const auto count = [&](const MirBody &body, const char *skipped = nullptr) {
@@ -299,7 +437,6 @@ private:
   }
 
   std::vector<Key> calleesFirst() {
-    std::map<Key, std::vector<Key>> callees;
     std::vector<Key> all;
     for (const MirBodyAddress &address : enumerateMirBodyAddresses(program)) {
       const MirBody *body = findMirBody(program, address);
@@ -319,6 +456,23 @@ private:
           if (instruction.constructorTarget)
             list.emplace_back(MirBodyKind::Constructor,
                               *instruction.constructorTarget);
+          // What a function needs also counts where it becomes a callable.
+          if (instruction.functionPointerFunctionTarget)
+            list.emplace_back(MirBodyKind::Function,
+                              *instruction.functionPointerFunctionTarget);
+          if (instruction.functionPointerLambdaTarget)
+            list.emplace_back(MirBodyKind::Lambda,
+                              *instruction.functionPointerLambdaTarget);
+          if (instruction.nativeCallbackAdapter)
+            if (const auto *adapter = program.findNativeCallbackAdapter(
+                    *instruction.nativeCallbackAdapter))
+              list.emplace_back(MirBodyKind::Function, adapter->target);
+          // Making a closure does not run it.
+          if (instruction.lambdaTarget &&
+              instruction.kind == MirInstructionKind::Call)
+            list.emplace_back(MirBodyKind::Lambda, *instruction.lambdaTarget);
+          else if (instruction.lambdaTarget)
+            makers[*instruction.lambdaTarget].push_back(key);
         }
       std::sort(list.begin(), list.end());
       list.erase(std::unique(list.begin(), list.end()), list.end());
@@ -349,7 +503,8 @@ private:
 
   // Whether callers read the body's inferred relations.
   bool publishes(const Key &key) const {
-    if (key.first == MirBodyKind::Constructor)
+    if (key.first == MirBodyKind::Constructor ||
+        key.first == MirBodyKind::Lambda)
       return true;
     if (key.first != MirBodyKind::Function)
       return false;
@@ -425,23 +580,37 @@ private:
   // Where an instruction is written. Compiler-made ones have no place of their
   // own; `near` then takes that of the closest one after it in its block,
   // which is the operation its value is for, or of the closest one before it.
-  std::optional<SourceSpan> sourceOf(const MirBody &body, MirInstructionId id,
+  std::optional<SourceSpan> sourceOf(const Key &key, MirInstructionId id,
                                      bool near = false) const {
-    if (!body.sourceDebug.tables || id == 0)
+    const MirBody &body = *findMirBody(
+        program, MirBodyAddress{.kind = key.first, .owner = key.second});
+    const HirBody *const source = writtenBody(key);
+    if (!source || id == 0)
       return std::nullopt;
     const auto written =
         [&](const MirInstruction &one) -> std::optional<SourceSpan> {
-      const auto find = [&](const std::vector<SourceDebugAnchor> &anchors,
-                            std::size_t wanted) -> std::optional<SourceSpan> {
-        for (const SourceDebugAnchor &anchor : anchors)
-          if (wanted != 0 && anchor.id == wanted &&
-              !anchor.source.source.empty())
-            return anchor.source;
-        return std::nullopt;
+      const auto of = [&](const auto &rows, std::size_t wanted,
+                          const auto &place) -> std::optional<SourceSpan> {
+        const auto row = std::ranges::find_if(
+            rows, [&](const auto &one) { return one.id == wanted; });
+        if (wanted == 0 || row == rows.end() || !row->source)
+          return std::nullopt;
+        const std::optional<SourceSpan> found = place(*row->source);
+        return found && !found->source.empty() ? found : std::nullopt;
       };
-      if (auto value = find(body.sourceDebug.tables->values, one.hirValue))
+      if (auto value =
+              of(source->values, one.hirValue, [](const Expr &expression) {
+                const auto &origin = expression.writtenOrigin();
+                return origin ? std::optional(*origin) : std::nullopt;
+              }))
         return value;
-      return find(body.sourceDebug.tables->statements, one.hirStatement);
+      return of(source->statements, one.hirStatement,
+                [](const Stmt &statement) -> std::optional<SourceSpan> {
+                  // Somewhere in a block is no place.
+                  if (statement.stmtKind() == StmtKind::BlockStmt)
+                    return std::nullopt;
+                  return statement.extent();
+                });
     };
     for (const MirBlock &block : body.blocks)
       for (std::size_t i = 0; i < block.instructions.size(); ++i) {
@@ -524,9 +693,12 @@ private:
 
     auto start = Clock::now();
     const GeneratedBody generated =
-        generateBody(hir, program, types, address, inferred);
+        generateBody(hir, program, types, address, inferred, lending,
+                     sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
     const Problem &problem = generated.problem;
+    if (digests)
+      report.constraints = digest(problem);
     report.points = problem.pointCount;
     report.regions = problem.regions.size();
     report.flows = problem.flows.size();
@@ -534,19 +706,24 @@ private:
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
     if (key.first == MirBodyKind::Function ||
-        key.first == MirBodyKind::Constructor) {
+        key.first == MirBodyKind::Constructor ||
+        key.first == MirBodyKind::Lambda) {
       const SignatureShape *signature = generated.signature;
       signatures[key] = signature;
-      // A pointer in the result can hide what a body does with it, too.
-      if (!signature || signature->mayRelate() ||
-          (signature->result && !signature->result->regions.empty()))
+      if (!signature || signature->mayBeDoubted())
         relating.insert(key);
     }
+    // What a callee needs is only found if a change of it brings this body
+    // back.
+    for (const Key &callee : generated.withoutNeeds)
+      if (callees.contains(callee) &&
+          !std::ranges::binary_search(callees[key], callee))
+        ++report.unsupported["a call of a body that was not expected"];
     if (problem.blocks.empty())
       ++report.unsupported["a body without code to follow"];
 
     start = Clock::now();
-    const Solution solution = solve(problem);
+    Solution solution = solve(problem);
     report.solveMicroseconds += since(start);
     report.nodeVisits += solution.nodeVisits;
     start = Clock::now();
@@ -555,13 +732,17 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
+      const auto thread = generated.threadLocals.find(conflict.loan);
       report.errors.push_back(
-          {.message = std::string(access.what) + " (i" +
-                      std::to_string(access.instruction) +
+          {.message = (thread == generated.threadLocals.end()
+                           ? std::string(access.what)
+                           : "the end of the thread that '" + thread->second +
+                                 "' belongs to") +
+                      " (i" + std::to_string(access.instruction) +
                       ") conflicts with a borrow made at i" +
                       std::to_string(generated.loans[conflict.loan]),
            .instruction = access.instruction,
-           .source = sourceOf(body, access.instruction),
+           .source = sourceOf(key, access.instruction),
            .path = explain(generated, conflict.path)});
       RegionCheckError &error = report.errors.back();
       // A compiler-made operand is written where its operation is; what a
@@ -569,14 +750,21 @@ private:
       const AccessKind kind = problem.accesses[conflict.access].kind;
       if (!error.source && kind != AccessKind::End &&
           kind != AccessKind::EndBody && access.what != "a destructor")
-        error.source = sourceOf(body, access.instruction, true);
+        error.source = sourceOf(key, access.instruction, true);
       error.kind = kindOf(generated, conflict);
-      error.borrow = sourceOf(body, generated.loans[conflict.loan], true);
+      error.borrow = sourceOf(key, generated.loans[conflict.loan], true);
       if (!error.borrow)
         error.borrow = declarationOf(key);
       if (!error.source)
         error.source = error.borrow;
     }
+    // LC-5: by hand, such an element borrows the cursor after all.
+    const bool excused =
+        generated.excused &&
+        std::erase_if(solution.missing, [&](const MissingRelation &missing) {
+          return std::pair{missing.longer, missing.shorter} ==
+                 *generated.excused;
+        }) != 0;
     // Conflicts stand whatever a callee without its body needs.
     std::vector<RegionCheckError> certain = report.errors;
     std::vector<std::optional<Relation>> about(report.errors.size());
@@ -593,12 +781,8 @@ private:
         report.unsupported.size() == 1 &&
         report.unsupported.contains(std::string(missingCalleeBody));
     std::set<Relation> provable;
-    if (lacksCallee && !solution.missing.empty()) {
-      InferredTable needs = inferred;
-      for (const auto &[callee, relations] : generated.missingNeeds)
-        needs.insert_or_assign(callee, relations);
-      provable = mostProvable(key, needs);
-    }
+    if (lacksCallee && !solution.missing.empty())
+      provable = mostProvable(key, inferred);
     for (const MissingRelation &missing : solution.missing)
       if (!proven.contains({missing.longer, missing.shorter})) {
         // A virtual method has no callers to ask. What its type arguments
@@ -611,7 +795,7 @@ private:
                                "its type arguments"];
         else {
           const Relation relation{missing.longer, missing.shorter};
-          relationError(key, body, generated, missing, report);
+          relationError(key, generated, missing, report);
           about.emplace_back(relation);
           if (!provable.contains(relation)) {
             certain.push_back(report.errors.back());
@@ -648,6 +832,13 @@ private:
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
+    if (!generated.lends || excused ||
+        report.verdict != RegionVerdict::Accepted)
+      keeping.insert(key);
+    if (keeping.contains(key))
+      lending.erase(key);
+    else
+      lending.insert(key);
   }
 
   // LC-7: records a relation the callers must provide, if the signature
@@ -665,7 +856,8 @@ private:
         return;
     } else {
       if (shorter == generated.positionOf.end() ||
-          !generated.signature->inferableOutlives(shorter->second))
+          !generated.signature->inferableOutlives(longer->second,
+                                                  shorter->second))
         return;
       relation.second = shorter->second;
     }
@@ -677,15 +869,19 @@ private:
   // The relations a body can count on if the functions it calls need `needs`,
   // and its own callers provide what that asks of them. A callee without its
   // body that `needs` does not list could need everything.
+  // Callees without a body need all they could.
   std::set<Relation> mostProvable(const Key &key, const InferredTable &needs) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
-    GeneratedBody generated = generateBody(hir, program, types, address, needs);
+    GeneratedBody generated =
+        generateBody(hir, program, types, address, needs, lending,
+                     sourceBody(key), writesOf(key));
     if (std::ranges::any_of(generated.missingNeeds, [&](const auto &callee) {
           return !needs.contains(callee.first);
         })) {
       InferredTable all = needs;
       all.insert(generated.missingNeeds.begin(), generated.missingNeeds.end());
-      generated = generateBody(hir, program, types, address, all);
+      generated = generateBody(hir, program, types, address, all, lending,
+                               sourceBody(key), writesOf(key));
     }
     RegionBodyReport report;
     for (const MissingRelation &missing : solve(generated.problem).missing)
@@ -755,6 +951,88 @@ private:
     return "conflict";
   }
 
+  const HirBody *writtenBody(const Key &key) const {
+    if (const HirBody *body = sourceBody(key))
+      return body;
+    const auto &classes = hir.classInstances();
+    const HirClassInstance *const owner =
+        key.second && key.second <= classes.size() ? &classes[key.second - 1]
+                                                   : nullptr;
+    switch (key.first) {
+    case MirBodyKind::Module:
+      return &hir.module();
+    case MirBodyKind::FieldInitializers:
+      return owner ? &owner->fieldInitializers : nullptr;
+    case MirBodyKind::StaticFieldInitializers:
+      return owner ? &owner->staticFieldInitializers : nullptr;
+    case MirBodyKind::ThreadLocalInitializer:
+      for (const auto &storage : hir.threadLocalStorage())
+        if (storage.symbol == key.second)
+          return &storage.initializer;
+      return nullptr;
+    default:
+      return nullptr;
+    }
+  }
+
+  // The HIR of a body that has a signature.
+  const HirBody *sourceBody(const Key &key) const {
+    const auto body = [](const auto *instance) {
+      return instance ? &instance->body : nullptr;
+    };
+    switch (key.first) {
+    case MirBodyKind::Function:
+      return body(hir.findFunctionInstance(key.second));
+    case MirBodyKind::Constructor:
+      return body(hir.findConstructorInstance(key.second));
+    case MirBodyKind::Destructor:
+      return body(hir.findDestructorInstance(key.second));
+    case MirBodyKind::Lambda:
+      return body(hir.findLambda(key.second));
+    default:
+      return nullptr;
+    }
+  }
+
+  const BodyWrites &writesOf(const Key &key) {
+    if (const auto known = writes.find(key); known != writes.end())
+      return known->second;
+    using Owner = SchemeOwner::Kind;
+    std::optional<SchemeOwner> owner;
+    if (key.first == MirBodyKind::Function) {
+      if (const auto *function = hir.findFunctionInstance(key.second))
+        owner = {Owner::Function, function->declaration};
+    } else if (key.first == MirBodyKind::Constructor) {
+      const auto *made = hir.findConstructorInstance(key.second);
+      if (made && made->declaration != 0)
+        owner = {Owner::Constructor, made->declaration};
+    } else if (key.first == MirBodyKind::Destructor) {
+      if (const auto *destructor = program.findDestructorInstance(key.second))
+        if (const auto *type = program.findClassInstance(destructor->owner))
+          owner = {Owner::Destructor, type->declaration};
+    } else if (key.first == MirBodyKind::Lambda) {
+      if (const auto *closure = hir.findLambda(key.second))
+        owner = {Owner::Lambda, closure->declaration};
+    }
+    const HirBody *body = sourceBody(key);
+    const HirLambda *closure =
+        key.first == MirBodyKind::Lambda ? hir.findLambda(key.second) : nullptr;
+    return writes
+        .emplace(key, owner && body
+                          ? findWrites(*body, *owner, hir, schemes, closure)
+                          : BodyWrites{})
+        .first->second;
+  }
+
+  // What the analyzer describes in a body and in the closures of its text.
+  void addJudged(const Key &key, WrittenTypes::Judged &judged) {
+    const BodyWrites &own = writesOf(key);
+    judged.insert(own.judged.begin(), own.judged.end());
+    for (const auto &[closure, made] : makers)
+      if (std::ranges::find(made, key) != made.end())
+        addJudged({MirBodyKind::Lambda, closure}, judged);
+  }
+
   // A lifetime that the body's source writes (LC-3).
   // The declarations of functions and classes are the program's own or a
   // namespace-level macro's; both outlive the check, as the analyzer does that
@@ -773,9 +1051,12 @@ private:
     };
     std::optional<std::string> result;
     const auto search = [&](const auto *instance) {
-      if (instance)
-        result = writtenTypes.reason(instance->source, owner(instance->owner),
-                                     instance->body);
+      WrittenTypes::Judged judged;
+      addJudged(key, judged);
+      result = instance ? writtenTypes.reason(instance->source,
+                                              owner(instance->owner),
+                                              instance->body, judged)
+                        : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
       result = writtenTypes.initializerReason(type, body);
@@ -795,6 +1076,16 @@ private:
       }
     if (key.first == MirBodyKind::Module)
       initializers(nullptr, hir.module());
+    // Its text is a part of the body around it, whose names it can use.
+    if (key.first == MirBodyKind::Lambda) {
+      const auto made = makers.find(key.second);
+      if (made == makers.end())
+        result = "a closure without the body around it";
+      else
+        for (const Key &maker : made->second)
+          if (!result)
+            result = written(maker);
+    }
     if (key.first == MirBodyKind::ThreadLocalInitializer)
       for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
         if (storage.symbol == key.second)
@@ -818,11 +1109,15 @@ private:
       if (destructor && destructor->source)
         return tokenSpan(destructor->source->name());
     }
+    if (key.first == MirBodyKind::Lambda) {
+      const auto *lambda = hir.findLambda(key.second);
+      if (lambda && lambda->source)
+        return tokenSpan(lambda->source->bracket());
+    }
     return std::nullopt;
   }
 
-  void relationError(const Key &key, const MirBody &body,
-                     const GeneratedBody &generated,
+  void relationError(const Key &key, const GeneratedBody &generated,
                      const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
     const auto shorter = generated.positionOf.find(missing.shorter);
@@ -839,18 +1134,18 @@ private:
     const MirInstructionId at =
         missing.path.empty() ? 0
                              : generated.flows[missing.path.back()].instruction;
-    std::optional<SourceSpan> source = sourceOf(body, at);
+    std::optional<SourceSpan> source = sourceOf(key, at);
     for (std::size_t i = missing.path.size(); !source && i-- > 0;)
-      source = sourceOf(body, generated.flows[missing.path[i]].instruction);
+      source = sourceOf(key, generated.flows[missing.path[i]].instruction);
     if (!source)
       source = declarationOf(key);
     // Where the borrow comes from: the first step that is written down.
     std::optional<SourceSpan> origin;
     for (std::size_t i = 0; !origin && i < missing.path.size(); ++i)
-      origin = sourceOf(body, generated.flows[missing.path[i]].instruction);
+      origin = sourceOf(key, generated.flows[missing.path[i]].instruction);
     for (std::size_t i = 0; !origin && i < missing.path.size(); ++i)
       origin =
-          sourceOf(body, generated.flows[missing.path[i]].instruction, true);
+          sourceOf(key, generated.flows[missing.path[i]].instruction, true);
     if (!origin)
       origin = declarationOf(key);
     if (!source)
@@ -873,9 +1168,9 @@ private:
 } // namespace
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
-                               RegionSchemeProvider &schemes) {
+                               RegionSchemeProvider &schemes, bool digests) {
   const auto start = Clock::now();
-  RegionCheckReport report = ProgramCheck(hir, mir, schemes).run();
+  RegionCheckReport report = ProgramCheck(hir, mir, schemes, digests).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -1008,14 +1303,12 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " generate-us=" << total.generateMicroseconds
       << " solve-us=" << total.solveMicroseconds
       << " verify-us=" << total.verifyMicroseconds << '\n';
-  if (!report.constantOnly.empty())
-    out << "region-check constant only: bodies=" << report.constantOnly.size()
-        << '\n';
-  std::map<std::string, std::size_t> constants;
-  for (const std::string &name : report.constantOnly)
-    ++constants[name];
-  for (const auto &[name, count] : constants)
-    out << "region-check constant only: " << name << " x" << count << '\n';
+  if (!report.uninstantiated.empty())
+    out << "region-check uninstantiated: " << report.uninstantiated.size()
+        << " generic bodies without a verdict\n";
+  if (everyBody)
+    for (const std::string &name : report.uninstantiated)
+      out << "region-check uninstantiated: " << name << '\n';
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
@@ -1043,7 +1336,13 @@ std::string regionInternalErrors(const RegionCheckReport &report) {
 namespace {
 std::mutex checkedMirMutex;
 std::string checkedMir;
+bool checkedMirWanted = false;
 } // namespace
+
+void keepCheckedMir() {
+  const std::lock_guard lock(checkedMirMutex);
+  checkedMirWanted = true;
+}
 
 std::string checkedMirText() {
   const std::lock_guard lock(checkedMirMutex);
@@ -1071,6 +1370,21 @@ std::string formatPastRefusal(const std::vector<Diagnostic> &overlooked,
   return out.str() + marked(report, "past-refusal ");
 }
 
+namespace {
+// Says all of it on one line: the build may accept the same program.
+std::string refusal(const Diagnostic &error) {
+  std::string text = "refused today: " + error.message + " " + error.code +
+                     " at " + error.primary.source + ":" +
+                     std::to_string(error.primary.line);
+  for (const std::string &hint : error.hints)
+    text += "; " + hint;
+  for (const RelatedDiagnostic &related : error.related)
+    text += "; " + related.span.source + ":" +
+            std::to_string(related.span.line) + ": " + related.message;
+  return text;
+}
+} // namespace
+
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
@@ -1089,8 +1403,7 @@ std::string formatRegionCheck(const FrontendResult &result,
   if (internal)
     reason = "internal error: " + internal->message;
   else if (!report || !result.hirValid) // Or only an abandoned attempt did.
-    reason = first ? "refused today: " + first->message
-                   : "the analysis ended before the check";
+    reason = first ? refusal(*first) : "the analysis ended before the check";
   else if (report->bodies.empty() && report->skipped.contains("omitted"))
     reason = "every body that the program needs was left out";
   if (!reason.empty()) {
@@ -1111,10 +1424,96 @@ bool regionCheckRequested() {
   return std::getenv("GTI_REGION_CHECK") != nullptr;
 }
 
+namespace {
+bool hasWord(const std::string &setting, std::string_view word) {
+  return (',' + setting + ',').find(',' + std::string(word) + ',') !=
+         std::string::npos;
+}
+} // namespace
+
+bool regionRecordsRequested() {
+  const char *const setting = std::getenv("GTI_REGION_CHECK");
+  return setting && hasWord(setting, "records");
+}
+
 void printUnreachedTarget(std::string_view target) {
   if (regionCheckRequested())
     std::cerr << "region-check NOT JUDGED: the build stopped before target "
               << target << '\n';
+}
+
+struct BuildRegionCheck::State {
+  std::string setting;
+  // One analysis can lower a program again; the last MIR counts.
+  std::optional<RegionCheckReport> report;
+  std::string text;
+  bool keepsText = false;
+  std::vector<Diagnostic> overlooked;
+
+  bool asks(std::string_view name) const { return hasWord(setting, name); }
+
+  void inspect(FrontendOptions &options) {
+    keepsText = [] {
+      const std::lock_guard lock(checkedMirMutex);
+      return checkedMirWanted;
+    }();
+    options.inspectMir = [this](RegionSchemeProvider &schemes,
+                                const HirProgram &hir, const MirProgram &mir) {
+      if (keepsText)
+        text = MirPrinter().print(mir);
+      const PhaseTimeScope timeScope("region-check");
+      const UncountedWork uncounted;
+      report = checkRegions(hir, mir, schemes, asks("records"));
+      settleRegionBodies(hir, mir, schemes, *report);
+    };
+  }
+
+  std::set<std::string> print(const FrontendResult &result) {
+    {
+      const std::lock_guard lock(checkedMirMutex);
+      checkedMir = std::move(text);
+    }
+    const RegionCheckReport *checked = report ? &*report : nullptr;
+    std::string message =
+        formatRegionCheck(result, checked, asks("all"), asks("beside-errors"));
+    if (!overlooked.empty())
+      message = formatPastRefusal(overlooked, message);
+    std::cerr << message;
+    const bool judged = !message.starts_with("region-check NOT JUDGED");
+    if (judged && !result.inspectionGap.empty())
+      std::cerr
+          << "region-check NOT JUDGED: what nothing calls or only a constant "
+             "runs: "
+          << result.inspectionGap << '\n';
+    return accountedRegionBodies(judged && result.hirValid ? checked : nullptr);
+  }
+};
+
+BuildRegionCheck::BuildRegionCheck() = default;
+BuildRegionCheck::~BuildRegionCheck() = default;
+
+bool BuildRegionCheck::attach(FrontendOptions &options) {
+  const char *requested = std::getenv("GTI_REGION_CHECK");
+  if (!requested)
+    return false;
+  auto made = std::make_unique<State>();
+  made->setting = requested;
+  // An analysis that overlooks errors says nothing about the program.
+  if (made->asks("second") || made->asks("past-refusals"))
+    return false;
+  state = std::move(made);
+  state->inspect(options);
+  options.inspectionOnly = false;
+  return true;
+}
+
+std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
+  return state->print(result);
+}
+
+void BuildRegionCheck::record(FrontendResult &result, bool part) {
+  if (state->asks("records") && state->report && result.hirValid)
+    std::cerr << recordRegionRows(result, *state->report, part);
 }
 
 std::optional<std::set<std::string>> printRegionCheck(
@@ -1123,7 +1522,6 @@ std::optional<std::set<std::string>> printRegionCheck(
   const char *requested = std::getenv("GTI_REGION_CHECK");
   if (!requested)
     return std::nullopt;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.rawPointerAudit = RawPointerAuditMode::Off;
   options.retainBodyQueryContext = false;
   options.deferPreambleBuild = false;
@@ -1135,24 +1533,17 @@ std::optional<std::set<std::string>> printRegionCheck(
   options.hirExpressions = nullptr;
   options.bodyStore = nullptr;
   options.preambleCache = nullptr;
-  // One analysis can lower a program again; the last MIR counts.
-  std::optional<RegionCheckReport> report;
-  std::string text;
-  ConstantBodies constants;
-  options.onConstantProgram = [&](const HirProgram &program,
-                                  const FunctionDecl *entry) {
-    constants.note(program, entry);
-  };
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    text = MirPrinter().print(mir);
-    report = checkRegions(hir, mir, schemes);
-    settleRegionBodies(hir, mir, *report);
-    report->constantOnly = constants.notIn(hir);
-  };
-  const std::string_view wanted = requested;
-  std::vector<Diagnostic> overlooked;
-  if (wanted.ends_with("past-refusals"))
+  // Only the library's bodies that an artifact reaches are lowered for it, so
+  // only they are judged. A plain check lowers and judges every body.
+  if (options.lowerLibraryReachableOnly)
+    options.trustedBodies = TrustedBodyAnalysis::Reachable;
+  BuildRegionCheck::State state;
+  state.setting = requested;
+  state.inspect(options);
+  // Rows are compared with those of a build's own analysis.
+  if (state.asks("records"))
+    options.inspectionOnly = false;
+  if (state.asks("past-refusals"))
     options.overlook = [&](const Diagnostic &error) {
       static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
                                                       "GTI-S2127"};
@@ -1161,28 +1552,19 @@ std::optional<std::set<std::string>> printRegionCheck(
           std::ranges::find(replaced, error.code) == std::end(replaced))
         return false;
       // One analysis can report an error again.
-      if (std::ranges::none_of(overlooked, [&](const Diagnostic &known) {
+      if (std::ranges::none_of(state.overlooked, [&](const Diagnostic &known) {
             return known.code == error.code && known.message == error.message &&
                    known.primary == error.primary;
           }))
-        overlooked.push_back(error);
+        state.overlooked.push_back(error);
       return true;
     };
-  const FrontendResult result = analyze(options);
-  {
-    const std::lock_guard lock(checkedMirMutex);
-    checkedMir = std::move(text);
-  }
-  const RegionCheckReport *checked = report ? &*report : nullptr;
-  std::string message =
-      formatRegionCheck(result, checked, wanted.starts_with("all"),
-                        wanted.ends_with("beside-errors"));
-  if (!overlooked.empty())
-    message = formatPastRefusal(overlooked, message);
-  std::cerr << message;
-  return accountedRegionBodies(
-      result,
-      message.starts_with("region-check NOT JUDGED") ? nullptr : checked);
+  const UncountedWork uncounted;
+  FrontendResult checked = analyze(options);
+  std::set<std::string> judged = state.print(checked);
+  if (state.asks("records") && state.report && checked.hirValid)
+    std::cerr << recordRegionRows(checked, *state.report, false);
+  return judged;
 }
 
 } // namespace lang

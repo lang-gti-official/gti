@@ -1,12 +1,17 @@
 // Which programs the report of the RFC 0021 check counts as judged.
 #include "gti/frontend.h"
+#include "gti/frontend_work.h"
+#include "gti/mir_printer.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -97,6 +102,37 @@ GTI_UNIT_TEST(region_check_past_refusals) {
   return 1;
 }
 
+// The analysis of an instance finds some of these errors. With one overlooked
+// the instances still count as lowered, and otherwise it stays an error.
+GTI_UNIT_TEST(region_check_overlooked_in_instance) {
+  const std::string source =
+      "class Field<T> { public: T item; Field(T item) : item(item) {} };\n"
+      "int first<lifetime a>(int&<a> x) { Field<int&<a>> f{x}; return 1; }\n"
+      "int main() { int n = 1; return first(n); }\n";
+  int failures = 0;
+  for (const bool overlooking : {false, true}) {
+    std::size_t overlooked = 0;
+    FrontendOptions options;
+    if (overlooking)
+      options.overlook = [&](const Diagnostic &error) {
+        overlooked += error.code == "GTI-S2017";
+        return error.code == "GTI-S2017";
+      };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    const bool reported =
+        std::ranges::any_of(result.diagnostics, [](const Diagnostic &error) {
+          return error.code == "GTI-S2017";
+        });
+    if (result.hirValid != overlooking || reported == overlooking ||
+        (overlooked != 0) != overlooking) {
+      std::cerr << "overlooking=" << overlooking << " hir=" << result.hirValid
+                << " reported=" << reported << '\n';
+      ++failures;
+    }
+  }
+  return failures;
+}
+
 // An analysis that runs twice over the same syntax reports an error once. That
 // must stay so when nothing is overlooked, and beside what is.
 GTI_UNIT_TEST(region_check_repeated_errors) {
@@ -138,7 +174,6 @@ GTI_UNIT_TEST(region_check_uncalled_borrows) {
     std::optional<RegionCheckReport> report;
     FrontendOptions options;
     options.lowerReachableOnly = true;
-    options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
     options.inspectMir = [&](RegionSchemeProvider &schemes,
                              const HirProgram &hir, const MirProgram &mir) {
       report = checkRegions(hir, mir, schemes);
@@ -162,23 +197,23 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
       "  int get() { return this.value; } };\n"
       "T same<T>(T value) { return value; }\n"
       "void nothing() {}\n"
+      "int never() { return 4; }\n"
       "int part() { return same<int>(1) + same<Held>(Held(2)).get(); }\n"
       "int main() { nothing(); return part() - 3; }\n";
   std::optional<RegionCheckReport> report;
   FrontendOptions options;
   options.lowerReachableOnly = true;
   const FrontendResult built = Frontend(options).analyze("main.gti", source);
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
-    settleRegionBodies(hir, mir, *report);
+    settleRegionBodies(hir, mir, schemes, *report);
   };
   const FrontendResult checked = Frontend(options).analyze("main.gti", source);
   int failures = 0;
   const auto expect = [&](std::string_view missing, std::string_view what) {
     const std::string text =
-        formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
+        formatLinkedBodies(built, accountedRegionBodies(&*report));
     const bool complete = contains(text, " unaccounted=0\n");
     if (complete != missing.empty() ||
         !contains(text, "region-check linked: bodies=") ||
@@ -207,55 +242,21 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
     expect(name, "a program without a verdict");
     report->bodies = saved;
   }
+  // A build after an edit also links a new function that nothing calls yet.
+  FrontendOptions complete;
+  const FrontendResult edited = Frontend(complete).analyze("main.gti", source);
+  if (const std::string text =
+          formatLinkedBodies(edited, accountedRegionBodies(&*report));
+      !contains(text, " unaccounted=0\n") ||
+      !contains(formatLinkedBodies(edited, {}), "NOT JUDGED: never")) {
+    std::cerr << "a function that nothing calls: " << text;
+    ++failures;
+  }
   if (!contains(formatLinkedBodies(built, {}), "NOT JUDGED: main")) {
     std::cerr << "a program that was not judged at all looks clean\n";
     ++failures;
   }
   return failures;
-}
-
-// What only a constant runs is not in the program and has no verdict. The
-// report names it, once for each instance.
-GTI_UNIT_TEST(region_check_constant_only_bodies) {
-  const std::string source =
-      "constexpr T both<T>(T value) { return value; }\n"
-      "constexpr T early<T>(T value) { return value; }\n"
-      "constexpr int plain(int value) { return value; }\n"
-      "class Box<T> { T value; public:\n"
-      "  constexpr Box(T value) : value(value) {}\n"
-      "  constexpr T get() { return this.value; } };\n"
-      "constexpr int many = early<int>(1) + early<int>(2) + plain(3) +\n"
-      "    Box<int>(4).get();\n"
-      "static_assert(both<int>(1) == 1 && both<bool>(true));\n"
-      "int main() { return both<int>(many) - 10; }\n";
-  std::optional<RegionCheckReport> report;
-  ConstantBodies constants;
-  FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
-  options.onConstantProgram = [&](const HirProgram &program,
-                                  const FunctionDecl *entry) {
-    constants.note(program, entry);
-  };
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    report = checkRegions(hir, mir, schemes);
-    report->constantOnly = constants.notIn(hir);
-  };
-  const FrontendResult checked = Frontend(options).analyze("main.gti", source);
-  std::vector<std::string> names;
-  if (report)
-    for (const std::string &name : report->constantOnly)
-      names.push_back(name.substr(0, name.find(" (")));
-  const std::vector<std::string> expected{"both", "constructor Box", "early",
-                                          "get"};
-  if (!checked.canGenerateCode() || names != expected ||
-      !contains(formatRegionReport(*report, false),
-                "region-check constant only: bodies=4\n")) {
-    for (const std::string &name : names)
-      std::cerr << "constant only: " << name << '\n';
-    return 1;
-  }
-  return 0;
 }
 
 namespace {
@@ -266,7 +267,6 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
   std::optional<RegionCheckReport> report;
   FrontendOptions options;
   options.lowerReachableOnly = true;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
@@ -283,6 +283,172 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
 }
 
 } // namespace
+
+// Generic code gets no MIR where nothing instantiates it, and the report says
+// which bodies that leaves without a verdict.
+GTI_UNIT_TEST(region_check_uninstantiated_bodies) {
+  const std::string source = R"(
+T used<T>(T x) { return x; }
+T unused<T>(T x) { return x; }
+int plain() { return 1; }
+class Box<T> {
+public:
+  T item;
+  Box(T item) : item(item) {}
+  T get() { return this.item; }
+  T other() { return this.item; }
+};
+class Never<T> {
+public:
+  int item;
+  Never() : item(1) {}
+  ~Never() {}
+};
+class Plain { public: Plain() {} T of<T>(T x) { return x; } };
+int main() { return used<int>(1) + Box<int>(2).get(); }
+)";
+  int failures = 0;
+  for (const bool inside : {true, false}) {
+    RegionCheckReport report;
+    FrontendOptions options;
+    options.lowerReachableOnly = true;
+    options.inspectionOnly = !inside;
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      report = checkRegions(hir, mir, schemes);
+    };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    std::string names;
+    for (const std::string &one : report.uninstantiated)
+      names += one.substr(0, one.find(' ')) + ' ';
+    const std::string expected = "Box::other Never::constructor "
+                                 "Never::destructor Plain::of unused ";
+    const std::string brief = formatRegionReport(report, false);
+    if (names != expected ||
+        !contains(brief, "uninstantiated: 5 generic bodies") ||
+        contains(brief, "Never::constructor") ||
+        !contains(formatRegionReport(report, true),
+                  "uninstantiated: Never::constructor (")) {
+      std::cerr << (inside ? "in a build: " : "apart: ") << names << '\n';
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+// What only a constant runs is judged like everything else, once for each
+// instance and with what it calls.
+GTI_UNIT_TEST(region_check_constant_instances) {
+  // The use comes in a branch that the evaluation does not take: today's
+  // evaluator refuses every reference that it meets.
+  const std::string wrong = "mut int y = x; int& r = y; y = 5; result = r;";
+  const std::string right = "mut int y = x; int& r = y; result = r; y = 5;";
+  struct Case {
+    std::string_view what, name, before, after;
+  };
+  const Case cases[] = {
+      {"a function", "part", "constexpr int part<T>(int x) {",
+       "constexpr int four = part<int>(4);\n"
+       "int main() { return four - 4; }"},
+      {"a method", "Box::part",
+       "class Box<T> { public: int v; constexpr Box(int v) : v(v) {}\n"
+       "  constexpr int part(int x) {",
+       "};\nconstexpr int four = Box<int>(1).part(4);\n"
+       "int main() { return four - 4; }"},
+      {"a constructor", "Box::constructor",
+       "class Box<T> { public: mut int v = 0;\n  constexpr Box(int x) {",
+       "};\nconstexpr int four = Box<int>(4).v;\n"
+       "int main() { return four; }"},
+      {"static_assert", "part", "constexpr int part<T>(int x) {",
+       "static_assert(part<int>(4) == 4);\nint main() { return 0; }"},
+      // An extent names a constant and cannot call a function itself.
+      {"an array's extent", "part", "constexpr int part<T>(int x) {",
+       "constexpr int two = part<int>(2);\n"
+       "int main() { int[two] values = {0, 0}; return values[0]; }"},
+      {"if constexpr", "part", "constexpr int part<T>(int x) {",
+       "int main() { if constexpr (part<int>(4) == 4) { return 0; }\n"
+       "  return 1; }"},
+      {"consteval", "part", "consteval int part<T>(int x) {",
+       "int main() { return part<int>(4) - 4; }"},
+      {"consteval that nothing calls", "part", "consteval int part(int x) {",
+       "int main() { return 0; }"},
+      {"what an evaluation did not reach", "part",
+       "constexpr int part<T>(int x) {",
+       "constexpr int outer<T>(int x) {\n"
+       "  if (x == 1000) { return part<T>(x); } return x; }\n"
+       "constexpr int four = outer<int>(4);\n"
+       "int main() { return four - 4; }"},
+  };
+  int failures = 0;
+  for (const Case &one : cases)
+    for (const bool unsafe : {true, false}) {
+      const bool constructs = one.name.ends_with("constructor");
+      const std::string source =
+          std::string(one.before) + " mut int result = x; if (x == 1000) { " +
+          (unsafe ? wrong : right) + " } " +
+          (constructs ? "this.v = result;" : "return result;") + " }\n" +
+          std::string(one.after) + "\n";
+      FrontendResult analysed;
+      const auto found = verdictsOf(source, &analysed);
+      const auto body = found.find(std::string(one.name));
+      const std::vector<RegionVerdict> expected{
+          unsafe ? RegionVerdict::Rejected : RegionVerdict::Accepted};
+      // Today's evaluator refuses these two, so nothing has their MIR.
+      if (unsafe && (constructs || one.what == "consteval")) {
+        if (analysed.canGenerateCode()) {
+          std::cerr << one.what << " is evaluated now, so test its verdict\n";
+          ++failures;
+        }
+        continue;
+      }
+      if (!analysed.canGenerateCode() || body == found.end() ||
+          body->second != expected) {
+        std::cerr << one.what << (unsafe ? ", unsafe" : ", safe") << '\n';
+        for (const Diagnostic &diagnostic : analysed.diagnostics)
+          std::cerr << "  " << diagnostic.message << '\n';
+        for (const auto &[name, verdicts] : found)
+          std::cerr << "  " << name << " x" << verdicts.size() << '\n';
+        ++failures;
+      }
+    }
+  return failures;
+}
+
+// A closure cannot run in a constant today. When it can, its body has to be
+// judged as well.
+GTI_UNIT_TEST(region_check_constant_closure_refused) {
+  FrontendResult analysed;
+  (void)verdictsOf("constexpr int apply<F>(F f) { return f(4); }\n"
+                   "constexpr int four = apply([](int x) -> int {\n"
+                   "  return x; });\n"
+                   "int main() { return four - 4; }\n",
+                   &analysed);
+  return analysed.canGenerateCode() ? 1 : 0;
+}
+
+// Should the program lack what a constant runs, each such body counts as one
+// that could not be checked.
+GTI_UNIT_TEST(region_check_constant_instances_missing) {
+  std::optional<RegionCheckReport> report;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &) {
+    report = checkRegions(HirProgram(), MirProgram(), schemes);
+  };
+  const FrontendResult checked = Frontend(options).analyze(
+      "main.gti", "constexpr int part<T>(int x) { return x; }\n"
+                  "static_assert(part<int>(4) == 4);\n"
+                  "int main() { return 0; }\n");
+  if (!checked.canGenerateCode() || !report)
+    return 1;
+  const std::string text = formatRegionReport(*report, false);
+  if (contains(text, " unsupported=1 ") && contains(text, " unaccounted=0 ") &&
+      contains(text, "region-check body constant part:1 ") &&
+      contains(text, "a body that only a constant runs, without MIR: 1 "))
+    return 0;
+  std::cerr << text;
+  return 1;
+}
 
 // The constructor of a class for one form of argument needs no arguments to be
 // chosen, so it is judged even if nothing calls it. For a class whose argument
@@ -383,15 +549,14 @@ GTI_UNIT_TEST(region_check_shared_names) {
   FrontendOptions options;
   options.lowerReachableOnly = true;
   const FrontendResult built = Frontend(options).analyze("main.gti", source);
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
-    settleRegionBodies(hir, mir, *report);
+    settleRegionBodies(hir, mir, schemes, *report);
   };
   const FrontendResult checked = Frontend(options).analyze("main.gti", source);
   const auto linked = [&] {
-    return formatLinkedBodies(built, accountedRegionBodies(checked, &*report));
+    return formatLinkedBodies(built, accountedRegionBodies(&*report));
   };
   if (!built.canGenerateCode() || !report) {
     std::cerr << "the program was not analysed\n";
@@ -413,5 +578,342 @@ GTI_UNIT_TEST(region_check_shared_names) {
   report->unjudged.push_back(one->address);
   report->bodies.erase(one);
   expect(" by-declaration=2 unaccounted=2\n", "one without a verdict");
+  return failures;
+}
+
+// Only `--emit-mir` needs the text of the checked program, and that of a large
+// one takes gigabytes.
+GTI_UNIT_TEST(region_check_keeps_no_text) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  setenv("GTI_REGION_CHECK", "1", 1);
+  const auto run = [] {
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    printRegionCheck({}, [&](const FrontendOptions &options) {
+      return Frontend(options).analyze(
+          std::filesystem::current_path() / "text.gti",
+          "int main() { return 0; }", {root / "prelude.gti"}, {}, {root});
+    });
+    return checkedMirText().contains("main");
+  };
+  const bool kept = run();
+  keepCheckedMir();
+  const bool wanted = run();
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  if (kept)
+    std::cerr << "the text is kept for nobody\n";
+  if (!wanted)
+    std::cerr << "the text that was asked for is missing\n";
+  return int(kept) + int(!wanted);
+}
+
+// The analysis for the check looks at no more of the library's bodies than the
+// analysis of the build does. A plain check looks at all of them.
+GTI_UNIT_TEST(region_check_analyses_what_is_reached) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  setenv("GTI_REGION_CHECK", "1", 1);
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto run = [&](FrontendOptions options) {
+    FrontendWorkMetrics work;
+    options.workMetrics = &work;
+    const FrontendResult result = Frontend(options).analyze(
+        std::filesystem::current_path() / "reached.gti", R"(
+import std.vector;
+class Box<T> {
+public:
+  mut T value;
+  Box(T value) : value(value) {}
+  int uncalled() { return 1; }
+};
+int alone() { return Box<int>(1).value; }
+int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
+)",
+        {root / "prelude.gti"}, {}, {root});
+    if (!result.canGenerateCode())
+      throw std::runtime_error(result.diagnostics.empty()
+                                   ? "the program is not valid"
+                                   : result.diagnostics.front().message);
+    return std::pair{work.semanticDeferredBodies,
+                     work.semanticAnalyzedDeferredBodies};
+  };
+  int failures = 0;
+  for (const bool artifact : {true, false}) {
+    FrontendOptions options;
+    options.lowerLibraryReachableOnly = artifact;
+    std::pair<std::size_t, std::size_t> judged;
+    const auto bodies =
+        printRegionCheck(options, [&](const FrontendOptions &checked) {
+          judged = run(checked);
+          FrontendOptions own = checked;
+          own.workMetrics = nullptr;
+          return Frontend(own).analyze(
+              std::filesystem::current_path() / "text.gti",
+              "int main() { return 0; }", {root / "prelude.gti"}, {}, {root});
+        });
+    if (artifact)
+      options.trustedBodies = TrustedBodyAnalysis::Reachable;
+    const auto built = run(options);
+    std::cerr << (artifact ? "artifact" : "check") << ": deferred "
+              << judged.first << " analysed " << judged.second
+              << ", in the build " << built.first << " and " << built.second
+              << '\n';
+    // A plain check defers nothing, so that every body is judged.
+    if (!bodies || judged.first != built.first ||
+        judged.second > built.second || (judged.first == 0) == artifact)
+      ++failures;
+  }
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  return failures;
+}
+
+// Behind an error that is overlooked, the MIR can still be refused. What the
+// check says of such MIR is shown, marked, when both are asked for.
+GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto run = [&](const char *asked) {
+    setenv("GTI_REGION_CHECK", asked, 1);
+    std::ostringstream text;
+    auto *const errors = std::cerr.rdbuf(text.rdbuf());
+    printRegionCheck({}, [&](const FrontendOptions &options) {
+      return Frontend(options).analyze(
+          std::filesystem::current_path() / "twice.gti",
+          "class Item { public: mut int n = 1; Item() = default;\n"
+          "  void operator+=(Item& other) mut { this.n += other.n; } };\n"
+          "void twice(mut Item& x) { x += x; }\n"
+          "int main() { return 0; }\n",
+          {root / "prelude.gti"}, {}, {root});
+    });
+    std::cerr.rdbuf(errors);
+    return text.str();
+  };
+  const std::string shown = run("all,past-refusals,beside-errors");
+  const std::string hidden = run("all,past-refusals");
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  const bool ok =
+      contains(shown, "region-check NOT JUDGED: refused today: ") &&
+      contains(shown, "past-refusal overlooked GTI-S2017 at line 3") &&
+      contains(shown, "past-refusal NOT JUDGED: internal error: ") &&
+      contains(shown, "beside-error body twice") &&
+      contains(shown, "beside-error reject: "
+                      "kind=mutably-borrowed-while-borrowed function=twice") &&
+      !contains(shown, "region-check body") &&
+      !contains(hidden, "beside-error") && !contains(hidden, "body twice");
+  if (!ok)
+    std::cerr << shown << hidden;
+  return ok ? 0 : 1;
+}
+
+// The check in the build's own analysis leaves the result as it is: the
+// program that is compiled, the messages and the statistics. The constructors
+// that nothing calls are judged all the same.
+GTI_UNIT_TEST(region_check_in_the_build) {
+  const char *outer = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = outer ? outer : "";
+  setenv("GTI_REGION_CHECK", "all", 1);
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  int failures = 0;
+  const auto fail = [&](std::string_view why) {
+    std::cerr << why << '\n';
+    ++failures;
+  };
+  const std::string source = R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+class Box<T> { public: mut T value; Box(T value) : value(value) {} };
+class Uncalled {
+public:
+  mut int kept;
+  Uncalled(int by) : kept(by) {
+    mut int here = by;
+    mut int& alias = here;
+    here = 2;
+    alias = 3;
+    kept = Box<uint8_t>(uint8_t(4)).value == 4 ? 1 : 0;
+  }
+};
+int main() {
+  auto f = [](V<_> v) -> int { return read(v); };
+  int k = 1;
+  return f(V<_>(k)) + Box<int>(1).value - 2;
+}
+)";
+  const auto analyze = [&](BuildRegionCheck *check, FrontendWorkMetrics &work) {
+    FrontendOptions options;
+    options.lowerReachableOnly = true;
+    options.lowerLibraryReachableOnly = true;
+    options.trustedBodies = TrustedBodyAnalysis::Reachable;
+    options.workMetrics = &work;
+    if (check && !check->attach(options))
+      fail("the check does not apply");
+    return Frontend(options).analyze(
+        std::filesystem::current_path() / "own.gti", source,
+        {root / "prelude.gti"}, {}, {root});
+  };
+  FrontendWorkMetrics plainWork, checkedWork;
+  BuildRegionCheck check;
+  const WorkCensus start = workCensus();
+  const FrontendResult plain = analyze(nullptr, plainWork);
+  const WorkCensus middle = workCensus();
+  const FrontendResult checked = analyze(&check, checkedWork);
+  const WorkCensus end = workCensus();
+  for (std::size_t kind = 0; kind < end.counts.size(); ++kind)
+    if (middle.counts[kind] - start.counts[kind] !=
+        end.counts[kind] - middle.counts[kind])
+      fail("the work counts differ: " + std::to_string(kind));
+  std::ostringstream text;
+  auto *const errors = std::cerr.rdbuf(text.rdbuf());
+  check.print(checked);
+  std::cerr.rdbuf(errors);
+  if (outer)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  if (!plain.canGenerateCode() || !checked.canGenerateCode())
+    fail("the program is not valid");
+  if (MirPrinter().print(plain.mir) != MirPrinter().print(checked.mir))
+    fail("the MIR to compile differs");
+  if (plain.hir.constructorInstances().size() !=
+          checked.hir.constructorInstances().size() ||
+      plain.hir.functionInstances().size() !=
+          checked.hir.functionInstances().size())
+    fail("the build has an instance that only the check needs");
+  if (plain.diagnostics.size() != checked.diagnostics.size())
+    fail("the messages differ");
+  if (plainWork.hirFunctionInstances != checkedWork.hirFunctionInstances ||
+      plainWork.semanticAnalyzedDeferredBodies !=
+          checkedWork.semanticAnalyzedDeferredBodies)
+    fail("the statistics differ");
+  if (!contains(text.str(), "body Uncalled::constructor") ||
+      !contains(text.str(), "function=Uncalled::constructor") ||
+      contains(text.str(), "NOT JUDGED"))
+    fail(text.str());
+  return failures;
+}
+
+// Whatever the program itself says is judged in the build, though nothing
+// calls it. Only instances exist of what is generic. The build leaves out
+// copies of field initializers of the standard library's classes, which no
+// code runs and the library's own check judges.
+GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
+  const char *outer = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = outer ? outer : "";
+  setenv("GTI_REGION_CHECK", "all", 1);
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const std::string wrong = "mut int v = 1; int& q = v; v = 2; ";
+  const std::string source =
+      "import std.string;\n"
+      "int uncalled() { " +
+      wrong +
+      "return q; }\n"
+      "class User { public: mut int k = 0; User() = default;\n"
+      "  int method() { " +
+      wrong +
+      "return q; }\n"
+      "  static int fixed() { " +
+      wrong +
+      "return q; } };\n"
+      "class Made { public: mut int k = 0; Made() { " +
+      wrong +
+      "this.k = q; } };\n"
+      "class Ended { public: mut int k = 0; Ended() = default;\n"
+      "  ~Ended() { " +
+      wrong +
+      "this.k = q; } };\n"
+      "class Lambda { public: int n = []() { " +
+      wrong +
+      "return q; }(); };\n"
+      "class Text { public: std::string_view s = std::string(\"x\").view(); "
+      "};\n"
+      "class TextMade { public: std::string_view s = "
+      "std::string(\"x\").view(); TextMade() {} };\n"
+      "class Box<T> { public: mut int k = 0; Box() = default;\n"
+      "  Box(T x) { " +
+      wrong +
+      "this.k = q; }\n"
+      "  int never() { " +
+      wrong +
+      "return q; } };\n"
+      "T generic<T>(T x) { " +
+      wrong +
+      "int z = q; return x; }\n"
+      "int instance() { return generic<int>(1) + Box<int>(1).k; }\n"
+      "int main() { return 0; }\n";
+  FrontendOptions options;
+  options.lowerReachableOnly = true;
+  options.lowerLibraryReachableOnly = true;
+  options.trustedBodies = TrustedBodyAnalysis::Reachable;
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2045" || error.code == "GTI-S2017";
+  };
+  BuildRegionCheck check;
+  int failures = check.attach(options) ? 0 : 1;
+  const FrontendResult checked =
+      Frontend(options).analyze(std::filesystem::current_path() / "own.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  std::ostringstream text;
+  auto *const errors = std::cerr.rdbuf(text.rdbuf());
+  check.print(checked);
+  std::cerr.rdbuf(errors);
+  if (outer)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  for (const std::string_view name :
+       {"uncalled", "User::method", "User::fixed", "Made::constructor",
+        "Ended::destructor", "closure-1", "TextMade::constructor",
+        "Box::constructor", "generic"})
+    if (!contains(text.str(), "function=" + std::string(name) + " ")) {
+      std::cerr << "not rejected: " << name << '\n';
+      ++failures;
+    }
+  // Not decided: the end of a temporary in an initializer outside of any
+  // constructor.
+  for (const std::string_view name : {"Text::fields", "TextMade::fields"}) {
+    const std::string report = text.str();
+    const std::size_t at = report.find("body " + std::string(name) + " ");
+    if (at == std::string::npos ||
+        !contains(report.substr(at, report.find('\n', at) - at),
+                  ": unsupported ")) {
+      std::cerr << "judged otherwise: " << name << '\n';
+      ++failures;
+    }
+  }
+  if (contains(text.str(), "NOT JUDGED") || failures != 0) {
+    std::cerr << text.str();
+    ++failures;
+  }
   return failures;
 }

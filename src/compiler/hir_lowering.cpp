@@ -46,8 +46,10 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
-        uncalledConstructors(scope.uncalledConstructors),
+        inspectsApart(scope.inspectsApart),
+        beforeInspected(std::move(scope.beforeInspected)),
         retainMadeSyntax(scope.retainMadeSyntax),
+        overlook(std::move(scope.overlook)),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         recordDemands(scope.recordDemands),
@@ -287,10 +289,108 @@ public:
         output.borrowChecked = std::move(prefix);
     }
     finishDemands(reachable);
+    if (inspectsApart && output.program.valid_)
+      lowerInspected(source);
     return std::move(output);
   }
 
 private:
+  // What HirLoweringScope::inspectsApart asks for. It starts from the finished
+  // program and gives everything that it changes back.
+  void lowerInspected(const Program &source) {
+    const PhaseTimeScope timeScope("region-check-extra-hir");
+    const UncountedWork uncounted;
+    if (beforeInspected)
+      beforeInspected();
+    const InstanceCounts before = instanceCounts();
+    HirProgram finished = output.program;
+    HirLoweringResult kept = std::exchange(
+        output, HirLoweringResult{.program = std::move(output.program)});
+    auto *const expressions = std::exchange(expressionCache, nullptr);
+    auto *const lowerings = std::exchange(reuse, nullptr);
+    const bool demanded = std::exchange(recordDemands, false);
+    inspectsEveryBody = true;
+    const StmtList &declarations = source.declarations();
+    if (completeDeclarations)
+      for (const auto &[first, count] : *completeDeclarations)
+        for (std::size_t index = first;
+             index < std::min(declarations.size(), first + count); ++index)
+          seedDeclaration(declarations[index], std::nullopt);
+    else
+      seedDeclarations(declarations, std::nullopt);
+    processPendingInstances();
+    lowerConstantInstances();
+    inspectsEveryBody = false;
+    recordDemands = demanded;
+    reuse = lowerings;
+    expressionCache = expressions;
+    HirLoweringResult made = std::exchange(output, std::move(kept));
+    output.program = std::move(finished);
+    const auto after = [&] {
+      std::swap(output.program, made.program);
+      const InstanceCounts counts = instanceCounts();
+      std::swap(output.program, made.program);
+      return counts;
+    }();
+    const bool complete =
+        lifecycleValid && made.requiredSemanticBodies.empty() &&
+        !hasErrorDiagnostics(made.diagnostics) &&
+        verifyHirProgramPlans(*baseModel, made.program).valid();
+    lifecycleValid = true;
+    if (before == after && complete)
+      return;
+    if (complete)
+      output.inspected = std::move(made.program);
+    else
+      output.inspectionGap = made.diagnostics.empty()
+                                 ? "they could not be lowered"
+                                 : made.diagnostics.front().message;
+  }
+
+  // With what they call, which can be more than an evaluation needed. What
+  // cannot be lowered is missing from the program, and the inspection says so.
+  void lowerConstantInstances() {
+    const HirConstantInstances *const constants =
+        instanceProvider->constantInstances();
+    // Lowering one can evaluate more.
+    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {
+      const HirConstantInstances::Instance one = constants->all()[i];
+      std::optional<HirClassInstanceId> owner;
+      if (one.owner.kind == SemanticType::Class)
+        owner = enqueueClass(one.owner);
+      if (const auto *function =
+              std::get_if<const FunctionDecl *>(&one.source)) {
+        if (const FunctionInfo *info = baseModel->findFunction(**function))
+          (void)enqueueFunction(*info, one.owner.arguments,
+                                one.owner.valueArguments, one.types, one.values,
+                                one.returnType, one.parameterTypes);
+      } else if (const auto *constructor =
+                     std::get_if<const ConstructorDecl *>(&one.source)) {
+        if (const ConstructorInfo *info =
+                baseModel->findConstructor(**constructor))
+          (void)enqueueConstructor({.constructor = info->id,
+                                    .declaration = *constructor,
+                                    .constructedType = one.owner,
+                                    .typeArguments = one.types,
+                                    .valueArguments = one.values,
+                                    .parameterTypes = one.parameterTypes,
+                                    .borrowOrigin = one.borrowOrigin,
+                                    .borrowArgument = one.borrowParameter,
+                                    .borrowAccess = one.borrowAccess,
+                                    .borrowArguments = one.borrowParameters});
+      } else if (owner &&
+                 std::holds_alternative<const DestructorDecl *>(one.source)) {
+        (void)enqueueDestructor(*owner);
+      }
+      processPendingInstances();
+    }
+  }
+
+  // Values that hold syntax exist only where the compiler runs the code.
+  [[nodiscard]] bool lowersSyntax() const {
+    return constantClosure || inspectsEveryBody;
+  }
+
   using DemandKind = HirDemandTrace::Kind;
   using DemandRoot = HirDemandTrace::Root;
   using DemandNode = HirDemandTrace::Node;
@@ -831,7 +931,7 @@ private:
     // Syntax capabilities are request-local compile-time values, not dormant
     // runtime layouts. Full declaration discovery must not publish them merely
     // because an imported library exports a procedural macro.
-    if (!constantClosure && baseModel->containsProceduralSyntax(resolvedType))
+    if (!lowersSyntax() && baseModel->containsProceduralSyntax(resolvedType))
       return std::nullopt;
     // These trusted declarations establish primitive identities in semantics;
     // they have no nominal class representation or executable lifecycle.
@@ -973,7 +1073,7 @@ private:
                   std::vector<SemanticType> parameterTypes,
                   std::optional<SourceSpan> site = std::nullopt) {
     if (declaration.macroExpansion &&
-        !(constantClosure && declaration.declaration &&
+        !(lowersSyntax() && declaration.declaration &&
           declaration.declaration->isProceduralMacro()))
       return 0;
     const auto syntaxType = [&](const SemanticType &type) {
@@ -983,7 +1083,7 @@ private:
         declaration.ownerClass
             ? baseModel->findClassType(declaration.ownerClass)
             : nullptr;
-    if (!constantClosure &&
+    if (!lowersSyntax() &&
         ((ownerInfo && ownerInfo->containsSyntax) ||
          (declaration.declaration &&
           declaration.declaration->isProceduralMacro()) ||
@@ -1887,7 +1987,7 @@ private:
           seedConcreteDeclarationType(parameter);
         }
       }
-      if (info == nullptr || function->isConsteval() ||
+      if (info == nullptr || (function->isConsteval() && !inspectsEveryBody) ||
           !info->genericParameters.empty()) {
         return;
       }
@@ -1908,7 +2008,7 @@ private:
         for (const SemanticType &parameter : info->parameterTypes) {
           seedConcreteDeclarationType(parameter);
         }
-        if (packageConstructors || uncalledConstructors)
+        if (packageConstructors || inspectsEveryBody)
           seedPackageConstructor(*constructor, *info);
       }
       return;
@@ -1918,11 +2018,31 @@ private:
     // visitation order, and class statics share the module body with globals.
   }
 
+  // The references that an object keeps in its fields, bases and parts.
+  std::size_t storedReferences(HirClassInstanceId id, std::size_t depth = 0) {
+    if (depth == 16)
+      return 0;
+    std::vector<SemanticType> parts;
+    for (const auto &base : output.program.classes[id - 1].bases)
+      parts.push_back(base.type);
+    for (const auto &field : output.program.classes[id - 1].fields)
+      parts.push_back(field.info.type);
+    std::size_t count = 0;
+    for (const SemanticType &part : parts)
+      if (part.kind == SemanticType::Reference)
+        ++count;
+      else if (part.kind == SemanticType::Class)
+        if (const auto nested = enqueueClass(part))
+          count += storedReferences(*nested, depth + 1);
+    return count;
+  }
+
   // An application may construct what its package never does.
   void seedPackageConstructor(const ConstructorDecl &declaration,
                               const ConstructorInfo &info) {
     const ClassTypeInfo *owner = baseModel->findClassType(info.owner);
-    if (std::any_of(info.parameterTypes.begin(), info.parameterTypes.end(),
+    if (!lowersSyntax() &&
+        std::any_of(info.parameterTypes.begin(), info.parameterTypes.end(),
                     [&](const SemanticType &type) {
                       return baseModel->containsProceduralSyntax(type);
                     }))
@@ -1931,7 +2051,7 @@ private:
         info.compilerPrivate || info.parameterPack ||
         !info.genericParameters.empty())
       return;
-    if (!uncalledConstructors &&
+    if (!inspectsEveryBody &&
         (info.kind != ConstructorKind::Ordinary || info.borrowParameter ||
          !info.borrowParameters.empty() || info.completeBorrow))
       return;
@@ -1939,7 +2059,7 @@ private:
     const SemanticType type =
         SemanticType::classType(info.owner, owner->genericArgumentPatterns);
     const auto instance = enqueueClass(type);
-    if (!instance || (!uncalledConstructors &&
+    if (!instance || (!inspectsEveryBody &&
                       output.program.classes[*instance - 1].polymorphic))
       return;
     // Package and edited bodies can be checked before any construction
@@ -1955,7 +2075,9 @@ private:
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = *info.borrowParameter;
       construction.borrowAccess = info.borrowAccess;
-      construction.borrowArguments = info.borrowParameters;
+      // As in a source call: one stored reference names its first supplier.
+      if (!inspectsEveryBody || storedReferences(*instance) != 1)
+        construction.borrowArguments = info.borrowParameters;
     } else if (info.completeBorrow &&
                !info.completeBorrow->dependencies.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
@@ -2183,12 +2305,6 @@ private:
            .symbol = step.symbol,
            .ownerClass = ownerClass,
            .requiresActiveCleanup = step.requiresActiveCleanup,
-           .nativeRetirement = step.requiresNativeRetirement
-                                   ? std::optional{dropTypeFor(info->type)}
-                                   : std::nullopt,
-           .sourceCleanup = step.requiresSourceCleanup
-                                ? std::optional{dropTypeFor(info->type)}
-                                : std::nullopt,
            .binding = binding,
            .initializer = initializer,
            .statement = statement,
@@ -2820,10 +2936,12 @@ private:
   static constexpr const char *libraryInstanceNote =
       "Reported inside this library instance.";
 
-  void appendInstanceDiagnostics(std::vector<Diagnostic> diagnostics,
+  // Whether an error remains that `overlook` does not cover.
+  bool appendInstanceDiagnostics(std::vector<Diagnostic> diagnostics,
                                  const std::optional<SourceSpan> &site,
                                  const RequestOrigin &provenance) {
     const auto &origin = provenance.first;
+    bool failed = false;
     for (Diagnostic &diagnostic : diagnostics) {
       const auto &request = origin ? origin : site;
       // A failed library assertion is an explicit contract at the library
@@ -2869,9 +2987,13 @@ private:
         diagnostic.related.push_back(
             {*origin, "First required by this non-generic use."});
       }
+      if (overlook && overlook(diagnostic))
+        continue;
+      failed |= diagnostic.severity == DiagnosticSeverity::Error;
       if (!reanchored || !mergeLibraryReport(diagnostic))
         output.diagnostics.push_back(std::move(diagnostic));
     }
+    return failed;
   }
 
   // Re-anchoring moves each internal failure of a library request to the site
@@ -2956,14 +3078,10 @@ private:
     lifecycleValid =
         lifecycleValid && analysis->model.verifySourceDebug().empty();
     retainInstanceSymbols(analysis->model);
-    if (std::any_of(analysis->diagnostics.begin(), analysis->diagnostics.end(),
-                    [](const Diagnostic &diagnostic) {
-                      return diagnostic.severity == DiagnosticSeverity::Error;
-                    }))
+    if (appendInstanceDiagnostics(std::move(analysis->diagnostics),
+                                  snapshot.instantiationSite,
+                                  functionDiscoveryDepths[id - 1].origin))
       failedFunctionAnalyses.insert(id);
-    appendInstanceDiagnostics(std::move(analysis->diagnostics),
-                              snapshot.instantiationSite,
-                              functionDiscoveryDepths[id - 1].origin);
     SemanticInstanceAnalysis *result = analysis.get();
     functionAnalyses.emplace(id, std::move(analysis));
     return result;
@@ -5970,6 +6088,24 @@ private:
     }
     return orderedArguments(arguments, parameterTypes, body,
                             explicitArgumentCount, ephemeralBorrowArguments);
+  }
+
+  // A result that borrows from a temporary borrows the object that the
+  // statement ends, so the call must not work on a copy of it. The temporary
+  // then ends as one with a destructor does, also if its cleanup is empty.
+  [[nodiscard]] CallReceiverMode receiverModeOf(const HirValue &call,
+                                                HirValueId receiver,
+                                                CallReceiverMode mode,
+                                                const HirBody &body) const {
+    const HirValue *owner = body.findValue(receiver);
+    return mode == CallReceiverMode::Value && owner != nullptr &&
+                   owner->info.type.kind == SemanticType::Class &&
+                   owner->info.category == ValueCategory::Value &&
+                   !owner->info.traits.containsBorrowedState &&
+                   call.info.traits.containsBorrowedState &&
+                   call.borrowOrigin == BorrowOriginKind::Receiver
+               ? CallReceiverMode::FreshTemporaryRead
+               : mode;
   }
 
   [[nodiscard]] std::optional<HirCallReceiver>
@@ -9257,8 +9393,9 @@ private:
       if (plannedArguments && supportedReceiver) {
         HirCallPlan plan;
         if (callReceiver) {
-          plan.receiver = orderedReceiver(*callReceiver, receiverMutability,
-                                          receiverMode, body);
+          plan.receiver = orderedReceiver(
+              *callReceiver, receiverMutability,
+              receiverModeOf(value, *callReceiver, receiverMode, body), body);
           if (!plan.receiver) {
             supportedReceiver = false;
           }
@@ -9468,6 +9605,12 @@ private:
            (resolved->receiverMode == CallReceiverMode::Consuming &&
             resolved->kind != OverloadedOperator::Call));
       const HirValue *receiver = body.findValue(value.operands.front());
+      const CallReceiverMode receiverMode =
+          resolved != nullptr ? receiverModeOf(value, value.operands.front(),
+                                               resolved->receiverMode, body)
+                              : CallReceiverMode::None;
+      const bool borrowsTemporary =
+          resolved != nullptr && receiverMode != resolved->receiverMode;
       const bool borrowedValueReceiver =
           resolved != nullptr &&
           resolved->receiverMode == CallReceiverMode::Value &&
@@ -9485,17 +9628,16 @@ private:
           resolved->receiverMutability == ReceiverMutability::Mutable &&
           (resolved->kind == OverloadedOperator::ShiftLeft ||
            resolved->kind == OverloadedOperator::ShiftRight);
-      if ((freshReceiver || borrowedValueReceiver || explicitConversion ||
-           temporaryArguments || mutableShift) &&
+      if ((freshReceiver || borrowsTemporary || borrowedValueReceiver ||
+           explicitConversion || temporaryArguments || mutableShift) &&
           value.operands.size() >= value.parameterTypes.size() + 1) {
         const HirValueId receiverValue = value.operands.front();
         std::vector<HirValueId> arguments(
             value.operands.end() -
                 static_cast<std::ptrdiff_t>(value.parameterTypes.size()),
             value.operands.end());
-        const std::optional<HirCallReceiver> plannedReceiver =
-            orderedReceiver(receiverValue, resolved->receiverMutability,
-                            resolved->receiverMode, body);
+        const std::optional<HirCallReceiver> plannedReceiver = orderedReceiver(
+            receiverValue, resolved->receiverMutability, receiverMode, body);
         const std::optional<std::vector<HirCallArgument>> plannedArguments =
             orderedArguments(arguments, value.parameterTypes, body,
                              std::numeric_limits<std::size_t>::max(),
@@ -9588,8 +9730,12 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
-  bool uncalledConstructors = false;
+  // While `inspected` is made.
+  bool inspectsEveryBody = false;
+  bool inspectsApart = false;
+  std::function<void()> beforeInspected;
   bool retainMadeSyntax = false;
+  std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;

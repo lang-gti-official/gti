@@ -1881,6 +1881,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::optional<std::string> native = std::nullopt) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
+  if (regionRecordsRequested())
+    identity.add("region-check.rows", regionRulesVersion);
   if (!inputs.standardLibraryBundleDigest.empty())
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
   if (!inputs.projectLibraryBundleDigest.empty())
@@ -5404,8 +5406,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       // generation consumes no link inputs. Always rebuild native inputs and
       // relink a reused object; a requested report/catalog must remain
       // complete.
-      if (!regionCheckRequested() && linkIdentityPlan.hasUnresolvedLibrary &&
-          nativeObjectCache(request) && request.managedOutput() && !library &&
+      if (linkIdentityPlan.hasUnresolvedLibrary && nativeObjectCache(request) &&
+          request.managedOutput() && !library &&
           !request.compilation().program().testSuite &&
           !request.compilation().optimizationOutputs().requested()) {
         std::string error, policyDetail;
@@ -5421,9 +5423,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             result.driverDiagnostic = diagnostic;
             return result;
           }
-          if (auto object = readCompilationObjects(
-                  *objectEntry, *key, codegen.units, result.cache.warning,
-                  false, keepsRecords)) {
+          // The key is noted with the RFC 0021 check too; what it leads to was
+          // not judged.
+          if (auto object = regionCheckRequested()
+                                ? std::nullopt
+                                : readCompilationObjects(*objectEntry, *key,
+                                                         codegen.units,
+                                                         result.cache.warning,
+                                                         false, keepsRecords)) {
             result.compilation.artifact =
                 BackendArtifact{.kind = BackendArtifactKind::Object,
                                 .extension = ".o",
@@ -5661,8 +5668,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         // earlier entry valid. Compile the native inputs and link them again.
         const auto &native = request.nativeInputs();
         const bool relinks =
-            !regionCheckRequested() && object && !library &&
-            !request.compilation().program().testSuite &&
+            object && !library && !request.compilation().program().testSuite &&
             !request.compilation().optimizationOutputs().requested() &&
             (!native.cSources.empty() || !native.cppSources.empty() ||
              !native.libraryFiles.empty() || !native.libraries.empty() ||
@@ -5680,9 +5686,11 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           objectReference =
               request.cache()->root / "object-entry-v1" / *objects;
           std::error_code missing;
+          const bool reuses = !regionCheckRequested();
           const auto producer =
-              !managedPathDiagnostic(*request.managedOutput(), *objectReference,
-                                     false) &&
+              reuses &&
+                      !managedPathDiagnostic(*request.managedOutput(),
+                                             *objectReference, false) &&
                       std::filesystem::is_regular_file(*objectReference,
                                                        missing)
                   ? readTextFile(*objectReference, error)
@@ -5703,7 +5711,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           // only its objects.
           const auto bare =
               request.cache()->root / "compile-object-v2" / *objects;
-          if (!earlier &&
+          if (reuses && !earlier &&
               !managedPathDiagnostic(*request.managedOutput(), bare, false))
             earlier = readCompilationObjects(bare, *objects, codegen.units,
                                              result.cache.warning, false,

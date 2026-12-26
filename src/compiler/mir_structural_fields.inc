@@ -111,7 +111,7 @@ MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
                    returnType, blocks, places, loans, fullExpressions,
                    cleanupBoundaries, dropObligations, failureRecords,
                    programConstantSubstitutions, rangeIterations, referentStores,
-                   values, valueUses, sourceDebug)
+                   values, valueUses, sourceDebug, scopeEnds)
 #define MIR_BODY_ADDRESS_MEMBERS(idOf) kind, idOf(BodyOwner, owner)
 MIR_LABELED_RECORD(MirBodyAddress, MIR_BODY_ADDRESS_MEMBERS)
 #undef MIR_BODY_ADDRESS_MEMBERS
@@ -444,7 +444,7 @@ MIR_LABELED_RECORD(MirProgramInitializationLocal, MIR_PROGRAM_INITIALIZATION_LOC
 MIR_RECEIPT_FIELDS(MirProgramInitializationPlan, units, steps, terminalStep)
 #define MIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
   id, idOf(HostSource, sourceUnit), storageKind, role, idOf(Symbol, symbol), ownerClass, \
-      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      requiresActiveCleanup, binding, \
       storagePlace, entryBlock, storageInitialization, dataInitialization, \
       dataConstant, statement, initializer, fullExpression, locals, \
       nestedFullExpressions

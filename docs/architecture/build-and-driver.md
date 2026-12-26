@@ -71,6 +71,15 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+An artifact that is built from source alone is judged in the build's own
+analysis (`BuildRegionCheck`), which must compile, print and save the same as
+without the check. Constructors that nothing calls are lowered apart for it.
+Those of the library are not: only `second` judges them, so a check of the
+library itself has to use it.
+Every other program gets a second analysis that uses nothing saved. The word
+`second` asks for that one everywhere, to compare the two:
+`scripts/debug/region_check_same_build.py --verdicts`.
+
 | Earlier result | With the check on |
 | --- | --- |
 | Build cache, also when nothing changed | Not used |
@@ -83,8 +92,12 @@ bodies as the first.
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
-A body that runs only while a constant is evaluated gets no verdict. The report
-names it under `constant only`.
+Generic code that nothing instantiates has no body to judge. The report counts it
+as `uninstantiated`, and `all` names each one. Rust would judge it once for every
+use, so **a package that exports such code isn't proven by its own check**.
+
+A body that runs only while a constant is evaluated is judged like every other.
+If it has no MIR, the report counts it as unsupported.
 
 ## Target Boundaries
 

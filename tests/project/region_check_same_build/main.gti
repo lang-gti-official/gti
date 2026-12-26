@@ -1,0 +1,12 @@
+extern "C" { c_int answer(); }
+class Box<T> {
+public:
+  mut T value;
+  Box(T value) : value(value) {}
+};
+class Uncalled {
+public:
+  mut int kept;
+  Uncalled(int by) : kept(by) { kept = Box<uint8_t>(uint8_t(4)).value == 4 ? 1 : 0; }
+};
+int main() { return answer() + Box<int>(0).value; }

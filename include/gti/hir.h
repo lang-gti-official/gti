@@ -960,9 +960,6 @@ struct HirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  std::optional<HirDropType> nativeRetirement;
-  // Source cleanup is a separate, potentially failing lifecycle operation.
-  std::optional<HirDropType> sourceCleanup;
   HirBindingId binding = 0;
   std::optional<HirValueId> initializer;
   HirStatementId statement = 0;
@@ -1340,6 +1337,43 @@ struct HirDemandTrace {
   bool complete = false;
 };
 
+// The instances that constants were evaluated from during one analysis. A
+// program need not use them otherwise.
+class HirConstantInstances {
+public:
+  struct Instance {
+    // A class stands for the initializers of its fields.
+    std::variant<const FunctionDecl *, const ConstructorDecl *,
+                 const DestructorDecl *, const ClassDecl *>
+        source;
+    SemanticType owner = SemanticType::Unknown;
+    std::vector<SemanticType> types;
+    std::vector<CompileTimeValue> values;
+    // What the call that asks for the instance would say.
+    SemanticType returnType = SemanticType::Unknown;
+    std::vector<SemanticType> parameterTypes;
+    BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
+    std::size_t borrowParameter = 0;
+    AccessMode borrowAccess = AccessMode::ReadOnly;
+    std::vector<std::size_t> borrowParameters;
+
+    [[nodiscard]] bool sameBody(const Instance &other) const {
+      return source == other.source && owner == other.owner &&
+             types == other.types && values == other.values;
+    }
+  };
+  // `entry` stands for an expression of its own and is not in the source.
+  void note(const HirProgram &constant, const FunctionDecl *entry);
+  [[nodiscard]] const std::vector<Instance> &all() const { return noted; }
+  // Those that `program` does not have, or has without their code.
+  [[nodiscard]] std::vector<Instance>
+  missingFrom(const HirProgram &program) const;
+
+private:
+  static std::vector<Instance> written(const HirProgram &program);
+  std::vector<Instance> noted;
+};
+
 struct HirLoweringResult {
   HirProgram program;
   // The prefix of `program` reachable from its program roots when that prefix
@@ -1350,6 +1384,14 @@ struct HirLoweringResult {
   // is smaller than `program` and verifies: what the MIR borrow checker must
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
+  // `program` with the bodies that `HirLoweringScope::inspectsApart` adds, for
+  // an inspection. Nothing of it is in `program`, whose instances have the same
+  // numbers here.
+  std::optional<HirProgram> inspected;
+  // Why `inspected` could not be made, though it would differ.
+  std::string inspectionGap;
+  // How many of the provider's diagnostics are not from making it.
+  std::optional<std::size_t> ownDiagnostics;
   std::optional<HirDemandTrace> demands;
   // The trace was requested but exceeded its row limit.
   bool demandsTooLarge = false;
@@ -1426,12 +1468,21 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
-  // Lower every constructor of a non-generic class for inspection, including
-  // those a package cannot export.
-  bool uncalledConstructors = false;
+  // Lower for inspection what only the compiler runs or nothing calls: each
+  // constructor of a non-generic class, including those a package cannot
+  // export, consteval functions, macros and what they call, and what the
+  // provider's `constantInstances` names. It is lowered after everything else
+  // into `inspected`, with nothing left behind in `program`, the diagnostics
+  // or a cache. `beforeInspected` runs first, so that the caller can tell what
+  // the provider reports from then on.
+  bool inspectsApart = false;
+  std::function<void()> beforeInspected;
   // Keep the syntax that the analysis of an instance makes as long as the
   // program, for an inspection that reads the sources of values.
   bool retainMadeSyntax = false;
+  // Drops an error that the analysis of an instance found, as
+  // FrontendOptions::overlook does for the others.
+  std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.

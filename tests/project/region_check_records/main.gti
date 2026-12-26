@@ -1,0 +1,87 @@
+import std.functional;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> x;
+
+public:
+  View(int&<a> x) : x(x) {}
+  int read() { return this.x; }
+  int copy() { return this.x; }
+};
+class End {
+public:
+  End() {}
+};
+class Row {
+public:
+  mut int first = 1;
+  mut int second = 2;
+  Row() {}
+  Steps<_> begin_mut() mut { return Steps<_>(this); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Steps<lifetime a> {
+  mut Row&<a> row;
+  mut int position = 0;
+
+public:
+  Steps(mut Row&<a> row) : row(row) {}
+  mut int& operator*() mut {
+    if (100 / (this.position + 1) > 99) { return this.row.first; }
+    return this.row.second;
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+struct Slots {
+  mut std::vector<std::string_view> items;
+  Slots() : items(std::vector<std::string_view>()) {}
+  ~Slots() {}
+};
+
+void keep(mut std::vector<View>& all, View one) {
+  if (all.size() == 9) { int seen = one.read(); }
+}
+void relay(mut std::vector<View>& all, View one) { keep(all, one); }
+void store(mut std::vector<View>& all, View one) { all.push_back(one); }
+int one = 1;
+int near(int v) {
+  int a = v;
+  mut std::vector<View<static>> all{};
+  store(all, View(one));
+  return a + int(all.size());
+}
+int far(int v) {
+  int a = v;
+  mut std::vector<View> all{};
+  relay(all, View(a));
+  return int(all.size());
+}
+int slots() { Slots s{}; return int(s.items.size()); }
+int lent() {
+  mut Row row{};
+  mut View last{one};
+  for (mut int& cell : row) {
+    cell += 1;
+    last = View(cell);
+  }
+  return last.copy();
+}
+int one_of(int& v) { return v; }
+int two_of(int& v) { return v * 2; }
+std::function_ptr<int(int&)> pick() {
+  std::function_ptr<int(int&)> chosen{one_of};
+  return chosen;
+}
+int run<F>(F& f) { return f(); }
+int calls() {
+  int a = 4;
+  int b = 5;
+  auto f = [&a]() { return a; };
+  return run(f) + b;
+}
+int other(int v) { return v + 1; }
+int main() {
+  return pick()(one) + calls() + near(1) + lent() + far(2) + slots() + other(3);
+}

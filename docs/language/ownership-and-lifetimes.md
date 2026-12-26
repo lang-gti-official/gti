@@ -269,6 +269,12 @@ function suspends
 ([async](async.md#12-values-not-held-across-await)). It says nothing about
 threads and combines with the capability attributes.
 
+`[[releases_memory_only]]` on a class or struct says that its destructor does
+nothing beyond releasing memory and destroying values of the class's type
+arguments. A global of such a type does not receive the `GTI-S2143` warning
+([program end](execution.md#the-end-of-a-program)). The attribute changes
+no other rule, and the compiler does not check the claim.
+
 An unsafe assertion can instead be conditional on one non-pack type parameter
 of the same declaration:
 
@@ -368,20 +374,16 @@ literal, still fail the type check. The exception grants no transfer or share
 capability to the type or an enclosing object.
 Ordinary mutable globals/static fields are
 ill-formed; synchronized mutation uses an immutable share-capable global atomic
-or a value whose cleanup is structurally limited to native resource retirement.
-A mutex with a passive payload, including one inside an ordinary wrapper,
-qualifies without permitting source destructors or owning allocation release.
-Borrowed-state and raw-pointer globals do not qualify
-merely by being immutable, and source-cleanup-owning process-wide values wait for a
-complete shutdown/foreign-thread contract. These restrictions do not change
+or a mutex. Borrowed-state and raw-pointer globals do not qualify merely by
+being immutable. These restrictions do not change
 current single-threaded mutable globals. The reference compiler reports
 `GTI-S2060` at the process-wide binding when concurrent selection rejects
 mutability or a non-share-capable concrete type. Structural aliases and
 concrete generic instances use the same resolved type fact; explicit nominal
 opt-outs are
-reported as related causes when available. The profile-independent `GTI-S2061`
-cleanup restriction runs first, so a cleanup-owning global/static does not also
-receive a concurrent-profile diagnostic.
+reported as related causes when available. A `constexpr` value whose type needs
+cleanup is reported with `GTI-S2061` first and does not also receive a
+concurrent-profile diagnostic.
 
 ## Semantic Foundation
 
@@ -3478,18 +3480,14 @@ was withdrawn from the active campaign for further design consideration;
 neither form of custom constructor body is required by shared ownership.
 
 A type requires active cleanup when its own declared cleanup runs or a base,
-field, or fixed-array element owns a resource/active cleanup obligation. Such a
-type cannot currently have process-wide namespace-global or static-field storage.
-An owning `thread_local` object is instead permitted: each successful per-thread
+field, or fixed-array element owns a resource/active cleanup obligation. A
+namespace global or static field of such a type is never destroyed.
+An owning `thread_local` object is: each successful per-thread
 initialization registers its exact cleanup, run on that thread in reverse
 successful-initialization order. A checked reference or borrowed-state value
 cannot itself be retained in thread-local storage through thread shutdown.
-Process-wide global/static
-shutdown remains absent, while program-wide initialization and initializer-
-temporary cleanup use the deterministic cross-unit order in Execution Section
-4.2.4. This restriction is structural and applies through aliases, enclosing
-aggregates, and concrete generic fields; ordinary cleanup-free value globals
-remain governed by the separate global-storage and concurrency rules.
+Program-wide initialization and initializer-temporary cleanup use the
+deterministic cross-unit order in Execution Section 4.2.4.
 
 A closed payload enum also requires active cleanup when any alternative owns
 an active-cleanup class. The enum carries one obligation whose concrete drop
@@ -3649,19 +3647,11 @@ from selecting a direct reference field; it needs its own transfer/retirement
 proof. Neither this boundary nor the source-defined propagation protocol is a
 special rule for a standard-library type.
 
-The semantic `GTI-S2061` check implements the recursive source/owning-cleanup
-restriction after the more-specific unique-owner, private-storage, and
-borrowed-state global diagnostics. Its related information identifies a
-declared cleanup body, cleanup-owning base, or cleanup-owning field when one is
-available. This rule prevents source global/static drop obligations, including
-infallible source destructors. A native-only root instead retains an exact
-program-retirement recipe. Successfully initialized roots retire in reverse
-order after TLS drain and C-thread shutdown on ordinary hosted exits, including
-ordinary failure. Partial initialization publishes only completed roots;
-constructor rollback still owns incomplete objects. Cleanup emergency/abort
-abandons further cleanup. Unsafe foreign execution must be quiescent before
-module unload; this is not general source-destructor shutdown or a new foreign
-thread attachment permission.
+Program-wide storage is never destroyed
+([program end](execution.md#the-end-of-a-program)). `GTI-S2061` refuses
+a type that needs cleanup for `constexpr` program storage, which is constant
+data and cannot own anything, and names the declared cleanup, base or field that
+causes it.
 
 The C++ backend emits generated operations explicitly as `= default`,
 `= delete`, or an active-state move implementation. Its hidden active flag is a

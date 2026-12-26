@@ -7,6 +7,7 @@
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
 #include "gti/source_graph.h"
+#include "gti/work_census.h"
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
@@ -5103,8 +5104,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           instruction.kind == MirInstructionKind::Modify ||
           instruction.kind == MirInstructionKind::EnsureThreadLocal ||
           instruction.kind == MirInstructionKind::DrainThreadLocals ||
-          instruction.kind == MirInstructionKind::BeginThreadLocals ||
-          instruction.kind == MirInstructionKind::RetireProgramStorage) {
+          instruction.kind == MirInstructionKind::BeginThreadLocals) {
         result.complete = false;
         if (!scalarMemoryAccess)
           incompleteEffects();
@@ -8024,7 +8024,9 @@ void MirBodyWorkers::run(
   SharedCallEffects shared{.parent = parent ? &parent->implementation->context
                                             : nullptr};
   std::atomic<std::size_t> next = 0;
+  const bool uncounted = UncountedWork::active();
   const auto run = [&](unsigned i) {
+    const UncountedWork work(uncounted);
     auto &lane = lanes[i];
     try {
       std::optional<MirCarrierAnalysisScope> scope;

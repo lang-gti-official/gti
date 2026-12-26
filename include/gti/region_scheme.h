@@ -11,6 +11,7 @@
 // scheme with a region type substituted for each type parameter, so every use
 // of one type parameter keeps the same regions (LC-2).
 
+#include "gti/instance_identities.h"
 #include "gti/semantic_core.h"
 
 #include <array>
@@ -28,6 +29,7 @@
 namespace lang {
 
 class Expr;
+class HirConstantInstances;
 class Stmt;
 class VariableDecl;
 
@@ -222,6 +224,10 @@ struct RegionScheme {
   // belong to one erased instance and relate individual slots, which can lie
   // inside type arguments, so the checker keeps them beside its instances.
   std::vector<SchemeOutlives> declared;
+  // How many of them the declaration writes. They come first. The types show
+  // the others wherever they are used, but a written one can be about a type
+  // argument that nothing in the call has.
+  std::size_t written = 0;
 
   // Functions, constructors, destructors and lambdas. For a constructor the
   // receiver is the object being built. A class or enum publishes its own open
@@ -306,6 +312,9 @@ struct RegionTypes {
 struct WrittenRegions {
   // The class it constructs, the target of a cast, or the type before `::`.
   std::optional<RegionType> type;
+  // Nothing is written for the class before `::`, but it has bases, and one of
+  // them can supply the member and have its lifetimes written.
+  bool inherits = false;
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
@@ -317,9 +326,27 @@ using RegionSource = std::function<SchemeRegion()>;
 
 // Schemes on demand. Building one never changes the analysis, and a program
 // that asks for none does none of this work.
+// A body in generic code. It gets MIR only where something instantiates it.
+struct GenericBody {
+  std::string name;
+  const Token *place = nullptr;
+  // The declarations that an instance can name as its source.
+  std::vector<const void *> sources;
+};
+
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  // All in the program's own sources, in no order.
+  [[nodiscard]] virtual std::vector<GenericBody> genericBodies() const {
+    return {};
+  }
+
+  // What an analysis of the same sources in another build finds each instance
+  // of `program` by.
+  [[nodiscard]] virtual PersistentInstanceIdentities
+  instanceIdentities(const HirProgram &program) const = 0;
 
   [[nodiscard]] virtual const RegionScheme &
   regionScheme(const SchemeOwner &owner) = 0;
@@ -372,6 +399,11 @@ public:
   // operation for different types.
   [[nodiscard]] virtual std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) = 0;
+
+  // The instances that the analysis evaluated constants from, if it kept them.
+  [[nodiscard]] virtual const HirConstantInstances *constantInstances() const {
+    return nullptr;
+  }
 
   // Every type alias, class, enum, function, concept and conformance of the
   // program, in no particular order.

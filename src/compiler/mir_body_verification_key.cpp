@@ -724,6 +724,8 @@ private:
   MIR_RECEIPT_FIELDS(SourceDebugRecord<HirSourceDebugTables>, collection,
                      tables)
   void write(const HirSourceDebugTables &) { complete = false; }
+  // Not a fact that a verification reads.
+  void write(const MirScopeEnds &) {}
   // Debug source tables carry independently sealed pointer mappings; miss
   // conservatively until they have their own portable identity.
   void write(const BindingDependency &) { complete = false; }

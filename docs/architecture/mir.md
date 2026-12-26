@@ -1673,8 +1673,7 @@ child's result; an empty alternative returns success. A cleanup sequence does
 not establish a failure context before its first action. After the sole action
 fails, the otherwise-created context would be activated and immediately
 destroyed, with no later action able to observe it or raise a second failure.
-Child sequencing, source-destructor and multi-child recipes, and the caller's
-native retirement after either success or primary failure remain unchanged.
+Child sequencing, source-destructor and multi-child recipes remain unchanged.
 
 Canonical storage identity preserves the concrete executable place and its
 field projections through address-preserving place-valued SSA operations.
@@ -3836,39 +3835,17 @@ data storage uses native per-thread literal-initialized data without dynamic gua
 registration; owning storage uses a byte slot and explicit object lifetime so
 emergency abandonment cannot accidentally run a native destructor.
 
-Process storage with native-only cleanup retains an exact optional
-`MirProgramInitializationStep::nativeRetirement` recipe. It must equal the
-unique structural cleanup recipe for that root and contain no source
-destructor, owning allocation release, borrowed state, polymorphic cleanup or
-recursive cleanup. This authority composes through ordinary aggregates; it is
-not a named-library exception. Process roots do not acquire lexical drops.
-Publication follows the exact recorded final storage initializer, so failure
-leaves only the successfully constructed prefix live.
+Program-initialization steps retain the type's active-cleanup requirement for
+embedding and compiled-package admission. MIR verifies this flag in both
+directions against the concrete type, independently of any cleanup recipe:
+a missing recipe does not establish that the type is passive.
 
-`RetireProgramStorage` is a generated hosted-only operation with runtime,
-unknown-write and drop effects, but no user-code or defined-failure effect.
-Normal hosted teardown drains TLS, ends the C-thread runtime, then retires
-native process roots in reverse initialization order. An ordinary failure
-first finishes source cleanup, then drains TLS with the original primary,
-ends the C-thread runtime only if begun, retires native roots and contains the
-failure. Module-initialization failure uses that outer endpoint because TLS
-cleanup may still access already-published globals. Cleanup emergency and
-abort intentionally abandon further teardown. The closed program verifier
-checks this exact schedule and C-thread target; body-local suffix acceptance
-does not authorize an arbitrary call during failure cleanup.
-
-LLVM uses one publication bit per root and a reverse-order helper, clearing
-each bit before native cleanup. Hosted exit and the module unload destructor
-share the idempotent helper. The helper first queries managed-worker retirement
-readiness: terminal automatic-join quarantine pins all native roots and leaves
-their publication bits intact. Explicit hosted failure can then contain its
-original record without invalidating storage still accessible to that worker.
-The unload wrapper rejects any remaining live roots after the helper, rather
-than unmapping pinned storage. C-thread end requires the manual-worker registry
-to be empty, which alone does not prove managed-worker quiescence. Embedding
-shutdown must reject pinned storage; unsafe hosts must independently ensure no
-foreign execution can access unloading storage. This does not enable general source global
-destructors or change embedding activation/context lifetime rules.
+Nothing destroys program storage. Hosted teardown drains the main thread's TLS
+and ends the C-thread runtime; an ordinary failure finishes source cleanup and
+is contained. No generated operation, publication bit or module destructor
+belongs to a process root, so a thread that still runs reads live storage until
+the process ends. Embedding refuses roots whose type needs cleanup, and a host
+must still establish that nothing executes in a library before it unloads it.
 
 `mirOwnedStoragePayloadInitialization` proves the existing compiler-private
 opaque-storage constructor mechanism: one exact owned parameter becomes its
@@ -6570,7 +6547,12 @@ works over the virtual CFG, where each suspension's `Suspend` or
   that starts or carries the loan, and the loan is live from its start to
   every reachable `EndBorrow`;
 - a class whose address escapes (an `Address` operand) is resident and never
-  shares storage;
+  shares storage. If a loan lacks a complete protected-place set, every
+  class in a suspending body is resident and shares no storage. Alias and
+  retention analyses assume every place may be protected. An escaping loan
+  then exposes every argument, the receiver and unknown memory. Transforms
+  that require precise owners decline the optimization. This conservative
+  analysis does not relax structural verification of loan identities;
 - otherwise a class is resident exactly when it may be live across a
   suspension: some use reaches the suspension block's exit and some use is
   still needed from the resume block's entry. A scope-end drop of a binding
