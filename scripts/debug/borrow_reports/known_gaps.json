@@ -1792,6 +1792,76 @@
    "reading": {
     "globals": "refused"
    }
+  },
+  {
+   "name": "i1566_change_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_end_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_fill_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_fill_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_parameter_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_member_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_moved_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_moved_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_returned_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_returned_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_read_before_end_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_read_before_end_move_in",
+   "got": "ice",
+   "report": "#1566"
+  },
+  {
+   "name": "i1565_alias_swaps_lifetimes",
+   "got": "accept",
+   "report": "#1565"
+  },
+  {
+   "name": "i1565_alias_swaps_lifetimes_ok",
+   "got": "reject",
+   "report": "#1565"
   }
  ],
  "new": [
@@ -2929,6 +2999,11 @@
    "name": "i1559_borrow_of_plain_global_ok",
    "got": "unsupported",
    "report": "a borrow of a mutable global is not supported yet"
+  },
+  {
+   "name": "i1566_read_before_end_move_in",
+   "got": "ice",
+   "report": "#1566"
   }
  ]
 }
