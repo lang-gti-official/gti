@@ -10523,7 +10523,8 @@ private:
     std::optional<SemanticType> found;
     const auto visit = [&](const auto &self, const SemanticType &current,
                            std::size_t depth) -> bool {
-      if (depth > 64)
+      // A path cannot visit more distinct classes than the program owns.
+      if (depth >= program.classInstances().size())
         return false;
       const auto owner = program.findClassByType(current);
       if (owner == program.classInstances().end())
