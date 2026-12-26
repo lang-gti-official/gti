@@ -354,6 +354,14 @@ written out in the Rust text.
 `rust_borrow_shapes.py` adds destructors, closures and callables, inheritance, `mut`
 borrows, functions that store a borrow of an object they get by reference, generic classes
 and functions, and results that borrow the receiver, a parameter or what an object holds.
+It also hides borrows: in raw storage, behind an interface, behind an erased reference and
+behind an untyped address. Where the type does not show the borrow, only a borrow of static
+data is right, and Rust says so with `'static`. A last group calls functions whose bodies are
+not in the program, only their declarations. A copy with the bodies is what runs. Further
+groups cover library wrappers, containers and exchanges, globals, borrows from temporaries,
+`mut` borrows put into payloads, fields and elements, borrows of borrows, async functions,
+control flow, and constructs that no other shape needs, for example iterators, spans, arrays,
+parameter packs and consuming methods.
 Its cases cover each pair of choices once instead of every combination.
 Each group says how its GTI constructs are written in Rust. Where the Rust program has
 another structure, the shape is marked `approximate`, and agreement there is no evidence
@@ -380,7 +388,14 @@ require reviewing those as well.
 
 `--new` names a build with the checker of RFC 0021. It gets its own table, from its own
 report. An acceptance of a program Rust rejects counts against it even if nothing
-confirms that it checked every body.
+confirms that it checked every body. A program that compiles although the report judged
+nothing (`mir=no`, `checked=0`, or `region-check NOT JUDGED`) is `built without a check`.
+That always fails and cannot be listed as reviewed.
+
+Today's checker can leave a body that it refuses incomplete, so the new one takes back its
+acceptance of such a body. Those programs have a column of their own, `taken back`. Most of
+them are valid programs that only the new checker gets right. One that rustc rejects would be
+a wrong acceptance, so it is listed and the run fails.
 
 Every function that stores is called, by a caller that rustc accepts and by one that it
 rejects. A rejected program has one fault. The names in rustc's errors do not show that,
@@ -391,17 +406,33 @@ Rust text writes every relation a store needs. A few routes leave one out on pur
 rejects those functions for any caller, which is reported as `no relation` and never as
 unsafe. A run fails if a program breaks one of these rules.
 
+Some elements crash today's compiler when they are read directly. For those, a second case
+reads the result in a function, `called`, so that the pair gets a verdict.
+
+A long run prints its progress and every unsafe acceptance or second fault when it finds them,
+and `--json FILE` writes each result to `FILEl` at once.
+
 The number of unsafe programs a checker accepts is always printed with the number that it
 judged. `JUDGED NONE` marks a shape about which its zero says nothing.
 
 An interface is a trait and a call through it a call on `dyn Trait`, so those shapes are
 exact. A base class has no counterpart in Rust. Instead, GTI is compared with itself: the
 same program with the members of the base in the derived class, and with direct calls in
-place of virtual ones, must get the same verdict. A run fails if it does not.
+place of virtual ones, must get the same verdict, and it may not be accepted if rustc rejects
+the pair. A run fails if it does not, also if only
+one of the two is an internal error, unless `CRASHES_IN_ONE_FORM` lists an issue for it.
 
 Every shape needs a program that both compilers accept and one that both reject, and so
 does every choice within a group. Otherwise a checker could pass by never looking.
 `rust_borrow_one_sided.json` explains each exception.
+
+Two routes may share the two kinds, if one statement cannot be both right and wrong. They
+name each other as `twin`.
+
+`scripts/debug/borrow_coverage.py --compiler GTI` lists what the shapes do not contain. It
+reads the MIR of the generated programs and of a corpus, `tests/ui` and `examples`. It prints
+every form of an instruction, operand, loan or terminator with a borrow that occurs in the
+corpus and in no shape, and the MIR names that occur nowhere.
 
 A sample of the accepted programs, which includes every new shape, also runs under
 AddressSanitizer (`memory_check.py`). Any finding is an unsound program, whatever Rust
@@ -416,14 +447,61 @@ that built the compiler; `--memory none` skips it.
 `rustc` is evidence, not a definition of GTI's rules, and agreement is not proof: the
 model covers only the shapes it builds. "No unsafe program accepted" says nothing about:
 
-- a value whose type shows no lifetime although its contents have one, such as an owner of
-  raw storage or a type-erased wrapper. No shape builds one yet;
-- wrappers, nested containers, exchanges, globals and async functions, which have no shape yet;
+- closures and erased callables that hide a borrow. The library's owning wrappers refuse
+  most types with a borrow, so those shapes compare few verdicts;
+- C functions. They are in the past reports below, not in a shape, since Rust's `extern`
+  functions follow the same rules as its other functions;
+- threads and tasks that run beside the code that started them. The async shapes await in one
+  function, and passing an argument to a task is only approximate;
+- default captures and structured bindings, which GTI does not accept for borrows today;
+- globals that are destroyed at exit, whose order Rust does not have;
 - variables that the memory check could not follow. The run counts the accepted programs
   that ran without every variable watched;
 - `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
+
+`scripts/debug/borrow_gate.py` decides whether the borrow checker of RFC 0021 may become
+the default. It judges hand-written programs with a known place of the error, small groups
+of the generated pairs, the programs and projects in `examples/`, and the reported bugs. It
+fails on an accepted wrong program, a crash, and every other outcome that isn't in
+`scripts/debug/borrow_gate/known.json`. It also prints which constructs none of them covers. With
+`--default-setting` it compiles every program as it would be with that checker as the default:
+what the checker can't prove must then end with an error.
+
+```sh
+python3 scripts/debug/rust_borrow_comparison.py rustc rustc.json
+python3 scripts/debug/borrow_gate.py --compiler build-release/gti --rust-verdicts rustc.json
+```
+
+## Breaking the checker on purpose
+
+`scripts/debug/borrow_breaks.py` asks which program would show a mistake in the checker. It
+takes the breaks that `scripts/region_check_breaks.py` tries against the unit tests, and adds
+some for mistakes that reviewers found. One build holds all of them:
+
+```sh
+python3 scripts/debug/borrow_breaks.py build --tree ../checker-copy
+python3 scripts/debug/borrow_breaks.py run --tree ../checker-copy --unit unit.txt
+```
+
+For each break it names the first past report or generated pair that gets a wrong verdict.
+Unsupported bodies, crashes and rejections at another place do not count and are listed apart.
+A break that no program catches is a missing shape, a rule with a second one behind it, or a
+rule that makes no difference; `--unit` marks those that a unit case catches.
+
+`scripts/debug/borrow_library.py --compiler GTI --library stdlib` asks the same of the
+library's own code, which the checker judges like any other. It gives each owner of the
+library a function with a mistake that its author could make, in a private copy, and the same
+function without the mistake. The break tool runs these programs too.
+
+## Ways to build a program
+
+`scripts/debug/borrow_routes.py --compiler GTI` asks whether the check of RFC 0021 reaches a
+program at all. It calls functions of another module, of a package with its source and of a
+compiled package, through `gti check`, a first build, a build without the cache, and a build
+after an edit of the caller or of the callee. Each caller has a wrong twin. A build that
+succeeds while nothing judged `main` is `built without a check` and fails.
 
 ## Past use-after-free reports
 

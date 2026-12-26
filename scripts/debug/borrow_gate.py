@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+
+"""May the borrow checker of RFC 0021 become the default? Every small set of programs on one compiler.
+
+    python3 scripts/debug/borrow_gate.py --compiler build/gti --rust-verdicts rustc.json
+    python3 scripts/debug/borrow_gate.py --compiler build/gti --only valid --only examples
+    python3 scripts/debug/borrow_gate.py --compiler build/gti --rust-verdicts rustc.json --record
+
+The large comparison with rustc is `rust_borrow_comparison.py run`. This one takes minutes and
+goes first. Its parts:
+
+    borrow_gate/sets.json       hand-written programs, `borrow_gate/SET/PROGRAM.gti`
+    borrow_gate/pairs.json      generated pairs, compared with the recorded verdicts of rustc.
+                                `must_compile` is a list of valid ones that users can compile
+                                today. None may be rejected at the switch, so no record excuses that
+    borrow_gate/projects.json   the projects of `examples/`, built with the check
+    examples                    each program in `examples/` that is not in a project
+    past bugs                   `borrow_reports.py run --checker new`
+    borrow_gate/library.json    `borrow_library_bodies.py`: every function of the library has a verdict
+    borrow_gate/unproven.json   programs that get no verdict, one for each reason
+    borrow_gate/old_errors.json each message of today's borrow and ownership errors: does it stay?
+    borrow_gate/rules_that_stay.json
+                                errors of today's compiler that the new checker relies on, each with a
+                                pair of programs. Each still has to be reported
+    borrow_gate/second_lock     programs that lock a mutex again while they hold it. They run, and the
+                                second lock must never return
+
+`sets.json` says for each program whether it must be rejected or accepted, and in which
+functions or lines the error is. rustc or the author of the program said so, never a checker.
+A rejection at another place proves nothing. `shared` names helpers that all programs of a set
+contain; a rejection there alone says nothing about the program. `differs` is the reason why GTI
+accepts what rustc refuses.
+
+The gate fails if a wrong program is accepted, if the compiler crashes, if a set has fewer
+programs than it lists, or if GTI refuses a program for a reason that is not about borrows. It
+also fails for each program that isn't judged right and isn't in `borrow_gate/known.json`, and
+for each one there that got worse. `--record` writes that file from the run. It leaves out a
+set with an accepted wrong program or a crash. The list has to be empty before the switch, but
+for what is decided to stay unsupported.
+
+What the checker can't prove must be an error once it is the default. `--default-setting NAME=VALUE`
+is the environment that makes it so, or an empty text if nothing is needed. With it the gate
+compiles each program a second time as a user does: one that isn't accepted has to end with an
+error, and an accepted one has to compile. Without it the gate says that this is not tested.
+
+Beside its numbers the gate prints what no program covers (`rust_borrow_not_generated.json`).
+Set GTI_SWEEP_PAUSE to a file name to make it wait while that file exists.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import borrow_library_bodies, borrow_old_errors, region_check
+from debug.borrow_reports import profile
+from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, cases, invoke, load_rust,
+                                          opened, print_not_generated, render)
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = Path(__file__).resolve().parent / "borrow_gate"
+KNOWN, UNPROVEN = DATA / "known.json", DATA / "unproven.json"
+RIGHT, UNSUPPORTED, ELSEWHERE, SHARED = "right", "unsupported", "rejected elsewhere", "rejected in a shared function"
+FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", "not valid GTI", "crash", "WRONGLY ACCEPTED"
+# From harmless to worst. A program may stay where the list of known ones has it, or get better.
+RANK = {RIGHT: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
+NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
+PAST, BESIDE = "past-refusal ", "beside-error "
+NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop"
+REASON = re.compile(r" (without|not|that|whose|its|with|between|of a mutable global|through a callable|async|too|from a|into a"
+                    r"|lost|joins|malformed|crosses|missing|written|before|known)\b|\b(async|intrinsic|operation|aggregate|cursor) ?|"
+                    r"deref|function pointer|element of|index of|update of")
+
+
+@dataclass
+class Found:
+    kind: str                       # accept, reject, unsupported, or one of the outcomes above
+    places: list[tuple[str, int | None]] = field(default_factory=list)
+    why: str = ""
+    causes: tuple[str, ...] = ()    # of an outcome that is not `accept`, without names of the program
+    accepted: tuple[str, ...] = ()  # functions of which every body is accepted
+    second: bool = False            # judged in an analysis of its own, without today's borrow errors
+    default: str = ""               # what is wrong with the compiler's answer when the checker is the default
+    report: region_check.Report | None = None
+    counted: bool = False           # its bodies were counted in the MIR too
+    status: int = 0
+    output: str = ""
+    beside: Found | None = None     # of a program that is not judged: what the checker says beside an internal error
+
+
+def judge(status: int, output: str, source: str = "", mir: str | None = None) -> Found:
+    """What the new checker says about one program.
+
+    Its own count of the bodies is no proof that it saw all. They are counted again in `mir`, what the
+    compiler emitted, and the plain functions in `source`. A program that is refused has no MIR.
+    """
+    if status < 0 and output.startswith("stopped "):
+        return Found(NOT_JUDGED, why=output)
+    if status < 0 or status > 128:
+        return Found(CRASH, why=f"exit {status}")
+    lines = output.splitlines()
+    if any(line.startswith(PAST + "summary") for line in lines):
+        # The report without the borrow errors of today's checker takes the place of the first one.
+        lines = ["region-check " + line.removeprefix(PAST) if line.startswith(PAST) else line
+                 for line in lines if not line.startswith("region-check ")]
+    said = region_check.refusal(output) or next(iter(re.findall(r"error\[.*", output)), "")
+    codes = set(re.findall(r"error\[(GTI-\w+)\]", output))
+    # A valid program is refused for its borrows only.
+    if codes and not codes & (GTI_BORROW | {GTI_ICE}) and not NOT_OURS.match(said.removeprefix(region_check.REFUSED_TODAY)):
+        return Found(INVALID, why=said[:200])
+    try:
+        report = region_check.read("\n".join(lines))
+    except region_check.NotJudged as reason:
+        return Found(NOT_JUDGED, why=said[:200] or str(reason))
+    if not report.reached or GTI_ICE in codes:
+        return Found(NOT_JUDGED, why=said[:200] or "nothing was checked")
+    if unaccounted := [count for count in re.findall(r"\bunaccounted=(\d+)", output) if count != "0"]:
+        return Found(NOT_JUDGED, why=f"unaccounted bodies: {' '.join(unaccounted)}")
+    try:
+        region_check.check_coverage(report, source, mir)
+    except region_check.NotJudged as reason:
+        return Found(NOT_JUDGED, why=str(reason), report=report)
+    kind = ("reject" if report.counts["rejected"] else "unsupported" if report.counts["unsupported"] else "accept")
+    causes = {r.kind for r in report.rejections} if kind == "reject" else set(report.reasons)
+    return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
+                 tuple(sorted(causes)), tuple(sorted({name for name, _ in report.bodies.values() if region_check.accepts(report, name)})),
+                 report=report, counted=mir is not None)
+
+
+def judge_beside(output: str, source: str = "") -> Found | None:
+    """What the new checker says of the MIR that an internal error of today's compiler left behind. No verdict, but the same mistake as one."""
+    if BESIDE + "summary" not in output:
+        return None
+    return judge(0, "\n".join("region-check " + line.removeprefix(BESIDE) for line in output.splitlines() if line.startswith(BESIDE)), source)
+
+
+def source_reasons(folder: Path) -> dict[str, str]:
+    """The texts in the checker's source that read like a reason for no verdict, and their files.
+
+    A name such as "a borrow" is no reason. Each reason says what is missing or wrong.
+    """
+    found: dict[str, str] = {}
+    for file in sorted([*folder.glob("*.cpp"), *folder.glob("*.h")]):
+        text = re.sub(r"^\s*//.*$", "", file.read_text(encoding="utf-8"), flags=re.M)
+        for literal in re.finditer(r'"(?:[^"\\\n]|\\.)*"(?:\s*"(?:[^"\\\n]|\\.)*")*', text):
+            whole = "".join(re.findall(r'"((?:[^"\\\n]|\\.)*)"', literal[0]))
+            if re.match(r"(an?|the|operands|needs|every) ", whole) and REASON.search(whole) and whole not in NAMES:
+                found.setdefault(whole.rstrip(": "), file.name)
+    return found
+
+
+def as_default(found: Found, status: int, output: str) -> str:
+    """What is wrong once the checker decides: without a proof there has to be an error."""
+    if status < 0 or status > 128:
+        return f"the compiler stops with {status}"
+    if status and "error[" not in output:
+        return "it fails without an error message"
+    if found.kind == "accept":
+        return "accepted, and as the default it is refused" if status else ""
+    return "" if status else f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
+
+
+def replaced_errors(source: Path) -> set[str]:
+    """The errors of today's compiler that `past-refusals` overlooks, from the checker's source."""
+    text = source.read_text(encoding="utf-8") if source.exists() else ""
+    found = re.search(r"replaced\[\] = \{(.*?)\}", text, re.S)
+    return set(re.findall(r"GTI-\w+", found[1])) if found else set()
+
+
+def second_lock_outcome(program: Path, start: float = 20, wait: float = 3) -> str:
+    """What a program does that prints `before` with one guard and `after` with the second. A slow start is not a pass."""
+    child = subprocess.Popen([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def read() -> None:
+        for line in child.stdout:
+            lines.put(line.decode().strip())
+        lines.put(None)
+    reader = threading.Thread(target=read)
+    reader.start()
+    try:
+        seen, limit = [], start
+        while True:
+            try:
+                line = lines.get(timeout=limit)
+            except queue.Empty:
+                return "waits" if seen == ["before"] else f"stopped after {seen}"
+            if line is None:
+                status = child.wait()
+                return "returned" if seen[:1] == ["before"] and seen[-1] == "after" and status == 0 else f"ended with {status} after {seen}"
+            seen.append(line)
+            limit = wait
+    finally:
+        child.kill()
+        child.wait()
+        reader.join()
+        child.stdout.close()
+
+
+def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]], refused: bool = False,
+               beside: str = "") -> list[str]:
+    """What is wrong with a rule that has to stay. Another error beside it would hide that it is gone, unless it is listed."""
+    wrong = []
+    if bad[0] == 0:
+        wrong.append(f"compiles, so {code} is gone")
+    elif bad[1] != ({code, beside} if beside else {code}):
+        wrong.append(f"stopped by {', '.join(sorted(bad[1])) or 'no error'}, not by {code} alone")
+    if refused:
+        if not good[0]:
+            wrong.append("its valid twin compiles, but is listed as refused")
+        elif good[1] != {code}:
+            wrong.append(f"its valid twin is refused by {', '.join(sorted(good[1])) or 'no error'}, not by {code} alone")
+    elif good[0]:
+        wrong.append(f"its valid twin is refused: {', '.join(sorted(good[1])) or f'status {good[0]}'}")
+    return wrong
+
+
+def accepts_past_refusals(output: str) -> bool:
+    """The report's first line only repeats today's error, so just the second check's own summary counts."""
+    return bool(re.search(r"^(past-refusal|region-check) summary: .*\brejected=0 unsupported=0 errors=0\b", output, re.M))
+
+
+def outcome(expected: dict, shared: list[str], found: Found) -> str:
+    if found.kind not in ("accept", "reject", "unsupported"):
+        # A wrong program that only an internal error stops counts as accepted.
+        hidden = found.beside and expected["expect"] == "reject" and outcome(expected, shared, found.beside) == ACCEPTED
+        return ACCEPTED if hidden else found.kind
+    if found.kind == "unsupported":
+        # Another body gets no verdict, and the one with the fault is accepted.
+        blamed = expected.get("in", []) if expected["expect"] == "reject" else []
+        if blamed and (any if expected.get("every") else all)(function in found.accepted for function in blamed):
+            return ACCEPTED
+        return UNSUPPORTED
+    if expected["expect"] == "accept":
+        return RIGHT if found.kind == "accept" else FALSE
+    if found.kind == "accept":
+        return ACCEPTED
+    functions, lines = expected.get("in"), expected.get("lines")
+    if functions or lines:
+        at = [(function, line) for function, line in found.places
+              if (not functions or function in functions) and (not lines or line in lines)]
+        # `every`: each of the functions is wrong for itself, so one without an error is accepted.
+        if expected.get("every") and not set(functions) <= {function for function, _ in at}:
+            return ACCEPTED
+        return RIGHT if at else ELSEWHERE
+    return SHARED if all(function in shared for function, _ in found.places) else RIGHT
+
+
+def worse(name: str, now: dict[str, str], known: dict[str, str]) -> list[str]:
+    """What fails: never allowed, not on the list, or worse than there."""
+    return [f"{name}: {program}: {what}, known: {known.get(program, RIGHT)}" for program, what in now.items()
+            if what in NEVER_KNOWN or RANK[what] > RANK[known.get(program, RIGHT)]]
+
+
+class Gate:
+    def __init__(self, args: argparse.Namespace):
+        self.args, self.compiler = args, str(args.compiler.resolve(strict=True))
+        self.known: dict[str, dict[str, str]] = json.loads(KNOWN.read_text(encoding="utf-8")) if KNOWN.exists() else {}
+        self.now: dict[str, dict[str, str]] = {}
+        self.problems: list[str] = []
+        self.unbuilt: list[str] = []
+        self.totals: Counter[tuple[str, str]] = Counter()
+        self.judged: set[str] = set()   # names of all bodies with a verdict
+        self.constants: dict[tuple[str, str], int] = {}  # the library's functions that only constants run: programs
+
+    def wanted(self, name: str) -> bool:
+        return any(fnmatchcase(name, pattern) for pattern in self.args.only)
+
+    def check(self, source: Path, mode: str) -> Found:
+        # A program that needs the concurrent profile says so itself, or the compiler does.
+        chosen = profile(source.read_text(encoding="utf-8"))
+        text = source.read_text(encoding="utf-8")
+
+        def ask(words: str) -> Found:
+            with tempfile.NamedTemporaryFile(prefix="gti-gate-", suffix=".mir") as mir:
+                status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
+                                         *arguments, "--emit-mir", "-o", mir.name], source.parent)
+                found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None)
+            found.status, found.output = status, output
+            found.beside = judge_beside(output, text) if found.kind == NOT_JUDGED else None
+            return found
+
+        for arguments in (chosen, ["--execution-profile", "concurrent"]):
+            found = ask("all")
+            if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", found.output):
+                break
+        # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
+        if mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
+            found = ask("all," + mode.removeprefix("all,") + ",beside-errors")
+            found.second = True
+        if found.kind == NOT_JUDGED and found.beside is None and found.status:
+            # The set does not ask for a verdict here, but an acceptance of a wrong program must not stay unseen.
+            other = ask("all,past-refusals,beside-errors")
+            found.beside = other.beside if other.kind == NOT_JUDGED else other
+        self.note(found.report)
+        if self.args.default_setting is not None:
+            found.default = as_default(found, *self.compile(source, arguments, self.args.default_setting))
+            if found.default:
+                self.problems.append(f"as the default: {source.parent.name}/{source.name}: {found.default}")
+        return found
+
+    def note(self, report: region_check.Report | None) -> None:
+        if report:
+            self.judged |= {name for name, _ in report.bodies.values()}
+            for name, file in set(report.constant_only):
+                if region_check.of_the_library(file):
+                    key = Path(file).name.strip("<>").removesuffix(".gti"), name
+                    self.constants[key] = self.constants.get(key, 0) + 1
+
+    def library_constants(self) -> None:
+        """The library's functions that only constants run. Another program has to judge each."""
+        if not self.constants or self.args.only != ["*"]:
+            return
+        self.report("library constants", {f"{file}: {name}": "accept" for file, name in self.constants}, {
+            f"{file}: {name}": (RIGHT, "") if name.split()[-1] in {one.split("::")[-1] for one in self.judged}
+            else (NOT_JUDGED, f"in {programs} programs, and no other judges a body of this name")
+            for (file, name), programs in sorted(self.constants.items())})
+
+    def compile(self, source: Path, arguments: list[str], setting: str) -> tuple[int, str]:
+        """As a user compiles it: without a report, and through the backend."""
+        return invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *setting.split(), self.compiler, source.name,
+                       *arguments, "--emit-llvm", "-o", os.devnull], source.parent)
+
+    def unproven(self) -> None:
+        """Each reason for no verdict. Once the checker is the default, each has to be an error."""
+        if not self.wanted("unproven"):
+            return
+        listed = json.loads(UNPROVEN.read_text(encoding="utf-8"))
+        known = {case.key: case for case in cases()}
+        reached, gone, setting = 0, [], self.args.default_setting
+        with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+            for number, one in enumerate(listed["reasons"]):
+                texts = [render(known[key]).gti for key in one.get("pairs", [])]
+                texts += [(ROOT / name).read_text(encoding="utf-8") for name in one.get("programs", [])]
+                for nth, text in enumerate(texts):
+                    file = Path(folder) / f"unproven-{number}-{nth}.gti"
+                    file.write_text(text, encoding="utf-8")
+                    found = self.check(file, "all")
+                    if found.kind == one["kind"] and (found.kind == NOT_JUDGED or one["reason"] in found.why):
+                        reached += 1
+                        break
+                else:
+                    gone.append(one["reason"])
+        print(f"without a verdict: {reached} of {len(listed['reasons'])} reasons have a program that reaches them"
+              + (f", not: {'; '.join(gone)}" if gone else ""))
+        # Every reason needs a program or a unit test: each one has to stop the compiler later.
+        source = source_reasons(self.args.source / "src/compiler/regions")
+        tests = "".join(re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8"))
+                        for file in sorted((self.args.source / "tests/unit").glob("region_*.cpp")))
+        programs = [one["reason"] for one in listed["reasons"]]
+        open_ = {text: file for text, file in source.items()
+                 if text not in tests and not any(text in reason or reason in text for reason in programs)}
+        explained = {text for group in listed["no_program"] for text in group["reasons"]}
+        print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a unit test, "
+              f"{len(open_)} with neither, {len(open_.keys() - explained)} of them without an explanation")
+        for group in listed["no_program"]:
+            print(f"    {len(open_.keys() & set(group['reasons']))}: {group['why']}")
+        if source and (stale := sorted(explained - open_.keys())):
+            print(f"    explained, but gone from the source or tested: {'; '.join(stale)}")
+        open_ = {text: file for text, file in open_.items() if text not in explained}
+        if not source:
+            self.problems.append("unproven: no source of the checker here, so its reasons were not looked at")
+        for file, texts in sorted(Counter(open_.values()).items()):
+            print(f"    {file}: {texts}: " + "; ".join(text for text, where in open_.items() if where == file))
+        if not reached:
+            self.problems.append("unproven: no program is without a verdict, so nothing shows that this is an error")
+        if setting is None:
+            print("  NOT TESTED: that each of them ends with an error once this checker is the default (--default-setting)")
+        print("  before the switch:" + "".join(f"\n    {need}" for need in listed["before_the_switch"]), flush=True)
+
+    def report(self, name: str, kinds: dict[str, str], results: dict[str, tuple[str, str]]) -> None:
+        """`kinds`: must each program be rejected or accepted? `results`: its outcome and why."""
+        counts = {side: Counter(results[p][0] for p, kind in kinds.items() if kind == side) for side in ("reject", "accept")}
+        for side, count in counts.items():
+            self.totals.update({(side, what): number for what, number in count.items()})
+        print(f"{name}: {len(results)} programs" + "".join(
+            f"\n  must {side}: {count[RIGHT]} of {count.total()} right"
+            + "".join(f", {number} {what}" for what, number in sorted(count.items()) if what != RIGHT)
+            for side, count in counts.items() if count), flush=True)
+        self.now[name] = {p: what for p, (what, _) in sorted(results.items()) if what != RIGHT}
+        known = self.known.get(name, {})
+        for problem in worse(name, self.now[name], {} if self.args.record else known):
+            program = problem.split(": ")[1]
+            if self.args.record and results[program][0] not in NEVER_KNOWN:
+                continue
+            self.problems.append(problem)
+            print(f"  FAIL {problem.removeprefix(name + ': ')}\n       {results[program][1]}")
+        if better := [p for p in known if p in results and p not in self.now[name]]:
+            print(f"  right now, so run --record: {', '.join(better)}")
+        if gone := [p for p in known if p not in results]:
+            self.problems += [f"{name}: {p} is known and did not run" for p in gone]
+        if self.args.output:
+            (self.args.output / f"{name.replace(' ', '_')}.txt").write_text(
+                "".join(f"{kinds[p]}\t{what}\t{p}\t{why}\n" for p, (what, why) in sorted(results.items())), encoding="utf-8")
+
+    @staticmethod
+    def count(found: dict[str, Found]) -> None:
+        print(f"  every body counted in the MIR too: {sum(one.counted for one in found.values())} of {len(found)} programs; "
+              "the others have none, because the compiler refuses them or a line above says what is missing")
+
+    @staticmethod
+    def split(found: dict[str, Found]) -> None:
+        """The valid programs that are not accepted, by cause. One program can have several."""
+        causes: dict[tuple[str, str], list[str]] = {}
+        for program, one in found.items():
+            if one.kind != "accept":
+                for cause in one.causes or (one.why[:120],):
+                    causes.setdefault((one.kind, cause), []).append(program)
+        for (kind, cause), programs in sorted(causes.items(), key=lambda entry: (entry[0][0], -len(entry[1]))):
+            names = ", ".join(programs[:4]) + (", ..." if len(programs) > 4 else "")
+            print(f"    {kind}: {cause}: {len(programs)}: {names}")
+
+    def library(self) -> None:
+        """A build judges only what a program reaches, so each function of the library is looked for here."""
+        if not self.wanted("library"):
+            return
+        listed = json.loads(borrow_library_bodies.LISTED.read_text(encoding="utf-8"))
+        found = borrow_library_bodies.check(Path(self.compiler), self.args.library, self.args.jobs, listed["tests"])
+        if self.args.record:
+            listed = borrow_library_bodies.record(found, listed)
+            borrow_library_bodies.LISTED.write_text(json.dumps(listed, indent=1) + "\n", encoding="utf-8")
+        self.problems += [f"library: {problem}" for problem in borrow_library_bodies.compare(found, listed)]
+        print("library:", "\n  ".join(found.lines))
+
+    def rules_that_stay(self) -> None:
+        """Today's errors that the new checker relies on: is each still reported, and by a compiler without the check?"""
+        if not self.wanted("rules that stay"):
+            return
+        listed = json.loads((DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
+        folder, right = DATA / "rules_that_stay", 0
+        replaced = replaced_errors(self.args.source / "src/compiler/regions/check.cpp")
+        rules = [*listed["stay"], *listed["split"], *listed["until"], *listed["lost"]]
+        problems = [f"{file.name} is not listed" for file in sorted(folder.glob("*.gti"))
+                    if file.stem.removesuffix("_bad").removesuffix("_ok") not in {one["program"] for one in rules}]
+        for one in rules:
+            said, message = [], ""
+            for side in ("bad", "ok"):
+                file = folder / f"{one['program']}_{side}.gti"
+                status, output = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting or "")
+                said.append((status, set(re.findall(r"error\[(GTI-\w+)\]", output))))
+                message = message or output
+            wrong = rule_fails(one["code"], *said, one.get("valid_twin") == "refused", one.get("beside", ""))
+            if not wrong and one.get("message", "") not in message:
+                wrong.append(f"{one['code']} doesn't say {one['message']!r}")
+            if one in listed["stay"] and one["code"] in replaced:
+                wrong.append(f"the checker takes {one['code']} for an error that it replaces")
+            if "valid_twin" in one and self.accepted_without_errors(folder / f"{one['program']}_bad.gti"):
+                wrong.append("the new checker accepts the wrong program")
+            problems += [f"{one['program']}: {what}" for what in wrong]
+            right += not wrong
+        self.problems += [f"rules that stay: {problem}" for problem in problems]
+        print(f"rules that stay: {right} of {len(rules)} stop a program that nothing else stops, and let its valid twin compile "
+              f"({sum('valid_twin' in one for one in rules)} refuse the twin too)")
+        messages = json.loads((DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
+        changed = borrow_old_errors.differences(
+            borrow_old_errors.reported(self.args.source / "src/compiler", borrow_old_errors.catalogue(self.args.source / "diagnostics")), messages)
+        self.problems += [f"old errors: {one}" for one in changed]
+        every = [{**site, **one} for site in messages for one in site.get("messages") or [site]]
+        self.problems += self.programs_of_old_errors(every)
+        kinds = Counter(one["class"] for one in every)
+        shared = Counter((one["code"], one["text"]) for one in every)
+        print(f"  old_errors.json has {len(every)} messages of today's compiler: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unclear']} are unclear "
+              f"(about borrows, no verdict yet), {kinds['unreachable']} are unreachable; {sum(n > 1 for n in shared.values())} are reported by two functions; "
+              f"{len(changed)} changed")
+        nothing = [one for one in every if one["class"] == "unclear" and not one.get("verdicts")]
+        print(f"  {len(nothing)} of those have no verdict because no program reaches them, or only one that today's compiler has to stop"
+              + "".join(f"\n    {one['code']}: {one['text'][:100]}" for one in nothing))
+        print(f"  {len(listed['split'])} pairs need a code of their own before the checker replaces the rest of theirs")
+        for one in listed["until"]:
+            print(f"  {one['code']} ({one['program']}) stays until there is {one['needs']}")
+        for one in listed["lost"]:
+            print(f"  {one['code']} ({one['program']}) is lost at the switch without {one['needs']}")
+
+    def second_lock(self) -> None:
+        """A second `lock()` by the thread that holds the mutex must never return: each guard hands out a `mut` reference."""
+        if not self.wanted("second lock"):
+            return
+        found = Counter()
+        for file in sorted((DATA / "second_lock").glob("*.gti")):
+            text = file.read_text(encoding="utf-8")
+            with tempfile.TemporaryDirectory() as folder:
+                program = Path(folder) / "program"
+                _, output = invoke([self.compiler, file.name, *profile(text), "-o", program], file.parent)
+                if not program.exists():
+                    codes = set(re.findall(r"error\[(GTI-\w+)\]", output))
+                    kind = "refused" if codes == {"GTI-S2017"} else f"didn't compile: {', '.join(sorted(codes)) or output[-200:]}"
+                else:
+                    kind = second_lock_outcome(program)
+            found[kind] += 1
+            returns = file.stem.endswith(("_control", "_read"))
+            # Today's compiler refuses the forms that name one mutex twice in one function.
+            if kind != ("returned" if returns else "waits") and (kind != "refused" or returns and file.stem.endswith("_control")):
+                self.problems.append(f"second lock: {file.name}: {kind}")
+        print("second lock: " + ", ".join(f"{n} {kind}" for kind, n in sorted(found.items())))
+
+    def accepted_without_errors(self, program: Path) -> bool:
+        """Does the new checker accept a program once today's errors about borrows are overlooked?"""
+        words = f"{region_check.ENVIRONMENT},past-refusals"
+        return accepts_past_refusals(invoke(["/usr/bin/env", words, self.compiler, program.name, *profile(program.read_text(encoding="utf-8")),
+                         "--emit-mir", "-o", os.devnull], program.parent)[1])
+
+    def programs_of_old_errors(self, messages: list[dict]) -> list[str]:
+        """Is each message reported for its program, and the wrong twin rejected by the new checker?"""
+        folder, problems = DATA / "old_errors", []
+        named = {one[key] for one in messages for key in ("program", "wrong") if key in one}
+        problems += [f"old_errors/{file.name} is not listed" for file in sorted(folder.glob("*.gti")) if file.stem not in named]
+        for one in messages:
+            if "program" in one:
+                output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")[1]
+                parts = [part for part in one["text"].split("|") if len(part) > 3]
+                if not any(part in output for part in parts):
+                    problems.append(f"old_errors/{one['program']}: today's compiler doesn't say {one['text']!r}")
+            if "wrong" in one:
+                output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors", self.compiler, f"{one['wrong']}.gti",
+                                 "--emit-mir", "-o", os.devnull], folder)[1]
+                if not re.search(r"^(region-check|past-refusal|beside-error) reject: ", output, re.M):
+                    problems.append(f"old_errors/{one['wrong']}: the new checker doesn't reject it")
+        read = json.loads((DATA / "old_errors_read.json").read_text(encoding="utf-8"))
+        problems += [f"old_errors_read.json: there is no {one['test']}" for kind in ("by_reading", "type_rule") for one in read[kind]
+                     if not (ROOT / one["test"]).exists()]
+        return problems
+
+    def programs(self) -> None:
+        sets = json.loads((DATA / "sets.json").read_text(encoding="utf-8"))
+        for one in sets:
+            name, listed = one["set"], one["programs"]
+            if not self.wanted(name):
+                continue
+            files = {p: ROOT / e["file"] if "file" in e else next(
+                (f for f in (DATA / name / f"{p}.gti", DATA / name / p / "main.gti") if f.exists()), DATA / name / f"{p}.gti")
+                for p, e in listed.items()}
+            found_here = {f.parent.name if f.name == "main.gti" else f.stem for f in (DATA / name).glob("*.gti")} \
+                | {f.parent.name for f in (DATA / name).glob("*/main.gti")}
+            self.problems += [f"{name}: {p} is listed and there is no such file" for p, f in files.items() if not f.exists()]
+            self.problems += [f"{name}: {p} is not listed" for p in sorted(found_here - listed.keys())]
+            there = [p for p, f in files.items() if f.exists()]
+            with ThreadPoolExecutor(self.args.jobs) as pool:
+                found = dict(zip(there, pool.map(lambda p: self.check(files[p], one["mode"]), there)))
+            self.report(name, {p: listed[p]["expect"] for p in there}, {
+                p: (outcome(listed[p], one.get("shared", []), f),
+                    " ".join(f"{function}:{line}" for function, line in f.places) or f.why) for p, f in found.items()})
+            second = [p for p, f in found.items() if f.second]
+            print(f"  judged in the build's own analysis: {len(found) - len(second)}"
+                  + (f"; in one of its own, since today's checker stops them: {len(second)}" if second else ""))
+            self.count(found)
+            self.split({p: f for p, f in found.items() if listed[p]["expect"] == "accept"})
+            if unplaced := [p for p, e in listed.items() if e["expect"] == "reject" and not e.get("in") and not e.get("lines")]:
+                print(f"  no place to compare for {len(unplaced)} wrong programs, so any rejection "
+                      f"{'outside the shared functions ' if one.get('shared') else ''}counts: {', '.join(unplaced[:3])}, ...")
+            if different := {p: e["differs"] for p, e in listed.items() if "differs" in e}:
+                print("".join(f"  rustc refuses {p}: {why}\n" for p, why in different.items()), end="")
+
+    def examples(self) -> None:
+        if not self.wanted("examples"):
+            return
+        root = ROOT / "examples"
+        projects = {f.parent for f in root.rglob("gti.toml")}
+        alone = [f for f in sorted(root.rglob("*.gti")) if not projects & set(f.parents)]
+        files = {str(f.relative_to(root).with_suffix("")): f for f in alone
+                 if re.search(r"^(async )?int main\(", f.read_text(encoding="utf-8"), re.M)}
+        if left := [str(f.relative_to(root)) for f in alone if f not in files.values()]:
+            print(f"examples: {len(left)} files without `main` are judged only where another program imports them: {', '.join(left)}")
+        with ThreadPoolExecutor(self.args.jobs) as pool:
+            found = dict(zip(files, pool.map(lambda f: self.check(f, "all"), files.values())))
+        self.report("examples", dict.fromkeys(files, "accept"), {
+            p: (outcome({"expect": "accept"}, [], f), " ".join(f"{a}:{b}" for a, b in f.places) or f.why)
+            for p, f in found.items()})
+        self.count(found)
+        self.split(found)
+
+    def projects(self) -> None:
+        if not self.wanted("projects"):
+            return
+        listed = json.loads((DATA / "projects.json").read_text(encoding="utf-8"))
+        named = {part for one in listed for part in (one["project"], *one.get("after", []), *one.get("contains", []))}
+        there = {str(f.parent.relative_to(ROOT / "examples")) for f in (ROOT / "examples").rglob("gti.toml")
+                 if "build" not in f.parts}
+        self.problems += [f"projects: {p} is not listed" for p in sorted(there - named)]
+        self.problems += [f"projects: {p} is listed and does not exist" for p in sorted(named - there)]
+        results = {}
+        for package in sorted({package for one in listed for package in one.get("needs", [])} if self.args.prepare else ()):
+            run = subprocess.run([sys.executable, ROOT / "packages/prepare.py", "--gti", self.compiler, package],
+                                 capture_output=True, text=True)
+            if run.returncode:
+                output = run.stdout + run.stderr
+                fault = re.search(r".*\berror: .*", output)  # the last lines only repeat the command
+                self.unbuilt.append(f"projects: packages/prepare.py {package} failed: {fault[0] if fault else output[-300:]}"
+                                    + {"assimp": " (#1529, not about borrows)"}.get(package, ""))
+        with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+            for part in ("examples", "packages"):
+                shutil.copytree(ROOT / part, Path(folder) / part, ignore=shutil.ignore_patterns("build"))
+            for one in listed:
+                if one.get("only", sys.platform) != sys.platform:
+                    print(f"  not on this system: {one['project']}")
+                    continue
+                if missing := [f"packages/{package}/vendor" for package in one.get("needs", [])
+                               if not (ROOT / "packages" / package / "vendor").exists()]:
+                    # Not a verdict, and not silent either.
+                    self.unbuilt.append(f"projects: {one['project']} was not built: {', '.join(missing)} is missing")
+                    continue
+                results[one["project"]] = self.project(Path(folder) / "examples", one)
+        self.report("projects", dict.fromkeys(results, "accept"), results)
+
+    def project(self, base: Path, one: dict) -> tuple[str, str]:
+        steps = [(base / before, ["build"], True) for before in one.get("after", [])]
+        steps += [(base / one["project"], arguments, False) for arguments in one["run"]]
+        counts: Counter[str] = Counter()
+        names: set[str] = set()
+        for directory, arguments, library in steps:
+            status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, self.compiler, *arguments], directory, 300)
+            totals = [line for line in output.splitlines() if line.startswith(region_check.TOTAL)]
+            if status or not totals or region_check.refusal(output) or re.search(r"\bunaccounted=[1-9]", output):
+                said = region_check.refusal(output) or next(iter(re.findall(r"error\[.*|^gti: .*", output, re.M)), "no report")
+                return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {said[:200]}"
+            for part in region_check.split(output):
+                try:
+                    report = region_check.read(part)
+                except region_check.NotJudged as reason:
+                    return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {reason}"
+                self.note(report)
+                counts.update(report.counts)
+                names |= {name for name, _ in report.bodies.values()}
+                if left := region_check.left_out(report):
+                    return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {left}"
+            if library:
+                target = base / one["project"] / "dependencies"
+                target.mkdir(exist_ok=True)
+                for built in (directory / "build").rglob("*.gtilib"):
+                    shutil.copy(built, target)
+        for file in (base / one["project"]).rglob("*.gti"):
+            if not {"build", "dependencies"} & set(file.parts) and (
+                    missing := region_check.functions(file.read_text(encoding="utf-8")) - names):
+                return NOT_JUDGED, f"{file.name}: no verdict and no message for {', '.join(sorted(missing))}"
+        what = FALSE if counts["rejected"] else UNSUPPORTED if counts["unsupported"] else RIGHT
+        why = ", ".join(f"{number} {name}" for name, number in counts.items())
+        if self.args.default_setting is not None:
+            shutil.rmtree(base / one["project"] / "build", ignore_errors=True)
+            # One of the commands has to fail if a body has no proof, and none if all have one.
+            runs = [invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *self.args.default_setting.split(), self.compiler, *arguments],
+                           base / one["project"], 300) for arguments in one["run"]]
+            status, output = next((run for run in runs if run[0]), runs[-1])
+            if wrong := as_default(Found("accept" if what == RIGHT else what, why=why), status, output):
+                self.problems.append(f"as the default: projects/{one['project']}: {wrong}")
+        return what, why
+
+    def pairs(self) -> None:
+        for one in json.loads((DATA / "pairs.json").read_text(encoding="utf-8")):
+            name = f"pairs {one['name']}"
+            if not self.wanted(name):
+                continue
+            if not self.args.rust_verdicts:
+                self.problems.append(f"{name}: needs --rust-verdicts, made by `rust_borrow_comparison.py rustc`")
+                continue
+            with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+                file, failed = Path(folder) / "results.json", Path(folder) / "problems.json"
+                run = subprocess.run(
+                    [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", self.compiler,
+                     "--new", self.compiler, "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
+                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
+                     *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
+                results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
+                # What the comparison itself finds wrong with these pairs.
+                self.problems += [f"{name}: {found}" for found in (json.loads(failed.read_text(encoding="utf-8")) if failed.exists()
+                                                                   else ["the comparison did not end"])]
+            if self.args.default_setting is not None:
+                self.pairs_as_default(name, results)
+            if len(results) != one["pairs"]:
+                self.problems.append(f"{name}: {len(results)} pairs, not {one['pairs']}: {(run.stdout + run.stderr)[-300:]}")
+            stays = one.get("stays_valid", False)
+            found = {r["key"]: (still_valid(r) if stays else pair_outcome(r, one.get("caller_blamed", False)),
+                                r["new"]["message"][:200] or " ".join(r["new"]["codes"])) for r in results}
+            self.report(name, {r["key"]: r["rust"]["kind"] for r in results}, found)
+            self.problems += without_judged(name, {r["key"]: r["rust"]["kind"] for r in results}, {key: what for key, (what, _) in found.items()})
+            if stays:
+                # Users compile these programs today. A record must not make it right that they no longer can.
+                self.problems += [f"{name}: {key}: {what}, and it compiles before the switch"
+                                  for key, (what, _) in found.items() if what not in (RIGHT, UNSUPPORTED)]
+                behind = sum(r["new"]["kind"] in ("not reached", "ice") for r in results)
+                print(f"  judged behind an error of today's compiler: {behind}")
+
+    def pairs_as_default(self, name: str, results: list[dict]) -> None:
+        known = {case.key: case for case in cases()}
+
+        def one(result: dict) -> str:
+            with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+                file = Path(folder) / "pair.gti"
+                file.write_text(render(known[result["key"]]).gti, encoding="utf-8")
+                answer = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting)
+            return as_default(Found(result["new"]["kind"], why=result["new"]["message"]), *answer)
+        with ThreadPoolExecutor(self.args.jobs) as pool:
+            self.problems += [f"as the default: {name}: {result['key']}: {wrong}"
+                              for result, wrong in zip(results, pool.map(one, results)) if wrong]
+
+    def reports(self) -> None:
+        if not self.wanted("past bugs"):
+            return
+        run = subprocess.run([sys.executable, Path(__file__).with_name("borrow_reports.py"), "run", "--checker", "new",
+                              "--compiler", self.compiler, "--compiler-env", region_check.ENVIRONMENT,
+                              "--jobs", str(self.args.jobs), "--gaps"], capture_output=True, text=True)
+        text = run.stdout + run.stderr
+        if self.args.output:
+            (self.args.output / "past_bugs.txt").write_text(text, encoding="utf-8")
+        print("past bugs: " + "\n".join(re.findall(r"^\d+ programs\b.*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
+        self.problems += [f"past bugs: {line}" for line in re.findall(r"^FAIL (.*)", text, re.M)]
+        if not re.search(r"^  0 of the [1-9]\d* judged programs that must be rejected are accepted", text, re.M):
+            self.problems.append(f"past bugs: no line says that no wrong one is accepted: {text[-300:]}")
+
+    def run(self) -> int:
+        self.rules_that_stay()
+        self.second_lock()
+        self.library()
+        self.programs()
+        self.pairs()
+        self.examples()
+        self.projects()
+        self.reports()
+        self.unproven()
+        self.library_constants()
+        unwritten = json.loads(NOT_GENERATED.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
+            self.problems += opened(unwritten, self.compiler, Path(folder))
+        wrong = Counter({what: n for (side, what), n in self.totals.items() if side == "reject"})
+        right = Counter({what: n for (side, what), n in self.totals.items() if side == "accept"})
+        if not self.totals and not any(map(self.wanted, ("past bugs", "unproven", "rules that stay", "second lock", "library"))):
+            self.problems.append("nothing matches --only")
+        # Never the first number without the others: a checker that judges nothing accepts nothing.
+        print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
+              f"at the fault; {right[RIGHT]} of {right.total()} valid ones accepted, {right[FALSE]} rejected")
+        print_not_generated(unwritten)
+        if self.args.record:
+            # What is wrong with one set is no reason not to record the others.
+            merged = {**self.known, **{name: found for name, found in self.now.items()
+                                       if not any(problem.startswith(f"{name}: ") for problem in self.problems)}}
+            KNOWN.write_text(json.dumps({k: v for k, v in sorted(merged.items()) if v}, indent=1) + "\n", encoding="utf-8")
+            print(f"recorded in {KNOWN.relative_to(ROOT)}, but for sets with a problem below")
+        self.problems += self.unbuilt
+        print(f"\n{len(self.problems)} problems" + "".join(f"\n  {problem}" for problem in self.problems))
+        return 1 if self.problems else 0
+
+
+# Errors in the body of a function, not at a call of it.
+BODY = {"relation-missing", "not-static"}
+
+
+def pair_outcome(result: dict, caller_blamed: bool) -> str:
+    """The outcome of a generated pair. LC-7 puts some errors at the call, where rustc has them in the body."""
+    said, new = result["rust"]["kind"], result["new"]
+    # What the checker accepts behind an error of today's compiler is no verdict, but the same mistake as one.
+    if result["accepted_wrong"] or said == "reject" and "accept" in (new.get("behind_refusal"), new.get("beside_error")):
+        return ACCEPTED
+    if new["kind"] in ("crash", "unsupported"):
+        return CRASH if new["kind"] == "crash" else UNSUPPORTED
+    if new["kind"].startswith("accept"):
+        return RIGHT if said == "accept" else ACCEPTED
+    if new["kind"] != "reject":
+        return NOT_JUDGED
+    if said == "accept":
+        return FALSE
+    if result["elsewhere"]:
+        return ELSEWHERE
+    if caller_blamed and "lifetime-too-short" in new["codes"]:
+        return RIGHT
+    # A false rejection may come beside the right one.
+    said_so = set(new["codes"]) & BODY if result["rust"]["relation"] else set(new["codes"]) - BODY
+    return RIGHT if said_so else ELSEWHERE
+
+
+def without_judged(name: str, kinds: dict[str, str], outcomes: dict[str, str]) -> list[str]:
+    """A group in which no wrong program has a verdict shows nothing about the checker, whatever is recorded."""
+    wrong = [outcomes[key] for key, kind in kinds.items() if kind == "reject"]
+    judged = sum(outcome not in (UNSUPPORTED, NOT_JUDGED, CRASH) for outcome in wrong)
+    return [f"coverage: {name}: 0 of {len(wrong)} wrong programs are judged"] if wrong and not judged else []
+
+
+def still_valid(result: dict) -> str:
+    """The outcome of a program that compiles today, also when today's compiler no longer builds it."""
+    new = result["new"]
+    kind = (new["behind_refusal"] if new["kind"] == "not reached" else new["beside_error"] if new["kind"] == "ice" else new["kind"])
+    return {"accept": RIGHT, "reject": FALSE, "unsupported": UNSUPPORTED, "crash": CRASH}.get(kind, NOT_JUDGED)
+
+
+def main(arguments: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--compiler", type=Path, required=True, help="a gti with the checker of RFC 0021")
+    parser.add_argument("--rust-verdicts", type=Path, help="made by `rust_borrow_comparison.py rustc FILE`")
+    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`, `second lock`, `library`")
+    parser.add_argument("--library", type=Path, default=ROOT / "stdlib", help="the standard library that the compiler was built with")
+    parser.add_argument("--source", type=Path, default=ROOT, help="the source that the compiler was built from, for its reasons and messages")
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--output", type=Path, help="write the outcome of every program to this directory")
+    parser.add_argument("--prepare", action="store_true", help="download the native sources that a project needs")
+    parser.add_argument("--default-setting", metavar="NAME=VALUE", help="the environment that makes the new checker the default")
+    parser.add_argument("--record", action="store_true", help="write known.json from this run")
+    args = parser.parse_args(arguments)
+    args.only = args.only or ["*"]
+    if args.output:
+        args.output.mkdir(parents=True, exist_ok=True)
+    if args.rust_verdicts:
+        load_rust(args.rust_verdicts)  # fails early if it is not such a file
+    return Gate(args).run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

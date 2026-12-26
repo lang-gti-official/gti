@@ -1,0 +1,12 @@
+class Holder {
+public:
+  expected<int&, int> of;
+  Holder(int& a) : of(a) {}
+};
+
+int main() {
+  int zero = 0;
+  Holder all{zero};
+  int& back = all.of.value();
+  return back;
+}

@@ -1,0 +1,7 @@
+export module near;
+import far;
+export int pass(int& x, int& y) {
+  mut V<_> kept{x};
+  { int here = y; take(kept, V<_>(here)); }
+  return kept.at;
+}

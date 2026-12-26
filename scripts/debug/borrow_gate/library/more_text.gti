@@ -1,0 +1,72 @@
+import std.chrono;
+import std.format;
+import std.string;
+import std.testing;
+import std.vector;
+import std.span;
+import std.array;
+import std.utility;
+
+using size_t = uint64_t;
+
+int prepared() {
+  mut int n = 0;
+  std::chrono::timestamp at = std::chrono::timestamp::try_create(int64_t(5), int64_t(0)).value();
+  mut auto pattern = std::chrono::prepare_time_pattern<std::chrono::timestamp>("%Y");
+  pattern.assign("%Y-%m");
+  mut std::string out{};
+  pattern.format_to(out, at);
+  n += int(out.size());
+  return n;
+}
+
+int checked() {
+  mut int n = 0;
+  std::chrono::timestamp at = std::chrono::timestamp::try_create(int64_t(5), int64_t(0)).value();
+  mut std::string out{};
+  n += int(std::chrono::try_format(at, "%Y").value().size());
+  std::chrono::try_format_to(out, at, "%Y").value();
+  std::chrono::format_to(out, at, "%Y");
+  std::chrono::runtime_format_to(out, at, "%Y");
+  n += int(out.size());
+  return n;
+}
+
+int timestamps() {
+  mut int n = 0;
+  std::chrono::timestamp at = std::chrono::timestamp::try_create(int64_t(5), int64_t(0)).value();
+  auto later = at.add(std::chrono::seconds(int64_t(2)));
+  auto before = later.sub(std::chrono::milliseconds(int64_t(5)));
+  auto between = later.elapsed_since_as<std::chrono::milliseconds>(before);
+  n += int(between.count());
+  return n;
+}
+
+int checks() {
+  mut int n = 0;
+  double one = 1.0;
+  std::testing::check_approx(one, one, one);
+  std::testing::check_approx<double>(one, one, one, one);
+  n += 1;
+  return n;
+}
+
+int elements() {
+  mut int n = 0;
+  std::vector<int> v = {1, 2};
+  auto a = v.as_span();
+  auto b = v.as_span();
+  std::testing::check_elements_eq(a, b);
+  n += 1;
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += prepared();
+  sum += checked();
+  sum += timestamps();
+  sum += checks();
+  sum += elements();
+  return sum >= 0 ? 0 : 1;
+}

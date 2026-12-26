@@ -1,0 +1,17 @@
+// PR #1202: A read-only reference can be copied out for its own lifetime.
+//@ check-pass
+import std.vector;
+class Quiet<lifetime a> {
+public:
+  std::vector<int>&<a> owner;
+  Quiet(std::vector<int>&<a> owner) : owner(owner) {}
+};
+int&<a> through<lifetime a, lifetime b>(Quiet<a>&<b> object) {
+  return object.owner[0u64];
+}
+int main() {
+  mut std::vector<int> list{};
+  list.push_back(7);
+  Quiet<_> object{list};
+  return through(object) - 7;
+}

@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from itertools import combinations
 import re
-from typing import Callable, Iterator, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 
 class Pair(NamedTuple):
@@ -352,12 +352,25 @@ class Route:
     # The stored borrow is a `mut` one, so a loop that stores it twice is wrong without any
     # event, and an event that is wrong too would be a second fault.
     exclusive: bool = False
+    # The type of what keeps the borrow has no place for its lifetime, so only a `static`
+    # borrow is right. An event would be a second fault, except that the owner ends early.
+    static: bool = False
+    # The same with the bodies that the judged program leaves out. Only this one can run.
+    linked: "Route | None" = None
     # What the store does with a borrow of `p`, the second owner: "keeps" it beside the one
-    # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time.
+    # of `o`, or "replaces" it. Each owner has events of its own, one owner at a time. Only a
+    # store that makes the borrow of `p` itself, "keeps", works with a `p` that ends early.
     second: str = ""
+    # The route that has the other kind, accepted or rejected, when one function or statement
+    # cannot be both. Together they need both kinds.
+    twin: str = ""
     # The same without inheritance or a virtual call. GTI has to judge both alike, which
     # needs no Rust.
     flat: "Route | None" = None
+    # A difference between the languages that is decided, and its name. `direct` is what Rust
+    # says about the same words. The route's own Rust text is what the rule means.
+    difference: str = ""
+    direct: "Route | None" = None
     # `main` is an async function, so the store and the last read may await.
     awaits: bool = False
     # The new checker has to judge every program of the route as rustc does.
@@ -703,10 +716,14 @@ ROUTES = {route.name: route for route in (
 EVENTS = ("none", "write", "write_after_use", "write_sibling", "move", "ends",
           "write_second", "ends_second")
 # `read` reads the owner, which only a `mut` borrow forbids. `write_held` writes what the
-# object `o` borrows. (That cannot end before `o`, which holds it.)
-SHAPE_EVENTS = (*EVENTS, "read", "write_held")
+# object `o` borrows. (That cannot end before `o`, which holds it.) `borrow_again` and
+# `mut_again` borrow a second time what a `mut` borrow has.
+SHAPE_EVENTS = (*EVENTS, "read", "write_held", "borrow_again", "mut_again")
 CONTROLS = ("once", "if", "loop")
+# `called` is `value` through a function that gets the vector. It exists where selecting the
+# element directly is an internal error today, which would hide the verdict.
 USES = ("value", "whole")
+CALLED = "called"
 
 
 @dataclass(frozen=True)
@@ -734,7 +751,28 @@ def _fill(pair: Pair, name: str) -> Pair:
                 .replace("\x01", "{").replace("\x02", "}"))
 
 
+def read_by_call(case: Case) -> Pair | None:
+    """What the function that reads for `case` gets, if a direct read is an internal error."""
+    read = find_route(case.route).read
+    if read == Pair("read(out[0u64][0u64])", "read(&out[0][0])"):  # GTI issue 1394
+        return Pair("first(out[0u64])", "first(&out[0])")
+    if (read == Pair("read(out[0u64])", "read(&out[0])") and case.owner in ("string", "text_object")
+            and case.holder in ("enum", "enum_class")):  # GTI issue 1307
+        return Pair("first(out)", "first(&out)")
+    return None
+
+
+def with_calls(chosen: Iterable[Case]) -> Iterator[Case]:
+    """The cases, and each one that reads a value again with the read in a function."""
+    for case in chosen:
+        yield case
+        if case.use == "value" and read_by_call(case):
+            yield replace(case, use=CALLED)
+
+
 def admissible(case: Case) -> bool:
+    if case.use == CALLED:
+        return read_by_call(case) is not None and admissible(replace(case, use="value"))
     owner, holder, route = ALL_OWNERS[case.owner], HOLDERS[case.holder], find_route(case.route)
     if route.excludes(owner, case.holder):
         return False
@@ -758,16 +796,22 @@ def admissible(case: Case) -> bool:
     if case.event in ("ends", "ends_second") and not route.repeatable and not (
             route.second == "keeps" and route.whole):
         return False
+    if case.event in ("borrow_again", "mut_again") and not (route.exclusive and not route.part):
+        return False
     if case.event == "write_held" and owner.held is None:
         return False
     if case.event == "write_second" and not route.second:
         return False
     if case.event == "ends_second" and route.second != "keeps":
         return False
+    if route.static and case.event not in ("none", "ends"):
+        return False
     # A function that is wrong in itself needs no wrong caller beside it.
     alone = route.inner or route.unrelated
     if route.exclusive and case.control == "loop" and case.event != "none":
         return False
+    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")):
+        return False  # many programs, and the event in `main` changes nothing for them
     return not alone or case.event in ("none", "write_after_use")
 
 
@@ -779,15 +823,15 @@ def render_raw(case: Case) -> str | None:
     error today, so a class takes their place.
     """
     owner = {"string": "element", "text_object": "object"}.get(case.owner, case.owner)
-    case = replace(case, owner=owner,
+    case = replace(case, owner=owner, use="value" if case.use == CALLED else case.use,
                    holder="class" if case.holder in ("list", "enum") else case.holder)
     case = replace(case, route=find_route(case.route).raw or case.route)
     if find_route(case.route).holders and case.holder not in find_route(case.route).holders:
         return None
-    owner = raw_owner(ALL_OWNERS[case.owner])
+    owner, route = raw_owner(ALL_OWNERS[case.owner]), find_route(case.route)
     # A pointer field needs a first value.
     return re.sub(r"^( *)((?:const )?int\* \w+);", r"\1mut \2 = nullptr;",
-                  render(case, owner).gti, flags=re.M)
+                  render(case, owner, route.linked or route).gti, flags=re.M)
 
 
 def render(case: Case, owner: Owner | None = None, route: Route | None = None) -> Pair:
@@ -807,9 +851,14 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     elif case.control == "loop":
         store = Pair("for (mut int i = 0; i < 2; ++i) {\n    " + store.gti + "\n  }",
                      "for _ in 0..2 {\n    " + store.rust + "\n  }")
-    last = route.read if case.use == "value" else route.whole
+    last = route.whole if case.use == "whole" else route.read
     if callable(last):
         last = last(c)
+    if case.use == CALLED:
+        last, of = read_by_call(case), c.elided_type()
+        functions = _join(functions, Pair(
+            f"int first(std::vector<{of.gti}>& list) {{ return read(list[0u64]); }}",
+            f"fn first(list: &Vec<{c.type().rust}>) -> i32 {{ read(&list[0]) }}"))
     read = Pair(f"int seen = {last.gti};", f"let seen = {last.rust};")
     changed = f"o.{route.part}" if route.part else "o"
     write = _fill(owner.write, changed)
@@ -835,6 +884,13 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
             parts += [_fill(owner.sibling, "o"), finish, read]
         elif case.event == "move":
             parts += [_fill(owner.consume, "o"), finish, read]
+        elif case.event == "borrow_again":
+            again = c.borrow()
+            parts += [Pair(f"{c.leaf.elided.gti} again = {again.gti};", f"let again = {again.rust};"),
+                      finish, read]
+        elif case.event == "mut_again":
+            parts += [Pair(f"{owner.mut_type('e').gti} again = {owner.mut_borrow.gti};",
+                           f"let again = {owner.mut_borrow.rust};"), finish, read]
         elif case.event == "read":
             parts += [_fill(owner.peek, changed), finish, read]
     body = Pair("\n".join(_indent(p.gti) for p in parts if p.gti),
@@ -855,7 +911,45 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     return Pair(gti, rust)
 
 
+# The shapes whose bodies are closures, stored callables, methods or overrides.
+BESIDE_UNSAFE = frozenset((
+    "capture_copy", "capture_reference", "store_into_capture", "initialized_capture",
+    "stored_function", "called_through_value", "erased_swap", "interface_owner", "erased_reference",
+    "virtual_store", "override_keeps", "override_returns", "method_result", "held_or_own",
+    "own_name", "late_receiver", "in_object", "base_field", "construct"))
+UNRELATED = "unsafe { free(nullptr); }"
+
+
+def beside_unsafe(source: str) -> str:
+    """The program with an `unsafe` block that touches nothing at the start of every body.
+
+    Such a block must never change what a checker says about the code outside it.
+    """
+    parts, start = [], 0
+    for at, sign in enumerate(source):
+        if sign != "{":
+            continue
+        header = re.split(r"[;{}]", source[start:at])[-1].strip()
+        header = re.sub(r"^(?:\w+:\s+)?(?://[^\n]*\s+)*", "", header)
+        body = (header.count("(") == header.count(")")
+                and re.search(r"\)(?:\s*(?:mut|override|const|&&?))*(?:\s*->\s*[^()]+)?"
+                              r"(?:\s*requires\s.*)?$", header, re.S)
+                and not re.match(r"(?:else\s+)?(?:if|for|while|switch|case|constexpr)\b", header))
+        parts.append(source[start:at + 1] + (f" {UNRELATED}" if body else ""))
+        start = at + 1
+    text = "".join(parts) + source[start:]
+    if "void free(" in text:
+        return text
+    imports = re.match(r"(?:(?://[^\n]*|import [^\n]*|)\n)*", text).end()
+    return f'{text[:imports]}extern "C" {{ void free(void* p); }}\n{text[imports:]}'
+
+
 def cases() -> Iterator[Case]:
+    yield from with_calls(_product())
+    yield from shape_cases()
+
+
+def _product() -> Iterator[Case]:
     for owner in OWNERS:
         for holder in HOLDERS:
             for route in ROUTES:
@@ -865,7 +959,6 @@ def cases() -> Iterator[Case]:
                             case = Case(owner, holder, route, control, event, use)
                             if admissible(case):
                                 yield case
-    yield from shape_cases()
 
 
 def sample(selected: list[Case]) -> set[Case]:
@@ -921,7 +1014,7 @@ def shape_cases() -> tuple[Case, ...]:
             if variant.never:
                 chosen += cover(_choices([f"{shape.name}.{variant.name}"]), 1)
         chosen += (Case(*key.split("/")) for key in shape.also)
-    return tuple(chosen)
+    return tuple(with_calls(chosen))
 
 
 def _choices(routes: list[str]) -> list[Case]:
@@ -948,7 +1041,7 @@ def parse_key(key: str) -> Case:
     try:
         known = (case.owner in ALL_OWNERS and case.holder in HOLDERS and case.control in CONTROLS
                  and case.event in (EVENTS if case.route in ROUTES else SHAPE_EVENTS)
-                 and case.use in USES and admissible(case))
+                 and case.use in (*USES, CALLED) and admissible(case))
     except KeyError:
         known = False
     if not known:

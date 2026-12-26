@@ -1,0 +1,20 @@
+// #1409: The guard may only read the list.
+//@ check-pass
+import std.vector;
+class Guard<lifetime a> {
+public:
+  std::vector<int>&<a> owner;
+  Guard(std::vector<int>&<a> v) : owner(v) {}
+  ~Guard() { int n = int(this.owner.size()); }
+  int&<a> peek() { return this.owner[0u64]; }
+};
+int&<a> f<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return v.peek();
+}
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  int& r = f(x);
+  return r - 7;
+}

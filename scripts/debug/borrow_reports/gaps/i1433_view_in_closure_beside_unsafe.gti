@@ -1,0 +1,19 @@
+// #1433: The constructor of a view has an unrelated `unsafe` block, and the view is put into a list by a closure that outlives its owner.
+import std.string;
+import std.string_view;
+import std.vector;
+extern "C" { void free(void* p); }
+class View<lifetime a> {
+public:
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) { unsafe { free(nullptr); } }
+};
+int main() {
+  mut std::vector<View<_>> out{};
+  mut auto push = [mut &out]() {
+    std::string owner{"a heap allocated owner of the text"};
+    out.push_back(View<_>(owner.view()));
+  };
+  push();
+  return out[0u64].text == "a heap allocated owner of the text" ? 0 : 1;
+}

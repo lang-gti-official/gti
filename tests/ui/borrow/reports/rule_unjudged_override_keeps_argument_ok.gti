@@ -1,0 +1,35 @@
+// RFC 0021 LC-9: The override only reads its argument.
+//@ check-pass
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Shape {
+public:
+  Shape() = default;
+  virtual void put(mut V<_>& to, V<_> from) mut {}
+};
+class Odd : public Shape {
+  mut int seen = 0;
+
+public:
+  Odd() = default;
+  void put(mut V<_>& to, V<_> from) mut override {
+    auto add = [&from](int n) { return from.n + n; };
+    this.seen = add(1);
+  }
+};
+int run(mut Shape& shape) {
+  int x = 0;
+  mut V<_> held{x};
+  {
+    int y = 0;
+    shape.put(held, V<_>(y));
+  }
+  return held.n;
+}
+int main() {
+  mut Odd odd{};
+  return run(odd);
+}

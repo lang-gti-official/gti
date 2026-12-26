@@ -1,0 +1,19 @@
+// #1526: The view of a temporary from `?:` is read after the statement.
+//@ check-fail
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Owner {
+  mut std::vector<int> items{};
+public:
+  Owner(int n) { this.items.push_back(n); }
+  View<_> view() { return View<_>(this.items[0u64]); }
+};
+int read(bool c, int& n) {
+  mut View<_> kept = View<_>(n);
+  kept = (c ? Owner(4) : Owner(5)).view();
+  return kept.value;
+}
+int main() {
+  int n = 1;
+  return read(true, n) == 4 ? 0 : 1;
+}

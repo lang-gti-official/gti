@@ -1,0 +1,14 @@
+// The global is immutable and has no destructor, so the field may borrow it for good.
+int zero = 0;
+
+class Holder<lifetime a> {
+public:
+  int&<a> of;
+  Holder(int&<a> seen) : of(zero) {}
+};
+
+int main() {
+  int one = 1;
+  Holder<_> h{one};
+  return h.of;
+}

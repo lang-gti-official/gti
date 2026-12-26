@@ -1,0 +1,4 @@
+import std.functional;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Calls { public: std::function<int(View<_>)> f; Calls(std::function<int(View<_>)> f) : f(std::move(f)) {} int run(View<_> v) { return this.f(v); } };
+int main() { return 0; }

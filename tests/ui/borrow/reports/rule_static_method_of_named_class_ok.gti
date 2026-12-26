@@ -1,0 +1,13 @@
+// RFC 0021 LC-3: The argument is a global constant.
+//@ check-pass
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+  static int read(int&<a> x) { return x; }
+};
+int zero = 0;
+int main() {
+  mut int y = 0;  //~ WARN GTI-S2096
+  return V<static>::read(zero) + y;
+}

@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+
+"""Self-tests of `borrow_gate.py`: does it fail when it should? Runs without a compiler."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import borrow_gate as gate, borrow_library_bodies, borrow_old_errors
+from debug.borrow_gate import (ACCEPTED, CRASH, ELSEWHERE, FALSE, INVALID, NOT_JUDGED, RIGHT, SHARED, UNSUPPORTED,
+                               Found)
+
+
+def report(*bodies: tuple[str, str, int], word: str = "region-check") -> str:
+    """The output of the check: (function, verdict, line of a rejection)."""
+    count = {verdict: sum(v == verdict for _, v, _ in bodies) for verdict in ("accepted", "rejected", "unsupported")}
+    numbers = f"accepted={count['accepted']} rejected={count['rejected']} unsupported={count['unsupported']}"
+    lines = [f"{word} summary: mir=yes checked={len(bodies)} {numbers} errors=0 time-us=1"]
+    lines += [f"{word} reject: kind=relation-missing function={name} line={line} column=1 file=/x.gti"
+              for name, verdict, line in bodies if verdict == "rejected"]
+    lines += [f"{word} body {name} [3 {n}]: {verdict} instructions=1 points=1" for n, (name, verdict, _) in enumerate(bodies)]
+    lines += [f"{word} unsupported: closures: {count['unsupported']} bodies"] * bool(count["unsupported"])
+    return "\n".join([*lines, f"{word} total: program={len(bodies)} bodies={len(bodies)} {numbers} skipped-empty=0 "
+                      "skipped-startup=0 skipped-omitted=0 unaccounted=0 verify-us=1"]) + "\n"
+
+
+def mir(*work: str, empty: tuple[str, ...] = ()) -> str:
+    """What `--emit-mir` writes, for bodies with these addresses."""
+    def body(address: str, code: str) -> str:
+        kind, owner = address.split()
+        return (f"function @{owner} declaration=1 definition=source may-raise-defined-failure=0\n"
+                f"body kind={kind} owner={owner} entry=bb1\n{code}")
+    return "mir-v1\n" + "".join([*(body(one, "  i1 load\n") for one in work), *(body(one, "  term return\n") for one in empty)])
+
+
+GOOD, BAD = report(("main", "accepted", 0)), report(("main", "accepted", 0), ("f", "rejected", 7))
+BORROW, OTHER = "x.gti:1:1: error[GTI-S2017]: borrowed\n", "x.gti:1:1: error[GTI-P0001]: Expect expression.\n"
+
+
+class RulesThatStay(unittest.TestCase):
+    def test_only_its_own_error_and_a_valid_twin_are_right(self):
+        fails = gate.rule_fails
+        self.assertEqual(fails("GTI-S2061", (1, {"GTI-S2061"}), (0, set())), [])
+        self.assertIn("is gone", fails("GTI-S2061", (0, set()), (0, set()))[0])
+        self.assertIn("not by GTI-S2061 alone", fails("GTI-S2061", (1, {"GTI-S2061", "GTI-S2068"}), (0, set()))[0])
+        self.assertEqual(fails("GTI-S2061", (1, {"GTI-S2061", "GTI-S2057"}), (0, set()), beside="GTI-S2057"), [])
+        self.assertIn("stopped by GTI-S2057", fails("GTI-S2061", (1, {"GTI-S2057"}), (0, set()), beside="GTI-S2057")[0])
+        self.assertIn("no error", fails("GTI-S2061", (139, set()), (0, set()))[0])
+        self.assertIn("twin", fails("GTI-S2061", (1, {"GTI-S2061"}), (1, {"GTI-S2061"}))[0])
+        self.assertEqual(fails("GTI-S2045", (1, {"GTI-S2045"}), (1, {"GTI-S2045"}), True), [])
+        self.assertIn("compiles", fails("GTI-S2045", (1, {"GTI-S2045"}), (0, set()), True)[0])
+
+    def test_a_wrong_program_is_accepted_only_by_the_second_summary(self):
+        refused = "region-check NOT JUDGED: refused today: x\n"
+        summary = "past-refusal summary: mir=yes checked=3 accepted=%d rejected=%d unsupported=0 errors=0 time-us=5\n"
+        self.assertTrue(gate.accepts_past_refusals(refused + summary % (3, 0)))
+        self.assertFalse(gate.accepts_past_refusals(refused + summary % (2, 1)))
+        self.assertFalse(gate.accepts_past_refusals(refused))
+
+    def test_no_rule_that_stays_is_one_that_the_checker_replaces(self):
+        listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
+        replaced = gate.replaced_errors(gate.ROOT / "src/compiler/regions/check.cpp")
+        self.assertIn("GTI-S2017", replaced)
+        self.assertFalse(replaced & {one["code"] for one in listed["stay"]})
+        self.assertLessEqual({one["code"] for one in listed["split"] + listed["until"] if "valid_twin" not in one}, replaced)
+
+    def test_each_pair_that_a_message_names_exists(self):
+        messages = json.loads((gate.DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
+        named = {one["pair"] for site in messages for one in site.get("messages") or [site] if "pair" in one}
+        listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
+        self.assertLessEqual(named, {one["program"] for group in ("stay", "split", "until", "lost") for one in listed[group]})
+
+
+class Library(unittest.TestCase):
+    def test_tells_plain_from_generic_functions(self):
+        found = borrow_library_bodies.scan(
+            "namespace std {\n// int not_this() { }\nexport int one() { return 1; }\nint two<T>(T x) { return 2; }\n"
+            "class Box<T> {\n  T& get() { return this.at; }\n  bool operator==(Box<T>& o) { return true; }\n  ~Box() { this.end(); }\n  Box() {}\n  int only_declared();\n};\n}\n")
+        self.assertEqual(found.unread, [])
+        self.assertEqual([(f.key, f.generic, f.exported) for f in found.functions],
+                         [("one", False, True), ("two", True, False), ("Box::get", True, False), ("Box::operator", True, False), ("Box::destructor", True, False)])
+
+    def test_what_is_missing_or_no_longer_true_is_a_problem(self):
+        listed = {"open": [{"why": "unsupported: x", "functions": ["a", "b"]}], "unjudged": [{"why": "a macro", "functions": {"f: m": 1}}],
+                  "unused": [], "unborrowed": [{"why": borrow_library_bodies.NO_REASON, "functions": {"f: n": 1}}]}
+        found = borrow_library_bodies.Result({"a": "unsupported: y", "c": "rejected: z"})
+        found.unjudged.update({"f: m": 2})
+        found.unborrowed.update({"f: n": 1})
+        said = "\n".join(borrow_library_bodies.compare(found, listed))
+        for part in ("c: rejected: z, and not in the list", "b: listed without a proof, and has one now", "f: m: unjudged, and not in the list",
+                     "unborrowed: 1 functions have no reason"):
+            self.assertIn(part, said)
+        self.assertNotIn("a:", said)
+
+    def test_a_rejection_does_not_pass_as_unsupported(self):
+        listed = {"open": [{"why": "unsupported: x", "functions": ["a"]}], "unjudged": [], "unused": [], "unborrowed": []}
+        found = borrow_library_bodies.Result({"a": "rejected: x"})
+        self.assertEqual(len(borrow_library_bodies.compare(found, listed)), 1)
+
+    def test_every_listed_function_has_a_reason_and_every_test_exists(self):
+        listed = json.loads(borrow_library_bodies.LISTED.read_text(encoding="utf-8"))
+        for part in ("unjudged", "unused", "unborrowed"):
+            self.assertNotIn(borrow_library_bodies.NO_REASON, [group["why"] for group in listed[part]])
+        self.assertEqual([test for test in listed["tests"] if not (borrow_library_bodies.ROOT / test).exists()], [])
+
+
+class OldErrors(unittest.TestCase):
+    def reported(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "a.cpp").write_text(text, encoding="utf-8")
+            return borrow_old_errors.reported(Path(folder), {"Kept": {"code": "GTI-S2140", "format": "keeps it"}})
+
+    def test_reads_the_function_the_joined_text_and_its_open_parts(self):
+        found = self.reported('void Impl::check(int a) {\n  report(at, "Value \'" + name + "\' was; "\n         "moved.", "GTI-S2018");\n}\n')
+        self.assertEqual(found, [{"code": "GTI-S2018", "function": "check", "text": "Value '|' was; moved."}])
+
+    def test_reads_an_error_reported_by_name_and_skips_a_comparison(self):
+        found = self.reported('void go(int a) {\n  emit(DiagnosticId::Kept);\n  if (one.code == "GTI-S2017") return;\n}\n')
+        self.assertEqual(found, [{"code": "GTI-S2140", "function": "go", "text": "keeps it"}])
+
+    def test_a_new_and_a_missing_message_are_both_named(self):
+        one, two = ({"code": "GTI-S2017", "function": "f", "text": text} for text in ("new", "old"))
+        self.assertEqual(borrow_old_errors.differences([one], [one]), [])
+        self.assertEqual(len(borrow_old_errors.differences([one], [two])), 2)
+
+
+class Judge(unittest.TestCase):
+    def test_program_that_compiles_today_is_judged_behind_its_stop(self):
+        def said(kind, refusal="", beside=""):
+            return gate.still_valid({"new": {"kind": kind, "behind_refusal": refusal, "beside_error": beside}})
+        self.assertEqual(said("accept"), RIGHT)
+        self.assertEqual(said("reject"), FALSE)
+        self.assertEqual(said("unsupported"), UNSUPPORTED)
+        self.assertEqual(said("not reached", refusal="accept"), RIGHT)
+        self.assertEqual(said("not reached", refusal="reject"), FALSE)
+        self.assertEqual(said("ice", beside="unsupported"), UNSUPPORTED)
+        for unknown in (said("not reached"), said("ice", beside="no MIR"), said("ice", refusal="accept")):
+            self.assertEqual(unknown, NOT_JUDGED)
+
+    def test_reads_the_verdict(self) -> None:
+        for status, output, kind in (
+                (0, GOOD, "accept"), (0, BAD, "reject"), (1, BAD + BORROW, "reject"),
+                (0, report(("main", "unsupported", 0)), "unsupported"),
+                (0, "", NOT_JUDGED), (0, GOOD.replace("accepted=1", "accepted=2", 1), NOT_JUDGED),
+                (0, GOOD.replace("unaccounted=0", "unaccounted=1"), NOT_JUDGED),
+                (1, GOOD + "error[GTI-B0001]: Internal compiler error\n", NOT_JUDGED),
+                (1, "region-check NOT JUDGED: refused today: borrowed\n" + BORROW, NOT_JUDGED),
+                (1, "region-check NOT JUDGED: refused today: Expect expression.\n" + OTHER, INVALID),
+                (-1, "stopped after 20 s", NOT_JUDGED), (-11, "", CRASH), (139, "", CRASH)):
+            with self.subTest(status=status, output=output[:80]):
+                self.assertEqual(gate.judge(status, output).kind, kind)
+
+    def test_counts_the_bodies_itself(self) -> None:
+        def said(output: str, source: str = "", emitted: str | None = None) -> str:
+            return gate.judge(0, output, source, emitted).kind
+        self.assertEqual(said(GOOD, "int main() { return 0; }\n", mir("3 0")), "accept")
+        # The checker says that nothing is missing, each time.
+        self.assertIn("unaccounted=0", GOOD)
+        self.assertEqual(said(GOOD, emitted=mir("3 0", "3 1")), NOT_JUDGED)          # a body with code
+        self.assertEqual(said(GOOD, emitted=mir("3 0", empty=("3 1",))), NOT_JUDGED)  # one without, not counted
+        self.assertEqual(said(GOOD, "int f(int x) { return x; }\n", mir("3 0")), NOT_JUDGED)  # written, in neither
+        self.assertEqual(said(GOOD, emitted=""), NOT_JUDGED)
+        self.assertEqual(said(BAD, emitted=mir("3 0", "3 1", "3 2")), NOT_JUDGED)
+        omitted = GOOD.replace("program=1", "program=2").replace("omitted=0", "omitted=1")
+        self.assertEqual(said(omitted, emitted=mir("3 0")), NOT_JUDGED)
+        # Only a constant runs it: a function of the program, or one of the library.
+        for file, kind in (("/x/main.gti", NOT_JUDGED), ("<std/meta>", "accept"), ("/x/stdlib/std/meta.gti", "accept")):
+            constant = f"region-check constant only: bodies=1\nregion-check constant only: pick ({file}:3) x1\n"
+            self.assertEqual(said(GOOD + constant, emitted=mir("3 0")), kind)
+            self.assertEqual(said(BAD + constant, emitted=mir("3 0", "3 1")), "reject")
+
+    def test_the_report_past_refusals_counts(self) -> None:
+        hidden = "region-check NOT JUDGED: refused today: borrowed\n" + BORROW
+        found = gate.judge(1, hidden + report(("f", "rejected", 7), word="past-refusal"))
+        self.assertEqual((found.kind, found.places), ("reject", [("f", 7)]))
+        self.assertEqual(gate.judge(1, hidden + report(("f", "accepted", 0), word="past-refusal")).kind, "accept")
+
+    def test_without_a_proof_the_default_checker_must_refuse(self) -> None:
+        for kind in (UNSUPPORTED, NOT_JUDGED, "reject", INVALID):
+            with self.subTest(kind=kind):
+                self.assertIn("it compiles although", gate.as_default(Found(kind), 0, ""))
+                self.assertEqual(gate.as_default(Found(kind), 1, BORROW), "")
+                self.assertIn("without an error", gate.as_default(Found(kind), 1, "sorry\n"))
+                self.assertIn("stops with", gate.as_default(Found(kind), 139, BORROW))
+        self.assertEqual(gate.as_default(Found("accept"), 0, ""), "")
+        self.assertIn("refused", gate.as_default(Found("accept"), 1, BORROW))
+
+    def test_reads_the_reasons_from_the_source(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "body.cpp").write_text(
+                '// "a comment without a reason"\n'
+                'unsupported("a drop without its place"); name = "a borrow";\n'
+                'return "a virtual method that relates the "\n    "lifetimes of its type arguments";\n'
+                'reason = "a member of " + name + ", whose lifetimes are not kept";\n', encoding="utf-8")
+            self.assertEqual(gate.source_reasons(Path(folder)), {
+                "a drop without its place": "body.cpp",
+                "a virtual method that relates the lifetimes of its type arguments": "body.cpp"})
+
+    def test_a_rejection_counts_at_its_place(self) -> None:
+        at = lambda *places: Found("reject", list(places))
+        for expected, found, said in (
+                ({"expect": "reject", "in": ["f"]}, at(("f", 7)), RIGHT),
+                ({"expect": "reject", "in": ["f"]}, at(("g", 7)), ELSEWHERE),
+                ({"expect": "reject", "lines": [7]}, at(("g", 7)), RIGHT),
+                ({"expect": "reject", "in": ["f"], "lines": [7]}, at(("f", 8), ("g", 7)), ELSEWHERE),
+                ({"expect": "reject", "in": ["f", "g"], "every": True}, at(("f", 7)), ACCEPTED),
+                ({"expect": "reject", "in": ["f", "g"], "every": True}, at(("f", 7), ("g", 9)), RIGHT),
+                ({"expect": "reject"}, at(("help", 7)), SHARED),
+                ({"expect": "reject"}, at(("help", 7), ("f", 1)), RIGHT),
+                ({"expect": "reject"}, Found("accept"), ACCEPTED), ({"expect": "accept"}, Found("accept"), RIGHT),
+                ({"expect": "accept"}, at(("f", 7)), FALSE), ({"expect": "reject"}, Found("unsupported"), UNSUPPORTED),
+                ({"expect": "reject", "in": ["f"]}, Found("unsupported", accepted=("f",)), ACCEPTED),
+                ({"expect": "reject", "in": ["f", "g"]}, Found("unsupported", accepted=("f",)), UNSUPPORTED),
+                ({"expect": "reject", "in": ["f", "g"], "every": True}, Found("unsupported", accepted=("f",)), ACCEPTED),
+                ({"expect": "accept", "in": ["f"]}, Found("unsupported", accepted=("f",)), UNSUPPORTED),
+                ({"expect": "accept"}, Found(CRASH), CRASH)):
+            with self.subTest(expected=expected, found=found):
+                self.assertEqual(gate.outcome(expected, ["help"], found), said)
+
+    def test_only_a_known_outcome_passes(self) -> None:
+        self.assertEqual(gate.worse("s", {"p": UNSUPPORTED}, {"p": UNSUPPORTED}), [])
+        self.assertEqual(gate.worse("s", {"p": UNSUPPORTED}, {"p": NOT_JUDGED}), [])
+        self.assertEqual(len(gate.worse("s", {"p": UNSUPPORTED}, {})), 1)
+        self.assertEqual(len(gate.worse("s", {"p": FALSE}, {"p": UNSUPPORTED})), 1)
+        for never in (ACCEPTED, CRASH, INVALID):
+            self.assertEqual(len(gate.worse("s", {"p": never}, {"p": never})), 1)
+
+    def test_a_pair(self) -> None:
+        def result(rust: str, new: str, relation: bool = False, codes: tuple[str, ...] = ()) -> dict:
+            return {"rust": {"kind": rust, "relation": relation}, "new": {"kind": new, "codes": list(codes)},
+                    "elsewhere": False, "accepted_wrong": []}
+        for given, blamed, said in (
+                (result("reject", "accept"), False, ACCEPTED), (result("accept", "accept"), False, RIGHT),
+                (result("reject", "accepted, bodies not confirmed"), False, ACCEPTED),
+                (result("accept", "reject"), False, FALSE), (result("reject", "ice"), False, NOT_JUDGED),
+                (result("reject", "crash"), False, CRASH), (result("reject", "unsupported"), False, UNSUPPORTED),
+                (result("reject", "reject", True, ("relation-missing",)), False, RIGHT),
+                (result("reject", "reject", True, ("lifetime-too-short",)), False, ELSEWHERE),
+                (result("reject", "reject", False, ("relation-missing",)), False, ELSEWHERE),
+                (result("reject", "reject", False, ("relation-missing", "written-while-borrowed")), False, RIGHT),
+                (result("reject", "reject", True, ("lifetime-too-short",)), True, RIGHT),
+                (result("reject", "reject", False, ("written-while-borrowed",)) | {"elsewhere": True}, False, ELSEWHERE),
+                (result("reject", "reject", True, ("lifetime-too-short",)) | {"elsewhere": True}, True, ELSEWHERE),
+                (result("reject", "unsupported") | {"accepted_wrong": ["f"]}, False, ACCEPTED)):
+            with self.subTest(given=given, blamed=blamed):
+                self.assertEqual(gate.pair_outcome(given, blamed), said)
+
+
+class BesideAnError(unittest.TestCase):
+    """A wrong program that only an internal error of today's compiler stops, and that the new checker would accept."""
+    BODY = "beside-error body main [3 1]: {0} instructions=1 points=1\n"
+    LINES = ("a.gti:1:1: error["
+             + gate.GTI_ICE + "]: Internal compiler error: failed to construct valid MIR.\n"
+             "beside-error summary: mir=yes checked=1 accepted={1} rejected={2} unsupported=0 errors=0\n" + BODY +
+             "beside-error total: program=1 bodies=1 accepted={1} rejected={2} unsupported=0 skipped-empty=0 skipped-startup=0 "
+             "skipped-omitted=0 unaccounted=0 incomplete=0 checks=1 instructions=1 points=1 regions=1 flows=0 loans=0 accesses=1 visits=0 "
+             "generate-us=1 solve-us=1 verify-us=1\n")
+
+    def found(self, verdict: str) -> gate.Found:
+        output = self.LINES.format(verdict, int(verdict == "accepted"), int(verdict == "rejected"))
+        found = gate.judge(1, output)
+        found.beside = gate.judge_beside(output)
+        return found
+
+    def test_an_acceptance_counts_for_a_wrong_program_only(self) -> None:
+        found = self.found("accepted")
+        self.assertEqual(found.kind, gate.NOT_JUDGED)
+        self.assertEqual(gate.outcome({"expect": "reject"}, [], found), gate.ACCEPTED)
+        self.assertEqual(gate.outcome({"expect": "accept"}, [], found), gate.NOT_JUDGED)
+
+    def test_a_pair_that_is_accepted_behind_a_stop_shows_in_the_table(self) -> None:
+        pair = {"rust": {"kind": "reject", "relation": False}, "accepted_wrong": [], "elsewhere": False,
+                "new": {"kind": "not reached", "codes": [], "behind_refusal": "accept", "beside_error": ""}}
+        self.assertEqual(gate.pair_outcome(pair, False), gate.ACCEPTED)
+        pair["rust"]["kind"] = "accept"
+        self.assertEqual(gate.pair_outcome(pair, False), gate.NOT_JUDGED)
+
+    def test_without_the_lines_nothing_is_known(self) -> None:
+        self.assertIsNone(gate.judge_beside("a.gti:1:1: error[GTI-I0001]: Internal compiler error"))
+
+
+class Coverage(unittest.TestCase):
+    KINDS = {"a": "reject", "b": "reject", "c": "accept"}
+
+    def test_a_group_without_a_verdict_on_a_wrong_program_is_a_failure(self):
+        for wrong in (UNSUPPORTED, NOT_JUDGED, CRASH):
+            self.assertEqual(["coverage: g: 0 of 2 wrong programs are judged"],
+                             gate.without_judged("g", self.KINDS, {"a": wrong, "b": UNSUPPORTED, "c": RIGHT}))
+
+    def test_one_verdict_is_enough_and_a_group_of_valid_programs_needs_none(self):
+        self.assertEqual([], gate.without_judged("g", self.KINDS, {"a": ACCEPTED, "b": UNSUPPORTED, "c": UNSUPPORTED}))
+        self.assertEqual([], gate.without_judged("g", {"c": "accept"}, {"c": UNSUPPORTED}))
+
+
+class Run(unittest.TestCase):
+    def gate(self, root: Path, files: list[str], listed: dict, known: dict, answers: dict[str, tuple[int, str]],
+             *more: str) -> tuple[int, str]:
+        data = root / "gate"
+        (data / "s").mkdir(parents=True)
+        for name in files:
+            (data / "s" / f"{name}.gti").write_text("int main() { return 0; }\n")
+        (data / "sets.json").write_text(json.dumps([{"set": "s", "mode": "all", "about": "", "programs": listed}]))
+        (data / "pairs.json").write_text("[]")
+        (data / "known.json").write_text(json.dumps(known))
+        (root / "gti").write_text("")
+        out = io.StringIO()
+
+        def answer(command: list, cwd: Path, seconds: int = 0) -> tuple[int, str]:
+            status, said = next(answers[Path(word).stem] for word in command if str(word).endswith(".gti"))
+            if status == 0 and str(command[-1]).endswith(".mir"):
+                Path(command[-1]).write_text(mir(*re.findall(r"^region-check body .* \[(\d+ \d+)\]", said, re.M)))
+            return status, said
+        with mock.patch.object(gate, "ROOT", root), mock.patch.object(gate, "DATA", data), \
+                mock.patch.object(gate, "KNOWN", data / "known.json"), mock.patch.object(gate, "opened", return_value=[]), \
+                mock.patch.object(gate, "invoke", side_effect=answer), \
+                contextlib.redirect_stdout(out):
+            status = gate.main(["--compiler", str(root / "gti"), "--only", "s", *more])
+        return status, out.getvalue()
+
+    def test_passes_and_fails(self) -> None:
+        listed = {"bad": {"expect": "reject", "in": ["f"]}, "good": {"expect": "accept"}}
+        right = {"bad": (1, BAD), "good": (0, GOOD)}
+        later = {"good": (0, report(("main", "unsupported", 0)))}
+        for title, files, known, answers, status in (
+                ("all right", ["bad", "good"], {}, right, 0),
+                ("accepted", ["bad", "good"], {}, {**right, "bad": (0, GOOD)}, 1),
+                ("accepted and listed", ["bad", "good"], {"s": {"bad": ACCEPTED}}, {**right, "bad": (0, GOOD)}, 1),
+                ("not listed gap", ["bad", "good"], {}, {**right, **later}, 1),
+                ("known gap", ["bad", "good"], {"s": {"good": UNSUPPORTED}}, {**right, **later}, 0),
+                ("a file is missing", ["good"], {}, right, 1),
+                ("a file is not listed", ["bad", "good", "other"], {}, right, 1),
+                ("a known one did not run", ["bad", "good"], {"s": {"gone": UNSUPPORTED}}, right, 1)):
+            with self.subTest(title), tempfile.TemporaryDirectory() as folder:
+                self.assertEqual(self.gate(Path(folder), files, listed, known, answers)[0], status)
+
+    def test_records_gaps_and_no_hole(self) -> None:
+        listed = {"bad": {"expect": "reject"}, "good": {"expect": "accept"}}
+        gap = {"bad": (1, BAD), "good": (0, report(("main", "unsupported", 0)))}
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.gate(Path(folder), ["bad", "good"], listed, {}, gap, "--record")[0], 0)
+            self.assertEqual(json.loads((Path(folder) / "gate/known.json").read_text()), {"s": {"good": UNSUPPORTED}})
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.gate(Path(folder), ["bad", "good"], listed, {}, {**gap, "bad": (0, GOOD)}, "--record")[0], 1)
+            self.assertEqual(json.loads((Path(folder) / "gate/known.json").read_text()), {})
+
+    def test_nothing_selected_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, "opened", return_value=[]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            compiler = Path(folder) / "gti"
+            compiler.write_text("")
+            self.assertEqual(gate.Gate(argparse.Namespace(compiler=compiler, only=["nothing"], rust_verdicts=None, jobs=1,
+                                                          output=None, record=False, default_setting=None)).run(), 1)
+
+
+class Data(unittest.TestCase):
+    def test_every_program_has_an_expectation_and_a_file(self) -> None:
+        sets = json.loads((gate.DATA / "sets.json").read_text(encoding="utf-8"))
+        for one in sets:
+            for name, entry in one["programs"].items():
+                with self.subTest(set=one["set"], program=name):
+                    self.assertIn(entry["expect"], ("accept", "reject"))
+                    self.assertFalse(entry["expect"] == "accept" and (entry.get("in") or entry.get("lines")))
+                    files = [gate.ROOT / entry["file"]] if "file" in entry else \
+                        [gate.DATA / one["set"] / f"{name}.gti", gate.DATA / one["set"] / name / "main.gti"]
+                    self.assertEqual(sum(file.exists() for file in files), 1)
+                    if entry["expect"] == "reject" and not entry.get("in") and not entry.get("lines"):
+                        self.assertTrue(one.get("shared"), "the place of the error")
+
+    def test_each_reason_without_a_verdict_has_programs(self) -> None:
+        listed = json.loads(gate.UNPROVEN.read_text(encoding="utf-8"))
+        known = {case.key for case in gate.cases()}
+        self.assertTrue(listed["before_the_switch"])
+        for one in listed["reasons"]:
+            with self.subTest(reason=one["reason"]):
+                self.assertIn(one["kind"], (UNSUPPORTED, NOT_JUDGED))
+                pairs, files = one.get("pairs", []), one.get("programs", [])
+                self.assertTrue(pairs or files)
+                self.assertLessEqual(set(pairs), known)
+                self.assertTrue(all((gate.ROOT / file).is_file() for file in files))
+
+    def test_a_reason_without_a_program_is_explained_once(self) -> None:
+        listed = json.loads(gate.UNPROVEN.read_text(encoding="utf-8"))
+        texts = [text for group in listed["no_program"] for text in group["reasons"]]
+        self.assertEqual(len(texts), len(set(texts)))
+        self.assertTrue(all(group["why"] and group["reasons"] for group in listed["no_program"]))
+        # One that a program reaches belongs to the others, which the switch has to turn into errors.
+        self.assertFalse([text for text in texts for one in listed["reasons"] if text in one["reason"]])
+
+    def test_no_name_of_a_machine(self) -> None:
+        for file in [Path(gate.__file__), *gate.DATA.rglob("*")]:
+            if file.is_file():
+                self.assertNotRegex(file.read_text(encoding="utf-8"), r"/Users/|/home/|/private/")
+
+
+class SecondLock(unittest.TestCase):
+    def outcome(self, script: str) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "program"
+            program.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+            program.chmod(0o755)
+            return gate.second_lock_outcome(program, start=5, wait=0.5)
+
+    def test_only_a_program_that_stops_after_the_first_line_waits(self):
+        self.assertEqual(self.outcome("echo before; exec sleep 30"), "waits")
+        self.assertEqual(self.outcome("echo before; echo after"), "returned")
+        self.assertEqual(self.outcome("echo before; echo after; exec sleep 30"), "stopped after ['before', 'after']")
+        self.assertEqual(self.outcome("echo before; exit 3"), "ended with 3 after ['before']")
+
+    def test_a_program_that_never_starts_is_no_pass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "program"
+            program.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+            program.chmod(0o755)
+            self.assertEqual(gate.second_lock_outcome(program, start=0.5, wait=0.5), "stopped after []")
+
+
+if __name__ == "__main__":
+    unittest.main()

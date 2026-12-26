@@ -1,0 +1,24 @@
+// #1401: The view borrows what the local object borrows.
+//@ check-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Own<lifetime a> {
+public:
+  View<a> view;
+  mut int n = 3;
+  Own(int&<a> x) : view(View<a>(x)) {}
+};
+
+View<a> make<lifetime a>(int&<a> x) {
+  Own<a> local{x};
+  return View<_>(local.view.value);
+}
+
+int main() {
+  int x = 3;
+  return make(x).value - 3;
+}

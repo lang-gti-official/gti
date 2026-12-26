@@ -24,17 +24,23 @@ a forged compiler state, with the test that covers each.
 `borrow_reports/known_gaps.json` lists, for each checker, the entries it gets wrong
 and what it does instead. `run` fails on a wrong verdict that is not listed, on a
 listed one that has changed, and on a listed one that is now right. In the last case
-remove the line; for today's checker also move the program to `tests/ui`.
+remove the line; for today's checker also move the program to `tests/ui`. A line that
+says `reject` for a wrong program means that only a false error elsewhere rejects it.
 
 While the new checker only reports beside today's, its verdict is its own report and
 never the outcome of the compilation, which is today's. `unsupported` means that it
 could not judge a body, and `not reached` that an earlier error left it nothing to
 judge. Neither is right for any program. `not judged` means that the report is missing,
-incomplete or leaves out a body of the program. That always fails and cannot be listed.
+incomplete or leaves out a body of the program, and `built without a check` that the
+program compiled although the checker had nothing to judge. Both always fail and cannot be
+listed.
 `bodies not confirmed` means that there is no MIR to compare the report with, because
 today's checker refused the program: a method, constructor, lambda or generic instance
 may be missing from the report. It is not right for any program either.
-An internal error of the compiler wins over any report.
+`accepted function that is wrong` is a program that is not judged as a whole although the
+function of its `place` is accepted. It counts as accepted and cannot be listed.
+An internal error of the compiler wins over any report. `crash` is a compiler killed by a
+signal; it always fails and cannot be listed. `over limit` passed the limit of time or memory.
 
 The new checker must also reject a program where its rule is broken: `place` names the
 function and the lines that a correct error may give. `wrong place` fails. An error
@@ -70,8 +76,9 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, GTI_BORROW, ICE, NOT_JUDGED, OTHER, REJECT,
-                                          RESTRICTED, Verdict, classify_gti, classify_rust, invoke, judge_new)
+from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
+                                          REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti,
+                                          classify_rust, invoke, judge_new, marked_lines)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -81,6 +88,9 @@ WRONG_RESULT = "wrong result"
 WRONG_PLACE = "wrong place"
 NO_PLACE = "rejected without a place"
 WITH_PAIR = "rejected with its pair"
+# Another body is unsupported, so the program is not accepted, but the function that breaks the
+# rule is. It would be the verdict of the program as soon as the other body is judged.
+WRONG_FUNCTION = "accepted function that is wrong"
 
 
 # Where an expected place came from. `source`: written from the program before anything a
@@ -114,6 +124,9 @@ class Entry:
     # Codes that count as a borrow rejection for this program only.
     codes: list[str] = field(default_factory=list)
     note: str = ""
+    # Why only today's checker judges it. For the new one it would have a second fault, so a
+    # checker that sees just the other one would seem to be right.
+    only_today: str = ""
     # Why GTI is right to disagree with rustc. Needed whenever the two verdicts differ.
     differs: str = ""
 
@@ -158,6 +171,10 @@ def load(reviewer: Path = DATA / "reviewer") -> list[Entry]:
     return entries
 
 
+# `Text name = make();`
+INITIALIZED = re.compile(r"(?!.*\boperator\b)[^(=]*\w\s*=[^=]", re.S)
+
+
 def declarations(source: str) -> dict[str, tuple[str, str]]:
     """Header and body of everything a program declares, `Class::method` included."""
     source = re.sub(r"//.*", "", source)
@@ -179,7 +196,8 @@ def declarations(source: str) -> dict[str, tuple[str, str]]:
                 continue
             start = at + 1
             kind = re.match(r"(?:class|struct|interface|enum class)\s+(\w+)", header)
-            function = re.search(r"(~?\w+)\s*(?:<[^()<>]*>)?\s*\(", header)
+            function = None if INITIALIZED.match(header) else (
+                re.search(r"(~?\w+)\s*(?:<[^()<>]*>)?\s*\(", header))
             name = kind[1] if kind else function[1] if function else (
                 re.findall(r"\w+", header.split("=")[0]) or [""])[-1]
             if owner:
@@ -191,6 +209,14 @@ def declarations(source: str) -> dict[str, tuple[str, str]]:
                 scan(re.sub(r"\b(public|private|protected):", "", body), kind[1])
 
     scan(re.sub(r"^import .*", "", source, flags=re.M), "")
+    # The checker calls the closures of a program `closure-1` and so on.
+    closure = r"\[[^][]*\]\([^()]*\)[^{};]*\{"
+    for number, match in enumerate(re.finditer(closure, source), 1):
+        end, depth = match.end(), 1
+        while depth and end < len(source):
+            depth += {"{": 1, "}": -1}.get(source[end], 0)
+            end += 1
+        found[f"closure-{number}"] = (" ".join(match[0].split()), " ".join(source[match.end():end - 1].split()))
     return found
 
 
@@ -207,6 +233,9 @@ def same_place(entry: Entry, pair: Entry) -> bool:
         raise ValueError(f"{entry.name}: the program has no function {name}")
     words = set(re.findall(r"\w+", " ".join(ours[name]))) | {name.split("::")[0]}
     visible = {other for other in ours if words & {other.split("::")[0], other.split("::")[-1]}}
+    # Globals are destroyed in the reverse of their order, so for one of them that counts too.
+    if ("(" not in ours[name][0] or INITIALIZED.match(ours[name][0])) and list(ours) != list(theirs):
+        return False
     return all(ours[other] == theirs.get(other) for other in visible | {name})
 
 
@@ -240,7 +269,12 @@ def check(entries: list[Entry]) -> None:
 
 def gaps(checker: str) -> dict[str, dict]:
     listed = json.loads((DATA / "known_gaps.json").read_text(encoding="utf-8"))[checker]
-    return {item["name"]: item for item in listed}
+    found: dict[str, dict] = {}
+    for item in listed:
+        if item["name"] in found:
+            raise ValueError(f"known_gaps.json: {item['name']} twice for {checker}")
+        found[item["name"]] = item
+    return found
 
 
 def result(entry: Entry, verdict: Verdict, status: int | None = 0) -> str:
@@ -269,10 +303,14 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict])
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
-        if got == NOT_JUDGED:
-            findings.append(Finding(entry, got, "the new checker did not judge it"))
+        if got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
+            findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"
+                                    if got == WRONG_FUNCTION else "the new checker did not judge it"))
+        elif got == TAKEN_BACK and entry.expect == ACCEPT:
+            continue  # the new checker is right, and it cannot say so yet
         elif got == entry.expect:
-            if gap:
+            # Today's rejection can be a false one of another function; then it proves nothing.
+            if gap and gap["got"] != got:
                 findings.append(Finding(entry, got, "is right now: update known_gaps.json"))
         elif not gap:
             findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"))
@@ -298,7 +336,16 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
     It never depends on what today's checker says.
     """
     verdict, report = judge_new(status, output, source, mir)
-    return placed(entry, report.rejections) if verdict.kind == REJECT else verdict
+    if verdict.kind == REJECT:
+        return placed(entry, report.rejections)
+    if report and accepts_wrong_function(entry, verdict.kind, report):
+        return Verdict(WRONG_FUNCTION, message=f"{entry.place['in']} is accepted; {verdict.message}")
+    return verdict
+
+
+def accepts_wrong_function(entry: Entry, kind: str, report: region_check.Report) -> bool:
+    return bool(entry.place and not kind.startswith(ACCEPT) and kind != TAKEN_BACK
+                and region_check.accepts(report, entry.place["in"]))
 
 
 def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
@@ -310,7 +357,10 @@ def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
     here = [r.line for r in rejections if r.function == entry.place["in"]
             and (r.line is None or Path(r.file).name == f"{entry.name.replace('/', '-')}.gti")]
     if set(here) & set(entry.place["lines"]):
-        return Verdict(REJECT)
+        # The program has one fault, so an error in another function is a false one.
+        others = sorted({f"{r.function}:{r.line or '?'}" for r in rejections
+                         if r.function != entry.place["in"]})
+        return Verdict(REJECT, message=", ".join(others))
     if None in here:
         return Verdict(NO_PLACE)
     found = ", ".join(f"{r.function}:{r.line or '?'}" for r in rejections)
@@ -329,6 +379,27 @@ class Measured:
     verdict: Verdict
     # Whether an internal error also happens without the new checker.
     todays: bool = False
+    # What the new checker says about a program that something else stopped first. No verdict:
+    # such a program counts as not judged. But a wrong one that it would accept has to be seen.
+    behind: str = ""
+    # The new checker accepts it, and it did not run, because today's compiler does not build it.
+    unbuilt: bool = False
+
+
+def behind_stop(entry: Entry, output: str) -> str:
+    for mark in ("past-refusal ", "beside-error "):
+        if lines := marked_lines(output, mark):
+            try:
+                report = region_check.read("\n".join(f"region-check {line}" for line in lines))
+            except region_check.NotJudged:
+                continue
+            if report.counts["rejected"]:
+                return placed(entry, report.rejections).kind
+            if report.counts["unsupported"]:
+                return WRONG_FUNCTION if accepts_wrong_function(entry, "", report) else "unsupported"
+            if report.reached:
+                return ACCEPT
+    return "nothing"
 
 
 def measure(entry: Entry, options: Options, work: Path) -> Measured:
@@ -341,7 +412,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     if options.proof and not options.proof.search(output):
         raise ValueError(f"{entry.name}: the output lacks /{options.proof.pattern}/, so nothing "
                          "shows that the selected checker ran")
-    verdict, exit_status = classify_gti(status, output), None
+    verdict, exit_status, unbuilt = classify_gti(status, output), None, False
     if options.new:
         verdict = shadow_verdict(
             entry, status, output, source,
@@ -355,12 +426,17 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
             binary.unlink()
         elif not options.new:
             verdict = classify_gti(status, output)
-        # Otherwise today's checker refuses to build it, which says nothing about the
-        # new one.
-    todays = options.new and verdict.kind == ICE and classify_gti(*invoke(
+        else:  # that says nothing about the new checker
+            unbuilt = True
+    todays = options.new and verdict.kind in BROKEN and classify_gti(*invoke(
         [part for part in command if part != region_check.ENVIRONMENT]
-        + ["--emit-mir", "-o", os.devnull], work)).kind == ICE
-    return Measured(result(entry, verdict, exit_status), verdict, todays)
+        + ["--emit-mir", "-o", os.devnull], work)).kind in BROKEN
+    behind = ""
+    if options.new and (verdict.kind in BROKEN or verdict.kind == NOT_REACHED):
+        behind = behind_stop(entry, invoke([
+            region_check.ENVIRONMENT + ",past-refusals,beside-errors" if part == region_check.ENVIRONMENT else part
+            for part in command] + ["--emit-mir", "-o", os.devnull], work)[1])
+    return Measured(result(entry, verdict, exit_status), verdict, todays, behind, unbuilt)
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
@@ -373,13 +449,20 @@ def select(args: argparse.Namespace) -> list[Entry]:
 
 def run(args: argparse.Namespace) -> int:
     entries, known = select(args), gaps(args.checker)
-    if unknown := known.keys() - {entry.name for entry in load(args.reviewer)}:
+    everything = load(args.reviewer)
+    if unknown := known.keys() - {entry.name for entry in everything}:
         raise ValueError(f"known_gaps.json names no entry: {', '.join(sorted(unknown))}")
     new = args.checker == "new"
-    if new:  # a rejection is judged together with its valid pair
-        chosen = {entry.name for entry in entries}
-        pairs = {entry.pair for entry in entries if entry.pair} - chosen
-        entries += [entry for entry in load(args.reviewer) if entry.name in pairs]
+    if new:
+        if pointless := sorted(e.name for e in everything if e.only_today and e.name in known):
+            raise ValueError(f"the new checker does not judge these gaps: {', '.join(pointless)}")
+        if left := [entry for entry in entries if entry.only_today]:
+            print(f"{len(left)} programs only for today's checker:" + "".join(f"\n  {e.name}: {e.only_today}" for e in left))
+        entries = [entry for entry in entries if not entry.only_today]
+        # A rejection is judged together with its valid pair.
+        there = {entry.name for entry in entries}
+        pairs = {entry.pair for entry in entries if entry.pair} - there
+        entries += [entry for entry in everything if entry.name in pairs]
     environment = [*args.compiler_env,
                    *([region_check.ENVIRONMENT] if new else [])]
     compiler = [*(["env", *environment] if environment else []),
@@ -395,7 +478,9 @@ def run(args: argparse.Namespace) -> int:
     if new:
         results |= dict.fromkeys(both, WITH_PAIR)
     findings = judge(entries, results, known)
-    wrong = [e for e in entries if results[e.name] != e.expect]
+    wrong = [e for e in entries if results[e.name] != e.expect
+             and (results[e.name], e.expect) != (TAKEN_BACK, ACCEPT)
+             or known.get(e.name, {}).get("got") == e.expect]
     print(f"{len(entries)} programs, {len({e.report for e in entries})} reports; "
           f"checker: {args.checker}")
     for expect in (REJECT, ACCEPT):
@@ -409,9 +494,33 @@ def run(args: argparse.Namespace) -> int:
     print(f"  {sum(got.startswith(ACCEPT) for got in wrong_ones)} of the "
           f"{len(wrong_ones) - unjudged} judged programs that must be rejected are accepted, "
           f"confirmed or not; {unjudged} were not judged")
+    if TAKEN_BACK in wrong_ones:
+        print(f"  {wrong_ones.count(TAKEN_BACK)} of those would be accepted but for an error of "
+              "today's checker")
     if new:
+        more = {e.name: measured[e.name].verdict.message for e in entries
+                if e.expect == results[e.name] == REJECT and measured[e.name].verdict.message}
+        print(f"  {len(more)} of the right rejections come with a false one in another function"
+              + "".join(f"\n    {name}: also {places}" for name, places in more.items()))
+        for expect in (REJECT, ACCEPT):
+            behind = Counter(measured[e.name].behind for e in entries if e.expect == expect and measured[e.name].behind)
+            print(f"  behind something else that stops them, no verdicts: {behind.total()} that must {expect}: "
+                  + ", ".join(f"{count} {got}" for got, count in sorted(behind.items())))
+        hidden = {e.name for e in entries if e.expect == REJECT and measured[e.name].behind in (ACCEPT, WRONG_FUNCTION)}
+        listed = {name for name, gap in known.items() if "behind" in gap}
+        for name in sorted(hidden):
+            print(f"    wrong, and accepted there: {name}: {known.get(name, {}).get('behind', 'NOT LISTED')}")
+        findings += [Finding(e, measured[e.name].behind, "accepted behind something else that stops it, and not listed")
+                     for e in entries if e.name in hidden - listed]
+        findings += [Finding(e, measured[e.name].behind, "no longer accepted behind a stop: remove `behind`")
+                     for e in entries if e.name in listed - hidden]
         todays = sum(measure.todays for measure in measured.values())
+        unbuilt = [name for name, measure in measured.items() if measure.unbuilt]
+        print(f"  {len(unbuilt)} accepted programs did not run, because today's compiler does not build them"
+              + "".join(f"\n    {name}" for name in unbuilt))
         print(f"  {todays} of the internal errors happen without the new checker too")
+        unfinished = sum(m.verdict.message == INCOMPLETE for m in measured.values())
+        print(f"  {unfinished} programs have {INCOMPLETE}")
     print(f"  {len(both)} of the rejections prove little: the valid pair is rejected too")
     if args.gaps:
         print("".join(f"  {name}: rejected together with its valid pair\n" for name in both),
@@ -423,7 +532,7 @@ def run(args: argparse.Namespace) -> int:
                   f"({where}) {' '.join(verdict.codes)}")
     for finding in findings:
         why = (measured[finding.entry.name].verdict.message
-               if finding.got in (NOT_JUDGED, WRONG_PLACE) else finding.entry.why)
+               if finding.got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_PLACE, WRONG_FUNCTION) else finding.entry.why)
         print(f"FAIL {finding.entry.name} ({finding.entry.report}): {finding.problem}\n"
               f"     {why}\n     {finding.entry.program}")
     print(f"{len(wrong)} known gaps, {len(findings)} failures" if not findings
@@ -444,7 +553,8 @@ def rust(args: argparse.Namespace) -> int:
              str(entry.rust_file)], work))
         if [verdict.kind, verdict.codes] != [entry.rust["verdict"], entry.rust.get("codes", [])]:
             return f"recorded {entry.rust}, got {verdict.kind} {verdict.codes} {verdict.message}"
-        if verdict.kind == ACCEPT and (status := invoke([str(work / name)], work)[0]):
+        # An unsafe Rust program can be accepted and still read freed memory.
+        if verdict.kind == ACCEPT == entry.expect and (status := invoke([str(work / name)], work)[0]):
             return f"exit status {status}"
         return ""
 
