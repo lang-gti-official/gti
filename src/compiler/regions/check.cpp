@@ -819,10 +819,9 @@ private:
         findMirBody(program, {.kind = key.first, .owner = key.second});
     if (!added || dispatched(key) || !body || !hasBody(*body))
       return facts;
-    const GeneratedBody generated =
-        generateBody(hir, program, types,
-                     {.kind = key.first, .owner = key.second}, inferred,
-                     lending, sourceBody(key), writesOf(key));
+    const GeneratedBody generated = generateBody(
+        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
+        lending, sourceBody(key), writesOf(key));
     const SignatureShape *signature = generated.signature;
     if (!signature || !signature->result ||
         signature->names.size() != signature->unwritten.size())
