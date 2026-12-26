@@ -9586,10 +9586,11 @@ private:
         materialized->sourceValue != temporary->id ||
         !materialized->projections.empty() ||
         (temporary->info.traits.containsBorrowedState &&
-         !(conditionalResult && access == AccessMode::ReadOnly &&
-           mirJoinedView(*materialized,
-                         findMirTemporaryMaterialization(output, *materialized,
-                                                         temporary->id))) &&
+         !(access == AccessMode::ReadOnly &&
+           mirUnloanedView(output, *materialized,
+                           findMirTemporaryMaterialization(
+                               output, *materialized, temporary->id,
+                               mirValuesOf(temporary->id)))) &&
          !findMirTemporaryCarrierDependency(output, *materialized))) {
       valid = false;
       return {};
@@ -12267,7 +12268,7 @@ private:
         inputLoan = createLoan(MirLoanKind::CallArgument, source->id,
                                AccessMode::ReadOnly, callSite);
         if (source->traits.containsBorrowedState &&
-            !mirJoinedView(*source, materialization)) {
+            !mirUnloanedView(output, *source, materialization)) {
           // A fresh borrowed carrier keeps its producer's stored dependency
           // live through the call, as a capturing lambda keeps its captures.
           const auto dependency =
@@ -24061,7 +24062,9 @@ private:
       // actual field contents flow through this Load and Initialize. Do not
       // freeze a prefix owner set here: a later loop backedge can change it.
       // verifyMirLoanState checks the completed CFG's exact read facts.
-      const bool copiedText = contractTextFieldCopy(*statement.value);
+      const bool copiedText =
+          contractTextFieldCopy(*statement.value) ||
+          (copy && mir_detail::callerTextResult(output, *copy));
       if (!copiedText && !(copy && mirConstructorFieldCopy(output, *copy)))
         valid = false;
       else if (copiedText && binding->info.access == AccessMode::ReadOnly)

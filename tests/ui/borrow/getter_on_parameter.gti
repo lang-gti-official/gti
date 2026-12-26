@@ -1,0 +1,76 @@
+// A getter that returns a stored string_view is called on a parameter or on
+// `this`, and the text is bound or taken by reference (#1543).
+//@ run-pass
+import std.format;
+import std.string;
+import std.string_view;
+
+int size(std::string_view& text) { return int(text.size()); }
+
+class Keep {
+public:
+  mut std::string_view text;
+  Keep(std::string_view text) : text(text) {}
+  std::string_view get() { return this.text; }
+  void set(std::string_view text) mut { this.text = text; }
+  int bound_here() {
+    auto text = this.get();
+    return size(text);
+  }
+  int lent_here() { return size(this.get()); }
+};
+class Kept<lifetime a> {
+public:
+  std::string_view<a> text;
+  Kept(std::string_view<a> text) : text(text) {}
+  std::string_view<a> get() { return this.text; }
+};
+class Outer {
+public:
+  Keep keep;
+  Outer(Keep keep) : keep(keep) {}
+  int here() { return size(this.keep.get()); }
+};
+
+std::string_view text_of(Keep& keep) { return keep.get(); }
+
+int bound(Keep& keep) {
+  auto text = keep.get();
+  std::string_view again = keep.get();
+  return size(text) + size(again);
+}
+int lent(Keep& keep) { return size(keep.get()); }
+int by_value(Keep keep) { return size(keep.get()); }
+int written(Kept<_>& keep) { return size(keep.get()); }
+int by_function(Keep& keep) { return size(text_of(keep)); }
+int nested(Outer& outer) {
+  auto text = outer.keep.get();
+  return size(text) + size(outer.keep.get());
+}
+int in_loop(Keep& keep) {
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; ++i) {
+    auto text = keep.get();
+    sum += size(text) + size(keep.get());
+  }
+  return sum;
+}
+int changed(mut Keep& keep) {
+  auto before = keep.get();
+  keep.set("xy");
+  return 10 * size(before) + size(keep.get());
+}
+
+int main() {
+  std::string owner{"abcd"};
+  mut Keep keep{owner.view()};
+  if (keep.bound_here() != 4 || keep.lent_here() != 4) { return 1; }
+  if (bound(keep) != 8 || lent(keep) != 4 || by_value(keep) != 4) { return 2; }
+  if (written(Kept(owner.view())) != 4) { return 3; }
+  if (by_function(keep) != 4 || in_loop(keep) != 24) { return 4; }
+  Outer outer{keep};
+  if (nested(outer) != 8 || outer.here() != 4) { return 5; }
+  std::println("{}", keep.get());
+  if (changed(keep) != 42) { return 6; }
+  return 0;
+}

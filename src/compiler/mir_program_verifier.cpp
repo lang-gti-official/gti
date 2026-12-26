@@ -2253,9 +2253,43 @@ mirFieldTypeThroughBases(const MirProgram &program,
     const std::function<bool(HirFunctionInstanceId)> &completeReturnProof) {
   const mir_detail::MirBodyReadScope readScope(body);
   std::optional<MirCarrierFlow> ownerlessInputs;
+  // The caller owns the text that a call copies out of a parameter's field, or
+  // out of the receiver's. The call itself was verified to need no loan. If the
+  // flow knows an owner in this body, that text is not the caller's.
+  const auto callerTextProducer = [&](const MirInstruction &producer,
+                                      const MirFunctionInstance &target) {
+    if (!mir_detail::callerTextResult(body, producer) ||
+        producer.borrowOrigin != target.returnBorrowOrigin ||
+        producer.borrowAccess != target.returnBorrowAccess ||
+        producer.borrowArgument != target.returnBorrowParameter ||
+        producer.borrowFields != target.returnBorrowFields)
+      return false;
+    const auto &operand = producer.borrowOrigin == BorrowOriginKind::Receiver
+                              ? *producer.receiver
+                              : producer.operands[producer.borrowArgument];
+    const auto *input = operand.kind == MirOperandKind::Value
+                            ? definitionFor(body, operand.value)
+                            : nullptr;
+    if (!input)
+      return false;
+    if (!ownerlessInputs)
+      ownerlessInputs = deriveMirCarrierFlow(body, &program);
+    const auto held = ownerlessInputs->reads.find(input->id);
+    const auto expired = ownerlessInputs->unavailableReads.find(input->id);
+    const auto ownedHere = [&](MirLoanId id) {
+      const auto *loan = body.findLoan(id);
+      return !loan || !loan->entry;
+    };
+    return (held == ownerlessInputs->reads.end() || !held->second ||
+            std::ranges::none_of(*held->second, ownedHere)) &&
+           (expired == ownerlessInputs->unavailableReads.end() ||
+            !expired->second || expired->second->empty());
+  };
   // A text relay can publish no Stored loan when every declared supplier
   // independently holds no live or expired dependency at its staged read.
   // Neither an absent loan nor an earlier expression trait proves this.
+  // A receiver supplies text as a view itself, or from the one field that the
+  // summary names; text of its own storage has no such field.
   const auto ownerlessTextProducer = [&](const MirInstruction &producer,
                                          const MirFunctionInstance &target) {
     if (producer.kind != MirInstructionKind::Call ||
@@ -2267,21 +2301,47 @@ mirFieldTypeThroughBases(const MirProgram &program,
          target.returnType.kind != SemanticType::CString) ||
         producer.info.type != target.returnType ||
         producer.parameterTypes != target.parameterTypes ||
-        target.returnBorrowOrigin != BorrowOriginKind::Argument ||
         target.returnBorrowAccess != AccessMode::ReadOnly ||
-        target.returnBorrowPlace || !target.returnBorrowFields.empty() ||
-        target.completeReturnBorrow ||
+        target.returnBorrowPlace || target.completeReturnBorrow ||
         producer.borrowOrigin != target.returnBorrowOrigin ||
         producer.borrowAccess != target.returnBorrowAccess ||
         producer.borrowArgument != target.returnBorrowParameter ||
         producer.borrowArguments != target.returnBorrowParameters ||
-        producer.borrowPlace || !producer.borrowFields.empty())
+        producer.borrowPlace ||
+        producer.borrowFields != target.returnBorrowFields)
+      return false;
+    const auto holdsNothing = [&](const MirInstruction &input) {
+      if (!ownerlessInputs)
+        ownerlessInputs = deriveMirCarrierFlow(body, &program);
+      const auto held = ownerlessInputs->reads.find(input.id);
+      const auto expired = ownerlessInputs->unavailableReads.find(input.id);
+      return held != ownerlessInputs->reads.end() && held->second &&
+             held->second->empty() &&
+             expired != ownerlessInputs->unavailableReads.end() &&
+             expired->second && expired->second->empty();
+    };
+    const auto &fields = target.returnBorrowFields;
+    if (target.returnBorrowOrigin == BorrowOriginKind::Receiver) {
+      const auto *input =
+          producer.receiver && producer.receiver->kind == MirOperandKind::Value
+              ? definitionFor(body, producer.receiver->value)
+              : nullptr;
+      if (!input || input->kind != MirInstructionKind::CallInput ||
+          input->callSite != producer.callSite ||
+          input->callInputRole != MirCallInputRole::Receiver)
+        return false;
+      const bool view = input->info.type == target.returnType && fields.empty();
+      const bool field = fields.size() == 1 &&
+                         fields.front().sourceFields.size() == 1 &&
+                         fields.front().resultFields.empty();
+      return (view || field) && holdsNothing(*input);
+    }
+    if (target.returnBorrowOrigin != BorrowOriginKind::Argument ||
+        !fields.empty())
       return false;
     const auto suppliers = target.returnBorrowParameters.empty()
                                ? std::vector{target.returnBorrowParameter}
                                : target.returnBorrowParameters;
-    if (!ownerlessInputs)
-      ownerlessInputs = deriveMirCarrierFlow(body, &program);
     for (const auto index : suppliers) {
       if (index >= producer.operands.size() ||
           index >= target.parameterTypes.size() ||
@@ -2296,12 +2356,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
           input->callInputKind != HirCallInputKind::Value ||
           input->info.type != target.parameterTypes[index])
         return false;
-      const auto held = ownerlessInputs->reads.find(input->id);
-      const auto expired = ownerlessInputs->unavailableReads.find(input->id);
-      if (held == ownerlessInputs->reads.end() || !held->second ||
-          !held->second->empty() ||
-          expired == ownerlessInputs->unavailableReads.end() ||
-          !expired->second || !expired->second->empty())
+      if (!holdsNothing(*input))
         return false;
     }
     return true;
@@ -2985,6 +3040,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
                 retainedCarrier || ownerlessTextProducer(*producer, *target) ||
+                callerTextProducer(*producer, *target) ||
                 // Loan flow keeps what a container's elements borrow live
                 // through the call, as for a local lent to it.
                 (opaqueBorrowResult(program, argumentPlace->type) &&
