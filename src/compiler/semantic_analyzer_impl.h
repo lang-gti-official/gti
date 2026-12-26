@@ -2842,6 +2842,12 @@ private:
   // Whether a value of `type` can hold a reference or a view of text, judged
   // from its structure alone.
   [[nodiscard]] bool mayCarryBorrow(const SemanticType &type) const;
+  // Reports a payload enum that can hold a reference and that is stored in raw
+  // storage of an object whose type cannot say so. That type is all that later
+  // code sees of what the storage holds.
+  bool reportEnumBorrowInRawStorage(const Token &token,
+                                    const SemanticType &element,
+                                    const SemanticType &owner);
   [[nodiscard]] bool borrowCapacity(
       const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
       std::vector<std::pair<SemanticType, bool>> &capacityResults) const;
