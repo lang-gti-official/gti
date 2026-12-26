@@ -1,0 +1,25 @@
+// A view of an owned payload field cannot escape a local enum.
+class Item<lifetime a> {
+public:
+  int&<a> borrowed;
+  int owned = 4;
+  Item(int&<a> n) : borrowed(n) {}
+};
+enum class Choice<lifetime a> { left(Item<a> x), right(Item<a> x) };
+
+int&<k> field<lifetime k, lifetime a>(Choice<a>&<k> value) {
+  switch (value) {
+  case Choice::left(auto& item): { return item.owned; }
+  case Choice::right(auto& item): { return item.owned; }
+  }
+}
+
+int&<a> escape<lifetime a>(int&<a> n) {
+  Choice<_> local = Choice<_>::left(Item<_>(n));
+  return field(local);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int n = 1;
+  return escape(n);
+}

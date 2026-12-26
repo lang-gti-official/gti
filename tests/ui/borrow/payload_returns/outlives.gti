@@ -1,0 +1,22 @@
+// An outlives bound on the enum borrow can supply a shorter reference to owned storage.
+class Item<lifetime a> {
+public:
+  int&<a> borrowed;
+  int owned = 4;
+  Item(int&<a> n) : borrowed(n) {}
+};
+enum class Choice<lifetime a> { left(Item<a> x), right(Item<a> x) };
+
+int&<a> field<lifetime k, lifetime a>(Choice<a>&<k> value)
+    requires outlives<k, a> {
+  switch (value) {
+  case Choice::left(auto& item): { return item.owned; }
+  case Choice::right(auto& item): { return item.owned; }
+  }
+}
+
+int main() {
+  int n = 1;
+  Choice<_> choice = Choice<_>::left(Item<_>(n));
+  return field(choice) - 4;
+}

@@ -3585,7 +3585,7 @@ private:
   // The region, in the written result's own names, that a stored reference
   // path of a by-value result belongs to: read through each carrier field's
   // lifetime arguments from the class the result names. Empty when the walk
-  // cannot name it (an elided slot, a type parameter, a payload or capture).
+  // cannot name it (an elided slot, a type parameter or a capture).
   [[nodiscard]] std::optional<std::string>
   storedPathResultRegion(const TypeRef &written, const SemanticType &result,
                          std::span<const StoredField> fields,
@@ -3647,6 +3647,9 @@ private:
   // (FunctionInfo::storedOnlyResultParameters).
   [[nodiscard]] std::vector<std::size_t>
   storedOnlyResultParameters(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<BorrowedFieldOrigin>
+  referenceResultSuppliers(const FunctionDecl &syntax,
+                           const FunctionInfo &function);
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;

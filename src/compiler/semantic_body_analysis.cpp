@@ -819,6 +819,9 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     concreteFunction.returnBorrowAccess = AccessMode::ReadOnly;
     concreteFunction.returnBorrowPlace.reset();
   }
+  if (concreteFunction.declaration)
+    concreteFunction.referenceResultSuppliers = referenceResultSuppliers(
+        *concreteFunction.declaration, concreteFunction);
   if (const FunctionDecl *syntax = concreteFunction.bodyDeclaration())
     if (auto complete = signatureCompleteReturnBorrow(
             concreteFunction, syntax->receiverMutability(), concreteOwner)) {

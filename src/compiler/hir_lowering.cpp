@@ -1149,6 +1149,7 @@ private:
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
          .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
+         .referenceResultSuppliers = declaration.referenceResultSuppliers,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,

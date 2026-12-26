@@ -10150,6 +10150,10 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
       ++workMetrics->semanticBorrowSummaryFunctions;
     }
     FunctionInfo updated = *existing;
+    // A stored-result path needs the completed field and variant metadata.
+    if (updated.declaration)
+      updated.referenceResultSuppliers =
+          referenceResultSuppliers(*updated.declaration, updated);
     if (relaysTask(updated))
       updated.explicitReturnBorrowOrigin = true;
     if (updated.explicitReturnBorrowOrigin) {
