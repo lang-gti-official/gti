@@ -6658,6 +6658,11 @@ OTHER_CLOSURE_RESULTS = {
         for gti, rust in (("int n = r - 1; own.n = 3;", "let n = *r - 1; own.n = 3;"), ("own.n = 3; int n = r - 1;", "own.n = 3; let n = *r - 1;")))),
     "field_of_this": (tuple((OWN_CLOSURE[0].replace("@", gti), OWN_CLOSURE[1].replace("@", rust)) for gti, rust in (
         ("int n = r - 1; this.n = 3; return n;", "let n = *r - 1; self.n = 3; n"), ("this.n = 3; return r - 1;", "self.n = 3; *r - 1"))), (GO, GO)),
+    "argument_in_list": (("", ""), tuple(
+        ("mut int g = 2; mut int k = 2; std::move_only_function<int&(int&)> one{[](int& x) -> int& { return x; }}; "
+         f"mut std::vector<std::move_only_function<int&(int&)>> all{{}}; all.push_back(std::move(one)); int& r = all[0u64](g); {name} = 3; int n = r - 1;",
+         f"let mut g = 2i32; let mut k = 2i32; let mut all: Vec<Box<dyn Fn(&i32) -> &i32>> = Vec::new(); all.push(Box::new(|x| x)); let r = all[0](&g); {name} = 3; let n = *r - 1;")
+        for name in "kg")),
     "kept_in_loop": (("", ""), tuple(
         (f"mut int g = 2; mut int k = 2; mut int n = 1; mut View<_> keep{{g}}; mut int i = 0;\n  while (i < 2) {{ {gti} auto l = [&k](int& x) -> int& {{ return k; }}; "
          "keep = View<_>(l(g)); n = keep.value - 1; i += 1; }",
@@ -6777,7 +6782,7 @@ def closure_results() -> tuple[Route, ...]:
                         for at in (0, 1)) for source in ("argument", "captured")),
             ("std.functional", "std.string", "std.string_view", "std.utility"))
     for name, (functions, bodies) in OTHER_CLOSURE_RESULTS.items():
-        add(name, functions, bodies, ("std.functional", "std.utility"))
+        add(name, functions, bodies, ("std.functional", "std.utility", "std.vector"))
     return tuple(routes)
 
 

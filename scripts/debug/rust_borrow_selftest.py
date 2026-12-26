@@ -411,6 +411,21 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(any("stale" in line for line in comparison.check_proof([])))
         self.assertEqual([comparison.judged_by_shape([pair(REJECT, REJECT, name)])[shape] for name in "fg"], [[1, 1, 0, 0], [0, 1, 0, 0]])
 
+    def test_a_new_wrong_pair_without_a_verdict_fails(self) -> None:
+        def pair(new: str, rust: str = REJECT, **more) -> comparison.Result:
+            return comparison.Result("int/class/push/once/none/value", "", Verdict(rust), Verdict(rust),
+                                     new=Verdict(new, message="refused today: GTI-S2018 at a.gti:1", **more))
+        shape = comparison.shape_of(model.parse_key("int/class/push/once/none/value"))
+        silent, unsupported = pair(comparison.NOT_REACHED), pair("unsupported")
+        nothing = {"nothing behind GTI-S2018": 1}
+        self.assertEqual(comparison.check_without_verdict([silent], {shape: nothing}), [])
+        self.assertTrue(any("1 more" in line for line in comparison.check_without_verdict([silent], {})))
+        self.assertTrue(any("1 more" in line for line in comparison.check_without_verdict([unsupported], {})))
+        self.assertTrue(any("stale" in line for line in comparison.check_without_verdict([], {shape: nothing})))
+        # A verdict behind the stop counts, and so does nothing about a right pair.
+        for judged in (pair(comparison.NOT_REACHED, behind_refusal=REJECT), pair("accept"), pair(comparison.NOT_REACHED, "accept")):
+            self.assertEqual(comparison.without_verdict([judged]), {})
+
     def test_a_rejection_behind_a_stop_has_a_place_too(self) -> None:
         def behind(*functions: str, rust: tuple[str, ...] = ("f",)) -> str:
             text = report([(name, "rejected") for name in functions]).replace("region-check ", "past-refusal ")
@@ -821,7 +836,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(len(comparison.not_counted([result("accept", "accept", runs={"-O0": 1})])), 1)
         self.assertEqual(comparison.not_counted([result("accept", "accept", runs={"-O0": 0})]), [])
 
-        recorded = {"commit": "c", "shapes": {"disjoint_cursor": [1, 2, 1, 1]}, "too_strict": []}
+        recorded = {"commit": "c", "shapes": {"disjoint_cursor": [1, 2, 1, 1]}, "too_strict": [], "without_verdict": {"disjoint_cursor": {"unsupported": 1}}}
         run = [result("reject", "reject"), result("unsupported", "reject"), result("accept", "accept")]
         self.assertEqual(comparison.check_judged(run, recorded), [])
         self.assertEqual(comparison.pairs_since(comparison.judged_by_shape(run + run[:1]), recorded), "3 on c, +1 disjoint_cursor")

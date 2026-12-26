@@ -759,7 +759,8 @@ BODY = {"relation-missing", "not-static"}
 def pair_outcome(result: dict, caller_blamed: bool) -> str:
     """The outcome of a generated pair. LC-7 puts some errors at the call, where rustc has them in the body."""
     said, new = result["rust"]["kind"], result["new"]
-    if result["accepted_wrong"]:
+    # What the checker accepts behind an error of today's compiler is no verdict, but the same mistake as one.
+    if result["accepted_wrong"] or said == "reject" and "accept" in (new.get("behind_refusal"), new.get("beside_error")):
         return ACCEPTED
     if new["kind"] in ("crash", "unsupported"):
         return CRASH if new["kind"] == "crash" else UNSUPPORTED

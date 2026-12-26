@@ -773,6 +773,41 @@ def pairs_since(counts: dict[str, list[int]], recorded: dict) -> str:
     return f"{sum(before.values())} on {recorded['commit']}" + "".join(f", {text}" for text in changed)
 
 
+def without_verdict(results: list[Result]) -> dict[str, dict[str, list[str]]]:
+    """By shape and cause: the wrong pairs of which nothing shows whether the new checker sees the fault.
+
+    None of them is a pass. Once the checker decides alone, each has to be an error.
+    """
+    found: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for result in results:
+        new = result.new
+        if not new or result.rust.kind != REJECT or new.kind in (ACCEPT, REJECT):
+            continue
+        behind = new.behind_refusal or new.beside_error
+        if behind in (ACCEPT, REJECT):
+            continue
+        # A stop that hides the verdict is named by its code, and a reason of the checker by itself.
+        stop = next(iter(re.findall(r"GTI-\w+", new.message)), "") or " ".join(new.codes) or "no code"
+        cause = ("unsupported" if new.kind.startswith(UNSUPPORTED) else f"unsupported behind {stop}" if behind.startswith(UNSUPPORTED)
+                 else f"nothing behind {stop}")
+        found[shape_of(parse_key(result.key))][cause].append(result.key)
+    return {shape: dict(causes) for shape, causes in found.items()}
+
+
+def check_without_verdict(results: list[Result], recorded: dict[str, dict[str, int]]) -> list[str]:
+    """A wrong pair that newly has no verdict fails the run, and so does a count that is too high by now."""
+    found, failures = without_verdict(results), []
+    for shape in sorted({*found, *recorded}):
+        now, before = found.get(shape, {}), recorded.get(shape, {})
+        for cause in sorted({*now, *before}):
+            count, known = len(now.get(cause, [])), before.get(cause, 0)
+            if count > known:
+                failures.append(f"{count - known} more wrong pairs of {shape} without a verdict, {cause}: {count}, not {known}, such as {now[cause][-1]}")
+            elif count < known:
+                failures.append(f"stale count of wrong pairs of {shape} without a verdict, {cause}: {count}, not {known}")
+    return failures
+
+
 def check_judged(results: list[Result], recorded: dict) -> list[str]:
     """What the new checker judged as rustc does on the recorded commit and no longer does, and new wrong rejections."""
     counts, failures = judged_by_shape(results), []
@@ -790,7 +825,7 @@ def check_judged(results: list[Result], recorded: dict) -> list[str]:
                  if not any(fnmatchcase(key, entry["match"]) for entry in listed)]
     failures += [f"stale entry of a wrong rejection: {entry['match']}" for entry in listed
                  if not any(fnmatchcase(key, entry["match"]) for key in rejected)]
-    return failures
+    return failures + check_without_verdict(results, recorded.get("without_verdict", {}))
 
 
 def not_counted(results: list[Result]) -> list[str]:
@@ -1430,6 +1465,8 @@ def run(args: argparse.Namespace) -> int:
                     if (e := explained[id(r)]) is not None)
     if args.new:
         print(analyses(results))
+        silent = Counter(cause.split()[0] for causes in without_verdict(results).values() for cause, keys in causes.items() for _ in keys)
+        print(f"  OPEN, not passes: {silent['nothing']} wrong pairs without any verdict, {silent['unsupported']} unsupported")
         print(f"\nwhy {NEW} did not judge:")
         print("\n".join(unjudged(results)))
         beside = Counter((r.rust.kind, r.new.beside_error) for r in results if r.new.beside_error)

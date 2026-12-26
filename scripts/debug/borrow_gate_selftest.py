@@ -263,7 +263,8 @@ class BesideAnError(unittest.TestCase):
              + gate.GTI_ICE + "]: Internal compiler error: failed to construct valid MIR.\n"
              "beside-error summary: mir=yes checked=1 accepted={1} rejected={2} unsupported=0 errors=0\n" + BODY +
              "beside-error total: program=1 bodies=1 accepted={1} rejected={2} unsupported=0 skipped-empty=0 skipped-startup=0 "
-             "skipped-omitted=0 unaccounted=0 incomplete=0 checks=1\n")
+             "skipped-omitted=0 unaccounted=0 incomplete=0 checks=1 instructions=1 points=1 regions=1 flows=0 loans=0 accesses=1 visits=0 "
+             "generate-us=1 solve-us=1 verify-us=1\n")
 
     def found(self, verdict: str) -> gate.Found:
         output = self.LINES.format(verdict, int(verdict == "accepted"), int(verdict == "rejected"))
@@ -276,6 +277,13 @@ class BesideAnError(unittest.TestCase):
         self.assertEqual(found.kind, gate.NOT_JUDGED)
         self.assertEqual(gate.outcome({"expect": "reject"}, [], found), gate.ACCEPTED)
         self.assertEqual(gate.outcome({"expect": "accept"}, [], found), gate.NOT_JUDGED)
+
+    def test_a_pair_that_is_accepted_behind_a_stop_shows_in_the_table(self) -> None:
+        pair = {"rust": {"kind": "reject", "relation": False}, "accepted_wrong": [], "elsewhere": False,
+                "new": {"kind": "not reached", "codes": [], "behind_refusal": "accept", "beside_error": ""}}
+        self.assertEqual(gate.pair_outcome(pair, False), gate.ACCEPTED)
+        pair["rust"]["kind"] = "accept"
+        self.assertEqual(gate.pair_outcome(pair, False), gate.NOT_JUDGED)
 
     def test_without_the_lines_nothing_is_known(self) -> None:
         self.assertIsNone(gate.judge_beside("a.gti:1:1: error[GTI-I0001]: Internal compiler error"))
