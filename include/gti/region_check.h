@@ -271,7 +271,8 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // check of the whole program.
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "3-procedural-intrinsics";
+inline constexpr std::string_view regionRulesVersion =
+    "3-procedural-intrinsics";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
