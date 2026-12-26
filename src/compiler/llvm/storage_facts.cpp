@@ -181,8 +181,6 @@ storageFacts(const Session &session,
       facts.number(static_cast<unsigned>(step->role));
       facts.number(static_cast<unsigned>(step->dataInitialization));
       facts.number(step->requiresActiveCleanup);
-      facts.number(step->nativeRetirement.has_value());
-      facts.number(step->sourceCleanup.has_value());
     }
     const auto &locals = mir.threadLocalStorage();
     if (const auto local =

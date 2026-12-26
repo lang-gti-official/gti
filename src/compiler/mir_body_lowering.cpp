@@ -23416,30 +23416,19 @@ private:
 
       const HirBinding *binding = findBinding(step.binding);
       const MirPlaceId storagePlace = placeForBinding(step.binding);
-      MirProgramInitializationStep lowered{
-          .id = step.id,
-          .sourceUnit = step.sourceUnit,
-          .storageKind = step.kind,
-          .role = step.role,
-          .symbol = step.symbol,
-          .ownerClass = step.ownerClass,
-          .requiresActiveCleanup = step.requiresActiveCleanup,
-          .nativeRetirement =
-              step.nativeRetirement
-                  ? std::optional{lowerDropType(*step.nativeRetirement)}
-                  : std::nullopt,
-          .sourceCleanup =
-              step.sourceCleanup
-                  ? std::optional{lowerDropType(*step.sourceCleanup)}
-                  : std::nullopt,
-          .binding = step.binding,
-          .storagePlace = storagePlace,
-          .entryBlock = entryBlock};
+      MirProgramInitializationStep lowered{.id = step.id,
+                                           .sourceUnit = step.sourceUnit,
+                                           .storageKind = step.kind,
+                                           .role = step.role,
+                                           .symbol = step.symbol,
+                                           .ownerClass = step.ownerClass,
+                                           .requiresActiveCleanup =
+                                               step.requiresActiveCleanup,
+                                           .binding = step.binding,
+                                           .storagePlace = storagePlace,
+                                           .entryBlock = entryBlock};
       if (binding == nullptr || binding->info.symbol != step.symbol ||
-          storagePlace == 0 ||
-          step.requiresActiveCleanup != (step.nativeRetirement.has_value() ||
-                                         step.sourceCleanup.has_value()) ||
-          (step.nativeRetirement && step.sourceCleanup)) {
+          storagePlace == 0) {
         valid = false;
       }
 

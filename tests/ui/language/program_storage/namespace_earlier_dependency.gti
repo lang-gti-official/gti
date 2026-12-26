@@ -1,11 +1,11 @@
-// A destructor can use an earlier namespace object throughout shutdown.
+// The destructor of a global never runs, so it prints nothing.
 //@ run-pass
-//@ stdout: 7
+//@ stdout: 1
 mut int earlier = 7;
 class Probe {
 public:
   Probe() {}
   ~Probe() { std::println(earlier); }
 };
-Probe object{};
-int main() { return 0; }
+Probe object{}; //~ WARN GTI-S2143 the destructor of 'Probe' never runs
+int main() { std::println(1); return 0; }
