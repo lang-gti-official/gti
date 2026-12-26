@@ -22,6 +22,8 @@ goes first. Its parts:
     borrow_gate/rules_that_stay.json
                                 errors of today's compiler that the new checker relies on, each with a
                                 pair of programs. Each still has to be reported
+    borrow_gate/second_lock     programs that lock a mutex again while they hold it. They run, and the
+                                second lock must never return
 
 `sets.json` says for each program whether it must be rejected or accepted, and in which
 functions or lines the error is. rustc or the author of the program said so, never a checker.
@@ -55,11 +57,13 @@ from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_library_bodies, borrow_old_errors, region_check
@@ -167,6 +171,36 @@ def replaced_errors(source: Path) -> set[str]:
     text = source.read_text(encoding="utf-8") if source.exists() else ""
     found = re.search(r"replaced\[\] = \{(.*?)\}", text, re.S)
     return set(re.findall(r"GTI-\w+", found[1])) if found else set()
+
+
+def second_lock_outcome(program: Path, start: float = 20, wait: float = 3) -> str:
+    """What a program does that prints `before` with one guard and `after` with the second. A slow start is not a pass."""
+    child = subprocess.Popen([program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def read() -> None:
+        for line in child.stdout:
+            lines.put(line.decode().strip())
+        lines.put(None)
+    reader = threading.Thread(target=read)
+    reader.start()
+    try:
+        seen, limit = [], start
+        while True:
+            try:
+                line = lines.get(timeout=limit)
+            except queue.Empty:
+                return "waits" if seen == ["before"] else f"stopped after {seen}"
+            if line is None:
+                status = child.wait()
+                return "returned" if seen[:1] == ["before"] and seen[-1] == "after" and status == 0 else f"ended with {status} after {seen}"
+            seen.append(line)
+            limit = wait
+    finally:
+        child.kill()
+        child.wait()
+        reader.join()
+        child.stdout.close()
 
 
 def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]], refused: bool = False,
@@ -436,6 +470,28 @@ class Gate:
         for one in listed["lost"]:
             print(f"  {one['code']} ({one['program']}) is lost at the switch without {one['needs']}")
 
+    def second_lock(self) -> None:
+        """A second `lock()` by the thread that holds the mutex must never return: each guard hands out a `mut` reference."""
+        if not self.wanted("second lock"):
+            return
+        found = Counter()
+        for file in sorted((DATA / "second_lock").glob("*.gti")):
+            text = file.read_text(encoding="utf-8")
+            with tempfile.TemporaryDirectory() as folder:
+                program = Path(folder) / "program"
+                _, output = invoke([self.compiler, file.name, *profile(text), "-o", program], file.parent)
+                if not program.exists():
+                    codes = set(re.findall(r"error\[(GTI-\w+)\]", output))
+                    kind = "refused" if codes == {"GTI-S2017"} else f"didn't compile: {', '.join(sorted(codes)) or output[-200:]}"
+                else:
+                    kind = second_lock_outcome(program)
+            found[kind] += 1
+            returns = file.stem.endswith(("_control", "_read"))
+            # Today's compiler refuses the forms that name one mutex twice in one function.
+            if kind != ("returned" if returns else "waits") and (kind != "refused" or returns and file.stem.endswith("_control")):
+                self.problems.append(f"second lock: {file.name}: {kind}")
+        print("second lock: " + ", ".join(f"{n} {kind}" for kind, n in sorted(found.items())))
+
     def accepted_without_errors(self, program: Path) -> bool:
         """Does the new checker accept a program once today's errors about borrows are overlooked?"""
         words = f"{region_check.ENVIRONMENT},past-refusals"
@@ -650,6 +706,7 @@ class Gate:
 
     def run(self) -> int:
         self.rules_that_stay()
+        self.second_lock()
         self.library()
         self.programs()
         self.pairs()
@@ -663,7 +720,7 @@ class Gate:
             self.problems += opened(unwritten, self.compiler, Path(folder))
         wrong = Counter({what: n for (side, what), n in self.totals.items() if side == "reject"})
         right = Counter({what: n for (side, what), n in self.totals.items() if side == "accept"})
-        if not self.totals and not any(map(self.wanted, ("past bugs", "unproven", "rules that stay", "library"))):
+        if not self.totals and not any(map(self.wanted, ("past bugs", "unproven", "rules that stay", "second lock", "library"))):
             self.problems.append("nothing matches --only")
         # Never the first number without the others: a checker that judges nothing accepts nothing.
         print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
@@ -724,7 +781,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--compiler", type=Path, required=True, help="a gti with the checker of RFC 0021")
     parser.add_argument("--rust-verdicts", type=Path, help="made by `rust_borrow_comparison.py rustc FILE`")
-    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`, `library`")
+    parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`, `second lock`, `library`")
     parser.add_argument("--library", type=Path, default=ROOT / "stdlib", help="the standard library that the compiler was built with")
     parser.add_argument("--source", type=Path, default=ROOT, help="the source that the compiler was built from, for its reasons and messages")
     parser.add_argument("--jobs", type=int, default=2)

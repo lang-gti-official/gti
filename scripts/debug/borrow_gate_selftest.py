@@ -369,5 +369,27 @@ class Data(unittest.TestCase):
                 self.assertNotRegex(file.read_text(encoding="utf-8"), r"/Users/|/home/|/private/")
 
 
+class SecondLock(unittest.TestCase):
+    def outcome(self, script: str) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "program"
+            program.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+            program.chmod(0o755)
+            return gate.second_lock_outcome(program, start=5, wait=0.5)
+
+    def test_only_a_program_that_stops_after_the_first_line_waits(self):
+        self.assertEqual(self.outcome("echo before; exec sleep 30"), "waits")
+        self.assertEqual(self.outcome("echo before; echo after"), "returned")
+        self.assertEqual(self.outcome("echo before; echo after; exec sleep 30"), "stopped after ['before', 'after']")
+        self.assertEqual(self.outcome("echo before; exit 3"), "ended with 3 after ['before']")
+
+    def test_a_program_that_never_starts_is_no_pass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "program"
+            program.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+            program.chmod(0o755)
+            self.assertEqual(gate.second_lock_outcome(program, start=0.5, wait=0.5), "stopped after []")
+
+
 if __name__ == "__main__":
     unittest.main()
