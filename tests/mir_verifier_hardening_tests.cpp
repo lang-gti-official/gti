@@ -2259,7 +2259,9 @@ int main() {
   checkFreshFactoryPayloadAncestry();
   checkNamedCarrierPayloadAncestry();
   checkOverwrittenTextStoreIsNotBlamed();
+  // A static method maps its result field by field, a free function does not.
   checkResultInObjectWithSeveralReferences("own_of");
+  checkResultInObjectWithSeveralReferences("Two::of");
   checkMixedEnumResultContracts();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();

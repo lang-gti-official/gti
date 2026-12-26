@@ -15036,6 +15036,35 @@ private:
           for (auto &alternative : selectedAlternatives(mapping))
             published.additionalDependencies.push_back(std::move(alternative));
         }
+        // A plain reference into the argument's own storage has no field for
+        // what the argument holds. The argument's group names those owners, at
+        // the same access or a stronger one, and stays the result's stored
+        // dependency, as for a call without a map.
+        const MirLoan *group = output.findLoan(published.storedDependency);
+        if (kind == MirLoanKind::CallResult && group != nullptr &&
+            group->kind == MirLoanKind::Stored && argumentLendsStorage(value) &&
+            published.source == origin && published.designatedFields.empty() &&
+            value.borrowFields.front().sourceFields.empty() &&
+            std::all_of(
+                published.additionalDependencies.begin(),
+                published.additionalDependencies.end(),
+                [&](const MirLoanDependency &dependency) {
+                  const auto names = [&](MirPlaceId source, AccessMode access) {
+                    return source != 0 && source == dependency.source &&
+                           (access == AccessMode::Mutable ||
+                            access == dependency.access);
+                  };
+                  return dependency.designatedFields.empty() &&
+                         dependency.conditions.empty() &&
+                         (names(group->source, group->access) ||
+                          std::any_of(group->additionalDependencies.begin(),
+                                      group->additionalDependencies.end(),
+                                      [&](const MirLoanDependency &owner) {
+                                        return names(owner.source,
+                                                     owner.access);
+                                      }));
+                }))
+          published.additionalDependencies.clear();
       }
       if (inlineSources && !inlineSources->empty()) {
         auto &published = output.loans[loan - 1];

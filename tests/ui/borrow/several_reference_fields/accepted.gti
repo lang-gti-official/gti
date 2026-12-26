@@ -15,6 +15,7 @@ public:
   int&<a> first;
   int&<b> second;
   Two(int&<a> first, int&<b> second) : first(first), second(second) { this.list.push_back(1); }
+  static int& of(Two<_, _>& own) { return own.n; }
 };
 class Same<lifetime a> {
 public:
@@ -29,6 +30,7 @@ public:
   mut int&<a> first;
   mut int&<b> second;
   Writers(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+  static int& of(Writers<_, _>& own) { return own.n; }
 };
 class Three<lifetime a, lifetime b, lifetime c> {
 public:
@@ -340,6 +342,50 @@ int relayed_twice_stored() {
   b = 9;
   return seen - 1;
 }
+int static_method_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = Two::of(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_method_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{Two::of(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_writers_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = Writers::of(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_writers_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{Writers::of(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
 int main() {
   return two_read() +
          two_stored() +
@@ -364,5 +410,9 @@ int main() {
          outer_read() +
          outer_stored() +
          relayed_twice_read() +
-         relayed_twice_stored();
+         relayed_twice_stored() +
+         static_method_read() +
+         static_method_stored() +
+         static_writers_read() +
+         static_writers_stored();
 }

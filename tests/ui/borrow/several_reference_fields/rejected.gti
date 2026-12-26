@@ -16,6 +16,7 @@ public:
   int&<a> first;
   int&<b> second;
   Two(int&<a> first, int&<b> second) : first(first), second(second) { this.list.push_back(1); }
+  static int& of(Two<_, _>& own) { return own.n; }
 };
 class Same<lifetime a> {
 public:
@@ -30,6 +31,7 @@ public:
   mut int&<a> first;
   mut int&<b> second;
   Writers(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+  static int& of(Writers<_, _>& own) { return own.n; }
 };
 class Three<lifetime a, lifetime b, lifetime c> {
 public:
@@ -719,6 +721,110 @@ int relayed_twice_ended() {
   {
     mut Two<_, _> own{a, b};
     int& r = relayed_twice(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int static_method_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{Two::of(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int static_method_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{Two::of(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int static_method_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = Two::of(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int static_method_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = Two::of(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int static_method_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = Two::of(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int static_method_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = Two::of(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int static_writers_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{Writers::of(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int static_writers_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{Writers::of(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int static_writers_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = Writers::of(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int static_writers_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = Writers::of(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int static_writers_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = Writers::of(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int static_writers_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Writers<_, _> own{a, b};
+    int& r = Writers::of(own);
     seen = View<_>(r);
   }
   return seen.at;  //~ ERROR GTI-S2017
