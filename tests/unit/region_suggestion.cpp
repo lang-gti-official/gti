@@ -20,6 +20,8 @@ namespace {
 struct Checked {
   std::size_t rejected = 0;
   std::vector<std::string> heads;
+  // The lifetimes that a body still writes, with their lines.
+  std::string uses;
   // The program with everything written that was suggested.
   std::string corrected;
   std::string diagnostics;
@@ -81,6 +83,8 @@ Checked check(const std::string &source) {
     }
     for (const WrittenSuggestion::Head &head : written->heads)
       checked.heads.push_back(head.text);
+    for (const WrittenSuggestion::Use &use : written->uses)
+      checked.uses += use.name + ':' + std::to_string(use.line) + ' ';
     edits.insert(edits.end(), written->edits.begin(), written->edits.end());
   }
   std::ranges::sort(edits, std::ranges::greater{},
@@ -100,6 +104,8 @@ struct Case {
   std::string callee = {};
   // What the first error says.
   std::string message = {};
+  // What the body still writes. Then the program can still be rejected.
+  std::string uses = {};
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -316,6 +322,37 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
        {"std::string_view<static> name()"},
        {},
        "Fixed::name"},
+      {"a signature with comments on several lines",
+       "import std.string;\n"
+       "std::string_view<a> /* the {text; */ pick\n"
+       "    // the lifetime <b>\n"
+       "    <lifetime a>(std::string& s, // first; it's not \"used\n"
+       "                 std::string_view<a> t, char c = '{', /* ) */\n"
+       "                 int n = 1) { return s.view(); }\n" +
+           start,
+       {"std::string_view<b> pick <lifetime a, lifetime b>(std::string&<b> s, "
+        "std::string_view<a> t, char c = '{', int n = 1)"}},
+      {"a body that writes the lifetime of its result",
+       "struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };\n"
+       "View<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y) {\n"
+       "  // View<a> here is no use\n"
+       "  return View<a>(y);\n}\n" +
+           start,
+       {"View<b> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y)"},
+       {},
+       {},
+       {},
+       "a:4 "},
+      {"a body that writes the lifetime for something else",
+       "struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };\n"
+       "View<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y) {\n"
+       "  View<a> other{x}; return View<_>(y);\n}\n" +
+           start,
+       {"View<b> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y)"},
+       {},
+       {},
+       {},
+       "a:3 "},
   };
   int failures = 0;
   for (const Case &item : cases) {
@@ -344,7 +381,9 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
       fail("the error says something else", first.message + '\n');
     if (first.callee != item.callee)
       fail("another function is named", first.callee + '\n');
-    if (item.heads.empty())
+    if (first.uses != item.uses)
+      fail("the body writes something else", first.uses + '\n');
+    if (item.heads.empty() || !item.uses.empty())
       continue;
     const Checked second = check(first.corrected);
     if (!second.diagnostics.empty() || second.rejected != 0)

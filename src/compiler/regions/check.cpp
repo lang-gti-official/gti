@@ -1382,6 +1382,9 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
         for (const WrittenSuggestion::Head &head : written->heads)
           out << "  write at " << head.source << ':' << head.line << ": "
               << head.text << '\n';
+        for (const WrittenSuggestion::Use &use : written->uses)
+          out << "  the body writes '" << use.name << "' too, at " << use.source
+              << ':' << use.line << ", and may have to change with it\n";
         for (const WrittenSuggestion::Edit &edit : written->edits)
           out << "region-check edit: start=" << edit.start
               << " end=" << edit.end << " file=" << edit.source

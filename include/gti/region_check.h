@@ -89,8 +89,15 @@ struct WrittenSuggestion {
     std::size_t end = 0;
     std::string replacement;
   };
+  // The body still writes a lifetime that its result had before.
+  struct Use {
+    std::string source;
+    int line = 0;
+    std::string name;
+  };
   std::vector<Head> heads;
   std::vector<Edit> edits;
+  std::vector<Use> uses;
 };
 
 [[nodiscard]] std::optional<WrittenSuggestion>

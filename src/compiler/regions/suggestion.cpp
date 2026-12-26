@@ -6,6 +6,8 @@
 
 #include "suggestion.h"
 
+#include "gti/lexer.h"
+
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -551,56 +553,140 @@ suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
 namespace lang {
 namespace {
 
-// The place behind the `>` that closes the brackets at `open`.
-std::optional<std::size_t> closing(std::string_view text, std::size_t open) {
-  std::size_t depth = 0, groups = 0;
-  for (std::size_t at = open; at < text.size(); ++at) {
-    const char c = text[at];
-    if (c == '(' || c == '[')
-      ++groups;
-    else if ((c == ')' || c == ']') && groups != 0)
-      --groups;
-    else if (c == '{' || c == ';' || c == '"' || c == '/')
-      return std::nullopt;
-    else if (groups == 0 && c == '<')
+// A source by its tokens, so that no comment or literal is taken for code.
+class Written {
+public:
+  explicit Written(const std::string &text)
+      : text(text), tokens(Lexer().scan(text)) {}
+
+  // The first token that does not begin before a place in the text.
+  [[nodiscard]] std::size_t from(std::size_t place) const {
+    return static_cast<std::size_t>(
+        std::ranges::lower_bound(tokens, place, {}, &Token::position) -
+        tokens.begin());
+  }
+  [[nodiscard]] TokenKind kind(std::size_t at) const {
+    return at < tokens.size() ? tokens[at].kind : TokenKind::END_OF_FILE;
+  }
+  [[nodiscard]] bool ended(std::size_t at) const {
+    return kind(at) == TokenKind::END_OF_FILE;
+  }
+  [[nodiscard]] std::size_t begin(std::size_t at) const {
+    return at < tokens.size() ? tokens[at].position : text.size();
+  }
+  [[nodiscard]] std::size_t end(std::size_t at) const {
+    const Token &token = tokens[at];
+    return token.position +
+           (token.sourceLength != 0 ? token.sourceLength : token.lexeme.size());
+  }
+  [[nodiscard]] std::string spelling(std::size_t at) const {
+    return text.substr(begin(at), end(at) - begin(at));
+  }
+  [[nodiscard]] int line(std::size_t at) const { return tokens[at].line; }
+
+  // Counts parentheses and brackets, and says whether one is open.
+  static bool group(TokenKind kind, std::size_t &depth) {
+    if (kind == TokenKind::LEFT_PAREN || kind == TokenKind::LEFT_BRACKET)
       ++depth;
-    else if (groups == 0 && c == '>' && --depth == 0)
-      return at;
+    else if ((kind == TokenKind::RIGHT_PAREN ||
+              kind == TokenKind::RIGHT_BRACKET) &&
+             depth != 0)
+      --depth;
+    return depth != 0;
   }
-  return std::nullopt;
-}
 
-std::size_t skipSpace(std::string_view text, std::size_t at) {
-  while (at < text.size() && (text[at] == ' ' || text[at] == '\n'))
-    ++at;
-  return at;
-}
-
-// The symbols of `operator()` and `operator[]` are two tokens.
-std::size_t symbolEnd(std::string_view text, std::size_t end) {
-  if (end == 0 || (text[end - 1] != '(' && text[end - 1] != '['))
-    return end;
-  const std::size_t close = text.find(text[end - 1] == '(' ? ')' : ']', end);
-  return close == std::string_view::npos ? end : close + 1;
-}
-
-// Where a declaration's head ends: before its body, its initializers or `;`.
-std::size_t headEnd(std::string_view text, std::size_t at) {
-  std::size_t groups = 0;
-  for (; at < text.size(); ++at) {
-    const char c = text[at];
-    if (c == '(' || c == '[')
-      ++groups;
-    else if ((c == ')' || c == ']') && groups != 0)
-      --groups;
-    else if (groups == 0 && c == ':' && at + 1 < text.size() &&
-             text[at + 1] == ':')
-      ++at;
-    else if (groups == 0 && (c == '{' || c == ';' || c == ':' || c == '='))
-      break;
+  // The `>` that closes the brackets at `open`.
+  [[nodiscard]] std::optional<std::size_t> closing(std::size_t open) const {
+    std::size_t depth = 0, groups = 0;
+    for (std::size_t at = open; !ended(at); ++at) {
+      if (group(kind(at), groups))
+        continue;
+      if (kind(at) == TokenKind::LEFT_BRACE || kind(at) == TokenKind::SEMICOLON)
+        return std::nullopt;
+      if (kind(at) == TokenKind::LESS)
+        ++depth;
+      else if (kind(at) == TokenKind::GREATER && --depth == 0)
+        return at;
+    }
+    return std::nullopt;
   }
-  return at;
-}
+
+  // The symbols of `operator()` and `operator[]` are two tokens.
+  [[nodiscard]] std::size_t symbolEnd(std::size_t place) const {
+    const std::size_t next = from(place);
+    if (next == 0 || (kind(next - 1) != TokenKind::LEFT_PAREN &&
+                      kind(next - 1) != TokenKind::LEFT_BRACKET))
+      return place;
+    return ended(next) ? place : end(next);
+  }
+
+  // Where a declaration's head ends: before its body, its initializers or `;`.
+  [[nodiscard]] std::size_t headEnd(std::size_t at) const {
+    for (std::size_t groups = 0; !ended(at); ++at)
+      if (!group(kind(at), groups) &&
+          (kind(at) == TokenKind::LEFT_BRACE ||
+           kind(at) == TokenKind::SEMICOLON || kind(at) == TokenKind::COLON ||
+           kind(at) == TokenKind::EQUAL))
+        break;
+    return at;
+  }
+
+  // The first place in the body at `at` that has the name as an argument in
+  // angle brackets.
+  [[nodiscard]] std::optional<std::size_t>
+  argumentInBody(std::size_t at, const std::string &name) const {
+    if (kind(at) != TokenKind::LEFT_BRACE)
+      return std::nullopt;
+    for (std::size_t depth = 0; !ended(at); ++at) {
+      if (kind(at) == TokenKind::LEFT_BRACE)
+        ++depth;
+      else if (kind(at) == TokenKind::RIGHT_BRACE && --depth == 0)
+        break;
+      else if (kind(at) == TokenKind::IDENTIFIER &&
+               (kind(at - 1) == TokenKind::LESS ||
+                kind(at - 1) == TokenKind::COMMA) &&
+               (kind(at + 1) == TokenKind::GREATER ||
+                kind(at + 1) == TokenKind::COMMA) &&
+               spelling(at) == name)
+        return at;
+    }
+    return std::nullopt;
+  }
+
+  // The tokens from `first` up to `last` on one line, with the edits made, or
+  // nothing if one of them is elsewhere.
+  [[nodiscard]] std::optional<std::string>
+  line(std::size_t first, std::size_t last,
+       const std::vector<WrittenSuggestion::Edit> &edits) const {
+    std::string result;
+    auto edit = edits.begin();
+    const auto insert = [&](std::size_t place) {
+      for (; edit != edits.end() && edit->start == place && edit->end == place;
+           ++edit)
+        result += edit->replacement;
+    };
+    for (std::size_t at = first; at < last; ++at) {
+      if (at != first) {
+        insert(end(at - 1));
+        if (begin(at) != end(at - 1))
+          result += ' ';
+      }
+      insert(begin(at));
+      if (edit != edits.end() && edit->start == begin(at) &&
+          edit->end == end(at))
+        result += (edit++)->replacement;
+      else
+        result += spelling(at);
+    }
+    if (first != last)
+      insert(end(last - 1));
+    return edit == edits.end() ? std::optional(result) : std::nullopt;
+  }
+
+private:
+  const std::string &text;
+  std::vector<Token> tokens;
+};
 
 } // namespace
 
@@ -609,12 +695,17 @@ writeSuggestion(const LifetimeSuggestion &suggestion,
                 const SourceManager &sources) {
   using Place = LifetimeSuggestion::Edit::Place;
   WrittenSuggestion result;
+  std::map<std::string, Written> written;
   for (const LifetimeSuggestion::Declaration &declaration :
        suggestion.declarations) {
     const std::string *text = sources.find(declaration.name.source);
     if (!text)
       return std::nullopt;
+    const Written &source =
+        written.try_emplace(declaration.name.source, *text).first->second;
     std::vector<WrittenSuggestion::Edit> edits;
+    // The lifetimes that stand no longer where they stood.
+    std::set<std::string> replaced;
     // The lifetimes that one token gets, by number.
     std::map<std::size_t,
              std::map<std::size_t, const LifetimeSuggestion::Edit *>>
@@ -625,17 +716,18 @@ writeSuggestion(const LifetimeSuggestion &suggestion,
         return std::nullopt;
       if (edit.place == Place::Behind)
         edits.push_back({at.source, at.end, at.end, "<" + edit.name + ">"});
-      else if (edit.place == Place::Instead)
+      else if (edit.place == Place::Instead) {
         edits.push_back({at.source, at.start, at.end, edit.name});
-      else
-        lists[symbolEnd(*text, at.end)].emplace(edit.index, &edit);
+        replaced.insert(text->substr(at.start, at.end - at.start));
+      } else
+        lists[source.symbolEnd(at.end)].emplace(edit.index, &edit);
     }
     for (const auto &[end, list] : lists) {
       const bool parameters = list.begin()->second->place == Place::Parameter;
-      const std::size_t open = skipSpace(*text, end);
-      const bool has = open < text->size() && (*text)[open] == '<';
+      const std::size_t open = source.from(end);
+      const bool has = source.kind(open) == TokenKind::LESS;
       const std::optional<std::size_t> close =
-          has ? closing(*text, open) : std::nullopt;
+          has ? source.closing(open) : std::nullopt;
       if (has && !close)
         return std::nullopt;
       std::string names;
@@ -647,37 +739,30 @@ writeSuggestion(const LifetimeSuggestion &suggestion,
         names += (names.empty() ? "" : ", ") +
                  std::string(parameters ? "lifetime " : "") + edit->name;
       }
-      const std::string &source = declaration.name.source;
+      const std::string &file = declaration.name.source;
       if (has)
-        edits.push_back({source, *close, *close, ", " + names});
+        edits.push_back(
+            {file, source.begin(*close), source.begin(*close), ", " + names});
       else
-        edits.push_back({source, end, end, "<" + names + ">"});
+        edits.push_back({file, end, end, "<" + names + ">"});
     }
     std::ranges::sort(edits, {}, &WrittenSuggestion::Edit::start);
     // The head as it will be, on one line. It starts after what comes before
     // it on its own line, such as the class it is in.
     std::size_t start = text->find_last_of("\n{};", declaration.start.start);
     start = start == std::string::npos ? 0 : start + 1;
-    start = text->find_first_not_of(" \t", start);
     const std::size_t end =
-        headEnd(*text, symbolEnd(*text, declaration.name.end));
-    std::string head = text->substr(start, end - start);
-    for (auto edit = edits.rbegin(); edit != edits.rend(); ++edit) {
-      if (edit->start < start || edit->end > end)
-        return std::nullopt;
-      head.replace(edit->start - start, edit->end - edit->start,
-                   edit->replacement);
-    }
-    std::string line;
-    for (const char c : head)
-      if (c != ' ' && c != '\n' && c != '\t')
-        line += c;
-      else if (!line.empty() && line.back() != ' ')
-        line += ' ';
-    while (!line.empty() && line.back() == ' ')
-      line.pop_back();
+        source.headEnd(source.from(source.symbolEnd(declaration.name.end)));
+    std::optional<std::string> line =
+        source.line(source.from(start), end, edits);
+    if (!line)
+      return std::nullopt;
+    for (const std::string &name : replaced)
+      if (const auto use = source.argumentInBody(end, name))
+        result.uses.push_back(
+            {declaration.name.source, source.line(*use), name});
     result.heads.push_back(
-        {declaration.name.source, declaration.name.line, std::move(line)});
+        {declaration.name.source, declaration.name.line, *std::move(line)});
     std::ranges::move(edits, std::back_inserter(result.edits));
   }
   return result;
