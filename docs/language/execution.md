@@ -881,8 +881,15 @@ destroyed, as in Rust: neither when `main` returns nor after a failure. Their
 destructors do not run, and the system takes the memory back. A thread that
 still runs, or a function that C calls at exit, can therefore read a global
 until the process ends. The locals of `main` and the `thread_local` values of
-the main thread are destroyed as usual before the program ends, and standard
-output is flushed.
+the main thread are destroyed before the program ends, and standard output is
+flushed.
+
+This also holds after a failure in `main`: its locals are destroyed first, then
+the failure is reported, and the `thread_local` values of the main thread are
+destroyed while the process exits. If one of their destructors fails after
+that, the program ends at once and the remaining ones do not run. After a
+normal return from `main`, the first destructor that fails does not keep the
+others from running, a second failure does.
 
 An effect of a destructor other than releasing memory is lost with it. A
 global that holds a `std::ofstream`, in a `std::vector` for example, does not

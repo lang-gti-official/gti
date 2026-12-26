@@ -1,0 +1,30 @@
+// After a failure in main its locals end first, then the main thread's thread_local values.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: local ends
+//@ stdout: thread_local ends
+//@ stdout: thread_local ends
+//@ stderr-contains: division_by_zero
+class Marker {
+  mut int uses = 0;
+public:
+  Marker() = default;
+  ~Marker() {
+    std::println("thread_local ends");
+  }
+  void touch() mut { uses += 1; }
+};
+class Local {
+public:
+  Local() {}
+  ~Local() { std::println("local ends"); }
+};
+thread_local mut Marker first{};
+thread_local mut Marker second{};
+int zero() { return 0; }
+int main() {
+  Local local{};
+  first.touch();
+  second.touch();
+  return 1 / zero();
+}
