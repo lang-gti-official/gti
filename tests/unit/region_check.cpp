@@ -5809,6 +5809,185 @@ int main() { return 0; }
                 {"allWritten", accepted}});
 }
 
+// Two names that the compiler gives a meaning bring no lifetime into a body:
+// what a `constexpr for` makes for each element, and the bytes of a file. An
+// element is a new value of its type, so it borrows nothing from the sequence.
+GTI_UNIT_TEST(region_check_built_in_names) {
+  const int elements = check(
+      "elements of a sequence of types", R"(
+import std.string;
+class Pack<Ts...> { public: mut std::string own{}; Pack() {} };
+class Held { public: mut std::string_view text = ""; Held() {} };
+class Fixed { public: std::string_view text; Fixed() : text("fixed") {} };
+std::string whole = "a text in the program's own storage";
+class Global { public: std::string_view text; Global() : text(whole.view()) {} };
+mut int count = 1;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Counts { public: V<static> seen; Counts() : seen(V<static>(count)) {} };
+std::string_view kept() {
+  mut std::string_view last = "";
+  constexpr for (mut auto one : Pack<Held, Held>()) {
+    std::string owner = "a local text";
+    one.text = owner.view(); last = one.text;
+  }
+  return last;
+}
+std::string_view replaced() {
+  mut std::string_view last = "";
+  constexpr for (mut auto one : Pack<Held, Held>()) {
+    std::string owner = "a local text";
+    one.text = owner.view(); last = one.text; last = "";
+  }
+  return last;
+}
+std::string_view afterSequence() {
+  mut std::string_view last = "";
+  { Pack<Fixed> pack{}; constexpr for (auto one : pack) { last = one.text; } }
+  return last;
+}
+int sequenceChanged(mut Pack<Fixed>& pack) {
+  mut std::string_view last = "";
+  constexpr for (auto one : pack) { last = one.text; }
+  pack.own = std::string("other");
+  return int(last.size());
+}
+std::string_view<static> fixed() {
+  mut std::string_view<static> last = "";
+  constexpr for (auto one : Pack<Fixed, Global>()) { last = one.text; }
+  return last;
+}
+int main() { return 0; }
+)",
+      {{"kept", rejected, "the end of its value"},
+       {"replaced", accepted},
+       {"afterSequence", accepted},
+       {"sequenceChanged", accepted},
+       {"fixed", accepted},
+       {"Global::constructor", accepted},
+       {"Counts::constructor", unsupported, "a borrow of a mutable global"}},
+      {}, {}, true);
+  const int bytes = check("the bytes of a file", R"(
+import std.chrono;
+int main() { auto zones = std::chrono::tzdb::try_load_default(); return 0; }
+)",
+                          {{"try_default_tzdb_bytes", accepted}});
+  return elements + bytes;
+}
+
+// `field.get(object)` is the field itself, also in a `constexpr for`.
+GTI_UNIT_TEST(region_check_reflected_fields) {
+  return check("reflected fields", R"(
+import std.meta;
+import std.string;
+class One { public: mut std::string text{}; One() {} };
+class Child : public One { public: mut int extra = 0; Child() {} };
+class Duo { public: mut int first = 0; mut int second = 0; Duo() {} };
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Both<lifetime a, lifetime b> {
+public:
+  V<a> x; V<b> y;
+  Both(V<a> x, V<b> y) : x(x), y(y) {}
+};
+void swap(mut int& a, mut int& b) { int old = a; a = b; b = old; }
+int objectGone() {
+  mut std::string_view last = "";
+  { One one{};
+    constexpr for (auto field : std::meta::fields_of<One>()) {
+      last = field.get(one).view();
+    } }
+  return int(last.size());
+}
+int objectStays() {
+  mut std::string_view last = ""; One one{};
+  { constexpr for (auto field : std::meta::fields_of<One>()) {
+      last = field.get(one).view();
+    } }
+  return int(last.size());
+}
+int objectChanged() {
+  mut std::string_view last = ""; mut One one{};
+  constexpr for (auto field : std::meta::fields_of<One>()) {
+    last = field.get(one).view();
+  }
+  one.text = std::string("other");
+  return int(last.size());
+}
+int changedAfterwards() {
+  mut std::string_view last = ""; mut One one{};
+  constexpr for (auto field : std::meta::fields_of<One>()) {
+    last = field.get(one).view();
+  }
+  int size = int(last.size());
+  one.text = std::string("other");
+  return size;
+}
+int changedThrough() {
+  mut One one{}; std::string_view last = one.text.view();
+  constexpr for (auto field : std::meta::fields_of<One>()) {
+    field.get_mut(one) = std::string("other");
+  }
+  return int(last.size());
+}
+int changedThroughAfterwards() {
+  mut One one{}; int size = int(one.text.size());
+  constexpr for (auto field : std::meta::fields_of<One>()) {
+    field.get_mut(one) = std::string("other");
+  }
+  return size;
+}
+void sameTwice(mut Duo& duo) {
+  constexpr for (auto field : std::meta::fields_of<Duo>()) {
+    mut int& a = field.get_mut(duo); mut int& b = field.get_mut(duo);
+    swap(a, b);
+  }
+}
+void twoFields(mut Duo& duo) {
+  swap(std::meta::field<Duo, 0>().get_mut(duo),
+       std::meta::field<Duo, 1>().get_mut(duo));
+}
+int baseChanged() {
+  mut Child child{};
+  std::string_view last = std::meta::field<One, 0>().get(child).view();
+  child.text = std::string("other");
+  return int(last.size());
+}
+int childChanged() {
+  mut Child child{};
+  std::string_view last = std::meta::field<One, 0>().get(child).view();
+  child.extra = 4;
+  return int(last.size());
+}
+V<a> mixes<lifetime a, lifetime b>(Both<a, b>& both) {
+  mut V<a> last = both.x;
+  constexpr for (auto field : std::meta::fields_of<Both<_, _>>()) {
+    last = field.get(both);
+  }
+  return last;
+}
+V<a> same<lifetime a>(Both<a, a>& both) {
+  mut V<a> last = both.x;
+  constexpr for (auto field : std::meta::fields_of<Both<_, _>>()) {
+    last = field.get(both);
+  }
+  return last;
+}
+int main() { return 0; }
+)",
+               {{"objectGone", rejected, "the end of its value"},
+                {"objectStays", accepted},
+                {"objectChanged", rejected, "conflicts with a borrow"},
+                {"changedAfterwards", accepted},
+                {"changedThrough", rejected, "conflicts with a borrow"},
+                {"changedThroughAfterwards", accepted},
+                {"sameTwice", rejected, "a mutable borrow"},
+                {"twoFields", accepted},
+                {"baseChanged", rejected, "conflicts with a borrow"},
+                {"childChanged", accepted},
+                {"mixes", rejected, "'b' must outlive 'a'"},
+                {"same", accepted}},
+               {}, {}, true);
+}
+
 GTI_UNIT_TEST(region_check_enum_cases) {
   return check("enum cases", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
