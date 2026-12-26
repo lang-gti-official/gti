@@ -2268,6 +2268,7 @@ public:
   int size(int by) { return this.n + by; }
 };
 int sum(V<_> view, int by) { return view.p + by; }
+V<a> after<lifetime a>(V<a> view, int by) { return view; }
 expected<int, int> check(int x) {
   if (x > 5) { return unexpected<int>(1); }
   return x;
@@ -2315,6 +2316,31 @@ int afterMacro() {
   return kept.p;
 }
 int insideMacro() { return dies!(2); }
+int field() {
+  V<_> kept = V<_>(Plain(4).n);
+  return kept.p;
+}
+expected<int, int> fieldAfterTwo() {
+  V<_> kept = after(V<_>(Plain(4).n), ?check(1) + ?check(2));
+  return kept.p;
+}
+expected<int, int> fieldInLoop() {
+  int k = 1;
+  mut V<_> kept{k};
+  for (mut int i = 0; i < 2; ++i) {
+    kept = after(V<_>(Plain(4).n), ?check(i));
+    if (i == 0) { continue; }
+    break;
+  }
+  return kept.p;
+}
+int fieldAfterMacro() {
+  V<_> kept = after(V<_>(Plain(4).n), inner!(2));
+  return kept.p;
+}
+expected<int, int> fieldUsed() {
+  return sum(after(V<_>(Plain(4).n), ?check(1)), inner!(2));
+}
 int main() {
   [[discard]] kept();
   [[discard]] keptAfterTwo();
@@ -2322,19 +2348,28 @@ int main() {
   [[discard]] keptInLoop();
   [[discard]] used();
   [[discard]] usedInTry();
-  return chosen(true) + besideMacro() + afterMacro() + insideMacro();
+  [[discard]] fieldAfterTwo();
+  [[discard]] fieldInLoop();
+  [[discard]] fieldUsed();
+  return chosen(true) + besideMacro() + afterMacro() + insideMacro() +
+         field() + fieldAfterMacro();
 }
 )",
-               {{"kept", rejected, "the end of its storage"},
-                {"keptAfterTwo", rejected, "the end of its storage"},
-                {"keptBehindOr", rejected, "the end of its storage"},
-                {"keptInLoop", rejected, "the end of its storage"},
+               {{"kept", rejected, "the end of its value"},
+                {"keptAfterTwo", rejected, "the end of its value"},
+                {"keptBehindOr", rejected, "the end of its value"},
+                {"keptInLoop", rejected, "the end of its value"},
                 {"used", accepted},
                 {"usedInTry", accepted},
-                {"chosen", rejected, "the end of its storage"},
+                {"chosen", rejected, "the end of its value"},
                 {"besideMacro", accepted},
-                {"afterMacro", rejected, "the end of its storage"},
-                {"insideMacro", rejected, "the end of its storage"}},
+                {"afterMacro", rejected, "the end of its value"},
+                {"insideMacro", rejected, "the end of its value"},
+                {"field", rejected, "the end of its storage"},
+                {"fieldAfterTwo", rejected, "the end of its storage"},
+                {"fieldInLoop", rejected, "the end of its storage"},
+                {"fieldAfterMacro", rejected, "the end of its storage"},
+                {"fieldUsed", accepted}},
                {}, {}, true) != 0;
 }
 
@@ -2356,6 +2391,7 @@ expected<int, int> check(int x) { if (x > 5) { return unexpected<int>(1); } retu
 bool test(int x) { return x > 2; }
 bool put<lifetime a>(mut V<a>& into, V<a> v) { into = v; return true; }
 int read(V<_> v) { return v.p; }
+V<a> after<lifetime a>(V<a> v, int by) { return v; }
 expected<int, int> okArg() { int got = read(Plain(4).view(?check(1))); return got; }
 expected<int, int> okTwo() { int got = read(Plain(4).view(?check(1) + ?check(2))); return got; }
 expected<int, int> okLoud() { int got = read(Loud(4).view(?check(1))); return got; }
@@ -2377,6 +2413,9 @@ expected<int, int> badAndTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b
 expected<int, int> badAndLoud(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Loud(4).view(?check(1))); return kept.p; }
 expected<int, int> badArmTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b ? put(kept, Plain(4).view(?check(1))) : false; return kept.p; }
 expected<int, int> badAndLoop(bool b) { int k = 1; mut V<_> kept{k}; for (mut int i = 0; i < 2; ++i) { bool did = b && put(kept, Loud(4).view(?check(i))); } return kept.p; }
+int oneField(bool b) { bool got = b && read(V<_>(Plain(4).n)) > 0; return got ? 1 : 0; }
+expected<int, int> oneFieldTry(bool b) { int got = b ? read(after(V<_>(Plain(4).n), ?check(1))) : 2; return got; }
+int badField(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, V<_>(Plain(4).n)); return kept.p; }
 int main() { return 0; }
 )",
                {{"okArg", accepted},
@@ -2394,11 +2433,14 @@ int main() { return 0; }
                 {"oneArmLoud", accepted},
                 {"oneArmTry", accepted},
                 {"oneLoop", accepted},
-                {"badAnd", rejected, "the end of its storage"},
-                {"badAndTry", rejected, "the end of its storage"},
-                {"badAndLoud", rejected, "the end of its storage"},
-                {"badArmTry", rejected, "the end of its storage"},
-                {"badAndLoop", rejected, "the end of its storage"}},
+                {"badAnd", rejected, "the end of its value"},
+                {"badAndTry", rejected, "the end of its value"},
+                {"badAndLoud", rejected, "the end of its value"},
+                {"badArmTry", rejected, "the end of its value"},
+                {"badAndLoop", rejected, "the end of its value"},
+                {"oneField", accepted},
+                {"oneFieldTry", accepted},
+                {"badField", rejected, "the end of its storage"}},
                {}, {}, true) != 0;
 }
 

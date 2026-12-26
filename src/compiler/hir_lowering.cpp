@@ -6003,6 +6003,24 @@ private:
                             explicitArgumentCount, ephemeralBorrowArguments);
   }
 
+  // A result that borrows from a temporary borrows the object that the
+  // statement ends, so the call must not work on a copy of it. The temporary
+  // then ends as one with a destructor does, also if its cleanup is empty.
+  [[nodiscard]] CallReceiverMode receiverModeOf(const HirValue &call,
+                                                HirValueId receiver,
+                                                CallReceiverMode mode,
+                                                const HirBody &body) const {
+    const HirValue *owner = body.findValue(receiver);
+    return mode == CallReceiverMode::Value && owner != nullptr &&
+                   owner->info.type.kind == SemanticType::Class &&
+                   owner->info.category == ValueCategory::Value &&
+                   !owner->info.traits.containsBorrowedState &&
+                   call.info.traits.containsBorrowedState &&
+                   call.borrowOrigin == BorrowOriginKind::Receiver
+               ? CallReceiverMode::FreshTemporaryRead
+               : mode;
+  }
+
   [[nodiscard]] std::optional<HirCallReceiver>
   orderedReceiver(HirValueId receiver, ReceiverMutability mutability,
                   CallReceiverMode receiverMode, const HirBody &body) const {
@@ -8542,7 +8560,11 @@ private:
         value.place = qualifyPlace(*place, body.placeDomain);
       }
     }
-    if (const OwnershipEvent *event = model.findOwnershipEvent(*raw)) {
+    // In a generic body the assignment of an open T replaces the value. For
+    // this T it calls the operator, which only uses the target.
+    const OwnershipEvent *event =
+        loweredAssignmentCall ? nullptr : model.findOwnershipEvent(*raw);
+    if (event != nullptr) {
       value.ownership = qualifyOwnershipEvent(*event, body.placeDomain);
       if (!value.place) {
         value.place = value.ownership->place;
@@ -9283,8 +9305,9 @@ private:
       if (plannedArguments && supportedReceiver) {
         HirCallPlan plan;
         if (callReceiver) {
-          plan.receiver = orderedReceiver(*callReceiver, receiverMutability,
-                                          receiverMode, body);
+          plan.receiver = orderedReceiver(
+              *callReceiver, receiverMutability,
+              receiverModeOf(value, *callReceiver, receiverMode, body), body);
           if (!plan.receiver) {
             supportedReceiver = false;
           }
@@ -9494,6 +9517,12 @@ private:
            (resolved->receiverMode == CallReceiverMode::Consuming &&
             resolved->kind != OverloadedOperator::Call));
       const HirValue *receiver = body.findValue(value.operands.front());
+      const CallReceiverMode receiverMode =
+          resolved != nullptr ? receiverModeOf(value, value.operands.front(),
+                                               resolved->receiverMode, body)
+                              : CallReceiverMode::None;
+      const bool borrowsTemporary =
+          resolved != nullptr && receiverMode != resolved->receiverMode;
       const bool borrowedValueReceiver =
           resolved != nullptr &&
           resolved->receiverMode == CallReceiverMode::Value &&
@@ -9511,17 +9540,16 @@ private:
           resolved->receiverMutability == ReceiverMutability::Mutable &&
           (resolved->kind == OverloadedOperator::ShiftLeft ||
            resolved->kind == OverloadedOperator::ShiftRight);
-      if ((freshReceiver || borrowedValueReceiver || explicitConversion ||
-           temporaryArguments || mutableShift) &&
+      if ((freshReceiver || borrowsTemporary || borrowedValueReceiver ||
+           explicitConversion || temporaryArguments || mutableShift) &&
           value.operands.size() >= value.parameterTypes.size() + 1) {
         const HirValueId receiverValue = value.operands.front();
         std::vector<HirValueId> arguments(
             value.operands.end() -
                 static_cast<std::ptrdiff_t>(value.parameterTypes.size()),
             value.operands.end());
-        const std::optional<HirCallReceiver> plannedReceiver =
-            orderedReceiver(receiverValue, resolved->receiverMutability,
-                            resolved->receiverMode, body);
+        const std::optional<HirCallReceiver> plannedReceiver = orderedReceiver(
+            receiverValue, resolved->receiverMutability, receiverMode, body);
         const std::optional<std::vector<HirCallArgument>> plannedArguments =
             orderedArguments(arguments, value.parameterTypes, body,
                              std::numeric_limits<std::size_t>::max(),
