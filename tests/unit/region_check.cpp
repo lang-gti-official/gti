@@ -9288,3 +9288,103 @@ int main() { return 0; }
 )",
                {{"escapingRef", rejected}, {"kept", accepted}}, {}, {}, true);
 }
+
+// Written bounds on generic callable slots apply after their rank is decided.
+GTI_UNIT_TEST(region_check_callable_declared_bound) {
+  return check("a generic callable's declared bound", R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f, X x) { return f; }
+void given<F>(F f) requires outlives<F, static> {}
+void bad() {
+ int k = 1;
+ std::function_ptr<int(V<_>)> f{read};
+ auto narrowed = specific(f, V(k));
+ given(narrowed);
+}
+void good() { std::function_ptr<int(V<_>)> f{read}; given(f); }
+int main() { return 0; }
+)",
+               {{"bad", rejected}, {"good", accepted}});
+}
+
+// Erasure retains separate callable places and distinguishes callable-only
+// parameters from parameters whose value the object also stores.
+GTI_UNIT_TEST(region_check_callable_slot_contracts) {
+  return askTypes(
+      R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Mixed<X> {
+public:
+ std::function_ptr<int(X)> f; X value;
+ Mixed(std::function_ptr<int(X)> f, X value) : f(f), value(value) {}
+};
+class Sig<R(Args...)> {
+public:
+ std::function_ptr<R(Args...)> f;
+ Sig(std::function_ptr<R(Args...)> f) : f(f) {}
+};
+void repeated(Sig<int&(int&)> f) {}
+void factory(std::function_ptr<int&()> f) {}
+void material(Mixed<V<_>> f) {}
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        int failures = 0;
+        const SemanticType &repeated = named("repeated").parameterTypes.front();
+        const auto members =
+            types.members({.type = repeated, .regions = {11, 17}});
+        bool found = false;
+        for (const auto &[member, value] : members) {
+          if (value.regions.empty())
+            continue;
+          found = true;
+          if (value.regions != std::vector<regions::Region>{11, 17}) {
+            ++failures;
+            std::cerr << "projected member slots:";
+            for (auto r : value.regions)
+              std::cerr << " " << r;
+            std::cerr << "\n";
+          }
+        }
+        failures += !found;
+        const SemanticType &factory = named("factory").parameterTypes.front();
+        const auto *shape = types.callable(factory.arguments.front());
+        failures +=
+            !shape || !shape->result || shape->result->regions.size() != 1;
+        if (shape && shape->result && shape->result->regions.size() == 1) {
+          const auto region = shape->result->regions.front();
+          failures +=
+              region == regions::staticRegion || region == regions::boundRegion;
+          failures += shape->unwritten.size() != 1 ||
+                      shape->input != std::vector<bool>{false};
+        }
+        const auto &layout =
+            types.layout(named("material").parameterTypes.front());
+        failures += layout.kinds !=
+                    std::vector<regions::SlotKind>{regions::SlotKind::Value};
+        if (failures)
+          std::cerr << "callable member places, unsupplied result or material "
+                       "slot lost its contract\n";
+        return failures;
+      });
+}
+
+// A row for a generic callable slot must not be reused for an otherwise
+// identical signature whose slot requires a fixed outside lifetime.
+GTI_UNIT_TEST(region_check_callable_row_rank_identity) {
+  regions::SignatureShape outside;
+  outside.parameters.push_back({.type = SemanticType::Int32, .regions = {1}});
+  outside.unwritten = {true};
+  outside.input = {true};
+  auto generic = outside;
+  generic.generic = {1};
+  if (regions::numbering(outside) == regions::numbering(generic)) {
+    std::cerr
+        << "callable rank requirements collide in persisted row identity\n";
+    return 1;
+  }
+  return 0;
+}
