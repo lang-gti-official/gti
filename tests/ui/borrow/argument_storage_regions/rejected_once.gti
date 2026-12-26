@@ -1,0 +1,47 @@
+// A conditional that already fails as a temporary or a join of borrowed state, and a constructor that already fails to bind its borrowed field from a parameter, report that error alone, not a second region error for the argument's own storage.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+
+int&<a> join<lifetime a>(Pair<a>& p, int&<a> x, bool c) { return c ? own_of(p) : x; }  //~ ERROR GTI-S2017
+int&<a> join_place<lifetime a>(Pair<a>& p, int&<a> x, bool c) { return c ? p.count : x; }  //~ ERROR GTI-S2017
+int&<a> join_bound<lifetime a>(Pair<a>& p, int&<a> x, bool c) {
+  int&<a> r = c ? p.count : x;  //~ ERROR GTI-S2017
+  return x;
+}
+View<a> join_carrier<lifetime a>(Pair<a>& p, int&<a> x, bool c) {
+  return c ? mk(x) : mk(own_of(p));  //~ ERROR GTI-S2051
+}
+class Held<lifetime a> {
+public:
+  mut View<a> held;
+  Held(Pair<a>& p) : held(mk(own_of(p))) {}  //~ ERROR GTI-S2045
+};
+int main() { return 0; }

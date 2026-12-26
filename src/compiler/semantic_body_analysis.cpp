@@ -263,7 +263,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
-  requestSession.stagedConstants->onProgram = onConstantProgram;
+  requestSession.stagedConstants->instances = constantInstances;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -783,7 +783,8 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       const FunctionReturnBorrowSummary borrow = functionReturnBorrowSummary(
           concreteFunction.returnType, concreteFunction.parameterTypes,
           concreteFunction.ownerClass, concreteFunction.staticMember,
-          concreteFunction.intrinsic, exactMovedReturnParameter(*function));
+          concreteFunction.intrinsic, exactMovedReturnParameter(*function),
+          false, function->bodyDeclaration());
       concreteFunction.returnBorrowOrigin = borrow.origin;
       concreteFunction.returnBorrowParameter = borrow.parameter;
       concreteFunction.returnBorrowAccess = borrow.access;
@@ -799,14 +800,15 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const FunctionReturnBorrowSummary borrow = functionReturnBorrowSummary(
         concreteFunction.returnType, concreteFunction.parameterTypes,
         concreteFunction.ownerClass, concreteFunction.staticMember,
-        concreteFunction.intrinsic, exactMovedReturnParameter(*function));
+        concreteFunction.intrinsic, exactMovedReturnParameter(*function), false,
+        function->bodyDeclaration());
     concreteFunction.returnBorrowOrigin = borrow.origin;
     concreteFunction.returnBorrowParameter = borrow.parameter;
     concreteFunction.returnBorrowAccess = borrow.access;
     concreteFunction.returnBorrowParameters = borrow.parameters;
     concreteFunction.returnBorrowPlace = borrow.place;
   }
-  narrowToTypeParameterSuppliers(concreteFunction);
+  narrowToTypeParameterSuppliers(concreteFunction, *function);
   if (!concreteFunction.explicitReturnBorrowOrigin &&
       concreteFunction.returnBorrowOrigin == BorrowOriginKind::None &&
       implicitStaticCarrierResult(
@@ -2746,6 +2748,30 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
     analyzingConstructorInitializer = enclosingConstructorInitializer;
     requestSession.constructorTextPayloadArguments =
         std::move(enclosingPayloadInputs);
+    // A field initializer stores its value in the object under construction:
+    // a carrier must outlive the regions the field's written type gives it,
+    // and a reference in a class region must outlive that region, as a
+    // method's store into `this` must. validateConstructorFieldRegions
+    // checks a parameter named directly.
+    if (field != nullptr && initializer.arguments.size() == 1 &&
+        lambdaDepth == 0 && !unboundBorrowConstructors.contains(&stmt)) {
+      const ExprPtr &argument = initializer.arguments.front();
+      const TypeRef &written = field->type();
+      if (written.reference && written.referenceLifetime &&
+          written.referenceLifetime->name.kind == TokenKind::IDENTIFIER &&
+          exprAs<Variable>(argument.get()) == nullptr) {
+        bool classRegion = false;
+        if (const ClassDecl *declaration = owner.declaration)
+          for (const auto &binder : declaration->lifetimeParameters())
+            classRegion |=
+                binder.name.lexeme == written.referenceLifetime->name.lexeme;
+        const RegionDemand demand{written.referenceLifetime->name.lexeme, true};
+        if (classRegion)
+          (void)validateReturnedCallRegion(stmt, argument, {}, &demand);
+      } else if (!written.reference && containsBorrowedState(fieldType)) {
+        validateConstructedRegions(stmt, argument, written, true);
+      }
+    }
     if (field != nullptr && initializer.arguments.size() == 1 &&
         (fieldType.kind == SemanticType::StringView ||
          fieldType.kind == SemanticType::CString))
@@ -6642,12 +6668,16 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
     // A region error inside the returned expression (an argument that does
     // not outlive its parameter's written region) already reports the
     // supplier the returned call would name.
+    const bool regionErrorFree = regionErrors() == regionErrorsBeforeValue;
+    const auto lambdaScope = lambdaRegionScope();
     const bool regionValid =
-        lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
-        (regionErrors() == regionErrorsBeforeValue
-             ? validateReturnedCallRegion(*currentFunctionDeclaration,
-                                          stmt.value())
-             : false);
+        lambdaScope
+            ? regionErrorFree &&
+                  validateReturnedCallRegion(*lambdaScope, stmt.value())
+            : lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
+                  (regionErrorFree &&
+                   validateReturnedCallRegion(*currentFunctionDeclaration,
+                                              stmt.value()));
     validateReferenceReturn(currentReturnType, valueType, stmt.value(),
                             regionValid);
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
@@ -6779,11 +6809,30 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       recordsDeclarationConversion(*stmt.value());
   recordRawResult(stmt.value());
   if (containsBorrowedState(currentReturnType)) {
+    const std::size_t beforeStoredReturn = diagnostics.size();
     validateStoredBorrowReturn(currentReturnType, valueType, stmt.value());
+    const bool storedReturnValid = diagnostics.size() == beforeStoredReturn;
+    // The receiver check and the region-flow check can both see a carrier
+    // made from the receiver's own storage; report it once.
+    const auto receiverRegionErrors = [&] {
+      return std::count_if(diagnostics.begin(), diagnostics.end(),
+                           [](const auto &diagnostic) {
+                             return diagnostic.code == "GTI-S2127";
+                           });
+    };
+    const auto receiverRegionErrorsBefore = receiverRegionErrors();
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
         currentClass)
       validateReturnedReceiverRegion(*currentFunctionDeclaration, *currentClass,
                                      stmt.value());
+    // A return its complete dependency set already rejects needs no second
+    // report from the region-flow check.
+    if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && !infer &&
+        storedReturnValid &&
+        receiverRegionErrors() == receiverRegionErrorsBefore)
+      validateConstructedRegions(*currentFunctionDeclaration, stmt.value(),
+                                 currentFunctionDeclaration->returnType(),
+                                 false);
   }
   if (currentReturnType.kind == SemanticType::StringView ||
       currentReturnType.kind == SemanticType::CString) {
@@ -8266,6 +8315,9 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     }
     analyzingFieldInitializer = enclosingFieldInitializer;
     currentProgramEffectOwner = enclosingEffectOwner;
+    // A written region the local's type gives what it holds must be
+    // outlived by what the initializer supplies for it.
+    validateBoundRegions(stmt);
   }
 
   const ExpressionInfo *initializerInfo =
@@ -8682,6 +8734,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
             : analyzeOperatorArgument(expr.value(), targetType,
                                       compoundOperator(expr.oper().kind));
   }
+  if (simpleAssignment)
+    validateAssignedRegions(expr, &symbol);
   // Captured text has an owner the local replacement machinery cannot name.
   // Preserve its separate escape restriction; ordinary direct local text
   // slots use the MIR dependency flow checked below.
@@ -9358,6 +9412,13 @@ auto SemanticVisitor::Impl::analyzeEmbedBytes(const Call &call,
 }
 
 auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
+  // Once the call is analyzed, its arguments meet the regions its explicit
+  // region arguments or its receiver's written element type give them.
+  struct CallRegionCoercions {
+    Impl &self;
+    const Call &call;
+    ~CallRegionCoercions() { self.validateCallRegionCoercions(call); }
+  } regionCoercions{*this, expr};
   if (const auto *callee = exprAs<Variable>(expr.callee().get());
       callee && callee->name().kind == TokenKind::EMBED_BYTES) {
     analyzeEmbedBytes(expr, callee->name());
@@ -15019,6 +15080,26 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
           ? analyzeInitializer(expr.value(), targetType)
           : analyzeOperatorArgument(expr.value(), targetType,
                                     compoundOperator(expr.oper().kind));
+  // A carrier stored in the receiver's own field must outlive the regions
+  // the field's written type gives it, as a returned carrier must.
+  if (simpleAssignment && lambdaDepth == 0 &&
+      (currentFunctionDeclaration != nullptr ||
+       currentConstructorDeclaration != nullptr) &&
+      currentClass && expr.access().kind == TokenKind::DOT &&
+      exprAs<This>(expr.object().get()) != nullptr &&
+      containsBorrowedState(targetType))
+    if (const ClassDecl *owner = classInfo(*currentClass).declaration)
+      for (const auto &member : owner->members())
+        if (const auto *field = stmtAs<VariableDecl>(member.get());
+            field != nullptr && field->name().lexeme == expr.name().lexeme) {
+          if (currentFunctionDeclaration != nullptr)
+            validateConstructedRegions(*currentFunctionDeclaration,
+                                       expr.value(), field->type(), true);
+          else
+            validateConstructedRegions(*currentConstructorDeclaration,
+                                       expr.value(), field->type(), true);
+          break;
+        }
   // The temporary's cleanup releases its loan, but a field written
   // through it can survive in the underlying owner. Only publish values
   // that do not need a live dependency after the guard is gone.

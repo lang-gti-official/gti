@@ -3,6 +3,7 @@
 #include "cthread_internal.h"
 #include "failure_internal.h"
 #include "native_thread.h"
+#include "process_lifetime.h"
 #include "thread_internal.h"
 #include "thread_mutex.h"
 
@@ -51,7 +52,10 @@ thread_local gti_runtime_detail::thread_local_cleanup_entry
     *threadLocalCleanup = nullptr;
 std::atomic<gti::runtime::detail::ThreadTestFault> testFault{
     gti::runtime::detail::ThreadTestFault::None};
-gti::runtime::detail::StaticThreadMutex quarantineMutex;
+gti::runtime::detail::ProcessLifetime<gti::runtime::detail::StaticThreadMutex>
+    quarantineMutexStorage;
+gti::runtime::detail::StaticThreadMutex &quarantineMutex =
+    quarantineMutexStorage.value;
 gti_thread_state_v1 *quarantinedStates = nullptr;
 constinit std::atomic<bool> programStoragePinned{false};
 
@@ -453,13 +457,11 @@ void drain_thread_local_cleanup_legacy(
   drain_thread_local_cleanup(&promoted, primaryArtifact);
 }
 
-static bool drainThreadLocalCleanup(
+void drain_thread_local_cleanup(
     const gti_failure_record_v2 *primary,
-    const gti_failure_artifact_descriptor_v1 *primaryArtifact,
-    gti_failure_record_v2 *deferredFailure,
-    const gti_failure_artifact_descriptor_v1 **deferredArtifact) noexcept {
+    const gti_failure_artifact_descriptor_v1 *primaryArtifact) noexcept {
   if (threadLocalCleanupPhase == ThreadLocalCleanupPhase::Complete)
-    return true;
+    return;
   if (threadLocalCleanupPhase == ThreadLocalCleanupPhase::Draining)
     std::terminate();
   threadLocalCleanupPhase = ThreadLocalCleanupPhase::Draining;
@@ -558,29 +560,8 @@ static bool drainThreadLocalCleanup(
   threadLocalCleanup = nullptr;
   threadLocalCleanupPhase = ThreadLocalCleanupPhase::Complete;
   threadLocalStorageAttached = false;
-  if (hasPrimary && primary == nullptr && activeWorker == nullptr) {
-    if (deferredFailure && deferredArtifact) {
-      *deferredFailure = pending;
-      *deferredArtifact = primaryArtifact;
-      return false;
-    }
+  if (hasPrimary && primary == nullptr && activeWorker == nullptr)
     gti_rt_failure_terminate_v2(&pending, primaryArtifact, nullptr, nullptr);
-  }
-  return true;
-}
-
-void drain_thread_local_cleanup(
-    const gti_failure_record_v2 *primary,
-    const gti_failure_artifact_descriptor_v1 *primaryArtifact) noexcept {
-  (void)drainThreadLocalCleanup(primary, primaryArtifact, nullptr, nullptr);
-}
-
-bool drain_thread_local_cleanup_checked(
-    gti_failure_record_v2 *failure,
-    const gti_failure_artifact_descriptor_v1 **artifact) noexcept {
-  if (!failure || !artifact || activeWorker)
-    std::terminate();
-  return drainThreadLocalCleanup(nullptr, nullptr, failure, artifact);
 }
 
 bool managed_worker_active() noexcept {

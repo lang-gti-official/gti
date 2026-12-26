@@ -43,8 +43,8 @@ struct ConditionRegistry {
 };
 
 ConditionRegistry &conditionRegistry() {
-  static ConditionRegistry value;
-  return value;
+  static auto *value = new ConditionRegistry();
+  return *value;
 }
 
 std::shared_ptr<Condition> findCondition(std::uint64_t handle) {
@@ -71,8 +71,8 @@ struct Registry {
 };
 
 Registry &registry() {
-  static Registry value;
-  return value;
+  static auto *value = new Registry();
+  return *value;
 }
 
 std::shared_ptr<Mutex> find(std::uint64_t handle) {

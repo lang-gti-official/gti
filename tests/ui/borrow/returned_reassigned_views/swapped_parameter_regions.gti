@@ -1,0 +1,20 @@
+// A parameter whose regions are swapped does not fit the result's regions either.
+// In a file of its own: this error comes from a later check than those in
+// swapped_regions.gti, which would hide it.
+//@ check-fail
+
+struct Pair<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Pair(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+
+Pair<a, b> parameter<lifetime a, lifetime b>(int&<a> x, int&<b> y, Pair<b, a> other, bool k) {
+  mut Pair<_, _> t = Pair<_, _>(x, y);
+  if (k) {
+    t = other;
+  }
+  return t;  //~ ERROR GTI-S2127
+}
+
+int main() { return 0; }

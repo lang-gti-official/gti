@@ -1,0 +1,3 @@
+// Writes the owner while an object whose constructor stores through a method lives.
+import holder;
+int main() { mut int x = 40; holder::ViaMethod<_> one{x}; x = 1; return one.at(0u64); }

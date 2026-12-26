@@ -1,0 +1,38 @@
+// A clone of a vector of vectors whose elements borrow keeps the element owners borrowed.
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int cleared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0u64]));
+  mut std::vector<std::vector<Plain>> outer{};
+  outer.push_back(std::move(inner));
+  std::vector<std::vector<Plain>> copy = outer.clone();
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return copy[0u64][0u64].get() - 41;
+}
+
+int scoped() {
+  mut std::vector<std::vector<Plain>> copy{};
+  {
+    mut std::vector<int> owner{};
+    owner.push_back(41);
+    mut std::vector<Plain> inner{};
+    inner.push_back(Plain(owner[0u64]));
+    mut std::vector<std::vector<Plain>> outer{};
+    outer.push_back(std::move(inner));
+    copy = outer.clone();
+  }
+  return copy[0u64][0u64].get() - 41;  //~ ERROR GTI-S2017
+}
+
+int main() { return cleared() + scoped(); }

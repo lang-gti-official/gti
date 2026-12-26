@@ -2,20 +2,20 @@
 //@ check-pass
 import std.utility;
 import std.vector;
-struct View {
-  int& value;
-  View(int& value) : value(value) {}
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
 };
 int read(View& v) { return v.value; }
 int read_row(std::vector<View>& row) { return read(row[0u64]); }
-void keep(mut std::vector<std::vector<View>>& list, int& local) {
-  mut std::vector<View> inner{};
-  inner.push_back(View(local));
+void keep<lifetime a>(mut std::vector<std::vector<View<a>>>& list, int&<a> local) {
+  mut std::vector<View<a>> inner{};
+  inner.push_back(View<a>(local));
   list.push_back(std::move(inner));
 }
 int main() {
   int owner = 0;
-  mut std::vector<std::vector<View>> list{};
+  mut std::vector<std::vector<View<_>>> list{};
   keep(list, owner);
   return read_row(list[0u64]);
 }

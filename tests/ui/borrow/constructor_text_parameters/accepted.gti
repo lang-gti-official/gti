@@ -1,0 +1,35 @@
+// Text alone is checked at each construction's call site (GTI-S2030), so a
+// constructor may keep a text parameter, or text in an optional or a vector
+// passed by value, where the object reaches.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.string_view;
+import std.optional;
+import std.utility;
+class Views<lifetime a> {
+public:
+  mut std::vector<std::string_view>&<a> out;
+  Views(mut std::vector<std::string_view>&<a> out, std::string_view s) : out(out) { this.out.push_back(s); }
+};
+class Optionals<lifetime a> {
+public:
+  mut std::vector<std::optional<std::string_view>>&<a> out;
+  Optionals(mut std::vector<std::optional<std::string_view>>&<a> out, std::optional<std::string_view> s) : out(out) { this.out.push_back(std::move(s)); }
+};
+class Vectors<lifetime a> {
+public:
+  mut std::vector<std::vector<std::string_view>>&<a> out;
+  Vectors(mut std::vector<std::vector<std::string_view>>&<a> out, std::vector<std::string_view> s) : out(out) { this.out.push_back(std::move(s)); }
+};
+int main() {
+  mut std::vector<std::string_view> a{};
+  { Views<_> v{a, "one"}; }
+  mut std::vector<std::optional<std::string_view>> b{};
+  { Optionals<_> o{b, std::optional<std::string_view>("two")}; }
+  mut std::vector<std::vector<std::string_view>> c{};
+  mut std::vector<std::string_view> three{};
+  three.push_back("three");
+  { Vectors<_> w{c, std::move(three)}; }
+  return a[0u64].size() == 3u64 && b.size() == 1u64 && c[0u64][0u64].size() == 5u64 ? 0 : 1;
+}

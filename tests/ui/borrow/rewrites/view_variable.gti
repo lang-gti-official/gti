@@ -1,0 +1,50 @@
+// A view of the storage of an object that holds a mutable reference is kept in a variable.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Keeper<lifetime a> {
+public:
+  mut std::vector<int> own;
+  mut int&<a> item;
+  Keeper(mut int&<a> item) : item(item) {
+    this.own.push_back(4);
+  }
+};
+
+int& get(Keeper& k) {
+  return k.own[0u64];
+}
+
+int local_owner() {
+  mut int far = 3;
+  mut Keeper<_> owner{far};  //~ WARN GTI-S2096
+  View<_> view = View<_>(get(owner));
+  return view.value - 4;
+}
+
+int list_element() {
+  mut int far = 3;
+  mut std::vector<Keeper<_>> owner{};
+  owner.push_back(Keeper<_>(far));
+  View<_> view = View<_>(get(owner[0u64]));
+  return view.value - 4;
+}
+
+int field_owner() {
+  mut std::vector<int> fars{};
+  fars.push_back(3);
+  mut Keeper<_> owner{fars[0u64]};  //~ WARN GTI-S2096
+  View<_> view = View<_>(get(owner));
+  return view.value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

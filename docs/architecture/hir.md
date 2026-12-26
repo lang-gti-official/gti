@@ -590,13 +590,11 @@ generic classes are rejected by current semantics and have no accepted
 program-wide initialization contract; excluding them from this plan is not
 evidence of usable per-instance static storage.
 
-Each process root with semantic native-retirement authority retains an exact
-`nativeRetirement` cleanup recipe. It is not a lexical drop and cannot be
-inferred from a backend representation. HIR verifies recipe presence, concrete
-type and active-cleanup authority against the semantic initialization step;
-MIR independently verifies the fully instantiated native-only recipe.
+A process root has no cleanup recipe: nothing destroys program storage. Its
+`requiresActiveCleanup` flag only says that its type has something to clean
+up. Embedding, package code and constant data read it.
 
-Thread-local declarations instead retain the semantic
+Thread-local declarations retain the semantic
 `threadLocalInitializationPlan` as a separate exact `HirThreadLocalStorage`
 inventory. Each declaration owns a typed initializer body and per-thread cleanup
 recipe; it is never lifted into eager `Module/0` initialization or an automatic
