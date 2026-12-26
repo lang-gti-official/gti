@@ -1,0 +1,34 @@
+// An assignment that calls operator= is checked as that call: its argument and its receiver.
+//@ check-fail
+
+struct Taking {
+  mut int calls = 0;
+  Taking() = default;
+  void operator=(mut Taking& other) mut { this.calls += 1; other.calls += 1; }
+};
+struct Reading {
+  mut int calls = 0;
+  Reading() = default;
+  void operator=(Reading& other) mut { this.calls += other.calls; }
+};
+class Holder {
+public:
+  mut Taking taking;
+  mut Reading reading;
+  Reading fixed;
+
+  Holder() : taking(Taking()), reading(Reading()), fixed(Reading()) {}
+};
+void read_only_argument(mut Holder& holder, Taking& other) {
+  holder.taking = other;  //~ ERROR GTI-S2022
+}
+void immutable_field(mut Holder& holder, Reading& other) {
+  holder.fixed = other;  //~ ERROR GTI-S2000
+}
+void read_only_receiver(Holder& holder, Reading& other) {
+  holder.reading = other;  //~ ERROR GTI-S2000
+}
+void same_object(mut Holder& holder) {
+  holder.taking = holder.taking;  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

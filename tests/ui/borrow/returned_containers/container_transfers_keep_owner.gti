@@ -1,0 +1,108 @@
+// Each way of moving a borrowing container into other storage keeps its owner borrowed.
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int first(std::vector<std::vector<View>>& outer) {
+  for (auto& inner : outer) {
+    for (auto& view : inner) {
+      return view.get();
+    }
+  }
+  return 0;
+}
+
+int inserted() {
+  mut int n = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<std::vector<View>> outer{};
+  outer.insert(0u64, std::move(inner));
+  n = 2;  //~ ERROR GTI-S2017
+  return first(outer);
+}
+
+int emplaced() {
+  mut int n = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<std::vector<View>> outer{};
+  outer.emplace_back(std::move(inner));
+  n = 2;  //~ ERROR GTI-S2017
+  return first(outer);
+}
+
+int replaced() {
+  mut int n = 41;
+  int m = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<View> other{};
+  other.push_back(View(m));
+  mut std::vector<std::vector<View>> outer{};
+  outer.push_back(std::move(other));
+  outer[0u64] = std::move(inner);
+  n = 2;  //~ ERROR GTI-S2017
+  return first(outer);
+}
+
+int moved_whole() {
+  mut int n = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<std::vector<View>> outer{};
+  outer.push_back(std::move(inner));
+  std::vector<std::vector<View>> moved = std::move(outer);
+  n = 2;  //~ ERROR GTI-S2017
+  return first(moved);
+}
+
+int assigned_whole() {
+  mut int n = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<std::vector<View>> outer{};
+  outer.push_back(std::move(inner));
+  mut std::vector<std::vector<View>> target{};
+  target = std::move(outer);
+  n = 2;  //~ ERROR GTI-S2017
+  return first(target);
+}
+
+int swapped() {
+  mut int n = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<std::vector<View>> outer{};
+  outer.push_back(std::move(inner));
+  mut std::vector<std::vector<View>> target{};
+  std::swap(target, outer);
+  n = 2;  //~ ERROR GTI-S2017
+  return first(target);
+}
+
+int three_levels() {
+  mut int n = 41;
+  mut std::vector<View> inner{};
+  inner.push_back(View(n));
+  mut std::vector<std::vector<View>> middle{};
+  middle.push_back(std::move(inner));
+  mut std::vector<std::vector<std::vector<View>>> top{};
+  top.push_back(std::move(middle));
+  n = 2;  //~ ERROR GTI-S2017
+  for (auto& level : top) {
+    return first(level);
+  }
+  return 0;
+}
+
+int main() {
+  return inserted() + emplaced() + replaced() + moved_whole() +
+         assigned_whole() + swapped() + three_levels();
+}

@@ -1,0 +1,54 @@
+// A returned container supplied through a shared reborrow of an owner's element keeps the owner borrowed.
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> wrap(Plain p) {
+  mut std::vector<Plain> items{};
+  items.push_back(p);
+  return items;
+}
+
+int cleared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int& x = owner[0u64];
+  auto items = wrap(Plain(x));
+  owner.clear();  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int written() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut int& m = owner[0u64];
+  auto items = wrap(Plain(m));
+  m = 5;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int pushed() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  auto items = wrap(Plain(owner[0u64]));
+  owner.push_back(42);  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int scoped() {
+  mut std::vector<Plain> items{};
+  {
+    mut std::vector<int> owner{};
+    owner.push_back(41);
+    int& x = owner[0u64];
+    items = wrap(Plain(x));
+  }
+  return items[0u64].get() - 41;  //~ ERROR GTI-S2017
+}
+
+int main() { return cleared() + written() + pushed() + scoped(); }

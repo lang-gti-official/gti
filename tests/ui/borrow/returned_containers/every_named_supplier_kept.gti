@@ -1,0 +1,24 @@
+// Callers keep every parameter a container result's region names borrowed, used or not.
+import std.vector;
+
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() {}
+  int get() { return this.value; }
+};
+
+std::vector<Guard<a>> two<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Guard<a>> items{};
+  items.push_back(Guard<a>(x));
+  return items;
+}
+
+int main() {
+  int x = 41;
+  mut int y = 1;
+  std::vector<Guard<_>> items = two(x, y);
+  y = 2;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}

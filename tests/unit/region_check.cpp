@@ -2255,6 +2255,524 @@ int main() {
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
 }
 
+// A closure's result can borrow what the closure captured. Its signature says
+// that the result lives as long as the parameter, so the caller has to provide
+// that for the captured variable.
+GTI_UNIT_TEST(region_check_closure_returns_capture) {
+  return check("a closure that returns what it captured", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int ended() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int changed() {
+  int g = 1;
+  mut int k = 2;
+  auto l = [&k](int& x) -> int& { return k; };
+  int& r = l(g);
+  k = 3;
+  return r;
+}
+int used() {
+  int g = 1;
+  int k = 2;
+  auto l = [&k](int& x) -> int& { return k; };
+  int& r = l(g);
+  return r;
+}
+int parameterUsed() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return x; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int main() { return 0; }
+)",
+               {{"ended", rejected, "the end of its storage"},
+                {"changed", rejected, "an assignment"},
+                {"used", accepted},
+                {"parameterUsed", accepted}},
+               {}, {}, true) +
+             check("the same in other forms", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+T& through<F, T>(F f, T& x) { return f(x); }
+int referenceEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    int& q = k;
+    auto l = [&q](int& x) -> int& { return q; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int genericEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    keep = V<_>(through([&k](int& x) -> int& { return k; }, g));
+  }
+  return keep.n;
+}
+int genericUsed() {
+  int g = 1;
+  int k = 2;
+  V<_> keep = V<_>(through([&k](int& x) -> int& { return k; }, g));
+  return keep.n;
+}
+T& returned<T>(T t, T& other) {
+  T k = t;
+  auto l = [&k](T& x) -> T& { return k; };
+  return l(other);
+}
+int mutableChanged() {
+  mut int k = 2;
+  mut auto l = [mut &k](mut int& x) -> mut int& { return k; };
+  mut int g = 1;
+  mut int& r = l(g);
+  k = 3;
+  r = 4;
+  return k;
+}
+int mutableUsed() {
+  mut int k = 2;
+  {
+    mut auto l = [mut &k](mut int& x) -> mut int& { return k; };
+    mut int g = 1;
+    mut int& r = l(g);
+    r = 4;
+  }
+  k = 3;
+  return k;
+}
+int nestedEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto outer = [&k](int& x) -> int& {
+      auto inner = [&k](int& y) -> int& { return k; };
+      return inner(x);
+    };
+    keep = V<_>(outer(g));
+  }
+  return keep.n;
+}
+int main() {
+  int g = 1;
+  return returned<int>(1, g);
+}
+)",
+                   {{"referenceEnded", rejected, "the end of its storage"},
+                    {"through", rejected, "must outlive the result's"},
+                    {"genericEnded", accepted},
+                    {"genericUsed", accepted},
+                    {"returned", rejected, "the end of its storage"},
+                    {"mutableChanged", rejected, "an assignment"},
+                    {"mutableUsed", accepted},
+                    {"nestedEnded", unsupported}},
+                   {}, {}, true) !=
+         0;
+}
+
+// An unwritten result of a closure comes from whatever its body returns: an
+// argument, a capture, or the closure itself. Nothing else has to live on.
+GTI_UNIT_TEST(region_check_closure_result_source) {
+  return check("the source of a closure's result", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int argumentEnded() {
+  int k = 2;
+  mut V<_> keep{k};
+  {
+    int g = 1;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int argumentChanged() {
+  int k = 2;
+  mut int g = 1;
+  auto l = [&k](int& x) -> int& { return k; };
+  V<_> keep = V<_>(l(g));
+  g = 3;
+  return keep.n;
+}
+int captureEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int otherCaptureEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return x; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int takenArgumentEnded() {
+  int k = 2;
+  mut V<_> keep{k};
+  {
+    int g = 1;
+    auto l = [&k](int& x) -> int& { return x; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int ownedUsed() {
+  int k = 2;
+  mut V<_> keep{k};
+  auto l = [k](int& x) -> int& { return k; };
+  {
+    int g = 1;
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int ownedEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+class Box {
+public:
+  mut int own = 4;
+  Box() = default;
+  int& via() { auto l = [&this]() -> int& { return this.own; }; return l(); }
+  int read() { auto l = [&this]() -> int& { return this.own; }; return l(); }
+};
+int alive() { Box b{}; return b.via() - 4; }
+int readAlive() { Box b{}; return b.read() - 4; }
+int gone() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    Box b{};
+    keep = V<_>(b.via());
+  }
+  return keep.n;
+}
+int main() { return 0; }
+)",
+               {{"argumentEnded", accepted},
+                {"argumentChanged", accepted},
+                {"captureEnded", rejected, "the end of its storage"},
+                {"otherCaptureEnded", accepted},
+                {"takenArgumentEnded", rejected, "the end of its storage"},
+                {"ownedUsed", accepted},
+                {"ownedEnded", rejected, "the end of its storage"},
+                {"Box::via", accepted},
+                {"alive", accepted},
+                {"Box::read", accepted},
+                {"readAlive", accepted},
+                {"gone", rejected, "the end of its"}},
+               {}, {}, true) != 0;
+}
+
+GTI_UNIT_TEST(region_check_closure_result_forms) {
+  return check("more results of closures", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int noParameterEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k]() -> int& { return k; };
+    keep = V<_>(l());
+  }
+  return keep.n;
+}
+int noParameterUsed() {
+  int k = 2;
+  auto l = [&k]() -> int& { return k; };
+  V<_> keep = V<_>(l());
+  return keep.n;
+}
+int roundEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i += 1) {
+    sum += keep.n;
+    int k = i;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return sum;
+}
+int roundUsed() {
+  int g = 1;
+  int k = 2;
+  mut V<_> keep{g};
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i += 1) {
+    sum += keep.n;
+    int x = i;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(x));
+  }
+  return sum;
+}
+class M<lifetime a> { public: mut int&<a> n; M(mut int&<a> n) : n(n) {} };
+int ownerChanged() {
+  mut int k = 2;
+  mut auto l = [mut &k]() -> mut int& { return k; };
+  mut M<_> kept = M<_>(l());
+  k = 5;
+  kept.n = 4;
+  return k;
+}
+int ownerUnchanged() {
+  mut int k = 2;
+  mut auto l = [mut &k]() -> mut int& { return k; };
+  mut M<_> kept = M<_>(l());
+  kept.n = 4;
+  return k;
+}
+int main() { return 0; }
+)",
+               {{"noParameterEnded", rejected, "the end of its storage"},
+                {"noParameterUsed", accepted},
+                {"roundEnded", rejected, "the end of its storage"},
+                {"roundUsed", accepted},
+                {"ownerChanged", rejected, "an assignment"},
+                {"ownerUnchanged", accepted}},
+               {}, {}, true) != 0;
+}
+
+// What a callee keeps is known before its caller is accepted, whichever of them
+// comes first, and also if they call each other or the callee has an error.
+GTI_UNIT_TEST(region_check_needs_before_callers) {
+  return check("needs before callers", R"(
+import std.string;
+struct Named { mut std::string_view name = ""; Named() {} };
+int chainEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    first(h, s.view());
+  }
+  return int(h.name.size());
+}
+void first(mut Named& h, std::string_view t) { second(h, t); }
+void second(mut Named& h, std::string_view t) { third(h, t); }
+void third(mut Named& h, std::string_view t) { h.name = t; }
+void even(mut Named& h, std::string_view t, int d) {
+  if (d > 0) { odd(t, h, d - 1); }
+}
+void odd(std::string_view t, mut Named& h, int d) {
+  if (d == 0) { h.name = t; } else { even(h, t, d - 1); }
+}
+int mutualEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    even(h, s.view(), 3);
+  }
+  return int(h.name.size());
+}
+int mutualUsed() {
+  mut Named h{};
+  std::string s{"a text"};
+  even(h, s.view(), 3);
+  return int(h.name.size());
+}
+void again(mut Named& h, std::string_view t, int d) {
+  if (d > 0) { again(h, t, d - 1); } else { h.name = t; }
+}
+int selfEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    again(h, s.view(), 3);
+  }
+  return int(h.name.size());
+}
+void evenOf<T>(mut Named& h, std::string_view t, T d, int n) {
+  if (n > 0) { oddOf<T>(h, t, d, n - 1); }
+}
+void oddOf<T>(mut Named& h, std::string_view t, T d, int n) {
+  if (n == 0) { h.name = t; } else { evenOf<T>(h, t, d, n - 1); }
+}
+int genericEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    evenOf<int>(h, s.view(), 1, 3);
+  }
+  return int(h.name.size());
+}
+int genericUsed() {
+  mut Named h{};
+  std::string s{"a text"};
+  evenOf<int>(h, s.view(), 1, 3);
+  return int(h.name.size());
+}
+class Keeper {
+public:
+  Keeper() = default;
+  void a(mut Named& h, std::string_view t, int d) {
+    if (d > 0) { this.b(h, t, d - 1); }
+  }
+  void b(mut Named& h, std::string_view t, int d) {
+    if (d == 0) { h.name = t; } else { this.a(h, t, d - 1); }
+  }
+};
+int methodEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    Keeper().a(h, s.view(), 3);
+  }
+  return int(h.name.size());
+}
+void wrong(mut Named& h, std::string_view t) {
+  h.name = t;
+  mut std::string own{"x"};
+  std::string_view v = own.view();
+  own = std::string("y");
+  int n = int(v.size());
+}
+int rejectedEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    wrong(h, s.view());
+  }
+  return int(h.name.size());
+}
+mut int counter = 0;
+void open(mut Named& h, std::string_view t) {
+  int& c = counter;
+  counter = c + 1;
+  h.name = t;
+}
+int openEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    open(h, s.view());
+  }
+  return int(h.name.size());
+}
+int openUsed() {
+  mut Named h{};
+  std::string s{"a text"};
+  open(h, s.view());
+  return int(h.name.size());
+}
+int main() { return 0; }
+)",
+               {{"chainEnded", rejected, "the end of its value"},
+                {"mutualEnded", rejected, "the end of its value"},
+                {"mutualUsed", accepted},
+                {"selfEnded", rejected, "the end of its value"},
+                {"genericEnded", rejected, "the end of its value"},
+                {"genericUsed", accepted},
+                {"methodEnded", rejected, "the end of its value"},
+                {"wrong", rejected},
+                {"rejectedEnded", rejected, "the end of its value"},
+                {"open", unsupported},
+                {"openEnded", unsupported},
+                {"openUsed", unsupported}}) != 0;
+}
+
+// What a global holds counts as `static`. A parameter, a local and a captured
+// variable have a symbol too, and none of them may pass for a global.
+GTI_UNIT_TEST(region_check_local_is_no_global) {
+  int globals = 0, locals = 0, captured = 0, wrong = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    const auto look = [&](const MirBody &body) {
+      for (const MirPlace &place : body.places) {
+        const bool global =
+            place.root == MirPlaceRootKind::Symbol && place.capture == 0;
+        if (place.symbol == 0 || (!global && place.capture == 0 &&
+                                  place.root != MirPlaceRootKind::Binding))
+          continue;
+        ++(global ? globals : place.capture != 0 ? captured : locals);
+        const RegionScheme &scheme = schemes.regionScheme(
+            {.kind = SchemeOwner::Kind::Variable, .id = place.symbol});
+        wrong += scheme.incomplete.has_value() == global;
+      }
+    };
+    for (const MirFunctionInstance &function : mir.functionInstances())
+      look(function.body);
+    for (const MirLambdaInstance &lambda : mir.lambdaInstances())
+      look(lambda.body);
+  };
+  (void)Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", R"(
+int number = 3;
+class Holder { public: static int kept = 4; };
+int sum(int first) {
+  int second = first + number + Holder::kept;
+  static int third = 5;
+  auto add = [&second](int fourth) -> int { return second + fourth; };
+  return add(third);
+}
+int main() { return sum(1); }
+)",
+      {}, {}, {});
+  if (globals < 3 || locals == 0 || captured == 0 || wrong != 0) {
+    std::cerr << globals << " globals, " << locals << " locals, " << captured
+              << " captured, " << wrong << " wrong\n";
+    return 1;
+  }
+  return 0;
+}
+
+// The program keeps a constant for each name in an enum, so a borrow of one can
+// be kept forever. A local of the enum's type is a variable like any other.
+GTI_UNIT_TEST(region_check_borrowed_enumerator) {
+  return check("borrowed enumerators", R"(
+enum class Mode { ready, stopped };
+Mode& same(Mode& mode) { return mode; }
+bool ready(Mode& mode) { return mode == Mode::ready; }
+bool passed() { return ready(Mode::ready); }
+bool kept() { Mode& mode = same(Mode::stopped); return ready(mode); }
+Mode& returned() { return Mode::ready; }
+Mode& through() { return same(Mode::ready); }
+Mode& local() { Mode mode = Mode::ready; return mode; }
+Mode& localThrough() { Mode mode = Mode::ready; return same(mode); }
+int main() { return 0; }
+)",
+               {{"passed", accepted},
+                {"kept", accepted},
+                {"returned", accepted},
+                {"through", accepted},
+                {"local", rejected, "the end of its storage"},
+                {"localThrough", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
 // A temporary without a destructor ends where its own full expression does: on
 // every way out of it, and not with a statement that a macro runs inside it.
 GTI_UNIT_TEST(region_check_full_expressions) {
@@ -2268,6 +2786,7 @@ public:
   int size(int by) { return this.n + by; }
 };
 int sum(V<_> view, int by) { return view.p + by; }
+V<a> after<lifetime a>(V<a> view, int by) { return view; }
 expected<int, int> check(int x) {
   if (x > 5) { return unexpected<int>(1); }
   return x;
@@ -2315,6 +2834,31 @@ int afterMacro() {
   return kept.p;
 }
 int insideMacro() { return dies!(2); }
+int field() {
+  V<_> kept = V<_>(Plain(4).n);
+  return kept.p;
+}
+expected<int, int> fieldAfterTwo() {
+  V<_> kept = after(V<_>(Plain(4).n), ?check(1) + ?check(2));
+  return kept.p;
+}
+expected<int, int> fieldInLoop() {
+  int k = 1;
+  mut V<_> kept{k};
+  for (mut int i = 0; i < 2; ++i) {
+    kept = after(V<_>(Plain(4).n), ?check(i));
+    if (i == 0) { continue; }
+    break;
+  }
+  return kept.p;
+}
+int fieldAfterMacro() {
+  V<_> kept = after(V<_>(Plain(4).n), inner!(2));
+  return kept.p;
+}
+expected<int, int> fieldUsed() {
+  return sum(after(V<_>(Plain(4).n), ?check(1)), inner!(2));
+}
 int main() {
   [[discard]] kept();
   [[discard]] keptAfterTwo();
@@ -2322,19 +2866,28 @@ int main() {
   [[discard]] keptInLoop();
   [[discard]] used();
   [[discard]] usedInTry();
-  return chosen(true) + besideMacro() + afterMacro() + insideMacro();
+  [[discard]] fieldAfterTwo();
+  [[discard]] fieldInLoop();
+  [[discard]] fieldUsed();
+  return chosen(true) + besideMacro() + afterMacro() + insideMacro() +
+         field() + fieldAfterMacro();
 }
 )",
-               {{"kept", rejected, "the end of its storage"},
-                {"keptAfterTwo", rejected, "the end of its storage"},
-                {"keptBehindOr", rejected, "the end of its storage"},
-                {"keptInLoop", rejected, "the end of its storage"},
+               {{"kept", rejected, "the end of its value"},
+                {"keptAfterTwo", rejected, "the end of its value"},
+                {"keptBehindOr", rejected, "the end of its value"},
+                {"keptInLoop", rejected, "the end of its value"},
                 {"used", accepted},
                 {"usedInTry", accepted},
-                {"chosen", rejected, "the end of its storage"},
+                {"chosen", rejected, "the end of its value"},
                 {"besideMacro", accepted},
-                {"afterMacro", rejected, "the end of its storage"},
-                {"insideMacro", rejected, "the end of its storage"}},
+                {"afterMacro", rejected, "the end of its value"},
+                {"insideMacro", rejected, "the end of its value"},
+                {"field", rejected, "the end of its storage"},
+                {"fieldAfterTwo", rejected, "the end of its storage"},
+                {"fieldInLoop", rejected, "the end of its storage"},
+                {"fieldAfterMacro", rejected, "the end of its storage"},
+                {"fieldUsed", accepted}},
                {}, {}, true) != 0;
 }
 
@@ -2356,6 +2909,7 @@ expected<int, int> check(int x) { if (x > 5) { return unexpected<int>(1); } retu
 bool test(int x) { return x > 2; }
 bool put<lifetime a>(mut V<a>& into, V<a> v) { into = v; return true; }
 int read(V<_> v) { return v.p; }
+V<a> after<lifetime a>(V<a> v, int by) { return v; }
 expected<int, int> okArg() { int got = read(Plain(4).view(?check(1))); return got; }
 expected<int, int> okTwo() { int got = read(Plain(4).view(?check(1) + ?check(2))); return got; }
 expected<int, int> okLoud() { int got = read(Loud(4).view(?check(1))); return got; }
@@ -2377,6 +2931,9 @@ expected<int, int> badAndTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b
 expected<int, int> badAndLoud(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Loud(4).view(?check(1))); return kept.p; }
 expected<int, int> badArmTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b ? put(kept, Plain(4).view(?check(1))) : false; return kept.p; }
 expected<int, int> badAndLoop(bool b) { int k = 1; mut V<_> kept{k}; for (mut int i = 0; i < 2; ++i) { bool did = b && put(kept, Loud(4).view(?check(i))); } return kept.p; }
+int oneField(bool b) { bool got = b && read(V<_>(Plain(4).n)) > 0; return got ? 1 : 0; }
+expected<int, int> oneFieldTry(bool b) { int got = b ? read(after(V<_>(Plain(4).n), ?check(1))) : 2; return got; }
+int badField(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, V<_>(Plain(4).n)); return kept.p; }
 int main() { return 0; }
 )",
                {{"okArg", accepted},
@@ -2394,11 +2951,14 @@ int main() { return 0; }
                 {"oneArmLoud", accepted},
                 {"oneArmTry", accepted},
                 {"oneLoop", accepted},
-                {"badAnd", rejected, "the end of its storage"},
-                {"badAndTry", rejected, "the end of its storage"},
-                {"badAndLoud", rejected, "the end of its storage"},
-                {"badArmTry", rejected, "the end of its storage"},
-                {"badAndLoop", rejected, "the end of its storage"}},
+                {"badAnd", rejected, "the end of its value"},
+                {"badAndTry", rejected, "the end of its value"},
+                {"badAndLoud", rejected, "the end of its value"},
+                {"badArmTry", rejected, "the end of its value"},
+                {"badAndLoop", rejected, "the end of its value"},
+                {"oneField", accepted},
+                {"oneFieldTry", accepted},
+                {"badField", rejected, "the end of its storage"}},
                {}, {}, true) != 0;
 }
 
@@ -2455,24 +3015,24 @@ int v_string() { std::string s{"abc"}; std::string_view sv = s.view(); return in
 int v_macro() { return sum(Plain(inner!(2)).view(inner!(1)), inner!(3)); }
 int main() { return 0; }
 )",
-               {{"w_ret", rejected, "the end of its storage"},
+               {{"w_ret", rejected, "the end of its value"},
                 {"w_ret_ref", rejected, "the end of its value"},
-                {"w_loop", rejected, "the end of its storage"},
-                {"w_loop_try", rejected, "the end of its storage"},
-                {"w_and", rejected, "the end of its storage"},
-                {"w_macro_twice", rejected, "the end of its storage"},
-                {"w_assign", rejected, "the end of its storage"},
-                {"w_assign_choice", rejected, "the end of its storage"},
-                {"w_store", rejected, "the end of its storage"},
-                {"w_destructor", rejected, "the end of its storage"},
+                {"w_loop", rejected, "the end of its value"},
+                {"w_loop_try", rejected, "the end of its value"},
+                {"w_and", rejected, "the end of its value"},
+                {"w_macro_twice", rejected, "the end of its value"},
+                {"w_assign", rejected, "the end of its value"},
+                {"w_assign_choice", rejected, "the end of its value"},
+                {"w_store", rejected, "the end of its value"},
+                {"w_destructor", rejected, "the end of its value"},
                 {"w_string", rejected, "the end of its value"},
                 {"w_ref", rejected, "the end of its value"},
-                {"w_while", rejected, "the end of its storage"},
-                {"w_if", rejected, "the end of its storage"},
-                {"w_try_after", rejected, "the end of its storage"},
-                {"w_nested_block", rejected, "the end of its storage"},
-                {"closure 1", rejected, "the end of its storage"},
-                {"w_switch", rejected, "the end of its storage"},
+                {"w_while", rejected, "the end of its value"},
+                {"w_if", rejected, "the end of its value"},
+                {"w_try_after", rejected, "the end of its value"},
+                {"w_nested_block", rejected, "the end of its value"},
+                {"closure 1", rejected, "the end of its value"},
+                {"w_switch", rejected, "the end of its value"},
                 {"v_same", accepted},
                 {"v_copy", accepted},
                 {"v_loop", accepted},
@@ -5521,6 +6081,17 @@ public:
   Box(int&<a> n) : n(n) { V<a> x{n}; }
   int read(V<a> y) { V<a> x = y; return x.n; }
 };
+class Alias<lifetime a> {
+  int&<a> k;
+public:
+  using Mine = V<a>;
+  Alias(int&<a> k) : k(k) {}
+  int called(int&<a> x) { return Mine(x).n; }
+  int inside(int&<a> x) {
+    auto f = [](int& y) -> int { return Mine(y).n; };
+    return f(x);
+  }
+};
 int unwritten<lifetime a>(V<a> x) {
   int a = 1;
   V<_> y = x;
@@ -5541,6 +6112,8 @@ int main() { return 0; }
                 {"madeStatic", accepted},
                 {"madeFresh", accepted},
                 {"inClosure", unsupported, reason},
+                {"Alias::called", accepted},
+                {"Alias::inside", unsupported, "that can bring a lifetime"},
                 {"Box::constructor", accepted},
                 {"Box::read", accepted},
                 {"unwritten", accepted}}) +
@@ -6462,6 +7035,179 @@ int main() {
                 {"bad", rejected, "conflicts with a borrow"},
                 {"Store::written", rejected},
                 {"Store::given", accepted}});
+}
+
+// The library's views that change their elements: their parts and entries
+// borrow the view, and today's rules for the callers stay.
+GTI_UNIT_TEST(region_check_library_mutable_views) {
+  return check(
+      "mutable views", R"(
+import std.map;
+import std.span;
+import std.unordered_map;
+import std.utility;
+import std.vector;
+std::vector<int> three() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  values.push_back(2);
+  values.push_back(3);
+  return std::move(values);
+}
+
+int twoChildren() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto left = all.first(2u64);
+  mut auto right = all.last(2u64);
+  left[1u64] = 5;
+  return right[0u64];
+}
+int parentUsed() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.subspan(0u64, 2u64);
+  all[0u64] = 7;
+  part[0u64] = 5;
+  return 0;
+}
+int elementKept() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut int& first = part[0u64];
+  all[0u64] = 7;
+  first = 5;
+  return 0;
+}
+int ownerGrown() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  values.push_back(4);
+  return part[0u64];
+}
+int parentMoved() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut auto other = std::move(all);
+  other[0u64] = 3;
+  return part[0u64];
+}
+int grandchild() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(2u64);
+  mut auto deep = part.first(1u64);
+  part[0u64] = 1;
+  return deep[0u64];
+}
+int oneAfterTheOther() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  { mut auto left = all.first(2u64); left[1u64] = 5; }
+  mut auto right = all.last(2u64);
+  return right[0u64];
+}
+int parts() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto middle = all.subspan(1u64, 1u64);
+  return middle[0u64];
+}
+int twoEntries() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at;
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int entryPastStep() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  values.insert_or_assign(2, 20);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at;
+  one.second() = 1;
+  return 0;
+}
+int changedMap() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30);
+  one.second() = 1;
+  return 0;
+}
+int unorderedTwo() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at;
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int unorderedStep() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at;
+  one.second() = 1;
+  return 0;
+}
+int unorderedChanged() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30);
+  one.second() = 1;
+  return 0;
+}
+int oneEntryAfterTheOther() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut std::unordered_map<int, int> others{};
+  others.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  { mut auto& one = *at; one.second() = 1; }
+  { mut auto& two = *at; two.second() = 2; }
+  mut auto there = others.begin_mut();
+  { mut auto& one = *there; one.second() = 1; }
+  { mut auto& two = *there; two.second() = 2; }
+  return 0;
+}
+int main() { return oneAfterTheOther() + parts() + oneEntryAfterTheOther(); }
+)",
+      {{"mutable_span::first", accepted},
+       {"mutable_span::last", accepted},
+       {"mutable_span::subspan", accepted},
+       {"map_mut_iterator::__gti_operator_dereference", accepted},
+       {"unordered_map_mut_iterator::__gti_operator_dereference", accepted},
+       {"oneAfterTheOther", accepted},
+       {"parts", accepted},
+       {"oneEntryAfterTheOther", accepted},
+       {"twoChildren", rejected},
+       {"parentUsed", rejected},
+       {"elementKept", rejected},
+       {"ownerGrown", rejected},
+       {"parentMoved", rejected},
+       {"grandchild", rejected},
+       {"twoEntries", rejected},
+       {"entryPastStep", rejected},
+       {"changedMap", rejected},
+       {"unorderedTwo", rejected},
+       {"unorderedStep", rejected},
+       {"unorderedChanged", rejected}});
 }
 
 // An error that is overlooked fails no instance of a generic function, either.

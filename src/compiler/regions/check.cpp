@@ -185,6 +185,8 @@ private:
   std::set<Key> lending;
   std::set<Key> keeping;
   std::map<Key, std::vector<Key>> callers;
+  // Every body that is judged, with those it calls or converts, in order.
+  std::map<Key, std::vector<Key>> callees;
   // The bodies that make each closure.
   std::map<HirLambdaId, std::vector<Key>> makers;
   std::map<Key, RegionBodyReport> reports;
@@ -435,7 +437,6 @@ private:
   }
 
   std::vector<Key> calleesFirst() {
-    std::map<Key, std::vector<Key>> callees;
     std::vector<Key> all;
     for (const MirBodyAddress &address : enumerateMirBodyAddresses(program)) {
       const MirBody *body = findMirBody(program, address);
@@ -712,6 +713,12 @@ private:
       if (!signature || signature->mayBeDoubted())
         relating.insert(key);
     }
+    // What a callee needs is only found if a change of it brings this body
+    // back.
+    for (const Key &callee : generated.withoutNeeds)
+      if (callees.contains(callee) &&
+          !std::ranges::binary_search(callees[key], callee))
+        ++report.unsupported["a call of a body that was not expected"];
     if (problem.blocks.empty())
       ++report.unsupported["a body without code to follow"];
 
@@ -1046,9 +1053,10 @@ private:
     const auto search = [&](const auto *instance) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      if (instance)
-        result = writtenTypes.reason(instance->source, owner(instance->owner),
-                                     instance->body, judged);
+      result = instance ? writtenTypes.reason(instance->source,
+                                              owner(instance->owner),
+                                              instance->body, judged)
+                        : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
       result = writtenTypes.initializerReason(type, body);

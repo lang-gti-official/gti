@@ -1,0 +1,1 @@
+An override may elide the `this` its base result writes, as `std::vector<View> all() override` for `std::vector<View<this>> all()`, or write the `this` its base elides, instead of being rejected with GTI-S2042.

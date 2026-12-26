@@ -7032,26 +7032,121 @@ auto SemanticVisitor::Impl::resolveSymbolicOperator(
   return selected;
 }
 
-auto SemanticVisitor::Impl::hasExactOperatorCandidate(
-    OverloadedOperator kind, const SemanticType &receiverType,
-    const SemanticType &argumentType) const -> bool {
+// Whether a class declares an operator= for a value of `argumentType`, taken by
+// value or by reference. Such an assignment is a call of that operator, and
+// never the generated assignment.
+auto SemanticVisitor::Impl::hasAssignmentOperator(
+    const SemanticType &receiverType, const SemanticType &argumentType) const
+    -> bool {
   const ClassInfo *owner = classInfo(receiverType);
   if (owner == nullptr) {
     return false;
   }
-  const auto found =
-      owner->members.find(std::string(operatorFunctionName(kind)));
+  const auto found = owner->members.find(
+      std::string(operatorFunctionName(OverloadedOperator::Assignment)));
   if (found == owner->members.end() ||
       found->second.symbol.type != SemanticType::Function) {
     return false;
   }
   const Symbol overloadSet =
       substituteSymbol(found->second.symbol, receiverType);
-  return std::any_of(overloadSet.overloads.begin(), overloadSet.overloads.end(),
-                     [&](const CallableCandidate &candidate) {
-                       return candidate.parameterTypes.size() == 1 &&
-                              candidate.parameterTypes.front() == argumentType;
-                     });
+  return std::any_of(
+      overloadSet.overloads.begin(), overloadSet.overloads.end(),
+      [&](const CallableCandidate &candidate) {
+        if (candidate.parameterTypes.size() != 1)
+          return false;
+        const SemanticType &type = candidate.parameterTypes.front();
+        return type == argumentType || (type.kind == SemanticType::Reference &&
+                                        type.arguments.size() == 1 &&
+                                        type.arguments.front() == argumentType);
+      });
+}
+
+auto SemanticVisitor::Impl::assignmentTarget(const SemanticPlace &target) const
+    -> AssignmentTarget {
+  if (target.root == nullptr)
+    return AssignmentTarget::Object;
+  if (target.root->valueState == ValueState::Moved)
+    return AssignmentTarget::Empty;
+  AssignmentTarget found = target.root->valueState == ValueState::Available
+                               ? AssignmentTarget::Object
+                               : AssignmentTarget::Uncertain;
+  for (const ProjectedValueState &part : target.root->projectedValueStates) {
+    if (part.state == ValueState::Available)
+      continue;
+    const PlaceRelationResult relation = placeRelation(
+        projectedPlaceKey(target, part.projections), placeKey(target));
+    if (relation.compatibleDomain &&
+        relation.relation == PlaceRelation::Disjoint)
+      continue;
+    if (relation.compatibleDomain &&
+        relation.relation != PlaceRelation::MayAlias &&
+        part.state == ValueState::Moved)
+      return AssignmentTarget::Empty;
+    found = AssignmentTarget::Uncertain;
+  }
+  return found;
+}
+
+auto SemanticVisitor::Impl::assignsWithOperator(
+    const SemanticType &targetType, const SemanticType &valueType,
+    const SemanticPlace &target) const -> bool {
+  return hasAssignmentOperator(targetType, valueType) &&
+         (targetType != valueType ||
+          assignmentTarget(target) != AssignmentTarget::Empty);
+}
+
+auto SemanticVisitor::Impl::requireAssignmentTarget(const Token &oper,
+                                                    const SemanticPlace &target)
+    -> bool {
+  const AssignmentTarget found = assignmentTarget(target);
+  if (found == AssignmentTarget::Object)
+    return true;
+  if (bodyFlow.deferredGenericFlow)
+    return false;
+  const ProjectedValueState *part = unavailableProjectedState(target, true);
+  const ProjectedValueState whole{.projections = {},
+                                  .state = target.root->valueState,
+                                  .moveOrigins = target.root->moveOrigins};
+  if (whole.state != ValueState::Available || part == nullptr)
+    part = &whole;
+  reportUnavailablePlace(oper, *part, &target);
+  diagnostics.back().hints = {
+      found == AssignmentTarget::Empty
+          ? "Assign a value of its own type first. That initializes it without "
+            "calling operator=."
+          : "Its class declares operator=, which can only be called on an "
+            "object. Assign the new value directly after the move, on the same "
+            "path, or use a new variable."};
+  // The value is not lost for what follows, so it is not reported again.
+  if (found == AssignmentTarget::Uncertain) {
+    if (target.projections.empty())
+      target.root->valueState = ValueState::Available;
+    reinitializePlace(target);
+  }
+  return false;
+}
+
+auto SemanticVisitor::Impl::callAssignmentOperator(
+    const Expr &expr, const Token &oper, const ExprPtr &receiver,
+    const SemanticType &targetType, const SemanticType &valueType,
+    const ExprPtr &value, const SemanticPlace &target) -> void {
+  if (!requireAssignmentTarget(oper, target)) {
+    currentType = SemanticType::Unknown;
+    return;
+  }
+  // The call takes the operator row of this expression. The operator that
+  // selects the target, as `->` or `[]`, is its projection.
+  if (const ResolvedOperatorInfo *projection = semanticModel.findOperator(expr))
+    semanticModel.recordProjectionOperator(expr,
+                                           ResolvedOperatorInfo(*projection));
+  const std::optional<CallableCandidate> selected = resolveOperator(
+      expr, OverloadedOperator::Assignment, receiver, targetType, oper,
+      std::span<const SemanticType>(&valueType, 1),
+      std::span<const ExprPtr>(&value, 1), false, std::nullopt,
+      OperatorReceiverState{.place = target, .mutableReceiver = true});
+  currentType = selected ? callExpressionType(selected->returnType)
+                         : SemanticType::Unknown;
 }
 
 auto SemanticVisitor::Impl::exactOperatorArgumentMatches(
@@ -8698,7 +8793,8 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       function.returnType, function.parameterTypes, function.ownerClass,
       function.staticMember, function.record().intrinsic,
       declarationInfo == nullptr ? std::nullopt
-                                 : exactMovedReturnParameter(*declarationInfo));
+                                 : exactMovedReturnParameter(*declarationInfo),
+      false, function.declaration);
   // A generic-result declaration with an explicit contract (attribute or
   // result region) decides its origin per substitution; the selected instance's
   // contract binds this call exactly as its own reanalysis records it.
@@ -8739,15 +8835,17 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       declarationOwnsBorrow ? declarationInfo->returnBorrowParameters
       : candidateOwnsBorrow ? function.returnBorrowParameters
                             : concreteBorrow.parameters;
-  // RFC 0004: a bare type-parameter result binds only the inputs written in
-  // that parameter, as the selected instance's own contract does.
+  // RFC 0004: a result borrowing only through type parameters binds only the
+  // inputs written in them, as the selected instance's own contract does.
   if (declarationInfo != nullptr && !genericContract &&
-      returnBorrowOrigin == BorrowOriginKind::Argument) {
+      (returnBorrowOrigin == BorrowOriginKind::Argument ||
+       returnBorrowOrigin == BorrowOriginKind::Receiver)) {
     FunctionInfo narrowed = *declarationInfo;
+    narrowed.returnType = function.returnType;
     narrowed.returnBorrowOrigin = returnBorrowOrigin;
     narrowed.returnBorrowParameter = returnBorrowParameter;
     narrowed.returnBorrowParameters = returnBorrowParameters;
-    narrowToTypeParameterSuppliers(narrowed);
+    narrowToTypeParameterSuppliers(narrowed, *declarationInfo);
     returnBorrowOrigin = narrowed.returnBorrowOrigin;
     returnBorrowParameter = narrowed.returnBorrowParameter;
     returnBorrowParameters = std::move(narrowed.returnBorrowParameters);

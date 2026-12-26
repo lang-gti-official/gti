@@ -1,0 +1,59 @@
+// The parameter of operator= may be the class, a reference or a mut reference to it, or another type. A field takes the same forms as a local.
+//@ run-pass
+import std.string;
+
+struct ByValue {
+  mut int calls = 0;
+  ByValue() = default;
+  ByValue& operator=(ByValue other) mut { this.calls += 1; return this; }
+};
+struct ByMutReference {
+  mut int calls = 0;
+  mut int taken = 0;
+  ByMutReference() = default;
+  void operator=(mut ByMutReference& other) mut { this.calls += 1; other.taken += 1; }
+};
+struct Number {
+  mut int value = 0;
+  Number() = default;
+  Number& operator=(int value) mut { this.value = value + 1; return this; }
+};
+struct Plain {
+  mut int value = 0;
+  Plain(int value) : value(value) {}
+};
+class Fields {
+public:
+  mut ByValue by_value;
+  mut ByMutReference by_mut;
+  mut Number number;
+  mut Plain plain;
+  mut std::string text = std::string("old");
+  Fields() : by_value(ByValue()), by_mut(ByMutReference()), number(Number()), plain(Plain(1)) {}
+};
+
+int main() {
+  mut Fields fields{};
+  ByValue value{};
+  fields.by_value = value;
+  fields.by_value = ByValue();
+  if (fields.by_value.calls != 2) { return 1; }
+
+  mut ByMutReference source{};
+  fields.by_mut = source;
+  if (fields.by_mut.calls != 1 || source.taken != 1) { return 2; }
+
+  fields.number = 4;
+  if (fields.number.value != 5) { return 3; }
+  mut Number number{};
+  number = 6;
+  fields.number = number;
+  if (fields.number.value != 7) { return 4; }
+
+  fields.plain = Plain(8);
+  if (fields.plain.value != 8) { return 5; }
+
+  std::string_view view = "new";
+  fields.text = view;
+  return fields.text == "new" ? 0 : 6;
+}

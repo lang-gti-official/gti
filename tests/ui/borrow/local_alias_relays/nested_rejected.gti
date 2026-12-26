@@ -14,7 +14,7 @@ Box&<a> pick<lifetime a>(Box&<a> left, Box&<a> right) { return right; }
 
 int&<a> nested_local<lifetime a>(Box&<a> box) {
   Box mine{1};
-  return pass(same(mine));  //~ ERROR GTI-S2127 is not declared to outlive the result's region 'a'
+  return pass(same(mine));  //~ ERROR GTI-S2017 storage owned by this function
 }
 int&<a> nested_other<lifetime a, lifetime b>(Box&<a> left, Box&<b> right) {
   return pass(pick(left, right));  //~ ERROR GTI-S2127 supplied by 'b'

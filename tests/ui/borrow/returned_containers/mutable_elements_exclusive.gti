@@ -1,0 +1,22 @@
+// The supplier of a container holding exclusive references cannot be read while it is live.
+import std.vector;
+
+class Counter {
+  mut int& value;
+public:
+  Counter(mut int& value) : value(value) {}
+  int bump() mut { this.value += 1; return this.value; }
+};
+
+std::vector<Counter> counters(mut int& x) {
+  mut std::vector<Counter> items{};
+  items.push_back(Counter(x));
+  return items;
+}
+
+int main() {
+  mut int n = 40;
+  mut std::vector<Counter> items = counters(n);
+  int seen = n;  //~ ERROR GTI-S2017
+  return items[0u64].bump() - seen - 1;
+}
