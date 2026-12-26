@@ -37,7 +37,8 @@ struct AstCloneOptions {
   std::function<ExprPtr(const Expr &)> expression;
   std::function<std::optional<ExprList>(const PackExpansion &)> pack;
   std::function<Token(const Token &)> token;
-  // Sees each type that the copy contains, as it is written.
+  // Sees each type that the copy contains, as it is written. This and `token`
+  // get the original's own nodes, the names and arguments of its types, too.
   std::function<void(const TypeRef &)> type;
   // Copies only the branch of each `#if` that this target compiles.
   const TargetInfo *target = nullptr;

@@ -1,0 +1,18 @@
+// The RFC 0021 check runs in the build's own analysis and leaves the program,
+// its objects and every cache key as they are without it, though it also judges
+// a constructor that nothing calls.
+$ gti build
+!stderr: region-check
+$ python3 files.py save
+$ rm -r build
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body Uncalled::constructor
+!stderr: NOT JUDGED
+$ python3 files.py compare
+$ rm -r build
+env GTI_REGION_CHECK=all,second
+$ gti build
+stderr: region-check body Uncalled::constructor
+!stderr: NOT JUDGED
+$ python3 files.py compare
