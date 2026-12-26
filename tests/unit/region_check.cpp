@@ -2255,6 +2255,184 @@ int main() {
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
 }
 
+// A closure's result can borrow what the closure captured. Its signature says
+// that the result lives as long as the parameter, so the caller has to provide
+// that for the captured variable.
+GTI_UNIT_TEST(region_check_closure_returns_capture) {
+  return check("a closure that returns what it captured", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int ended() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int changed() {
+  int g = 1;
+  mut int k = 2;
+  auto l = [&k](int& x) -> int& { return k; };
+  int& r = l(g);
+  k = 3;
+  return r;
+}
+int used() {
+  int g = 1;
+  int k = 2;
+  auto l = [&k](int& x) -> int& { return k; };
+  int& r = l(g);
+  return r;
+}
+int parameterUsed() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return x; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int main() { return 0; }
+)",
+               {{"ended", rejected, "the end of its storage"},
+                {"changed", rejected, "an assignment"},
+                {"used", accepted},
+                {"parameterUsed", accepted}},
+               {}, {}, true) +
+             check("the same in other forms", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+T& through<F, T>(F f, T& x) { return f(x); }
+int referenceEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    int& q = k;
+    auto l = [&q](int& x) -> int& { return q; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int genericEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    keep = V<_>(through([&k](int& x) -> int& { return k; }, g));
+  }
+  return keep.n;
+}
+int genericUsed() {
+  int g = 1;
+  int k = 2;
+  V<_> keep = V<_>(through([&k](int& x) -> int& { return k; }, g));
+  return keep.n;
+}
+T& returned<T>(T t, T& other) {
+  T k = t;
+  auto l = [&k](T& x) -> T& { return k; };
+  return l(other);
+}
+int mutableChanged() {
+  mut int k = 2;
+  mut auto l = [mut &k](mut int& x) -> mut int& { return k; };
+  mut int g = 1;
+  mut int& r = l(g);
+  k = 3;
+  r = 4;
+  return k;
+}
+int mutableUsed() {
+  mut int k = 2;
+  {
+    mut auto l = [mut &k](mut int& x) -> mut int& { return k; };
+    mut int g = 1;
+    mut int& r = l(g);
+    r = 4;
+  }
+  k = 3;
+  return k;
+}
+int nestedEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto outer = [&k](int& x) -> int& {
+      auto inner = [&k](int& y) -> int& { return k; };
+      return inner(x);
+    };
+    keep = V<_>(outer(g));
+  }
+  return keep.n;
+}
+int main() {
+  int g = 1;
+  return returned<int>(1, g);
+}
+)",
+                   {{"referenceEnded", rejected, "the end of its storage"},
+                    {"through", rejected, "must outlive the result's"},
+                    {"genericEnded", accepted},
+                    {"genericUsed", accepted},
+                    {"returned", rejected, "the end of its storage"},
+                    {"mutableChanged", rejected, "an assignment"},
+                    {"mutableUsed", accepted},
+                    {"nestedEnded", unsupported}},
+                   {}, {}, true) !=
+         0;
+}
+
+// What a global holds counts as `static`. A parameter, a local and a captured
+// variable have a symbol too, and none of them may pass for a global.
+GTI_UNIT_TEST(region_check_local_is_no_global) {
+  int globals = 0, locals = 0, captured = 0, wrong = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    const auto look = [&](const MirBody &body) {
+      for (const MirPlace &place : body.places) {
+        const bool global =
+            place.root == MirPlaceRootKind::Symbol && place.capture == 0;
+        if (place.symbol == 0 || (!global && place.capture == 0 &&
+                                  place.root != MirPlaceRootKind::Binding))
+          continue;
+        ++(global ? globals : place.capture != 0 ? captured : locals);
+        const RegionScheme &scheme = schemes.regionScheme(
+            {.kind = SchemeOwner::Kind::Variable, .id = place.symbol});
+        wrong += scheme.incomplete.has_value() == global;
+      }
+    };
+    for (const MirFunctionInstance &function : mir.functionInstances())
+      look(function.body);
+    for (const MirLambdaInstance &lambda : mir.lambdaInstances())
+      look(lambda.body);
+  };
+  (void)Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", R"(
+int number = 3;
+class Holder { public: static int kept = 4; };
+int sum(int first) {
+  int second = first + number + Holder::kept;
+  static int third = 5;
+  auto add = [&second](int fourth) -> int { return second + fourth; };
+  return add(third);
+}
+int main() { return sum(1); }
+)",
+      {}, {}, {});
+  if (globals < 3 || locals == 0 || captured == 0 || wrong != 0) {
+    std::cerr << globals << " globals, " << locals << " locals, " << captured
+              << " captured, " << wrong << " wrong\n";
+    return 1;
+  }
+  return 0;
+}
+
 // A temporary without a destructor ends where its own full expression does: on
 // every way out of it, and not with a statement that a macro runs inside it.
 GTI_UNIT_TEST(region_check_full_expressions) {

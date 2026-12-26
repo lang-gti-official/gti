@@ -1194,6 +1194,12 @@ private:
         borrow.operands.front().place != 0)
       return std::nullopt;
     const MirOperand &operand = borrow.operands.front();
+    if (const MirLoan *loan = body.findLoan(operand.loan);
+        operand.value == 0 && loan && loan->entry)
+      if (const MirPlace *source = body.findPlace(loan->source);
+          source && source->capture != 0 &&
+          resolve(loan->source).typed.type.kind == Kind::Reference)
+        return std::nullopt;
     const std::uint32_t storage = operand.value != 0
                                       ? valueStorage(operand.value)
                                       : loanStorage(operand.loan);
@@ -1305,6 +1311,10 @@ private:
   }
 
   std::uint32_t rootStorage(const MirPlace &place) {
+    if (place.capture != 0) {
+      unsupported("a captured variable apart from its closure");
+      return receiverStorage(place);
+    }
     const auto existing = [&](Root root, std::size_t id,
                               const auto &type) -> std::uint32_t {
       const auto found = storageIndex.find({root, id});
@@ -1993,8 +2003,9 @@ private:
       }
       if (loan && loan->entry)
         if (const MirPlace *source = body.findPlace(loan->source);
-            source && !source->projections.empty()) {
-          // A reference inside a parameter, such as an element of a pack.
+            source && (!source->projections.empty() || source->capture != 0)) {
+          // A reference inside a parameter, such as an element of a pack, or
+          // one that a closure captured.
           Resolved place = resolve(loan->source);
           if (place.typed.type.kind != Kind::Reference) {
             use(place.storage, at);

@@ -405,6 +405,13 @@ brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,
     '          step.id != 0 && (step.kind', '          !BROKEN && step.id != 0 && (step.kind')
+brk('what a closure captured is looked for outside it', BODY,
+    'source && (!source->projections.empty() || source->capture != 0)', 'source && (!source->projections.empty() || (!BROKEN && source->capture != 0))')
+brk('a captured variable without its closure is a variable of its own', BODY,
+    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
+    unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
+brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
+    '  if (!impl.isPersistentStorageSymbol(id))', '  if (!BROKEN && !impl.isPersistentStorageSymbol(id))')
 
 
 def broken_sources():
