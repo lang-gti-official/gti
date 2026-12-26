@@ -1,4 +1,5 @@
 #include "gti/runtime.h"
+#include "process_lifetime.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -25,8 +26,10 @@ namespace {
 
 constexpr std::int32_t kEndOfFile = -1;
 constexpr std::int32_t kReadFailure = -2;
-std::mutex stdoutMutex;
-std::mutex stderrMutex;
+gti::runtime::detail::ProcessLifetime<std::mutex> stdoutMutexStorage;
+std::mutex &stdoutMutex = stdoutMutexStorage.value;
+gti::runtime::detail::ProcessLifetime<std::mutex> stderrMutexStorage;
+std::mutex &stderrMutex = stderrMutexStorage.value;
 
 class ScopedSigpipeBlock {
 public:

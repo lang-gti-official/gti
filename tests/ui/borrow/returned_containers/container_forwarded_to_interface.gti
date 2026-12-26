@@ -1,0 +1,55 @@
+// Forwarding a container to an interface method keeps nothing, because no override may.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int set(mut int& value, int next) {
+  value = next;
+  return 0;
+}
+int size(std::vector<Guard>& items) { return int(items.size()); }
+
+interface Sink {
+  int put(std::vector<Guard> items) mut;
+};
+class Tally : public Sink {
+public:
+  mut int seen = 0;
+  Tally() = default;
+  int put(std::vector<Guard> items) mut override {
+    this.seen += size(items);
+    return size(items);
+  }
+};
+int feed(mut Sink& sink, std::vector<Guard> items) {
+  return sink.put(std::move(items));
+}
+int relay(mut Sink& sink, std::vector<Guard> items) {
+  return feed(sink, std::move(items));
+}
+int add(int left, int right) { return left + right; }
+
+int main() {
+  mut int n = 41;
+  mut Tally tally{};
+  int first = feed(tally, guards(n));
+  int written = set(n, 1);
+  int second = add(relay(tally, guards(n)), set(n, 2));
+  return first == 1 && written == 0 && second == 1 && tally.seen == 2 &&
+                 observed == 41 + 1
+             ? 0
+             : 1;
+}

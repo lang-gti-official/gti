@@ -6,7 +6,7 @@ struct Pair<lifetime a> {
   Pair(int&<a> held) : held(held) {}
 };
 int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
-int&<a> bad<lifetime a>(Pair<a>& pair) { return own_of(pair); }
+int&<a> bad<lifetime a>(Pair<a>& pair) { return own_of(pair); }  //~ ERROR GTI-S2127
 int main() {
   int owner = 1;
   int& r = bad(Pair<_>(owner));  //~ ERROR GTI-S2017 //~ ERROR GTI-S2017

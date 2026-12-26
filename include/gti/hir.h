@@ -797,6 +797,8 @@ struct HirFunctionInstance {
   std::vector<SemanticType> parameterTypes;
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters.
+  std::vector<std::size_t> storedOnlyResultParameters;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;
@@ -955,9 +957,6 @@ struct HirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  std::optional<HirDropType> nativeRetirement;
-  // Source cleanup is a separate, potentially failing lifecycle operation.
-  std::optional<HirDropType> sourceCleanup;
   HirBindingId binding = 0;
   std::optional<HirValueId> initializer;
   HirStatementId statement = 0;

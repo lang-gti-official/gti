@@ -1,0 +1,38 @@
+// A returned container may hold spans and erased references into what its reference parameter names.
+//@ run-pass
+import std.memory;
+import std.span;
+import std.vector;
+
+class Inspection {
+  std::erased_object& object;
+public:
+  Inspection(int& object) : object(std::erase_ref(object)) {}
+  int read() {
+    unsafe {
+      int& value = std::restore_ref<int>(this.object);
+      return value;
+    }
+  }
+};
+
+std::vector<std::span<int>> spans(std::vector<int>& x) {
+  mut std::vector<std::span<int>> v{};
+  v.push_back(x.as_span());
+  return v;
+}
+
+std::vector<Inspection> inspections(int& x) {
+  mut std::vector<Inspection> v{};
+  v.push_back(Inspection(x));
+  return v;
+}
+
+int main() {
+  mut std::vector<int> o{};
+  o.push_back(7);
+  auto viewed = spans(o);
+  int n = 7;
+  auto inspected = inspections(n);
+  return viewed[0u64][0u64] + inspected[0u64].read() - 14;
+}

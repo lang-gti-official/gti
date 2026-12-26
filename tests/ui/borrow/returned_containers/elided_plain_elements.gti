@@ -1,0 +1,36 @@
+// An elided container result region names the sole borrowed input, `_` included.
+//@ run-pass
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Anonymous {
+  int& value;
+public:
+  Anonymous(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<_>> plains(int& x) {
+  mut std::vector<Plain<_>> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+std::vector<Anonymous> anonymous(int& x) {
+  mut std::vector<Anonymous> items{};
+  items.push_back(Anonymous(x));
+  return items;
+}
+
+int main() {
+  int n = 41;
+  std::vector<Plain<_>> named = plains(n);
+  std::vector<Anonymous> unnamed = anonymous(n);
+  return named[0u64].get() + unnamed[0u64].get() - 82;
+}
