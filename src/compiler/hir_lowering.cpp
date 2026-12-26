@@ -46,7 +46,6 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
-        uncalledConstructors(scope.uncalledConstructors),
         inspectsApart(scope.inspectsApart),
         beforeInspected(std::move(scope.beforeInspected)),
         retainMadeSyntax(scope.retainMadeSyntax),
@@ -308,7 +307,7 @@ private:
     auto *const expressions = std::exchange(expressionCache, nullptr);
     auto *const lowerings = std::exchange(reuse, nullptr);
     const bool demanded = std::exchange(recordDemands, false);
-    uncalledConstructors = true;
+    inspectsEveryBody = true;
     const StmtList &declarations = source.declarations();
     if (completeDeclarations)
       for (const auto &[first, count] : *completeDeclarations)
@@ -318,7 +317,8 @@ private:
     else
       seedDeclarations(declarations, std::nullopt);
     processPendingInstances();
-    uncalledConstructors = false;
+    lowerConstantInstances();
+    inspectsEveryBody = false;
     recordDemands = demanded;
     reuse = lowerings;
     expressionCache = expressions;
@@ -343,6 +343,50 @@ private:
       output.inspectionGap = made.diagnostics.empty()
                                  ? "they could not be lowered"
                                  : made.diagnostics.front().message;
+  }
+
+  // With what they call, which can be more than an evaluation needed. What
+  // cannot be lowered is missing from the program, and the inspection says so.
+  void lowerConstantInstances() {
+    const HirConstantInstances *const constants =
+        instanceProvider->constantInstances();
+    // Lowering one can evaluate more.
+    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {
+      const HirConstantInstances::Instance one = constants->all()[i];
+      std::optional<HirClassInstanceId> owner;
+      if (one.owner.kind == SemanticType::Class)
+        owner = enqueueClass(one.owner);
+      if (const auto *function =
+              std::get_if<const FunctionDecl *>(&one.source)) {
+        if (const FunctionInfo *info = baseModel->findFunction(**function))
+          (void)enqueueFunction(*info, one.owner.arguments,
+                                one.owner.valueArguments, one.types, one.values,
+                                one.returnType, one.parameterTypes);
+      } else if (const auto *constructor =
+                     std::get_if<const ConstructorDecl *>(&one.source)) {
+        if (const ConstructorInfo *info =
+                baseModel->findConstructor(**constructor))
+          (void)enqueueConstructor({.constructor = info->id,
+                                    .declaration = *constructor,
+                                    .constructedType = one.owner,
+                                    .typeArguments = one.types,
+                                    .valueArguments = one.values,
+                                    .parameterTypes = one.parameterTypes,
+                                    .borrowOrigin = one.borrowOrigin,
+                                    .borrowArgument = one.borrowParameter,
+                                    .borrowAccess = one.borrowAccess,
+                                    .borrowArguments = one.borrowParameters});
+      } else if (owner &&
+                 std::holds_alternative<const DestructorDecl *>(one.source)) {
+        (void)enqueueDestructor(*owner);
+      }
+      processPendingInstances();
+    }
+  }
+
+  // Values that hold syntax exist only where the compiler runs the code.
+  [[nodiscard]] bool lowersSyntax() const {
+    return constantClosure || inspectsEveryBody;
   }
 
   using DemandKind = HirDemandTrace::Kind;
@@ -884,7 +928,7 @@ private:
     // Syntax capabilities are request-local compile-time values, not dormant
     // runtime layouts. Full declaration discovery must not publish them merely
     // because an imported library exports a procedural macro.
-    if (!constantClosure && baseModel->containsProceduralSyntax(resolvedType))
+    if (!lowersSyntax() && baseModel->containsProceduralSyntax(resolvedType))
       return std::nullopt;
     // These trusted declarations establish primitive identities in semantics;
     // they have no nominal class representation or executable lifecycle.
@@ -1026,7 +1070,7 @@ private:
                   std::vector<SemanticType> parameterTypes,
                   std::optional<SourceSpan> site = std::nullopt) {
     if (declaration.macroExpansion &&
-        !(constantClosure && declaration.declaration &&
+        !(lowersSyntax() && declaration.declaration &&
           declaration.declaration->isProceduralMacro()))
       return 0;
     const auto syntaxType = [&](const SemanticType &type) {
@@ -1036,7 +1080,7 @@ private:
         declaration.ownerClass
             ? baseModel->findClassType(declaration.ownerClass)
             : nullptr;
-    if (!constantClosure &&
+    if (!lowersSyntax() &&
         ((ownerInfo && ownerInfo->containsSyntax) ||
          (declaration.declaration &&
           declaration.declaration->isProceduralMacro()) ||
@@ -1939,7 +1983,7 @@ private:
           seedConcreteDeclarationType(parameter);
         }
       }
-      if (info == nullptr || function->isConsteval() ||
+      if (info == nullptr || (function->isConsteval() && !inspectsEveryBody) ||
           !info->genericParameters.empty()) {
         return;
       }
@@ -1960,7 +2004,7 @@ private:
         for (const SemanticType &parameter : info->parameterTypes) {
           seedConcreteDeclarationType(parameter);
         }
-        if (packageConstructors || uncalledConstructors)
+        if (packageConstructors || inspectsEveryBody)
           seedPackageConstructor(*constructor, *info);
       }
       return;
@@ -1993,7 +2037,8 @@ private:
   void seedPackageConstructor(const ConstructorDecl &declaration,
                               const ConstructorInfo &info) {
     const ClassTypeInfo *owner = baseModel->findClassType(info.owner);
-    if (std::any_of(info.parameterTypes.begin(), info.parameterTypes.end(),
+    if (!lowersSyntax() &&
+        std::any_of(info.parameterTypes.begin(), info.parameterTypes.end(),
                     [&](const SemanticType &type) {
                       return baseModel->containsProceduralSyntax(type);
                     }))
@@ -2002,7 +2047,7 @@ private:
         info.compilerPrivate || info.parameterPack ||
         !info.genericParameters.empty())
       return;
-    if (!uncalledConstructors &&
+    if (!inspectsEveryBody &&
         (info.kind != ConstructorKind::Ordinary || info.borrowParameter ||
          !info.borrowParameters.empty() || info.completeBorrow))
       return;
@@ -2010,7 +2055,7 @@ private:
     const SemanticType type =
         SemanticType::classType(info.owner, owner->genericArgumentPatterns);
     const auto instance = enqueueClass(type);
-    if (!instance || (!uncalledConstructors &&
+    if (!instance || (!inspectsEveryBody &&
                       output.program.classes[*instance - 1].polymorphic))
       return;
     // Package and edited bodies can be checked before any construction
@@ -2027,7 +2072,7 @@ private:
       construction.borrowArgument = *info.borrowParameter;
       construction.borrowAccess = info.borrowAccess;
       // As in a source call: one stored reference names its first supplier.
-      if (!uncalledConstructors || storedReferences(*instance) != 1)
+      if (!inspectsEveryBody || storedReferences(*instance) != 1)
         construction.borrowArguments = info.borrowParameters;
     } else if (info.completeBorrow &&
                !info.completeBorrow->dependencies.empty()) {
@@ -9599,7 +9644,8 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
-  bool uncalledConstructors = false;
+  // While `inspected` is made.
+  bool inspectsEveryBody = false;
   bool inspectsApart = false;
   std::function<void()> beforeInspected;
   bool retainMadeSyntax = false;
