@@ -190,8 +190,10 @@ formatLinkedBodies(const FrontendResult &built,
 // instances differently, and lists them, one line for each body that has a name
 // of its own:
 //
-//   region-check record: VERDICT WHAT row=ROW constraints=DIGEST name=NAME
+//   region-check record: VERDICT WHAT row=ROW constraints=DIGEST
+//       errors=DIGEST name=NAME
 //
+// on one line; `errors` covers all that the check says against the body.
 // The lines of a `part` of a program start with "region-check part record", and
 //
 //   region-check reused: WHAT row=ROW name=NAME

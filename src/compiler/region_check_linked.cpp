@@ -6,6 +6,9 @@
 #include "gti/region_check.h"
 #include "gti/semantic_model.h"
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/BLAKE3.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -47,6 +50,38 @@ std::string at(const Token &token) {
 // how many there are.
 std::string numbered(const std::string &name, std::size_t index) {
   return name + " #" + std::to_string(index);
+}
+
+// What the check says about a body that it did not accept: where, what, and by
+// which steps.
+std::string complaints(const RegionBodyReport &body) {
+  if (body.verdict == RegionVerdict::Accepted)
+    return "none";
+  std::string all;
+  const auto add = [&](std::string_view text) {
+    all += std::to_string(text.size()) + ":" + std::string(text);
+  };
+  const auto place = [&](const std::optional<SourceSpan> &span) {
+    if (span) {
+      add(span->source);
+      add(std::to_string(span->start) + "-" + std::to_string(span->end));
+    }
+    add(span ? "" : "nowhere");
+  };
+  for (const RegionCheckError &error : body.errors) {
+    add(error.kind);
+    add(error.message);
+    place(error.source);
+    place(error.borrow);
+    for (const std::string &step : error.path)
+      add(step);
+  }
+  for (const auto &[reason, count] : body.unsupported)
+    add(reason + " x" + std::to_string(count));
+  return llvm::toHex(
+      llvm::BLAKE3::hash<16>(llvm::ArrayRef<std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(all.data()), all.size())),
+      true);
 }
 
 class BodyNames {
@@ -274,7 +309,8 @@ std::string recordRegionRows(FrontendResult &result,
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
         << names.declaration(address)
         << " row=" << encodeRegionRelations(body.row)
-        << " constraints=" << body.constraints << " name=" << name << '\n';
+        << " constraints=" << body.constraints << " errors=" << complaints(body)
+        << " name=" << name << '\n';
   }
   return out.str();
 }

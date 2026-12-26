@@ -21,7 +21,13 @@ $ python3 edit.py "View(one)" "View(a)"
 $ gti build
 stderr: region-check part record: rejected near (
 stderr: region-check reused: store (
+// The edit back leaves nothing of that.
 $ python3 edit.py "store(all, View(a))" "store(all, View(one))"
+$ gti build
+stderr: region-check part record: accepted near (
+stderr: region-check reused: store (
+!stderr: record: rejected
+!stderr: region-check part record: unsupported
 // The captures of a closure are in no declaration, and an instance gets them
 // with its type argument. Every such instance is compiled again.
 $ python3 edit.py "[&a]() { return a; }" "[&a, &b]() { return a + b; }"

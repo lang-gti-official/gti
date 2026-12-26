@@ -2829,8 +2829,8 @@ private:
         endStorage(storage->second, at);
     // A temporary ends wherever the full expression that made it does: also
     // where a `?` leaves it early, and not with one that a macro runs inside
-    // it. MIR numbers instructions in the order it lowers expressions, and
-    // only what `return` and other exits evaluate has no end after it.
+    // it. The initializers of fields and globals have no full expression in
+    // MIR, so a temporary there has no known end yet.
     for (const auto &[made, storage] : temporaries) {
       if (!storages[storage].borrowed)
         continue;
