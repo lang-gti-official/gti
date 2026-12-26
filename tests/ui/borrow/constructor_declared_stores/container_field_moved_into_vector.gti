@@ -1,5 +1,6 @@
-// An object holding a borrow its constructor stored cannot yet go into a
-// container: the container would not keep the borrow's owner unchanged.
+// An object holding a borrow its constructor stored keeps that borrow in the
+// container it goes into, so the owner cannot change while the container
+// may still read it (Rust: E0506).
 import std.vector;
 class View<lifetime a> {
   int&<a> value;
@@ -22,23 +23,24 @@ public:
 int pushed() {
   mut int x = 1;
   mut std::vector<Idx<_>> v{};
-  v.push_back(Idx<_>(x));  //~ ERROR GTI-S2045 puts an object into a container
-  x = 2;
+  v.push_back(Idx<_>(x));
+  x = 2;  //~ ERROR GTI-S2017
   return v[0].first();
 }
 int moved() {
   mut int x = 1;
   Idx<_> idx{x};
   mut std::vector<Idx<_>> v{};
-  v.push_back(std::move(idx));  //~ ERROR GTI-S2045 puts an object into a container
-  x = 2;
+  v.push_back(std::move(idx));
+  x = 2;  //~ ERROR GTI-S2017
   return v[0].first();
 }
 int inserted() {
-  int x = 1;
+  mut int x = 1;
   Idx<_> idx{x};
   mut std::vector<Idx<_>> v{};
-  v.insert(0u64, std::move(idx));  //~ ERROR GTI-S2045 puts an object into a container
+  v.insert(0u64, std::move(idx));
+  x = 2;  //~ ERROR GTI-S2017
   return v[0].first();
 }
 int method_store() {
@@ -47,16 +49,16 @@ int method_store() {
   mut Idx<_> idx{y};
   idx.add(x);
   mut std::vector<Idx<_>> v{};
-  v.push_back(std::move(idx));  //~ ERROR GTI-S2045 puts an object into a container
-  x = 2;
+  v.push_back(std::move(idx));
+  x = 2;  //~ ERROR GTI-S2017
   return v[0].first();
 }
 int wrapped() {
   mut int x = 1;
   Wrap<_> w{Idx<_>(x)};
   mut std::vector<Wrap<_>> v{};
-  v.push_back(std::move(w));  //~ ERROR GTI-S2045 puts an object into a container
-  x = 2;
+  v.push_back(std::move(w));
+  x = 2;  //~ ERROR GTI-S2017
   return v[0].idx.first();
 }
 int main() { return pushed() + moved() + inserted() + method_store() + wrapped(); }

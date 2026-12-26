@@ -1,0 +1,23 @@
+// A body cannot store a borrow of its local into a caller's container through a nested container.
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+void fill(mut std::vector<std::vector<View>>& outer) {
+  int local = 3;
+  mut std::vector<View> inner{};
+  inner.push_back(View(local));
+  outer.push_back(std::move(inner));  //~ ERROR GTI-S2045
+}
+
+int main() {
+  mut std::vector<std::vector<View>> outer{};
+  fill(outer);
+  return int(outer.size()) - 1;
+}

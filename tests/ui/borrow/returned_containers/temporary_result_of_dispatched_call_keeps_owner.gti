@@ -1,0 +1,62 @@
+// The temporary result of a dispatched call keeps its object borrowed until the full expression ends.
+//@ check-fail
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Named {
+  std::vector<View<this>> all();
+};
+class Own : public Named {
+public:
+  mut int n = 41;
+  Own() = default;
+  std::vector<View<this>> all() override { return views(this.n); }
+  int set(int v) mut {
+    this.n = v;
+    return v;
+  }
+};
+
+int bump(mut Own& o) { return o.set(2); }
+
+int writeInSameExpression(mut Own& o) {
+  return o.all()[0u64].get() + o.set(1); //~ ERROR GTI-S2017
+}
+
+int writeThroughInterfaceInSameExpression(mut Own& o) {
+  Named& s = o;
+  return s.all()[0u64].get() + bump(o); //~ ERROR GTI-S2017
+}
+
+int assignInSameExpression(mut Own& o) {
+  return o.all()[0u64].get() + (o.n = 1); //~ ERROR GTI-S2017
+}
+
+int resultOutlivesObject() {
+  mut std::vector<View<_>> kept{};
+  {
+    Own object{};
+    Named& s = object;
+    kept = s.all();
+  }
+  return kept[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int main() {
+  mut Own object{};
+  return writeInSameExpression(object) +
+         writeThroughInterfaceInSameExpression(object) +
+         assignInSameExpression(object) + resultOutlivesObject();
+}

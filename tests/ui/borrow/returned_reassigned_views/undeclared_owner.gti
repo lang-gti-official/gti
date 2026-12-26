@@ -12,17 +12,17 @@ public:
 View<a> one_branch<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
   mut View<_> view = View<_>(x);
   if (k) {
-    view = View<_>(y);
+    view = View<_>(y);  //~ ERROR GTI-S2127
   }
-  return view;  //~ ERROR GTI-S2017
+  return view;
 }
 
 View<a> first_value<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
-  mut View<_> view = View<_>(y);
+  mut View<_> view = View<_>(y);  //~ ERROR GTI-S2127
   if (k) {
     view = View<_>(x);
   }
-  return view;  //~ ERROR GTI-S2017
+  return view;
 }
 
 int main() { return 0; }

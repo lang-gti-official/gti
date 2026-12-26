@@ -1,0 +1,47 @@
+// A call returning an object built from a by-value container of views keeps the owners of those views borrowed in its caller.
+//@ check-fail
+import std.vector;
+import std.utility;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Mixed<lifetime a> {
+  int&<a> r;
+  mut std::vector<Plain<a>> v;
+  Mixed(int&<a> r, std::vector<Plain<a>> v) : r(r), v(std::move(v)) {}
+};
+
+Mixed<a> named<lifetime a>(int&<a> x, std::vector<Plain<a>> vs) {
+  return Mixed<a>(x, std::move(vs));
+}
+
+Mixed elided(int& x, std::vector<Plain> vs) { return Mixed(x, std::move(vs)); }
+
+int through_named() {
+  int x = 1;
+  mut std::vector<int> xs{};
+  xs.push_back(41);
+  mut std::vector<Plain<_>> vs{};
+  vs.push_back(Plain<_>(xs[0u64]));
+  Mixed<_> m = named(x, std::move(vs));
+  xs.clear();  //~ ERROR GTI-S2017
+  return m.v[0u64].get();
+}
+
+int through_elided() {
+  int x = 1;
+  mut std::vector<int> xs{};
+  xs.push_back(41);
+  mut std::vector<Plain<_>> vs{};
+  vs.push_back(Plain<_>(xs[0u64]));
+  Mixed<_> m = elided(x, std::move(vs));
+  xs.clear();  //~ ERROR GTI-S2017
+  return m.v[0u64].get();
+}
+
+int main() { return through_named() + through_elided(); }

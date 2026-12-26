@@ -1,0 +1,83 @@
+// A container taken out of a nested element keeps the element owners borrowed on every route into storage.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Index<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Index() = default;
+  int first() { return this.items[0u64].get(); }
+};
+
+std::vector<View<a>> take<lifetime a>(mut std::vector<std::vector<View<a>>>& v) {
+  return std::exchange(v[0u64], std::vector<View<a>>());
+}
+
+Index<a> take_index<lifetime a>(mut std::vector<Index<a>>& v) {
+  return std::exchange(v[0u64], Index<a>());
+}
+
+int temporary_route() {
+  mut int x = 1;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut std::vector<std::vector<View<_>>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<std::vector<View<_>>> w{};
+  w.push_back(take(v));
+  x = 2;  //~ ERROR GTI-S2017
+  return w[0u64][0u64].get() - 1;
+}
+
+int named_route() {
+  mut int x = 1;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut std::vector<std::vector<View<_>>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<std::vector<View<_>>> w{};
+  auto r = take(v);
+  w.push_back(std::move(r));
+  x = 2;  //~ ERROR GTI-S2017
+  return w[0u64][0u64].get() - 1;
+}
+
+int heap_owner_route() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(owner[0u64]));
+  mut std::vector<std::vector<View<_>>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<std::vector<View<_>>> w{};
+  auto r = take(v);
+  w.push_back(std::move(r));
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return w[0u64][0u64].get() - 41;
+}
+
+int record_route() {
+  mut int x = 1;
+  mut std::vector<Index<_>> v{};
+  v.push_back(Index<_>());
+  mut Index<_> t{};
+  t.items.push_back(View<_>(x));
+  v[0u64] = std::move(t);
+  mut std::vector<Index<_>> w{};
+  w.push_back(take_index(v));
+  x = 2;  //~ ERROR GTI-S2017
+  return w[0u64].first() - 1;
+}
+
+int main() {
+  return temporary_route() + named_route() + heap_owner_route() +
+         record_route();
+}

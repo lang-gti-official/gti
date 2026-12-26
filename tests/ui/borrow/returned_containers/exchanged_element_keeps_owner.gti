@@ -1,0 +1,57 @@
+// A container exchanged out of an element of a local keeps the element owners borrowed while it is used.
+import std.utility;
+import std.vector;
+
+class Reader {
+  int& value;
+public:
+  Reader(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Writer {
+  mut int& value;
+public:
+  Writer(mut int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int pushed() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Reader> t{};
+  t.push_back(Reader(owner[0u64]));
+  mut std::vector<std::vector<Reader>> v{};
+  v.push_back(std::move(t));
+  std::vector<Reader> r = std::exchange(v[0u64], std::vector<Reader>());
+  owner.push_back(42);  //~ ERROR GTI-S2017
+  return r[0u64].get() - 41;
+}
+
+int peeked() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Writer> t{};
+  t.push_back(Writer(owner[0u64]));
+  mut std::vector<std::vector<Writer>> v{};
+  v.push_back(std::move(t));
+  std::vector<Writer> r = std::exchange(v[0u64], std::vector<Writer>());
+  int peek = owner[0u64];  //~ ERROR GTI-S2017
+  return r[0u64].get() + peek - 82;
+}
+
+int scoped() {
+  mut std::vector<Reader> r{};
+  {
+    mut std::vector<int> owner{};
+    owner.push_back(41);
+    mut std::vector<Reader> t{};
+    t.push_back(Reader(owner[0u64]));
+    mut std::vector<std::vector<Reader>> v{};
+    v.push_back(std::move(t));
+    r = std::exchange(v[0u64], std::vector<Reader>());
+  }
+  return r[0u64].get() - 41;  //~ ERROR GTI-S2017
+}
+
+int main() { return pushed() + peeked() + scoped(); }

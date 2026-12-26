@@ -1,0 +1,30 @@
+// A list node is built from the new value and the old head. Neither borrows
+// from the body that builds it, so a list may hold containers of borrows,
+// and an element may be exchanged for a filled one.
+//@ run-pass
+import std.forward_list;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  int owner = 7;
+  mut std::forward_list<std::vector<View>> lists{};
+  lists.push_front(std::vector<View>());
+  mut std::vector<View> views{};
+  views.push_back(View(owner));
+  for (mut auto& element : lists)
+    element.swap(views);
+  mut int found = 0;
+  for (mut auto& element : lists)
+    for (auto& view : element)
+      found = view.get();
+  return found - 7;
+}

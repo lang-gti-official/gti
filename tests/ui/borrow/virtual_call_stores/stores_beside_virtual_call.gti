@@ -1,0 +1,94 @@
+// A method stores one argument through a reference it holds, then passes the
+// other to virtual calls of the objects it owns. A local object given as that
+// other argument holds nothing those calls could leave behind.
+//@ run-pass
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.utility;
+import std.vector;
+
+interface Redraw {
+  void request();
+};
+
+class Target {
+  std::ref_cell<std::weak_ptr<Redraw>> destination;
+
+public:
+  Target()
+      : destination(std::ref_cell<std::weak_ptr<Redraw>>(
+            std::weak_ptr<Redraw>())) {}
+  bool bind(std::weak_ptr<Redraw> target) {
+    auto old = this.destination.replace(std::move(target));
+    auto previous = old.lock();
+    return previous == nullptr;
+  }
+};
+
+using Task = std::move_only_function<void()>;
+
+class Tasks {
+  mut std::vector<Task> pending{};
+
+public:
+  Tasks() = default;
+  void enqueue(Task task) mut { this.pending.push_back(std::move(task)); }
+  uint64_t size() { return this.pending.size(); }
+};
+
+interface Action {
+  void start(mut Tasks& tasks) mut;
+};
+
+class Run : public Action {
+  mut Task task;
+
+public:
+  Run(Task task) : task(std::move(task)) {}
+  void start(mut Tasks& tasks) mut override {
+    tasks.enqueue(std::exchange(this.task, Task()));
+  }
+};
+
+struct Node {
+  mut std::unique_ptr<Action> action;
+  Node(std::unique_ptr<Action> action) : action(std::move(action)) {}
+  void start(mut Tasks& tasks) mut { this.action->start(tasks); }
+};
+
+struct Runtime {
+  std::shared_ptr<Target> target = std::make_shared<Target>();
+  mut std::vector<Node> live{};
+  Runtime() = default;
+};
+
+class Render {
+  mut Runtime& runtime;
+  mut std::vector<Node> pending{};
+
+public:
+  Render(mut Runtime& runtime) : runtime(runtime) {}
+  void add(Node node) mut { this.pending.push_back(std::move(node)); }
+  uint64_t commit(
+      std::weak_ptr<Redraw> target = std::weak_ptr<Redraw>()) mut {
+    mut Tasks detached{};
+    [[discard]] this.commit(std::move(target), detached);
+    return detached.size();
+  }
+  bool commit(std::weak_ptr<Redraw> target, mut Tasks& tasks) mut {
+    bool rebound = this.runtime.target->bind(target.clone());
+    this.runtime.live.swap(this.pending);
+    for (mut auto& node : this.runtime.live)
+      node.start(tasks);
+    return rebound;
+  }
+};
+
+int main() {
+  mut Runtime runtime{};
+  mut Render render{runtime};
+  render.add(Node(std::upcast_unique<Action, Run>(
+      std::make_unique<Run>(Task([]() -> void {})))));
+  return render.commit() == 1u64 ? 0 : 1;
+}
