@@ -1,5 +1,5 @@
 {
- "about": "Each message that today's compiler reports with one of nine codes about borrows and ownership, see `borrow_old_errors.py`. A `|` stands for a part that isn't fixed. `verdicts` counts the errors of tests/ui by what the new checker of 248f13f5b says once these codes are overlooked: `rejected` is at the same line or function, `accepted` and `rejected elsewhere` were read one by one. `pair` is in `rules_that_stay/`, `test` in tests/ui, `program` in `old_errors/`.",
+ "about": "Each message that today's compiler reports with one of nine codes about borrows and ownership, see `borrow_old_errors.py`. A `|` stands for a part that isn't fixed. `verdicts` counts the errors of tests/ui by what the new checker of 248f13f5b says once these codes are overlooked: `rejected` is at the same line or function, `accepted` and `rejected elsewhere` were read one by one. `pair` is in `rules_that_stay/`, `test` in tests/ui, `program` in `old_errors/`. `wrong` is a twin of `program` that the new checker has to reject. `unreachable`: no program gets this message; `about` says why. The programs that were judged by reading alone are in `old_errors_read.json`.",
  "messages": [
   {
    "code": "GTI-S2017",
@@ -105,9 +105,9 @@
    "code": "GTI-S2017",
    "function": "mirBorrowDiagnostics",
    "text": "This storage or call requires an ownerless value, but the supplied value retains an external owner.",
-   "class": "unclear",
+   "class": "unreachable",
    "rule": "borrows",
-   "verdicts": {}
+   "about": "Nothing makes a `MirBorrowRejectionKind::OwnerlessRequirement`; it is only read."
   },
   {
    "code": "GTI-S2017",
@@ -147,9 +147,9 @@
     },
     {
      "text": "contains tracked borrowed state and cannot be borrowed as a temporary argument",
-     "class": "unclear",
+     "class": "unreachable",
      "rule": "borrows",
-     "verdicts": {}
+     "about": "`freshTemporaryBorrowValue(expression, true)` is the only source of the reason. It turns `BorrowedState` into another reason or none, and gives `UnstableBorrowOwner` only if its second argument is false."
     },
     {
      "text": "is an explicit move from existing storage",
@@ -160,7 +160,8 @@
     {
      "text": "is not a concrete class or struct temporary",
      "class": "stays",
-     "rule": "types"
+     "rule": "types",
+     "pair": "temporary_union"
     },
     {
      "text": "is not a supported fresh value producer",
@@ -208,7 +209,7 @@
    "text": "",
    "class": "goes",
    "rule": "borrows",
-   "about": "Where a result may come from, `Returned reference must derive from \u2026`.",
+   "about": "Where a result may come from, `Returned reference must derive from …`.",
    "verdicts": {
     "rejected": 63,
     "rejected elsewhere": 2,
@@ -1132,9 +1133,9 @@
    "code": "GTI-S2018",
    "function": "validateType",
    "text": "Shared ownership currently requires a class, struct, or scalar object type without borrowed state.",
-   "class": "unclear",
+   "class": "unreachable",
    "rule": "borrows",
-   "verdicts": {}
+   "about": "Only a type of the library's memory unit has this capability, `gti_internal::shared_owner`, and nothing in the library uses it."
   },
   {
    "code": "GTI-S2018",
@@ -1676,8 +1677,7 @@
    "rule": "borrows",
    "verdicts": {
     "internal error": 1
-   },
-   "program": "consumed_owner_returns_its_field"
+   }
   },
   {
    "code": "GTI-S2022",
@@ -1702,7 +1702,8 @@
    "verdicts": {
     "internal error": 3
    },
-   "test": "expected/transform_error_compiler/diagnostics_7.gti"
+   "test": "expected/transform_error_compiler/diagnostics_7.gti",
+   "program": "consumed_owner_returns_its_field"
   },
   {
    "code": "GTI-S2022",
@@ -1862,7 +1863,8 @@
    "text": "This call returns a reference into a value holding dynamic text from a local owner, but not to a field of it, so the text it reaches cannot be tracked.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {},
+   "about": "No program reaches it, and that none can is not proven. Tried: recursion, a loop, a local reference and a virtual method in the function that returns the reference."
   },
   {
    "code": "GTI-S2045",
@@ -1870,7 +1872,8 @@
    "text": "This reference result needs a field lifetime that connects the argument's stored view to its owner.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {},
+   "about": "No program reaches it, and that none can is not proven. Tried: one or two parameters, and one to three fields on the way to the text."
   },
   {
    "code": "GTI-S2045",
@@ -1914,7 +1917,8 @@
    "text": "This field holds dynamic text from a local owner; a switch on the field can observe it, but it cannot yet be copied or moved out of its value.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {},
+   "about": "No program reaches it, and that none can is not proven. Tried: a copy and a move, with the type written and with `auto`, from a field, a nested field, a reference and a call."
   },
   {
    "code": "GTI-S2045",
@@ -2061,7 +2065,11 @@
    "text": "A reference selected from a conditional borrowed carrier cannot yet be returned through a field, element or dereference of another value; call it on a named local, parameter or temporary carrier.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "rejected elsewhere": 1
+   },
+   "program": "reference_from_field_of_expected",
+   "about": "A valid program. The rejection is the known false one of `expected<T&>::value` in the library."
   },
   {
    "code": "GTI-S2045",
@@ -2101,9 +2109,12 @@
    "code": "GTI-S2045",
    "function": "reportMissingFunctionReturnBorrowSummary",
    "text": "The result is declared 'static', but a return does not borrow one exact static storage place.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "rejected": 1
+   },
+   "program": "static_result_from_parameter"
   },
   {
    "code": "GTI-S2045",
@@ -2111,7 +2122,8 @@
    "text": "This field holds dynamic text from a local owner; a switch on the field can observe it, but it cannot yet be copied or moved out of its value.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {},
+   "about": "No program reaches it, and that none can is not proven. Tried: a copy and a move, with the type written and with `auto`, from a field, a nested field, a reference and a call."
   },
   {
    "code": "GTI-S2045",
@@ -2119,7 +2131,10 @@
    "text": "A borrowed aggregate must contain checked stored-reference paths through ordinary nominal fields and cannot declare a custom destructor.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "library_array_of_borrows"
   },
   {
    "code": "GTI-S2045",
@@ -2138,7 +2153,10 @@
    "text": "An empty return cannot retain dependencies from constructor default arguments.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "empty_return_keeps_global_borrow"
   },
   {
    "code": "GTI-S2045",
@@ -2171,7 +2189,10 @@
    "text": "Implicit construction requires a complete checked dependency contract for every borrowed field.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "implicit_construction_keeps_pair"
   },
   {
    "code": "GTI-S2045",
@@ -2214,7 +2235,8 @@
    "text": "Every returned borrowed field must derive from its declared owner dependency; local or unrelated storage cannot escape.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {},
+   "about": "No program reaches it, and that none can is not proven. Tried: a local value, a global, a copy, a base class and a relayed parameter as the origin."
   },
   {
    "code": "GTI-S2045",
@@ -2250,7 +2272,8 @@
    "text": "A composed borrowed value cannot retain temporary owner storage.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {},
+   "about": "No program reaches it, and that none can is not proven. Tried: a temporary string, vector and object as the owner, directly, through a function and through a method."
   },
   {
    "code": "GTI-S2045",
@@ -2268,9 +2291,12 @@
    "code": "GTI-S2045",
    "function": "validateStoredBorrowInitialization",
    "text": "A value holding dynamic text must name its text's owner.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "rejected": 1
+   },
+   "program": "enum_with_text_of_temporary"
   },
   {
    "code": "GTI-S2045",
@@ -2316,7 +2342,10 @@
    "text": "A return type cannot nest borrowed state in the current lifetime model.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "unsupported": 1
+   },
+   "program": "returned_array_of_borrows"
   },
   {
    "code": "GTI-S2045",
@@ -2399,7 +2428,10 @@
    "text": "Every constructor of a composed borrowed value must bind each borrowed field directly from an exact reference or carrier parameter.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "fields_not_from_parameters"
   },
   {
    "code": "GTI-S2045",
@@ -2469,9 +2501,13 @@
    "code": "GTI-S2045",
    "function": "visitConstructorDecl",
    "text": "Constructor parameters cannot nest borrowed state in the current lifetime model.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "constructor_array_of_borrows",
+   "wrong": "wrong_constructor"
   },
   {
    "code": "GTI-S2045",
@@ -2479,15 +2515,22 @@
    "text": "Borrowed state cannot be nested in a function return type in the current lifetime model.",
    "class": "unclear",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "unsupported": 1
+   },
+   "program": "returned_array_of_borrows"
   },
   {
    "code": "GTI-S2045",
    "function": "visitFunctionDecl",
    "text": "Function parameters cannot nest borrowed state in the current lifetime model.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "parameter_array_of_borrows",
+   "wrong": "wrong_parameter_store"
   },
   {
    "code": "GTI-S2045",
@@ -2919,15 +2962,18 @@
     },
     {
      "text": "requires a complete set of stable owner dependencies",
-     "class": "unclear",
+     "class": "unreachable",
      "rule": "borrows",
-     "verdicts": {}
+     "about": "`freshTemporaryBorrowValue` is the only source of the reason, and it turns `BorrowedState` into another reason or none."
     },
     {
      "text": "requires an owner whose storage remains alive",
      "class": "unclear",
      "rule": "borrows",
-     "verdicts": {}
+     "verdicts": {
+      "internal error": 1
+     },
+     "program": "operator_on_borrow_of_temporary"
     },
     {
      "text": "not produced directly by an ordinary constructor",
@@ -2941,9 +2987,13 @@
    "code": "GTI-S2127",
    "function": "mirBorrowDiagnostics",
    "text": "Cannot show which owner this return puts in each part of a result whose regions name different suppliers for different parts.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "recursive_result_with_two_lifetimes",
+   "wrong": "wrong_recursive"
   },
   {
    "code": "GTI-S2127",
@@ -2981,9 +3031,13 @@
    "code": "GTI-S2127",
    "function": "mirBorrowDiagnostics",
    "text": "This call might store an argument where the function's lifetimes do not allow it. What it stores could not be determined.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {}
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "virtual_call_with_two_lifetimes",
+   "wrong": "wrong_override"
   },
   {
    "code": "GTI-S2127",

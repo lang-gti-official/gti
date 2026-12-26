@@ -370,7 +370,7 @@ class Gate:
         listed = json.loads((DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
         folder, right = DATA / "rules_that_stay", 0
         replaced = replaced_errors(ROOT / "src/compiler/regions/check.cpp")
-        rules = [*listed["stay"], *listed["split"], *listed["until"]]
+        rules = [*listed["stay"], *listed["split"], *listed["until"], *listed["lost"]]
         problems = [f"{file.name} is not listed" for file in sorted(folder.glob("*.gti"))
                     if file.stem.removesuffix("_bad").removesuffix("_ok") not in {one["program"] for one in rules}]
         for one in rules:
@@ -393,12 +393,37 @@ class Gate:
         changed = borrow_old_errors.differences(
             borrow_old_errors.reported(ROOT / "src/compiler", borrow_old_errors.catalogue(ROOT / "diagnostics")), messages)
         self.problems += [f"old errors: {one}" for one in changed]
-        kinds = Counter(one["class"] for site in messages for one in site.get("messages") or [site])
-        print(f"  today's messages: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unclear']} are about borrows but have no verdict yet; "
+        every = [{**site, **one} for site in messages for one in site.get("messages") or [site]]
+        self.problems += self.programs_of_old_errors(every)
+        kinds = Counter(one["class"] for one in every)
+        print(f"  today's messages: {kinds['stays']} stay, {kinds['goes']} go, {kinds['unreachable']} are never reported, {kinds['unclear']} are about borrows but have no verdict yet; "
               f"{len(changed)} changed")
         print(f"  {len(listed['split'])} pairs need a code of their own before the checker replaces the rest of theirs")
         for one in listed["until"]:
             print(f"  {one['code']} ({one['program']}) stays until there is {one['needs']}")
+        for one in listed["lost"]:
+            print(f"  {one['code']} ({one['program']}) is lost at the switch without {one['needs']}")
+
+    def programs_of_old_errors(self, messages: list[dict]) -> list[str]:
+        """Is each message reported for its program, and the wrong twin rejected by the new checker?"""
+        folder, problems = DATA / "old_errors", []
+        named = {one[key] for one in messages for key in ("program", "wrong") if key in one}
+        problems += [f"old_errors/{file.name} is not listed" for file in sorted(folder.glob("*.gti")) if file.stem not in named]
+        for one in messages:
+            if "program" in one:
+                output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")[1]
+                parts = [part for part in one["text"].split("|") if len(part) > 3]
+                if not any(part in output for part in parts):
+                    problems.append(f"old_errors/{one['program']}: today's compiler doesn't say {one['text']!r}")
+            if "wrong" in one:
+                output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors", self.compiler, f"{one['wrong']}.gti",
+                                 "--emit-mir", "-o", os.devnull], folder)[1]
+                if not re.search(r"^(region-check|past-refusal|beside-error) reject: ", output, re.M):
+                    problems.append(f"old_errors/{one['wrong']}: the new checker doesn't reject it")
+        read = json.loads((DATA / "old_errors_read.json").read_text(encoding="utf-8"))
+        problems += [f"old_errors_read.json: there is no {one['test']}" for kind in ("by_reading", "type_rule") for one in read[kind]
+                     if not (ROOT / one["test"]).exists()]
+        return problems
 
     def programs(self) -> None:
         sets = json.loads((DATA / "sets.json").read_text(encoding="utf-8"))

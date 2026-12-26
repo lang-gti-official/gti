@@ -1,0 +1,12 @@
+class Ref {
+public:
+  int& v;
+  Ref(int& v) : v(v) {}
+};
+
+Ref[2] twice(int& a) {
+  Ref both[2] = {Ref(a), Ref(a)};
+  return both;
+}
+
+int main() { return 0; }
