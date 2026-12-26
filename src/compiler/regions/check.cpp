@@ -713,7 +713,8 @@ private:
       if (!signature || signature->mayBeDoubted())
         relating.insert(key);
     }
-    // What a callee needs is only found if a change of it brings this body back.
+    // What a callee needs is only found if a change of it brings this body
+    // back.
     for (const Key &callee : generated.withoutNeeds)
       if (callees.contains(callee) &&
           !std::ranges::binary_search(callees[key], callee))
