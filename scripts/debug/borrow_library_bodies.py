@@ -314,6 +314,9 @@ def generic_uses(run: Run, library: Path) -> list[GenericUse]:
     if not run.report:
         return []
     report = run.report
+    qualified = (not run.problem and bool(run.compilation)
+                 and report.proofs.keys() == report.bodies.keys()
+                 and all(value == run.compilation for value in report.proofs.values()))
     uses = []
     for address, facts in (report.instances | report.other_instances).items():
         if address.split()[0] not in region_check.INSTANCE_KINDS or facts["file"] == "-":
@@ -327,9 +330,8 @@ def generic_uses(run: Run, library: Path) -> list[GenericUse]:
         except ValueError:
             continue
         verdict = report.bodies.get(address, ("", ""))[1]
-        judged = (not run.problem and verdict in ("accepted", "rejected") and facts["instance"] != "-"
-                  and bool(run.compilation) and report.proofs.get(address) == run.compilation)
-        empty = not run.problem and facts["coverage"] == "empty" and facts["instance"] != "-"
+        judged = qualified and verdict in ("accepted", "rejected") and facts["instance"] != "-"
+        empty = qualified and facts["coverage"] == "empty" and facts["instance"] != "-"
         uses.append(GenericUse(relative, int(facts["offset"]), facts["instance"],
                                region_check.generic_arguments(facts), judged, empty))
     return uses

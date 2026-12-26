@@ -129,6 +129,19 @@ class Library(unittest.TestCase):
                 self.assertEqual(result.unused.total(), 0)
                 self.assertTrue(result.problems)
 
+    def test_argument_coverage_requires_the_complete_qualified_proof_inventory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library = Path(folder)
+            source = "export int same<T>(T value) { return 0; }"
+            (library / "a.gti").write_text(source)
+            run = self.argument_run(library / "a.gti", source.index("same"))
+            run.report.bodies["3 2"] = ("other", "accepted")
+            result = borrow_library_bodies.Result({})
+            borrow_library_bodies.count_generics(result, library, ["a.gti"], [run])
+            self.assertEqual(result.generic_unjudged.total(), 1)
+            self.assertFalse(result.unused)
+            self.assertTrue(result.problems)
+
     def test_missing_argument_facts_remain_unknown_even_beside_positive_instance(self):
         with tempfile.TemporaryDirectory() as folder:
             library = Path(folder)
