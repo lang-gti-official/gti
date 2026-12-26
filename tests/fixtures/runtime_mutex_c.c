@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 _Static_assert(sizeof(gti_mutex_slot_v1) == 64, "C slot size");
 _Static_assert(_Alignof(gti_mutex_slot_v1) == 8, "C slot alignment");
@@ -22,8 +23,21 @@ static const char *fault = "";
 
 int gti_test_mutex_init(pthread_mutex_t *mutex,
                         const pthread_mutexattr_t *attributes) {
+  // The default kind may let a second lock by the same thread return.
+  int kind = -1;
+  assert(attributes && pthread_mutexattr_gettype(attributes, &kind) == 0);
+  assert(kind == PTHREAD_MUTEX_NORMAL);
   return strcmp(fault, "init") == 0 ? 12
                                     : pthread_mutex_init(mutex, attributes);
+}
+int gti_test_mutexattr_init(pthread_mutexattr_t *attributes) {
+  return strcmp(fault, "attributes") == 0 ? 12
+                                          : pthread_mutexattr_init(attributes);
+}
+int gti_test_mutexattr_settype(pthread_mutexattr_t *attributes, int kind) {
+  return strcmp(fault, "kind") == 0
+             ? 22
+             : pthread_mutexattr_settype(attributes, kind);
 }
 int gti_test_mutex_destroy(pthread_mutex_t *mutex) {
   return strcmp(fault, "destroy") == 0 ? 22 : pthread_mutex_destroy(mutex);
@@ -45,9 +59,37 @@ static void *increment(void *unused) {
   return 0;
 }
 
+static int locked, lockedAgain;
+
+static void *lockTwice(void *unused) {
+  (void)unused;
+  assert(gti_rt_mutex_lock_v1(&slots[1]) == 0);
+  __atomic_store_n(&locked, 1, __ATOMIC_RELEASE);
+  (void)gti_rt_mutex_lock_v1(&slots[1]);
+  __atomic_store_n(&lockedAgain, 1, __ATOMIC_RELEASE);
+  return 0;
+}
+
+// The thread stays blocked until the process ends.
+static void secondLockBlocks(void) {
+  const struct timespec moment = {0, 1000000}, pause = {0, 300000000};
+  pthread_t thread;
+  gti_rt_mutex_initialize_v1(&slots[1]);
+  assert(pthread_create(&thread, 0, lockTwice, 0) == 0);
+  assert(pthread_detach(thread) == 0);
+  while (!__atomic_load_n(&locked, __ATOMIC_ACQUIRE))
+    nanosleep(&moment, 0);
+  nanosleep(&pause, 0);
+  assert(!__atomic_load_n(&lockedAgain, __ATOMIC_ACQUIRE));
+}
+
 int main(int argc, char **argv) {
   if (argc > 1)
     fault = argv[1];
+  if (strcmp(fault, "second") == 0) {
+    secondLockBlocks();
+    return 0;
+  }
   void (*initialize)(gti_mutex_slot_v1 *) = gti_rt_mutex_initialize_v1;
   void (*destroy)(gti_mutex_slot_v1 *) = gti_rt_mutex_destroy_v1;
   uint32_t (*lock)(gti_mutex_slot_v1 *) = gti_rt_mutex_lock_v1;
