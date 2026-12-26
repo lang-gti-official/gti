@@ -920,6 +920,49 @@ BESIDE_UNSAFE = frozenset((
 UNRELATED = "unsafe { free(nullptr); }"
 
 
+def _body_header_suffix(header: str) -> bool:
+    """Recognize the generated function suffix without regex backtracking.
+
+    Each candidate stops at the next parenthesis unless a requires-clause
+    completes the match, so all failed scans together are linear in the header.
+    """
+    size = len(header)
+
+    def space(at: int) -> int:
+        while at < size and header[at].isspace():
+            at += 1
+        return at
+
+    def requires(at: int) -> bool:
+        return (header.startswith("requires", at) and at + 8 < size
+                and header[at + 8].isspace())
+
+    for close, char in enumerate(header):
+        if char != ")":
+            continue
+        at = close + 1
+        while True:
+            at = space(at)
+            modifier = next((word for word in ("mut", "override", "const", "&&", "&")
+                             if header.startswith(word, at)), None)
+            if modifier is None:
+                break
+            at += len(modifier)
+        if at == size or requires(at):
+            return True
+        if not header.startswith("->", at):
+            continue
+        at = space(at + 2)
+        start = at
+        while at < size and header[at] not in "()":
+            if at > start and header[at - 1].isspace() and requires(at):
+                return True
+            at += 1
+        if at == size and at > start:
+            return True
+    return False
+
+
 def beside_unsafe(source: str) -> str:
     """The program with an `unsafe` block that touches nothing at the start of every body.
 
@@ -932,8 +975,7 @@ def beside_unsafe(source: str) -> str:
         header = re.split(r"[;{}]", source[start:at])[-1].strip()
         header = re.sub(r"^(?:\w+:\s+)?(?://[^\n]*\s+)*", "", header)
         body = (header.count("(") == header.count(")")
-                and re.search(r"\)(?:\s*(?:mut|override|const|&&?))*(?:\s*->\s*[^()]+)?"
-                              r"(?:\s*requires\s.*)?$", header, re.S)
+                and _body_header_suffix(header)
                 and not re.match(r"(?:else\s+)?(?:if|for|while|switch|case|constexpr)\b", header))
         parts.append(source[start:at + 1] + (f" {UNRELATED}" if body else ""))
         start = at + 1
