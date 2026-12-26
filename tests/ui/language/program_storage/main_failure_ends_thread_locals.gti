@@ -1,4 +1,4 @@
-// After a failure in main its locals end first, then the main thread's thread_local values.
+// After a failure in main its locals end, then the main thread's thread_local values.
 //@ run-fail
 //@ exit-code: 70
 //@ stdout: local ends

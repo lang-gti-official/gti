@@ -1,4 +1,4 @@
-// After a failure in main, a second one in a thread_local's destructor ends the program at once.
+// After a failure in main, one in a thread_local's destructor ends the program; the other value doesn't end.
 //@ run-fail
 //@ exit-code: 70
 //@ stdout: local ends

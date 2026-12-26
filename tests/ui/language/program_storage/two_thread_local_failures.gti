@@ -1,4 +1,4 @@
-// A thread_local value whose destructor fails doesn't keep the other one from ending.
+// After main returned, a thread_local's failing destructor doesn't keep the next one from running.
 //@ run-fail
 //@ exit-code: 70
 //@ stdout: local ends
