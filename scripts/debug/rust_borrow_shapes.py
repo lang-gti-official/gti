@@ -6203,6 +6203,374 @@ OPERATORS = Group(
     (Shape("declared_operator", declared_operators()), Shape("call_form", call_forms())))
 
 
+# Closures of the program that the library calls. Rust's functions have the same signatures as GTI's, so that what
+# a closure may do with its arguments is the same. By algorithm: the closure's parameters and result, the condition
+# on them with `limit`, an argument that is an element, and the call with `act`; the same in Rust.
+LIBRARY_CALLS = {
+    "sort": (("int& l, int& r", "bool", "l < r + limit", "l", "std::sort(v, std::move(act));"),
+             ("l: &i32, r: &i32", "bool", "*l < *r + *limit", "l", "sort(&mut v, act);"),
+             "fn sort<F: FnMut(&i32, &i32) -> bool>(v: &mut Vec<i32>, mut f: F) { if f(&v[0], &v[1]) { v.swap(0, 1); } }"),
+    "remove_if": (("int& l", "bool", "l > limit", "l", "[[discard]] std::remove_if(v, std::move(act));"),
+                  ("l: &i32", "bool", "*l > *limit", "l", "let _ = remove_if(&mut v, act);"),
+                  "fn remove_if<F: FnMut(&i32) -> bool>(v: &mut Vec<i32>, mut f: F) -> usize { v.retain(|x| !f(x)); v.len() }"),
+    "erase_if": (("int& l", "bool", "l > limit", "l", "std::erase_if(v, std::move(act));"),
+                 ("l: &i32", "bool", "*l > *limit", "l", "erase_if(&mut v, act);"),
+                 "fn erase_if<F: FnMut(&i32) -> bool>(v: &mut Vec<i32>, mut f: F) { v.retain(|x| !f(x)); }"),
+    "any_of": (("int& l", "bool", "l > limit", "l", "[[discard]] std::any_of(v, std::move(act));"),
+               ("l: &i32", "bool", "*l > *limit", "l", "let _ = any_of(&v, act);"),
+               "fn any_of<'a, F: FnMut(&'a i32) -> bool>(v: &'a Vec<i32>, mut f: F) -> bool { for x in v { if f(x) { return true; } } false }"),
+    "count_if": (("int& l", "bool", "l > limit", "l", "[[discard]] std::count_if(v, std::move(act));"),
+                 ("l: &i32", "bool", "*l > *limit", "l", "let _ = count_if(&v, act);"),
+                 "fn count_if<'a, F: FnMut(&'a i32) -> bool>(v: &'a Vec<i32>, mut f: F) -> usize { let mut n = 0; for x in v { if f(x) { n += 1; } } n }"),
+    "for_each": (("int& l", "void", "got = l + limit", "l", "[[discard]] std::for_each(v, std::move(act));"),
+                 ("l: &i32", "()", "got = *l + *limit", "l", "for_each(&v, act);"),
+                 "fn for_each<'a, F: FnMut(&'a i32)>(v: &'a Vec<i32>, mut f: F) { for x in v { f(x); } }"),
+    "find_if": (("int& l", "bool", "l > limit", "l", "[[discard]] std::find_if(v.begin(), v.end(), std::move(act));"),
+                ("l: &i32", "bool", "*l > *limit", "l", "let _ = find_if(&v, act);"),
+                "fn find_if<'a, F: FnMut(&'a i32) -> bool>(v: &'a Vec<i32>, mut f: F) -> Option<&'a i32> { for x in v { if f(x) { return Some(x); } } None }"),
+    "transform": (("int& l", "int", "l + limit", "l", "mut std::vector<int> to{};\n  std::transform(v, to, std::move(act));"),
+                  ("l: &i32", "i32", "*l + *limit", "l", "let mut to = Vec::new();\n  transform(&v, &mut to, act);"),
+                  "fn transform<'a, F: FnMut(&'a i32) -> i32>(v: &'a Vec<i32>, to: &mut Vec<i32>, mut f: F) { for x in v { to.push(f(x)); } }"),
+}
+
+
+def library_calls_closure() -> tuple[Route, ...]:
+    """A closure that the library calls: what it captured changes first, it keeps an element, or it changes the list."""
+    routes = []
+    imports = ("std.algorithm", "std.functional", "std.utility", "std.vector")
+    make = ("mut std::vector<int> v{};\n  v.push_back(3);\n  v.push_back(1);\n  mut int limit = 1;",
+            "let mut v = vec![3, 1];\n  let mut limit = 1;")
+    for name, (gti, rust, helper) in LIBRARY_CALLS.items():
+        functions = ("class At<lifetime a> { public: int&<a> at; At(int&<a> at) : at(at) {} };",
+                     f"struct At<'a> {{ at: &'a i32 }}\n{helper}"
+                     + ("\nfn keep<'a, R, F: FnMut(&'a i32) -> R>(f: F) -> F { f }" if "'a" in helper else ""))
+
+        def closure(captures: str, before: tuple[str, str], condition: bool) -> tuple[str, str]:
+            texts = []
+            for i, (parameters, result, test, _, _) in enumerate((gti, rust)):
+                last = test if condition else {"bool": "true", "int": "1", "i32": "1", "void": "", "()": ""}[result]
+                if i and condition:
+                    last = last.replace("*limit", "*bound")
+                texts.append(f"{'mut ' if 'mut' in captures else ''}auto act = [{captures}]({parameters}) -> {result} {{ {before[0]}{'' if result == 'void' else 'return '}{last}{';' if last else ''} }};"
+                             if not i else f"let act = |{parameters}| -> {result} {{ {before[1]}{last}{';' if result == '()' and last else ''} }};")
+            return texts[0], texts[1]
+        seen = name == "for_each"
+        first = tuple("\n  mut int got = 0;" if seen and not i else "\n  let mut got = 0;" if seen else "" for i in (0, 1))
+        act = closure("&limit" + (", mut &got" if seen else ""), ("", ""), True)
+        routes += scene("library_calls_closure", f"{name}_captured", functions, (
+            f"{make[0]}{first[0]}\n  {act[0]}", f"{make[1]}{first[1]}\n  let bound = &limit;\n  {act[1]}"),
+            (f"{gti[4]}\n  int n = 1;", f"{rust[4]}\n  let n = 1;"), ("limit = 2;", "limit = 2;"), imports)
+        # What the closure keeps outlives the call. An element may only be kept if the algorithm just reads the list.
+        reads = "'a" in helper
+        if reads:
+            act = closure("mut &all", ("all.push_back(At(l)); ", "all.push(At { at: l }); "), False)
+            # An annotated parameter would take every lifetime in Rust, and `keep` lets the closure name the list's.
+            act = act[0], act[1].replace("let act = |l: &i32|", "let act = keep(|l|").replace(" };", " });")
+            routes += scene("library_calls_closure", f"{name}_keeps_element", functions, (
+                f"{make[0]}\n  mut std::vector<At<_>> all{{}};\n  {act[0]}\n  {gti[4]}", f"{make[1]}\n  let mut all: Vec<At> = Vec::new();\n  {act[1]}\n  {rust[4]}"),
+                ("int n = all[0u64].at - 2;", "let n = *all[0].at - 2;"), ("v.push_back(2);", "v.push(2);"), imports)
+        for wrong in (False, True):
+            kept = (("mut std::vector<At<_>> all{};", "all.push_back(At(l)); "), ("let mut all: Vec<At> = Vec::new();", "all.push(At { at: l }); ")) if wrong else (
+                ("mut std::vector<int> all{};", "all.push_back(l); "), ("let mut all: Vec<i32> = Vec::new();", "all.push(*l); "))
+            act = closure("mut &all", (kept[0][1], kept[1][1]), False)
+            if not (reads and wrong):
+                routes.append(library_call(f"{name}_{'keeps_element' if wrong else 'keeps_copy'}", functions, imports, wrong, f"{name}_keeps_copy", (
+                    f"{make[0]}\n  {kept[0][0]}\n  {act[0]}\n  {gti[4]}\n  int n = all.size() > 9u64 ? 2 : 1;",
+                    f"{make[1]}\n  {kept[1][0]}\n  {act[1]}\n  {rust[4]}\n  let n = if all.len() > 9 {{ 2 }} else {{ 1 }};")))
+            other = "v" if wrong else "w"
+            act = closure(f"mut &{other}", (f"{other}.push_back(7); ", f"{other}.push(7); "), False)
+            routes.append(library_call(f"{name}_changes_{'its_list' if wrong else 'other_list'}", functions, imports, wrong, f"{name}_changes_other_list", (
+                f"{make[0]}\n  mut std::vector<int> w{{}};\n  {act[0]}\n  {gti[4]}\n  int n = 1;",
+                f"{make[1]}\n  let mut w: Vec<i32> = Vec::new();\n  {act[1]}\n  {rust[4]}\n  let n = 1;")))
+    return tuple(routes)
+
+
+def library_call(name: str, functions: tuple[str, str], imports, wrong: bool, twin: str, body: tuple[str, str],
+                 shape: str = "library_calls_closure") -> Route:
+    return variant(name, T(*functions), NONE, T(*body), Pair("n", "n"), None, repeatable=False, inner=True, never=wrong,
+                   owners=("int",), holders=ONE, imports=imports, twin=f"{shape}.{twin}" if wrong else "")
+
+
+# A closure that borrows a part of an object, and what then happens to the object.
+SHELF = ("class At<lifetime a> { public: int&<a> at; At(int&<a> at) : at(at) {} };\n"
+         "class Shelf {\npublic:\n  mut int n = 1;\n  mut std::vector<int> list{};\n  Shelf() { this.list.push_back(1); }\n"
+         "  int& get() { return this.n; }\n  mut int& slot() mut { return this.n; }\n  At<this> view() { return At<_>(this.n); }\n"
+         "  void set() mut { this.n = 2; this.list.push_back(2); }\n"
+         "  int ask<F>(F& act) { int k = act(); return k + this.n - 1; }\n  int change<F>(F& act) mut { this.n = 2; return act(); }\n};\n"
+         "int late<F>(F& act, mut Shelf& shelf) { shelf.set(); return act(); }",
+         "struct At<'a> { at: &'a i32 }\nstruct Shelf { n: i32, list: Vec<i32> }\nimpl Shelf {\n"
+         "  fn new() -> Self { Shelf { n: 1, list: vec![1] } }\n  fn get(&self) -> &i32 { &self.n }\n"
+         "  fn slot(&mut self) -> &mut i32 { &mut self.n }\n  fn view(&self) -> At<'_> { At { at: &self.n } }\n"
+         "  fn set(&mut self) { self.n = 2; self.list.push(2); }\n"
+         "  fn ask<F: Fn() -> i32>(&self, act: &F) -> i32 { act() + self.n - 1 }\n"
+         "  fn change<F: Fn() -> i32>(&mut self, act: &F) -> i32 { self.n = 2; act() }\n}\n"
+         "fn late<F: Fn() -> i32>(act: &F, shelf: &mut Shelf) -> i32 { shelf.set(); act() }")
+SHELVES = ("mut Shelf shelf{};\n  mut Shelf other{};", "let mut shelf = Shelf::new();\n  let mut other = Shelf::new();")
+# What the closure takes: a statement before it, its capture and its result, then the same in Rust.
+SHELF_PARTS = {
+    "field": (("int& at = shelf.n;", "&at", "at"), ("let at = &shelf.n;", "*at")),
+    "getter": (("int& at = shelf.get();", "&at", "at"), ("let at = shelf.get();", "*at")),
+    "element": (("int& at = shelf.list[0u64];", "&at", "at"), ("let at = &shelf.list[0];", "*at")),
+    "view": (("At<_> at = shelf.view();", "&at", "at.at"), ("let at = shelf.view();", "*at.at")),
+    "view_by_value": (("At<_> at = shelf.view();", "at", "at.at"), ("let at = shelf.view();", "*at.at")),
+    "object": (("", "&shelf", "shelf.n"), ("", "shelf.n")),
+    "slot": (("mut int& at = shelf.slot();", "mut &at", "at"), ("let at = shelf.slot();", "*at")),
+}
+SHELF_EVENTS = {
+    "set": ("shelf.set();", "shelf.set();"),
+    "written": ("shelf.n = 2;", "shelf.n = 2;"),
+    "replaced": ("shelf = Shelf();", "shelf = Shelf::new();"),
+    "moved": ("Shelf gone = std::move(shelf);", "let _gone = shelf;"),
+}
+
+
+def closure_over_storage() -> tuple[Route, ...]:
+    """A closure borrows an object's own storage, and the object changes, moves, or goes with the closure into a call."""
+    routes = []
+    imports = ("std.utility", "std.vector")
+    for part, (gti, rust) in SHELF_PARTS.items():
+        made = tuple("\n  ".join(filter(None, (SHELVES[i], *lines))) for i, lines in enumerate((
+            (gti[0], f"auto act = [{gti[1]}]() -> int {{ return {gti[2]}; }};"), (rust[0], f"let act = || -> i32 {{ {rust[1]} }};"))))
+        shelf = SHELF
+        if part == "slot":
+            # A closure that writes is called through a `mut` reference.
+            shelf = SHELF[0].replace("F& act", "mut F& act"), SHELF[1].replace("Fn() -> i32", "FnMut() -> i32").replace("act: &F", "act: &mut F")
+            made = made[0].replace("auto act", "mut auto act"), made[1].replace("let act", "let mut act")
+        for event, change in SHELF_EVENTS.items():
+            routes += scene("closure_over_storage", f"{part}_{event}", shelf, made, ("int n = act();", "let n = act();"), change, imports)
+        for name, wrong, call in (
+                ("late", True, ("late(act, shelf)", "late(&act, &mut shelf)")), ("late", False, ("late(act, other)", "late(&act, &mut other)")),
+                ("change", True, ("shelf.change(act)", "shelf.change(&act)")), ("change", False, ("other.change(act)", "other.change(&act)")),
+                *(() if part == "slot" else (("ask", None, ("shelf.ask(act)", "shelf.ask(&act)")),))):
+            if part == "slot":
+                call = call[0], call[1].replace("&act", "&mut act")
+            routes.append(library_call(f"{part}_{name}{'' if wrong is None else '_itself' if wrong else '_other'}", shelf, imports, bool(wrong),
+                                       f"{part}_{name}_other", (f"{made[0]}\n  int n = {call[0]};", f"{made[1]}\n  let n = {call[1]};"), "closure_over_storage"))
+    return tuple(routes)
+
+
+# A class with two interfaces, and an interface that extends another one.
+def interfaces(way: str) -> tuple[Route, ...]:
+    both = {"two": ("public First, public Second", "interface Second { int& second(); void write() mut; };",
+                    "trait Second { fn second(&self) -> &i32; fn write(&mut self); }"),
+            "chain": ("public Second", "interface Second : public First { int& second(); void write() mut; };",
+                      "trait Second: First { fn second(&self) -> &i32; fn write(&mut self); }")}[way]
+    functions = (
+        f"interface First {{ int& first(); }};\n{both[1]}\nclass Both<lifetime a> : {both[0]} {{\n  int&<a> at;\n  mut int own = 1;\npublic:\n"
+        "  Both(int&<a> at) : at(at) {}\n  int& first() override { return this.at; }\n  int& second() override { return this.own; }\n"
+        "  void write() mut override { this.own = 2; }\n};\nint& ask_first(First& x) { return x.first(); }\nint& ask_second(Second& x) { return x.second(); }",
+        f"trait First {{ fn first(&self) -> &i32; }}\n{both[2]}\nstruct Both<'a> {{ at: &'a i32, own: i32 }}\n"
+        "impl<'a> First for Both<'a> { fn first(&self) -> &i32 { self.at } }\n"
+        "impl<'a> Second for Both<'a> { fn second(&self) -> &i32 { &self.own } fn write(&mut self) { self.own = 2; } }\n"
+        "fn ask_first(x: &dyn First) -> &i32 { x.first() }\nfn ask_second(x: &dyn Second) -> &i32 { x.second() }")
+    make = ("mut int num = 1;\n  mut Both<_> both{num};", "let mut num = 1;\n  let mut both = Both { at: &num, own: 1 };")
+    ways = {
+        "object": (("int& kept = both.{};", "let kept = both.{};"), ("first", "second")),
+        "first": (("First& face = both;\n  int& kept = face.{};", "let face: &dyn First = &both;\n  let kept = face.{};"), ("first",)),
+        "second": (("Second& face = both;\n  int& kept = face.{};", "let face: &dyn Second = &both;\n  let kept = face.{};"),
+                   ("second", "first") if way == "chain" else ("second",)),
+        "function": (("int& kept = ask_{}(both);", "let kept = ask_{}(&both);"), ("first", "second")),
+    }
+    if way == "chain":
+        ways["up"] = (("Second& high = both;\n  First& face = high;\n  int& kept = face.{};",
+                       "let high: &dyn Second = &both;\n  let face: &dyn First = high;\n  let kept = face.{};"), ("first",))
+    routes = []
+    for name, (texts, methods) in ways.items():
+        for method in methods:
+            said = method if name == "function" else f"{method}()"
+            for event, change in (("owner_written", ("num = 2;", "num = 2;")), ("object_written", ("both.write();", "both.write();")),
+                                  ("object_moved", ("Both<_> gone = std::move(both);", "let _gone = both;"))):
+                routes += scene(f"{way}_interfaces", f"{name}_{method}_{event}", functions,
+                                tuple(f"{make[i]}\n  {texts[i].replace('{}', said)}" for i in (0, 1)),
+                                ("int n = kept;", "let n = *kept;"), change)
+    # A write through one interface while the other one lends.
+    for seen, method in (("First", "first"), ("Second", "second")):
+        routes += scene(f"{way}_interfaces", f"{method}_lent_written_through_second", functions,
+                        (f"{make[0]}\n  {seen}& face = both;\n  int& kept = face.{method}();", f"{make[1]}\n  let face: &dyn {seen} = &both;\n  let kept = face.{method}();"),
+                        ("int n = kept;", "let n = *kept;"), ("mut Second& other = both;\n  other.write();", "let other: &mut dyn Second = &mut both;\n  other.write();"))
+    return tuple(routes)
+
+
+def interface_sinks() -> tuple[Route, ...]:
+    """The second interface, or the one that is extended, takes the borrow and keeps it."""
+    routes = []
+    for way, (gti, rust) in {
+        "two": (("interface Counts { int count(); };\ninterface Keeps<lifetime a> { void keep(int&<a> x) mut; };", "public Counts, public Keeps<a>"),
+                "trait Counts { fn count(&self) -> i32; }\ntrait Keeps<'a> { fn keep(&mut self, x: &'a i32); }"),
+        "chain": (("interface Counts { int count(); };\ninterface Keeps<lifetime a> : public Counts { void keep(int&<a> x) mut; };", "public Keeps<a>"),
+                  "trait Counts { fn count(&self) -> i32; }\ntrait Keeps<'a>: Counts { fn keep(&mut self, x: &'a i32); }")}.items():
+        functions = (
+            f"class At<lifetime a> {{ public: int&<a> at; At(int&<a> at) : at(at) {{}} }};\n{gti[0]}\n"
+            f"class List<lifetime a> : {gti[1]} {{\npublic:\n  mut std::vector<At<a>> all{{}};\n  List() {{}}\n"
+            "  int count() override { return this.all[0u64].at; }\n  void keep(int&<a> x) mut override { this.all.push_back(At<a>(x)); }\n};\n"
+            "void give<lifetime a>(mut Keeps<a>& to, int&<a> x) { to.keep(x); }",
+            f"struct At<'a> {{ at: &'a i32 }}\n{rust}\nstruct List<'a> {{ all: Vec<At<'a>> }}\n"
+            "impl<'a> Counts for List<'a> { fn count(&self) -> i32 { *self.all[0].at } }\n"
+            "impl<'a> Keeps<'a> for List<'a> { fn keep(&mut self, x: &'a i32) { self.all.push(At { at: x }); } }\n"
+            "fn give<'a>(to: &mut dyn Keeps<'a>, x: &'a i32) { to.keep(x); }")
+        make = ("mut int num = 1;\n  mut List<_> list{};", "let mut num = 1;\n  let mut list = List { all: Vec::new() };")
+        for name, store in (("object", ("list.keep(num);", "list.keep(&num);")),
+                            ("interface", ("{ mut Keeps<_>& to = list; to.keep(num); }", "{ let to: &mut dyn Keeps = &mut list; to.keep(&num); }")),
+                            ("function", ("give(list, num);", "give(&mut list, &num);"))):
+            for use, read in (("object", ("int n = list.count();", "let n = list.count();")),
+                              ("interface", ("Counts& face = list;\n  int n = face.count();", "let face: &dyn Counts = &list;\n  let n = face.count();"))):
+                routes += scene("interface_sinks", f"{way}_{name}_{use}", functions, tuple(f"{make[i]}\n  {store[i]}" for i in (0, 1)),
+                                read, ("num = 2;", "num = 2;"), ("std.vector",))
+    return tuple(routes)
+
+
+# A conformance block whose functions lend what they get, or keep it.
+CONFORMS = ("class At<lifetime a> { public: int&<a> at; At(int&<a> at) : at(at) {} };\n"
+            "concept named<T> {\n  int&<a> number<lifetime a>(T&<a> value);\n  mut int&<a> slot<lifetime a>(mut T&<a> value);\n  void keep<lifetime a>(T&<a> value, mut std::vector<At<a>>& all);\n};\n"
+            "class Home { public: mut int n = 1; mut int m = 1; Home() = default; };\n"
+            "for concept named<Home> {\n  int&<a> number<lifetime a>(Home&<a> value) { return value.n; }\n  mut int&<a> slot<lifetime a>(mut Home&<a> value) { return value.n; }\n"
+            "  void keep<lifetime a>(Home&<a> value, mut std::vector<At<a>>& all) { all.push_back(At<a>(value.n)); }\n};\n"
+            "int&<a> number_of<T, lifetime a>(T&<a> value) requires named<T> { return named<T>::number(value); }\n"
+            "mut int&<a> spot<T, lifetime a>(mut T&<a> value) requires named<T> { return named<T>::slot(value); }\n"
+            "void fill<T, lifetime a>(T&<a> value, mut std::vector<At<a>>& all) requires named<T> { named<T>::keep(value, all); }",
+            "struct At<'a> { at: &'a i32 }\ntrait Named {\n  fn number(&self) -> &i32;\n  fn slot(&mut self) -> &mut i32;\n  fn keep<'a>(&'a self, all: &mut Vec<At<'a>>);\n}\n"
+            "struct Home { n: i32, m: i32 }\nimpl Named for Home {\n  fn number(&self) -> &i32 { &self.n }\n  fn slot(&mut self) -> &mut i32 { &mut self.n }\n"
+            "  fn keep<'a>(&'a self, all: &mut Vec<At<'a>>) { all.push(At { at: &self.n }); }\n}\n"
+            "fn number_of<T: Named>(value: &T) -> &i32 { value.number() }\nfn spot<T: Named>(value: &mut T) -> &mut i32 { value.slot() }\n"
+            "fn fill<'a, T: Named>(value: &'a T, all: &mut Vec<At<'a>>) { value.keep(all); }")
+
+
+def conformance() -> tuple[Route, ...]:
+    routes = []
+    make = ("mut Home home{};", "let mut home = Home { n: 1, m: 1 };")
+    for way, (number, slot, keep) in {
+        "generic": (("number_of(home)", "number_of(&home)"), ("spot(home)", "spot(&mut home)"), ("fill(home, all)", "fill(&home, &mut all)")),
+        "named": (("named<Home>::number(home)", "home.number()"), ("named<Home>::slot(home)", "home.slot()"), ("named<Home>::keep(home, all)", "home.keep(&mut all)"))}.items():
+        for kind, made, use in (
+                ("number", (f"int& kept = {number[0]};", f"let kept = {number[1]};"), ("int n = kept;", "let n = *kept;")),
+                ("slot", (f"mut int& kept = {slot[0]};", f"let kept = {slot[1]};"), ("kept = 1;\n  int n = 1;", "*kept = 1;\n  let n = 1;")),
+                ("keep", (f"mut std::vector<At<_>> all{{}};\n  {keep[0]};", f"let mut all: Vec<At> = Vec::new();\n  {keep[1]};"),
+                 ("int n = all[0u64].at;", "let n = *all[0].at;"))):
+            for event, change in (("written", ("home.n = 2;", "home.n = 2;")), ("other_field", ("home.m = 2;", "home.m = 2;")),
+                                  ("moved", ("Home gone = std::move(home);", "let _gone = home;"))):
+                routes += scene("conformance", f"{way}_{kind}_{event}", CONFORMS, tuple(f"{make[i]}\n  {made[i]}" for i in (0, 1)), use, change, ("std.utility", "std.vector"))
+    return tuple(routes)
+
+
+# Two `mut` borrows of different parts from one call.
+HALVES = ("struct Halves<lifetime a> { mut int&<a> l; mut int&<a> r; Halves(mut int&<a> l, mut int&<a> r) : l(l), r(r) {} };\n"
+          "class Two {\npublic:\n  mut int left = 1;\n  mut int right = 2;\n  Two() = default;\n  Halves<this> split() mut { return Halves<_>(this.left, this.right); }\n};\n"
+          "Halves<a> split<lifetime a>(mut Two&<a> two) { return Halves<a>(two.left, two.right); }\n"
+          "void swap_parts(mut int& l, mut int& r) { int k = l; l = r; r = k; }",
+          "struct Halves<'a> { l: &'a mut i32, r: &'a mut i32 }\nstruct Two { left: i32, right: i32 }\n"
+          "impl Two { fn split(&mut self) -> Halves<'_> { Halves { l: &mut self.left, r: &mut self.right } } }\n"
+          "fn split<'a>(two: &'a mut Two) -> Halves<'a> { Halves { l: &mut two.left, r: &mut two.right } }\n"
+          "fn swap_parts(l: &mut i32, r: &mut i32) { std::mem::swap(l, r); }")
+
+
+def disjoint_halves() -> tuple[Route, ...]:
+    routes = []
+    make = ("mut Two two{};", "let mut two = Two { left: 1, right: 2 };")
+    for way, call in {"function": ("split(two)", "split(&mut two)"), "method": ("two.split()", "two.split()")}.items():
+        for use, texts in {
+            "both_written": ("both.l = 1;\n  both.r = 1;\n  int n = 1;", "*both.l = 1;\n  *both.r = 1;\n  let n = 1;"),
+            "swapped": ("swap_parts(both.l, both.r);\n  int n = 1;", "swap_parts(both.l, both.r);\n  let n = 1;"),
+            "taken_apart": ("mut int& l = both.l;\n  mut int& r = both.r;\n  l = 1;\n  r = 1;\n  int n = 1;",
+                            "let l = &mut *both.l;\n  let r = &mut *both.r;\n  *l = 1;\n  *r = 1;\n  let n = 1;")}.items():
+            for event, change in (("left_written", ("two.left = 3;", "two.left = 3;")), ("right_read", ("int seen_right = two.right;", "let _seen_right = two.right;")),
+                                  ("split_again", (f"mut Halves<_> again = {call[0]};\n  again.l = 1;", f"let again = {call[1]};\n  *again.l = 1;"))):
+                routes += scene("disjoint_halves", f"{way}_{use}_{event}", HALVES, (f"{make[0]}\n  mut Halves<_> both = {call[0]};", f"{make[1]}\n  let both = {call[1]};"), texts, change)
+        for wrong in (False, True):
+            routes.append(library_call(f"{way}_{'same' if wrong else 'other'}_half_twice", HALVES, ("std.utility",), wrong, f"{way}_other_half_twice", (
+                f"{make[0]}\n  mut Halves<_> both = {call[0]};\n  swap_parts(both.l, both.{'l' if wrong else 'r'});\n  int n = 1;",
+                f"{make[1]}\n  let both = {call[1]};\n  swap_parts(both.l, both.{'l' if wrong else 'r'});\n  let n = 1;"), "disjoint_halves"))
+    # The function lends one part twice.
+    for wrong in (False, True):
+        part = "left" if wrong else "right"
+        routes.append(library_call(f"{'same' if wrong else 'other'}_part_in_the_body", (
+            f"{HALVES[0]}\nHalves<a> bad<lifetime a>(mut Two&<a> two) {{ return Halves<a>(two.left, two.{part}); }}",
+            f"{HALVES[1]}\nfn bad<'a>(two: &'a mut Two) -> Halves<'a> {{ Halves {{ l: &mut two.left, r: &mut two.{part} }} }}"), ("std.utility",), wrong, "other_part_in_the_body", (
+            f"{make[0]}\n  mut Halves<_> both = bad(two);\n  both.r = 1;\n  int n = 1;", f"{make[1]}\n  let both = bad(&mut two);\n  *both.r = 1;\n  let n = 1;"), "disjoint_halves"))
+    return tuple(routes)
+
+
+# `constexpr for` over the fields of a class. In Rust each step is written out.
+FIELDS = ("class At<lifetime a> { public: int&<a> at; At(int&<a> at) : at(at) {} };\nstruct Pair { mut int l; mut int r; Pair(int l, int r) : l(l), r(r) {} };",
+          "struct At<'a> { at: &'a i32 }\nstruct Pair { l: i32, r: i32 }")
+FILL_BY_FIELDS = ("\nvoid fill<lifetime a>(Pair&<a> x, mut std::vector<At<a>>& all) {\n  constexpr for (auto field : std::meta::fields_of<Pair>()) { all.push_back($(field.get(x))); }\n}",
+        "\nfn fill<'a>(x: &'a Pair, all: &mut Vec<At<'a>>) {\n  all.push(At { at: &x.l });\n  all.push(At { at: &x.r });\n}")
+
+
+def each_field() -> tuple[Route, ...]:
+    routes = []
+    make = ("mut Pair x{1, 2};\n  mut std::vector<At<_>> all{};", "let mut x = Pair { l: 1, r: 2 };\n  let mut all: Vec<At> = Vec::new();")
+    loop = "constexpr for (auto field : std::meta::fields_of<Pair>()) {{ {} }}"
+    imports = ("std.meta", "std.utility", "std.vector")
+
+    def steps(text: str) -> str:
+        return "\n  ".join(f"{{ {text.replace('$', part)} }}" for part in ("l", "r"))
+    for name, fill in {"function": ("fill(x, all);", "fill(&x, &mut all);"), "function_writes_lifetime": ("fill(x, all);", "fill(&x, &mut all);"),
+                       "body": (loop.format("all.push_back(At(field.get(x)));"), steps("all.push(At { at: &x.$ });"))}.items():
+        for event, change in (("written", ("x.l = 3;", "x.l = 3;")), ("written_in_loop", (loop.format("field.get_mut(x) = 3;"), steps("x.$ = 3;"))),
+                              ("moved", ("Pair gone = std::move(x);", "let _gone = x;"))):
+            functions = FIELDS if name == "body" else (FIELDS[0] + FILL_BY_FIELDS[0].replace("$", "At" if name == "function" else "At<a>"), FIELDS[1] + FILL_BY_FIELDS[1])
+            routes += scene("each_field", f"{name}_{event}", functions, tuple(f"{make[i]}\n  {fill[i]}" for i in (0, 1)), ("int n = all[0u64].at;", "let n = *all[0].at;"), change, imports)
+    for wrong in (False, True):
+        gti = "int k = field.get(x); " + ("all.push_back(At(k));" if wrong else "all.push_back(At(field.get(x)));")
+        rust = "let k = x.$; " + ("all.push(At { at: &k });" if wrong else "all.push(At { at: &x.$ });  let _ = k;")
+        routes.append(library_call(f"keeps_{'local' if wrong else 'field'}_of_a_step", FIELDS, imports, wrong, "keeps_field_of_a_step",
+                                   (f"{make[0]}\n  {loop.format(gti)}\n  int n = all[0u64].at;", f"{make[1]}\n  {steps(rust)}\n  let n = *all[0].at;"), "each_field"))
+        # A step writes to a field while a borrow made before the loop lives.
+        gti, rust = ("field.get_mut(x) = 1;", "x.$ = 1;")
+        read = (("int n = kept;", "let n = *kept;"), ("int n = 1;", "let n = 1;"))[not wrong]
+        routes.append(library_call(f"borrow_before_the_loop_{'read_after' if wrong else 'dropped'}", FIELDS, imports, wrong, "borrow_before_the_loop_dropped",
+                                   (f"{make[0]}\n  int& kept = x.l;\n  int k = kept;\n  {loop.format(gti)}\n  {read[0]}", f"{make[1]}\n  let kept = &x.l;\n  let _k = *kept;\n  {steps(rust)}\n  {read[1]}"), "each_field"))
+    return tuple(routes)
+
+
+# Other forms without a pair: a call that consumes its object, and aliases with lifetimes.
+def small_forms() -> tuple[Route, ...]:
+    routes = []
+    make = ("mut int num = 1;\n  mut int more = 1;", "let mut num = 1;\n  let mut more = 1;")
+    change = ("num = 2;", "num = 2;")
+    once = ("class Once<lifetime a> {\n  int&<a> at;\npublic:\n  Once(int&<a> at) : at(at) {}\n  int operator()() && { return this.at; }\n  int&<a> lend() && { return this.at; }\n};\n"
+            "int call<F>(F act) { return std::move(act)(); }",
+            "struct Once<'a> { at: &'a i32 }\nimpl<'a> Once<'a> { fn call(self) -> i32 { *self.at } fn lend(self) -> &'a i32 { self.at } }\nfn call(act: Once) -> i32 { act.call() }")
+    made = (f"{make[0]}\n  Once<_> once{{num}};", f"{make[1]}\n  let once = Once {{ at: &num }};")
+    for name, use in {"called": ("int n = std::move(once)();", "let n = once.call();"),
+                      "called_by_generic": ("int n = call(std::move(once));", "let n = call(once);")}.items():
+        routes += scene("small_forms", f"consumed_{name}", once, made, use, change)
+    routes += scene("small_forms", "consumed_lent", once, (f"{made[0]}\n  int& kept = std::move(once).lend();", f"{made[1]}\n  let kept = once.lend();"),
+                    ("int n = kept;", "let n = *kept;"), change)
+    # By alias: its declaration and use, the class behind it is the same.
+    held = ("class Held<lifetime a, T> { public: T&<a> at; Held(T&<a> at) : at(at) {} };\nclass Both<lifetime a, lifetime b> { public: int&<a> l; int&<b> r; Both(int&<a> l, int&<b> r) : l(l), r(r) {} };\n",
+            "struct Held<'a, T> { at: &'a T }\nstruct Both<'a, 'b> { l: &'a i32, r: &'b i32 }\n")
+    aliases = {
+        "generic": ("using Number<lifetime a> = Held<a, int>;", "type Number<'a> = Held<'a, i32>;"),
+        "alias_of_alias": ("using First<lifetime a> = Held<a, int>;\nusing Number<lifetime a> = First<a>;", "type First<'a> = Held<'a, i32>;\ntype Number<'a> = First<'a>;")}
+    for name, alias in aliases.items():
+        functions = tuple(held[i] + alias[i] + ("\nNumber<a> make_number<lifetime a>(int&<a> x) { return Number<a>(x); }", "\nfn make_number<'a>(x: &'a i32) -> Number<'a> { Number { at: x } }")[i] for i in (0, 1))
+        for way, texts in {"local": ("Number<_> kept{num};", "let kept: Number = Number { at: &num };"),
+                           "result": ("Number<_> kept = make_number(num);", "let kept = make_number(&num);")}.items():
+            routes += scene("small_forms", f"{name}_{way}", functions, tuple(f"{make[i]}\n  {texts[i]}" for i in (0, 1)), ("int n = kept.at;", "let n = *kept.at;"), change)
+    # An alias that swaps the lifetimes: which part of the result borrows which argument.
+    flipped = tuple(held[i] + ("using Flip<lifetime x, lifetime y> = Both<y, x>;\nFlip<a, b> flip<lifetime a, lifetime b>(int&<a> l, int&<b> r) { return Flip<a, b>(r, l); }",
+                               "type Flip<'x, 'y> = Both<'y, 'x>;\nfn flip<'a, 'b>(l: &'a i32, r: &'b i32) -> Flip<'a, 'b> { Both { l: r, r: l } }")[i] for i in (0, 1))
+    for wrong in (False, True):
+        part = "r" if wrong else "l"
+        routes.append(library_call(f"flipped_{'same' if wrong else 'other'}_part", flipped, ("std.utility",), wrong, "flipped_other_part", (
+            f"{make[0]}\n  int& kept = flip(num, more).{part};\n  num = 2;\n  int n = kept;", f"{make[1]}\n  let kept = flip(&num, &more).{part};\n  num = 2;\n  let n = *kept;"), "small_forms"))
+        swapped = tuple(text.replace("Flip<a, b>(r, l)", "Flip<a, b>(l, r)").replace("l: r, r: l", "l, r") if wrong else text for text in flipped)
+        routes.append(library_call(f"flipped_body_{'wrong' if wrong else 'right'}", swapped, ("std.utility",), wrong, "flipped_body_right", (
+            f"{make[0]}\n  int n = flip(num, more).l;", f"{make[1]}\n  let n = *flip(&num, &more).l;"), "small_forms"))
+    return tuple(routes)
+
+
+FORMS = Group(
+    "Forms that were only written by hand before. A closure that the library calls is `FnMut` over the same parameters; the Rust function "
+    "with the library's name does less, but has the same signature. A GTI closure has no written lifetimes, so the checker infers that one may keep an element; Rust's needs a "
+    "function that names the lifetime, here `keep`.",
+    (Shape("library_calls_closure", library_calls_closure()), Shape("closure_over_storage", closure_over_storage()),
+     Shape("two_interfaces", interfaces("two")), Shape("chain_interfaces", interfaces("chain")), Shape("interface_sinks", interface_sinks()),
+     Shape("conformance", conformance()), Shape("disjoint_halves", disjoint_halves()), Shape("small_forms", small_forms()),
+     Shape("each_field", each_field(), approximate="Rust has no loop over fields, so each step is written out")))
+
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
@@ -6219,6 +6587,7 @@ GROUPS: dict[str, Group] = {
     "own beside reference": OWN_BESIDE_REFERENCE,
     "constructor lifetime": CONSTRUCTOR_LIFETIMES,
     "static storage": STATIC_STORAGE, "global writers": GLOBAL_WRITERS,
+    "written forms": FORMS,
     "kept task": Group(
         "A task that is kept borrows what its call borrowed until `await`. A Rust future does the same, although it starts later and a "
         "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",
