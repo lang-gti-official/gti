@@ -8240,9 +8240,9 @@ operandProtectedPlaces(const MirBody &body, const MirOperand &operand) {
   std::vector<MirPlaceId> result;
   const auto retainLoan = [&](MirLoanId id) {
     const auto sources = mirLoanProtectedSources(body, id);
-    if (sources.empty())
+    if (!sources || sources->empty())
       return false;
-    appendUnique(result, sources);
+    appendUnique(result, *sources);
     return true;
   };
   const MirOperand *source = &operand;

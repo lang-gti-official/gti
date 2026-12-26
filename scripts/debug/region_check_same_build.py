@@ -163,8 +163,9 @@ def main() -> int:
             ):
                 lost = there - here
                 new = here - there
-                # An artifact build leaves out the copies of a library class's
-                # field initializers, and what only they call.
+                # A build does not compile the library's constructors that
+                # nothing calls, nor field initializers and methods that only
+                # they need.
                 if not new and all(verdict == "accepted" for _, verdict in lost):
                     print(f"    {step}: verdicts agree, {sum(lost.values())} only apart")
                     continue
