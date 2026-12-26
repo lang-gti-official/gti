@@ -312,6 +312,14 @@
    "valid_twin": "refused"
   },
   {
+   "program": "pointer_result_captured_text",
+   "code": "GTI-S2045",
+   "message": "cannot be returned through a GTI invocation pointer",
+   "without": "The compiler can't build HIR, so there is no verdict.",
+   "needs": "a verdict of the new checker on the conversion of a closure to a pointer, because the text comes from a capture",
+   "valid_twin": "refused"
+  },
+  {
    "program": "pointer_result_class",
    "code": "GTI-S2093",
    "message": "A signature-erased borrowed-state result needs a result-origin contract",

@@ -798,8 +798,7 @@
    "text": "Cannot upcast shared ownership from '|' to '|'; the target must be a public base.",
    "class": "stays",
    "rule": "types",
-   "about": "Only the library can write this.",
-   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+   "about": "Only the library can write this."
   },
   {
    "code": "GTI-S2018",
@@ -823,8 +822,7 @@
    "text": "Shared-owner upcast target '|' must have polymorphic destruction.",
    "class": "stays",
    "rule": "types",
-   "about": "Only the library can write this.",
-   "test": "ownership/owners_and_storage/polymorphic_unique_owner_upcast_2.gti"
+   "about": "Only the library can write this."
   },
   {
    "code": "GTI-S2018",
@@ -1902,16 +1900,13 @@
    "code": "GTI-S2045",
    "function": "analyzeFunctionPointerCall",
    "text": "An owner-dependent c_string|A dynamic std::string_view| cannot be returned through a GTI invocation pointer in the single-owner |text-borrow model.|view model.",
-   "class": "goes",
+   "class": "unclear",
    "rule": "borrows",
    "verdicts": {
-    "rejected": 29,
-    "rejected elsewhere": 4,
-    "accepted": 13,
-    "unsupported": 1,
-    "internal error": 2,
-    "stopped earlier": 1
-   }
+    "internal error": 1
+   },
+   "pair": "pointer_result_captured_text",
+   "about": "Stays until the checker judges what a call through a pointer returns. The text comes from a capture, which the signature of the pointer does not show."
   },
   {
    "code": "GTI-S2045",
@@ -2103,7 +2098,7 @@
     "rejected elsewhere": 4,
     "accepted": 13,
     "unsupported": 1,
-    "internal error": 2,
+    "internal error": 1,
     "stopped earlier": 1
    }
   },
@@ -2472,12 +2467,12 @@
    "code": "GTI-S2045",
    "function": "validateStoredReferenceContracts",
    "text": "Stored reference field '|' must be bound from a constructor parameter.",
-   "class": "goes",
+   "class": "unclear",
    "rule": "borrows",
    "verdicts": {
-    "rejected": 1,
     "internal error": 1
-   }
+   },
+   "program": "field_bound_to_global"
   },
   {
    "code": "GTI-S2045",
@@ -3170,9 +3165,8 @@
    "class": "goes",
    "rule": "borrows",
    "verdicts": {
-    "rejected": 8,
-    "internal error": 19,
-    "stopped earlier": 1
+    "rejected": 6,
+    "internal error": 6
    }
   },
   {
@@ -3182,8 +3176,8 @@
    "class": "goes",
    "rule": "borrows",
    "verdicts": {
-    "rejected": 8,
-    "internal error": 19,
+    "rejected": 2,
+    "internal error": 13,
     "stopped earlier": 1
    }
   },
