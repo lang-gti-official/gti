@@ -1114,3 +1114,203 @@ GTI_UNIT_TEST(region_check_record_identity) {
   });
   return failures;
 }
+
+// Only a complete source judgment can clear an error. The same primary
+// conflict with two borrow origins must yield two distinct explanations.
+GTI_UNIT_TEST(region_check_native_diagnostics) {
+  const std::string source =
+      "int main() {\n  int a = 1;\n  int b = 2;\n  return a + b;\n}\n";
+  SourceManager sources;
+  sources.set("main.gti", source);
+  int failures = 0;
+  bool inspected = false;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    inspected = true;
+    auto report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, report);
+    const auto diagnostics = [&](const RegionCheckReport &candidate,
+                                 bool proof = false) {
+      return regionCheckDiagnostics(candidate, hir, mir, sources, "main.gti",
+                                    proof);
+    };
+    const auto expect = [&](bool ok, std::string_view what) {
+      if (!ok) {
+        std::cerr << "region diagnostics: " << what << '\n';
+        ++failures;
+      }
+    };
+    expect(diagnostics(report).empty(), "a fully accepted program");
+    const auto at = std::ranges::find_if(report.bodies, [](const auto &body) {
+      return body.address.kind == MirBodyKind::Function && body.instructions;
+    });
+    if (at == report.bodies.end()) {
+      expect(false, "main was not judged");
+      return;
+    }
+    const auto pos = static_cast<std::size_t>(at - report.bodies.begin());
+    const auto incomplete = [&](auto change, std::string_view what) {
+      auto altered = report;
+      change(altered);
+      const auto found = diagnostics(altered);
+      expect(!found.empty() && found.front().code == "GTI-S2145", what);
+    };
+    incomplete([](auto &r) { r.hasMir = false; }, "no program");
+    incomplete([](auto &r) { ++r.programBodies; }, "invented total");
+    incomplete(
+        [&](auto &r) {
+          r.bodies.erase(r.bodies.begin() + pos);
+          ++r.skipped["empty"];
+        },
+        "code called empty");
+    incomplete(
+        [&](auto &r) {
+          auto copy = r.bodies[pos];
+          r.bodies.push_back(copy);
+          ++r.programBodies;
+        },
+        "two judgments of one body");
+    incomplete([&](auto &r) { r.unjudged.push_back(r.bodies[pos].address); },
+               "unresolved body with a verdict");
+    incomplete([&](auto &r) { r.bodies[pos].row.determined = false; },
+               "undetermined row");
+    incomplete(
+        [&](auto &r) { r.bodies[pos].unsupported["unresolved call"] = 1; },
+        "inconsistent success");
+    auto &body = report.bodies[pos];
+    body.row = {};
+    body.verdict = RegionVerdict::Unsupported;
+    body.unsupported["unresolved call"] = 1;
+    const auto unsupported = diagnostics(report, true);
+    expect(
+        unsupported.size() == 1 && unsupported.front().code == "GTI-S2145" &&
+            unsupported.front().primary.line == 1 &&
+            !unsupported.front().hints.empty() &&
+            contains(unsupported.front().hints.back(), "verdict=unsupported"),
+        "unsupported body");
+    body.unsupported.clear();
+    body.verdict = RegionVerdict::Rejected;
+    const auto span = [&](std::string_view token, int line) {
+      const auto start = source.find(token);
+      return SourceSpan{"main.gti", start, start + token.size(), line};
+    };
+    const auto first = span("a =", 2);
+    const auto second = span("b =", 3);
+    const auto use = span("a + b", 4);
+    RegionCheckError conflict{.kind = "written-while-borrowed",
+                              .message = "internal debug identifiers",
+                              .source = use,
+                              .borrow = first};
+    body.errors = {conflict, conflict, conflict};
+    body.errors.back().borrow = second;
+    const auto plain = diagnostics(report);
+    const auto marked = diagnostics(report, true);
+    expect(plain.size() == 2 && marked.size() == 2,
+           "one diagnostic per origin");
+    if (plain.size() == 2 && marked.size() == 2) {
+      for (unsigned i = 0; i < 2; ++i) {
+        const auto &d = plain[i];
+        expect(d.primary == use && d.code == "GTI-S2017" &&
+                   !contains(d.message, "debug") && d.related.size() == 1 &&
+                   d.related.front().span == (i ? second : first),
+               "primary and originating spans");
+        expect(d.hints.empty() && d.primary == marked[i].primary &&
+                   d.message == marked[i].message &&
+                   d.related == marked[i].related &&
+                   marked[i].hints.size() == 1 &&
+                   marked[i].hints.front() ==
+                       "region-proof " +
+                           formatRegionProofIdentity(body.address, "main.gti") +
+                           " verdict=rejected kind=written-while-borrowed "
+                           "borrow-line=" +
+                           std::to_string(i + 2) +
+                           " borrow-column=7 borrow-file=6d61696e2e677469",
+               "proof metadata is optional and stable");
+      }
+    }
+    // A repeated path uses its shortest witness. A second source at
+    // the same coordinates is another borrow, even with the same text.
+    sources.set("other.gti", source);
+    RegionCheckStep via{"a call", 41, span("return", 4)};
+    body.errors = {conflict, conflict, conflict};
+    body.errors[0].path = {via, {"a store", 42, second}};
+    body.errors[1].path = {via};
+    body.errors[2].borrow->source = "other.gti";
+    const auto distinct = diagnostics(report, true);
+    expect(distinct.size() == 2 && distinct[0].related.size() == 2 &&
+               distinct[0].related[1].message ==
+                   "The borrow flows through a call." &&
+               distinct[1].related.size() == 1 &&
+               distinct[1].related[0].span.source == "other.gti" &&
+               !distinct[0].hints.empty() && !distinct[1].hints.empty() &&
+               distinct[0].hints.back() != distinct[1].hints.back(),
+           "shortest witness and cross-file origins");
+    const auto shadow = formatRegionReport(report, true, &sources, "main.gti");
+    expect(
+        contains(shadow, "region-check origin: borrow-file=6d61696e2e677469") &&
+            contains(shadow,
+                     "region-check origin: borrow-file=6f746865722e677469"),
+        "shadow retains both source files");
+    body.errors = {conflict};
+    body.errors[0].kind = "lifetime-too-short";
+    const auto escape = diagnostics(report);
+    expect(escape.size() == 1 && escape.front().code == "GTI-S2045",
+           "a stored borrow cannot outlive its owner");
+    body.errors[0].kind = "relation-missing";
+    body.errors[0].message = "a must outlive b";
+    const auto relation = diagnostics(report);
+    expect(relation.size() == 1 && relation.front().code == "GTI-S2127",
+           "declared relation");
+    body.verification = "deliberate verifier disagreement";
+    const auto internal = diagnostics(report);
+    expect(internal.size() == 1 && internal.front().code == "GTI-B0001",
+           "checker errors stay compiler errors");
+  };
+  const auto result = Frontend(options).analyze("main.gti", source);
+  return failures + int(!inspected || !result.canGenerateCode());
+}
+
+// Constant-specific evidence must identify the evaluated instance, not every
+// use of the same declaration. Compare the generic int and bool instances.
+GTI_UNIT_TEST(region_check_source_identity) {
+  const std::string source = "constexpr int part<T>(int x) { return x; }\n"
+                             "static_assert(part<int>(4) == 4);\n"
+                             "int main() { return part<bool>(0); }\n";
+  std::optional<RegionCheckReport> report;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, *report);
+  };
+  const FrontendResult checked = Frontend(options).analyze("main.gti", source);
+  if (!checked.canGenerateCode() || !report)
+    return 1;
+  std::set<std::string> instances;
+  int evaluated = 0;
+  int ordinary = 0;
+  for (const auto &[key, name] : report->names) {
+    if (key.first != MirBodyKind::Function || !name.place ||
+        name.place->start != source.find("part"))
+      continue;
+    if (name.omitted || name.instance.empty() ||
+        !instances.insert(name.instance).second)
+      return 1;
+    ++(name.evaluated ? evaluated : ordinary);
+  }
+  const std::string text =
+      formatRegionReport(*report, true, nullptr, "main.gti");
+  if (evaluated == 1 && ordinary == 1 &&
+      contains(text, "region-check instance: body-kind=3 ") &&
+      contains(text, " constant=yes omitted=no coverage=judged") &&
+      contains(text, " constant=no omitted=no coverage=judged") &&
+      contains(text,
+               "region-check other-instance: body-kind=0 body-owner=0 ") &&
+      contains(text, " coverage=empty") &&
+      !contains(text, "region-check instance: body-kind=0 body-owner=0 ") &&
+      !contains(text, " coverage=unjudged"))
+    return 0;
+  std::cerr << text;
+  return 1;
+}
