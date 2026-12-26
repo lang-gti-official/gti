@@ -311,8 +311,10 @@ argumentCoverage(const HirProgram &hir, MirBodyAddress address,
   if (arguments)
     count(*arguments);
   if (owner) {
-    if (const auto *row = hir.findClassInstance(*owner))
-      count(row->typeArguments);
+    const auto &classes = hir.classInstances();
+    if (*owner != 0 && *owner <= classes.size() &&
+        classes[*owner - 1].id == *owner)
+      count(classes[*owner - 1].typeArguments);
     else
       result.complete = false;
   }
