@@ -5597,7 +5597,7 @@ int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
                 {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
                 {"Own::throughClass", accepted},
                 {"Own::plain", accepted},
-                {"placeholder", unsupported, "__constexpr_for_element"},
+                {"placeholder", accepted},
                 {"elsewhere", accepted},
                 {"harmless", accepted}});
 }
