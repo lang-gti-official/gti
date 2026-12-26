@@ -140,6 +140,12 @@ private:
 
 } // namespace
 
+bool isNeeded(const InferredRelations *needs, Region number) {
+  return needs && std::ranges::any_of(*needs, [&](const auto &relation) {
+           return relation.first == number - 1 || relation.second == number - 1;
+         });
+}
+
 OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
                                const MirFunctionInstance &function) {
   OverrideResult result;
@@ -227,17 +233,27 @@ OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
     theirs.push_back(add(true));
   for (std::size_t i = 0; i < target.unwritten.size(); ++i)
     mine.push_back(add(false));
+  for (const Region region : target.generic)
+    if (!isNeeded(needs, region))
+      mine[region - 1] = boundRegion;
   // How long the borrow of the target lasts is nobody's choice.
   if (target.receiver)
     for (const Region region : target.receiver->regions)
-      if (region != staticRegion)
+      if (region != staticRegion && region != boundRegion &&
+          mine[region - 1] != boundRegion)
         problem.regions[mine[region - 1]].universal = true;
   const auto at = [](const std::vector<Region> &regions, Region number) {
-    return number == staticRegion ? staticRegion : regions[number - 1];
+    return number == staticRegion || number == boundRegion
+               ? number
+               : regions[number - 1];
   };
   const auto flow = [&](Region longer, Region shorter) {
-    if (longer != shorter && longer != staticRegion)
-      problem.flows.push_back({0, longer, shorter});
+    // What a signature binds outlives whatever the declaration asks.
+    if (longer == shorter || longer == staticRegion || longer == boundRegion)
+      return;
+    if (shorter == boundRegion)
+      return fail("a callable for one lifetime where each call chooses");
+    problem.flows.push_back({0, longer, shorter});
   };
   const auto relate = [&](const Typed &from, const Typed &to) {
     if (!sameShape(from.type, to.type) || !types.flows(from, to, flow))
@@ -260,12 +276,13 @@ OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
   const Solution solution = solve(problem);
   if (auto wrong = verifySolution(problem, solution))
     result.verification = std::move(wrong);
-  const auto name = [&](Region region) {
-    return region == staticRegion ? std::string("static")
-                                  : "lifetime #" + std::to_string(region - 1);
-  };
-  for (const MissingRelation &missing : solution.missing)
-    result.missing.push_back({name(missing.longer), name(missing.shorter), 0});
+  // The callable's lifetimes have the first regions, in their order.
+  for (const MissingRelation &missing : solution.missing) {
+    if (missing.longer > theirs.size() || missing.shorter > theirs.size())
+      fail("a conversion that needs something of the function's own object");
+    else
+      result.needs.emplace_back(missing.longer, missing.shorter);
+  }
   return result;
 }
 
