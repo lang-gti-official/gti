@@ -134,26 +134,37 @@ public:
     const std::vector<Key> order = calleesFirst();
     std::deque<Key> pending(order.begin(), order.end());
     std::set<Key> queued(order.begin(), order.end());
-    while (!pending.empty()) {
-      const Key key = pending.front();
-      pending.pop_front();
-      queued.erase(key);
-      RegionBodyReport &report = reports[key];
-      const std::size_t before = report.inferred.size();
-      const bool lent = lending.contains(key);
-      check(key, report);
-      if (report.inferred.size() == before && lent == lending.contains(key))
-        continue;
-      inferred[key] = report.inferred;
-      for (const Key &caller : callers[key])
-        if (queued.insert(caller).second)
-          pending.push_back(caller);
+    for (;;) {
+      while (!pending.empty()) {
+        const Key key = pending.front();
+        pending.pop_front();
+        queued.erase(key);
+        RegionBodyReport &report = reports[key];
+        const std::size_t before = report.inferred.size();
+        const bool lent = lending.contains(key);
+        check(key, report);
+        if (report.inferred.size() == before && lent == lending.contains(key))
+          continue;
+        inferred[key] = report.inferred;
+        for (const Key &caller : callers[key])
+          if (queued.insert(caller).second)
+            pending.push_back(caller);
+      }
+      auto refreshed = programGlobalEffects(hir, program, types, localGlobals);
+      if (refreshed == globalRows)
+        break;
+      globalRows = std::move(refreshed);
+      // Only ambient borrowers need another solve for a changed effect closure.
+      // Their inferred lifetime changes use the ordinary caller worklist above.
+      for (const Key &key : globalCandidates)
+        if (queued.insert(key).second)
+          pending.push_back(key);
+      if (pending.empty())
+        break;
     }
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
-    const auto globalRows =
-        programGlobalEffects(hir, program, types, localGlobals);
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
         const auto signature = signatures.find(key);
@@ -185,6 +196,8 @@ private:
   TypeTable types;
   InferredTable inferred;
   GlobalEffectsTable localGlobals;
+  GlobalEffectsTable globalRows;
+  std::set<Key> globalCandidates;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
   // cursor: their bodies lend what it refers to, and were excused nothing. One
   // that did not once stays out, so that bodies which call each other settle.
@@ -702,7 +715,7 @@ private:
     report.errors.clear();
 
     auto start = Clock::now();
-    const GeneratedBody generated =
+    GeneratedBody generated =
         generateBody(hir, program, types, address, inferred, lending,
                      sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
@@ -739,10 +752,41 @@ private:
     start = Clock::now();
     report.verification = verifySolution(problem, solution);
     report.verifyMicroseconds += since(start);
-    localGlobals[key] = generated.unsupported.empty() && !report.verification &&
+    constexpr std::string_view globalGuard = "a borrow of a mutable global";
+    const bool onlyGlobalGuard =
+        generated.unsupported.size() == 1 &&
+        generated.unsupported.contains(std::string(globalGuard));
+    localGlobals[key] = (generated.unsupported.empty() || onlyGlobalGuard) &&
+                                !report.verification &&
                                 !incomplete.contains(&body)
                             ? bodyGlobalEffects(generated, solution, types, hir)
                             : RegionGlobalEffects{};
+    const bool ambientBorrow =
+        std::ranges::any_of(problem.loans, [&](const Loan &loan) {
+          return generated.globalRoots.contains(loan.place.root);
+        });
+    if (ambientBorrow) {
+      globalCandidates.insert(key);
+      const auto calls =
+          bodyGlobalCallEffects(body, program, types, globalRows);
+      if (localGlobals[key].known && !report.verification &&
+          constrainGlobalBody(generated, solution, calls, types, hir)) {
+        report.unsupported.erase(std::string(globalGuard));
+        start = Clock::now();
+        solution = solve(problem);
+        report.solveMicroseconds += since(start);
+        report.nodeVisits += solution.nodeVisits;
+        start = Clock::now();
+        report.verification = verifySolution(problem, solution);
+        report.verifyMicroseconds += since(start);
+        report.regions = problem.regions.size();
+        report.flows = problem.flows.size();
+        report.loans = problem.loans.size();
+        report.accesses = problem.accesses.size();
+        if (digests)
+          report.constraints = digest(problem);
+      }
+    }
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
@@ -845,6 +889,10 @@ private:
       ++report.unsupported[*missing];
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
+    }
+    if (report.unsupported.contains(std::string(globalGuard))) {
+      lending.erase(key);
+      return;
     }
     if (!generated.lends || excused ||
         report.verdict != RegionVerdict::Accepted)

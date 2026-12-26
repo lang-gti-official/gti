@@ -73,6 +73,11 @@ struct GlobalInvocation {
 [[nodiscard]] std::vector<GlobalInvocation>
 bodyGlobalInvocations(const MirBody &, const MirProgram &, TypeTable &,
                       mir_detail::MirInvocationQueries &);
+// Resolve actual instruction effects against the current body-effect closure.
+// An absent callee remains an explicit unknown event.
+[[nodiscard]] std::map<MirInstructionId, RegionGlobalEffects>
+bodyGlobalCallEffects(const MirBody &, const MirProgram &, TypeTable &,
+                      const GlobalEffectsTable &);
 // Least fixed point of the actual invocation graph, separate from conversions
 // used by lifetime inference. No old borrow/storage summary is proof here.
 [[nodiscard]] GlobalEffectsTable

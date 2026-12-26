@@ -150,7 +150,11 @@ accesses as one set, preserving original origins separately from numeric selecto
 It gives mutable, thread-local and foreign loans distinct nonstatic source
 lifetimes, leaves ordinary alias authority intact, and rejects incomplete facts
 before mutation. Its independent solver checks cover disjoint targets, escapes
-and exact activation authority; source admission is integrated separately.
+and exact activation authority. The opt-in program check refreshes the ambient
+closure after lifetime inference settles, then revisits ambient borrowers and
+any lifetime callers affected by their new requirements. Ordinary non-global
+bodies do not get an extra solve. Complete local and invocation facts plus a
+verified augmented solution discharge the mutable-global guard.
 Cleanup output acquisition still needs its receiver mapping.
 Missing identities, omitted bodies, unresolved callback inventories and output
 acquisition mappings leave the global row unknown. This includes global origins
@@ -159,9 +163,10 @@ numbered input positions. Runtime and virtual effects
 retain conservative reads and writes. A virtual call with a borrowed result or
 writable lifetime input also needs an acquisition contract, including a readonly
 receiver with noncovariant inner storage; read/write-all alone
-leaves its row unknown. Call-point enforcement, linked callback
-obligations and output acquisition are still being integrated; mutable process
-global borrows remain unsupported during this stage.
+leaves its row unknown. Direct and transitive known accesses now constrain
+mutable namespace, static-field and thread-local borrows at actual invocation
+points. Linked callback obligations and output acquisitions remain incomplete;
+those bodies retain the conservative guard rather than an empty effect.
 
 Only a successful build with `records` (optionally `all`) can save the
 observed rows. Each row requires a unique match in both programs and an

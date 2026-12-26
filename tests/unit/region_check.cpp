@@ -5,6 +5,7 @@
 #include "gti/frontend.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -13,6 +14,7 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -33,6 +35,37 @@ constexpr RegionVerdict unsupported = RegionVerdict::Unsupported;
 
 // Changes the MIR before the check, for what today's compiler never makes.
 using Edit = std::function<void(const HirProgram &, MirProgram &)>;
+
+// Make missing analysis information explicit in tests of caller doubt. A
+// language feature becoming supported must not turn that control into success.
+Edit incompleteFunctions(std::set<std::string> names) {
+  return [names = std::move(names)](const HirProgram &hir, MirProgram &mir) {
+    std::set<std::string> found;
+    auto &incomplete =
+        const_cast<std::vector<MirBodyAddress> &>(mir.incompleteBodies());
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source)
+        continue;
+      std::string name = function.source->name().lexeme;
+      if (function.source->operatorName())
+        name = operatorSourceSpelling(function.source->operatorName()->kind);
+      if (function.owner) {
+        const auto owner = std::ranges::find(
+            hir.classInstances(), *function.owner, &HirClassInstance::id);
+        if (owner != hir.classInstances().end() && owner->source)
+          name = owner->source->name().lexeme + "::" + name;
+      }
+      if (names.contains(name)) {
+        incomplete.push_back(
+            {.kind = MirBodyKind::Function, .owner = function.id});
+        found.insert(name);
+      }
+    }
+    if (found != names)
+      throw std::runtime_error(
+          "incomplete-body fixture did not select its targets");
+  };
+}
 
 void remove(MirProgram &program, MirInstructionKind kind) {
   for (const MirFunctionInstance &function : program.functionInstances())
@@ -2708,7 +2741,8 @@ int main() { return 0; }
                 {"rejectedEnded", rejected, "the end of its value"},
                 {"open", unsupported},
                 {"openEnded", unsupported},
-                {"openUsed", unsupported}}) != 0;
+                {"openUsed", unsupported}},
+               incompleteFunctions({"open"})) != 0;
 }
 
 // What a global holds counts as `static`. A parameter, a local and a captured
@@ -3246,6 +3280,68 @@ int main() { return start - Holder().kept; }
 }
 
 // A `thread_local` ends with its thread, so a borrow of one is never `static`.
+// Mutable ambient loans meet direct and transitive accesses at their actual
+// points. A distinct field or a call after the last use remains valid.
+GTI_UNIT_TEST(region_check_mutable_global_effects) {
+  return check("direct and transitive mutable globals", R"(
+mut int state = 1;
+mut int other = 2;
+class Fields { public: static mut int left = 1; static mut int right = 2; };
+thread_local mut int threadState = 1;
+void writeState() { state = 3; }
+void writeChain() { writeState(); }
+void writeOther() { other = 4; }
+void writeRight() { Fields::right = 5; }
+void writeThread() { threadState = 6; }
+int readState() { return state; }
+int writesArgument(int& r) { state = 7; return r; }
+int onlyArgument(int& r) { return r; }
+int directBad() { int& r = state; state = 3; return r; }
+int directGood() { int& r = state; int value = r; state = 3; return value; }
+int callBad() { int& r = state; writeChain(); return r; }
+int callGood() { int& r = state; int value = r; writeChain(); return value; }
+int disjoint() { int& r = state; writeOther(); return r; }
+int fieldDisjoint() { int& r = Fields::left; writeRight(); return r; }
+int fieldBad() { int& r = Fields::right; writeRight(); return r; }
+int sharedRead() { int& r = state; return r + readState(); }
+int exclusiveBad() { mut int& r = state; int value = readState(); return r + value; }
+int childBad() { int& first = state; int& second = first; writeState(); return second; }
+int argumentBad() { return writesArgument(state); }
+int argumentGood() { int value = state; return writesArgument(value); }
+int argumentOnly() { return onlyArgument(state); }
+int threadBad() { int& r = threadState; writeThread(); return r; }
+int threadGood() { int& r = threadState; int value = r; writeThread(); return value; }
+int recursiveBad(bool again) { static mut int local = 1;
+  if (!again) { local = 8; return 0; }
+  int& r = local; [[discard]] recursiveBad(false); return r;
+}
+int recursiveGood(bool again) { static mut int local = 1;
+  if (!again) { local = 8; return 0; }
+  int& r = local; int value = r; [[discard]] recursiveGood(false); return value;
+}
+int main() { return directGood() + callGood() + disjoint() + fieldDisjoint() +
+  sharedRead() + argumentGood() + argumentOnly() + threadGood() + recursiveGood(true); }
+)",
+               {{"directBad", rejected},
+                {"directGood", accepted},
+                {"callBad", rejected},
+                {"callGood", accepted},
+                {"disjoint", accepted},
+                {"fieldDisjoint", accepted},
+                {"fieldBad", rejected},
+                {"sharedRead", accepted},
+                {"exclusiveBad", rejected},
+                {"childBad", rejected},
+                {"argumentBad", rejected},
+                {"argumentGood", accepted},
+                {"argumentOnly", accepted},
+                {"threadBad", rejected},
+                {"threadGood", accepted},
+                {"recursiveBad", rejected},
+                {"recursiveGood", accepted}},
+               {}, {}, true) != 0;
+}
+
 GTI_UNIT_TEST(region_check_thread_local_borrows) {
   const std::string ends = "the end of the thread that 'name' belongs to";
   return check("borrows of a thread_local", R"(
@@ -4254,7 +4350,8 @@ int main() {
                {{"Odd::look", unsupported},
                 {"Shape::look", accepted},
                 {"run", unsupported},
-                {"plain", accepted}}) != 0;
+                {"plain", accepted}},
+               incompleteFunctions({"Odd::look"})) != 0;
 }
 
 // A result is borrowed where the source names it, before the variables end. MIR
@@ -8221,7 +8318,7 @@ int readOnly(mut Pair* at) {
                 {"overridable", rejected, "conflicts"},
                 {"both", accepted},
                 {"readOnly", rejected, "conflicts"}},
-               {}, {}, true);
+               incompleteFunctions({"Global::operator*", "counted"}), {}, true);
 }
 
 // The compiler walks a fixed array itself, and each step has another element.

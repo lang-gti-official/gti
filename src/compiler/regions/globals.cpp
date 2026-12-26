@@ -540,6 +540,19 @@ bool nativeCleanup(const MirDropType &type) {
          type.type.kind == SemanticType::SharedPointer ||
          std::ranges::any_of(type.aggregate, nativeCleanup);
 }
+void mergeInvokedEffects(RegionGlobalEffects &into,
+                         const RegionGlobalEffects &from) {
+  if (!into.known || !from.known || !from.outputs.empty()) {
+    into = {};
+    return;
+  }
+  mergeAccesses(into.accesses, from.accesses);
+  into.invokesNativeCallbacks |= from.invokesNativeCallbacks;
+  into.invokesFunctionPointers |= from.invokesFunctionPointers;
+  into.obligations.insert(into.obligations.end(), from.obligations.begin(),
+                          from.obligations.end());
+}
+
 } // namespace
 
 std::vector<GlobalInvocation>
@@ -677,6 +690,29 @@ bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
   return result;
 }
 
+std::map<MirInstructionId, RegionGlobalEffects>
+bodyGlobalCallEffects(const MirBody &body, const MirProgram &program,
+                      TypeTable &types, const GlobalEffectsTable &effects) {
+  mir_detail::MirInvocationQueries queries(program);
+  std::map<MirInstructionId, RegionGlobalEffects> result;
+  for (const auto &invocation :
+       bodyGlobalInvocations(body, program, types, queries)) {
+    auto row = invocation.direct;
+    for (const auto &callee : invocation.invokes) {
+      const auto found = effects.find(callee);
+      if (found == effects.end()) {
+        row = {};
+        break;
+      }
+      mergeInvokedEffects(row, found->second);
+      if (!row.known)
+        break;
+    }
+    result.emplace(invocation.instruction, std::move(row));
+  }
+  return result;
+}
+
 GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
                                         const MirProgram &program,
                                         TypeTable &types,
@@ -701,8 +737,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
       continue;
     for (const auto &invocation :
          bodyGlobalInvocations(*body, program, types, queries)) {
-      node.direct.known &= invocation.direct.known;
-      mergeAccesses(node.direct.accesses, invocation.direct.accesses);
+      mergeInvokedEffects(node.direct, invocation.direct);
       node.invokes.insert(invocation.invokes.begin(), invocation.invokes.end());
     }
     if (!node.direct.known)
@@ -724,12 +759,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
             next = {};
             break;
           }
-          mergeAccesses(next.accesses, found->second.accesses);
-          next.invokesNativeCallbacks |= found->second.invokesNativeCallbacks;
-          next.invokesFunctionPointers |= found->second.invokesFunctionPointers;
-          next.obligations.insert(next.obligations.end(),
-                                  found->second.obligations.begin(),
-                                  found->second.obligations.end());
+          mergeInvokedEffects(next, found->second);
         }
       if (next.known) {
         try {

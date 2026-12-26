@@ -1607,8 +1607,9 @@ private:
           through = loan->second;
     output.globalAccesses.push_back({at, place.place, kind, place.references,
                                      place.widenAt, current, through});
-    // Global conflicts are enabled with the transitive invocation effects.
-    // Until then, mutable process globals retain their unsupported verdict.
+    // Direct global conflicts are interned with transitive invocation effects
+    // after generation. The program check discharges the provisional mutable
+    // global guard only with complete facts and a verified augmented problem.
     if (storages[place.storage].root == Root::Symbol)
       return;
     accessOperands.resize(output.problem.accesses.size());
