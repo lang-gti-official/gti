@@ -2948,8 +2948,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nlimits:" + compileLimitsIdentity(options.limits) +
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
-      (options.inspectSemantics || options.inspectMir ? "\nlambda-schemes"
-                                                      : "") +
+      (options.inspectSemantics ||
+               (options.inspectMir && options.inspectionOnly)
+           ? "\nlambda-schemes"
+           : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
@@ -3005,7 +3007,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     SemanticPreambleKey key;
     key.context = frontendCacheContext + "\npreamble:" +
                   (options.toolingOccurrences ? "tooling" : "plain") +
-                  (requireDefinitions ? ":definitions" : ":fragments");
+                  (requireDefinitions ? ":definitions" : ":fragments") +
+                  (options.inspectMir ? "\nlambda-schemes" : "");
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
     reuseImports = options.lowerEntryUnitOnly &&
@@ -3463,6 +3466,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     bool retryingPackageSources = !packageSources.empty();
     bool restartWithSelectedBodies = false;
     const auto resetLowering = [&] {
+      result.inspectionGap.clear();
       result.semanticValid = true;
       result.mirBorrowRejected = false;
       result.hirValid = result.failureMetadataValid = result.mirValid = false;
@@ -3492,8 +3496,13 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
-      for (Diagnostic &found :
-           notOverlooked(semanticErrors, semanticDiagnosticCount, options))
+      for (Diagnostic &found : notOverlooked(
+               std::vector<Diagnostic>(
+                   semanticErrors.begin(),
+                   semanticErrors.begin() +
+                       static_cast<std::ptrdiff_t>(
+                           hir.ownDiagnostics.value_or(semanticErrors.size()))),
+               semanticDiagnosticCount, options))
         result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
@@ -3680,6 +3689,9 @@ HirLoweringResult Frontend::lowerHir(
       options.workMetrics == nullptr
           ? 0
           : options.workMetrics->semanticLateDemandMicroseconds;
+  std::optional<std::size_t> ownDiagnostics;
+  std::optional<std::chrono::steady_clock::time_point> hirEnd;
+  std::optional<FrontendWorkMetrics> ownWork;
   auto hir = [&] {
     const PhaseTimeScope timeScope("gti-hir-lowering");
     const ProgressScope progress(options.progress, ProgressPhase::HirLowering);
@@ -3729,13 +3741,22 @@ HirLoweringResult Frontend::lowerHir(
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly && bindPackages && !options.inspectMir)
+        !options.lowerEntryUnitOnly && bindPackages &&
+        !(options.inspectMir && options.inspectionOnly))
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
     // The RFC 0021 check judges constructors that nothing calls (gti#1187).
-    scope.uncalledConstructors = static_cast<bool>(options.inspectMir);
+    scope.uncalledConstructors = options.inspectMir && options.inspectionOnly;
+    scope.inspectsApart = options.inspectMir && !options.inspectionOnly;
+    scope.beforeInspected = [&] {
+      ownDiagnostics = semantic.errors().size();
+      hirEnd = std::chrono::steady_clock::now();
+      if (options.workMetrics)
+        ownWork = *options.workMetrics;
+    };
     scope.retainMadeSyntax = static_cast<bool>(options.inspectMir);
+    scope.overlook = options.overlook;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||
@@ -3759,6 +3780,20 @@ HirLoweringResult Frontend::lowerHir(
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
+  if (ownWork)
+    *options.workMetrics = std::move(*ownWork);
+  if ((hir.ownDiagnostics = ownDiagnostics)) {
+    const auto &reported = semantic.errors();
+    const auto error = std::find_if(
+        reported.begin() + static_cast<std::ptrdiff_t>(*ownDiagnostics),
+        reported.end(), [](const auto &found) {
+          return found.severity == DiagnosticSeverity::Error;
+        });
+    if (error != reported.end()) {
+      hir.inspected.reset();
+      hir.inspectionGap = error->message;
+    }
+  }
   // An edited application omits the bodies of its previous build. Code among
   // them may create implementations of a dynamic view that this program has
   // no instance of; analysis assumes each with its recorded borrow fact.
@@ -3850,7 +3885,7 @@ HirLoweringResult Frontend::lowerHir(
         options.workMetrics->semanticLateDemandMicroseconds - lateDemandStart;
     const auto elapsed = static_cast<std::size_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - hirStart)
+            hirEnd.value_or(std::chrono::steady_clock::now()) - hirStart)
             .count());
     options.workMetrics->semanticMicroseconds += lateDemand;
     options.workMetrics->hirMicroseconds +=
@@ -4094,6 +4129,7 @@ void Frontend::verifyLowering(
   verification.bodyJobs = options.mirLoweringJobs;
   verification.producesPackage = options.retainApplicationBodies;
   lowerer.functionJobs = options.mirLoweringJobs;
+  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
@@ -4141,6 +4177,28 @@ void Frontend::verifyLowering(
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
   bool inspected = false;
+  result.inspectionGap = std::move(hir.inspectionGap);
+  if (options.inspectMir && hir.inspected) {
+    const PhaseTimeScope timeScope("region-check-extra-mir");
+    const UncountedWork uncounted;
+    // Apart from the lowerer of the build, whose proofs and caches must not
+    // know these bodies.
+    FailureMetadataBuildResult metadata = FailureMetadataBuilder().build(
+        result.sourceGraph, result.sources, *hir.inspected, entryPath);
+    MirLowerer apart;
+    apart.functionJobs = options.mirLoweringJobs;
+    apart.recordScopeEnds = true;
+    if (metadata.valid()) {
+      // As for the MIR below, the check also judges what another check refuses.
+      const MirLoweringResult made =
+          apart.lowerForDiagnostics(*hir.inspected, metadata.metadata);
+      options.inspectMir(semantics, *hir.inspected, made.program);
+      inspected = true;
+    } else {
+      result.inspectionGap = "their failure metadata is not valid";
+    }
+    hir.inspected.reset();
+  }
   if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -4155,7 +4213,7 @@ void Frontend::verifyLowering(
                                              completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
-      if (options.inspectMir) {
+      if (options.inspectMir && !inspected) {
         options.inspectMir(semantics, checked, complete.program);
         inspected = true;
       }

@@ -2740,20 +2740,20 @@ auto SemanticVisitor::Impl::RegionSchemes::component(Key root)
     Mentions mentions = memberTypes(key);
     edges[key] = std::move(mentions.held);
     edges[key].merge(mentions.perCall);
-    for (const Key next : edges[key])
+    for (const Key &next : edges[key])
       pending.push_back(next);
   }
   // The component is what root reaches and is reached from.
   std::map<Key, std::vector<Key>> reversed;
   for (const auto &[from, targets] : edges)
-    for (const Key to : targets)
+    for (const Key &to : targets)
       reversed[to].push_back(from);
   std::set<Key> component{root};
   pending.push_back(root);
   while (!pending.empty()) {
     const Key key = pending.back();
     pending.pop_back();
-    for (const Key from : reversed[key])
+    for (const Key &from : reversed[key])
       if (component.insert(from).second)
         pending.push_back(from);
   }
@@ -2857,7 +2857,7 @@ void SemanticVisitor::Impl::RegionSchemes::divide(Group &group) const {
     while (!pending.empty()) {
       const Key from = pending.back();
       pending.pop_back();
-      for (const Key next : holds[from])
+      for (const Key &next : holds[from])
         if (group.members.contains(next) && reaches[key].insert(next).second)
           pending.push_back(next);
     }
@@ -2872,10 +2872,10 @@ void SemanticVisitor::Impl::RegionSchemes::divide(Group &group) const {
     return reaches[left].size() < reaches[right].size();
   });
   std::set<Key> placed;
-  for (const Key key : order) {
+  for (const Key &key : order) {
     if (placed.contains(key))
       continue;
-    for (const Key other : reaches[key])
+    for (const Key &other : reaches[key])
       if (reaches[other].contains(key)) {
         group.members[other].part = group.slots.size();
         placed.insert(other);
@@ -2994,7 +2994,7 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
 
 void SemanticVisitor::Impl::RegionSchemes::buildNominals(Key root) {
   Group group;
-  for (const Key key : component(root)) {
+  for (const Key &key : component(root)) {
     schemes[key] = std::make_unique<RegionScheme>();
     group.members[key] = {};
   }
@@ -3754,6 +3754,8 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
           const std::vector<std::string> &space = impl.currentNamespace;
+          // Whether the type is one before `::`.
+          bool behind = type && !exprAs<Conversion>(&expression);
           if (path != nullptr) {
             const auto isType = [&](const NamePath &name) {
               return impl.resolveTypeAliasPath(name, space) ||
@@ -3777,8 +3779,11 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             } else if (path->segments.size() > 1) {
               const NamePath owner(std::vector<Token>(
                   path->segments.begin(), path->segments.end() - 1));
-              if (impl.resolveTypeAliasPath(owner, space))
+              const auto known = impl.resolveClassPath(owner, space);
+              if (impl.resolveTypeAliasPath(owner, space) ||
+                  (known && !impl.classInfo(*known).bases.empty()))
                 type = TypeRef(owner);
+              behind = true;
             }
           }
           if (type)
@@ -3794,8 +3799,16 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             types.push_back(&*result.type);
           for (const RegionType &argument : result.arguments)
             types.push_back(&argument);
-          if (writesNothing(types, result.lifetimes, issued))
+          if (!writesNothing(types, result.lifetimes, issued))
+            return;
+          result.inherits =
+              behind && result.type &&
+              result.type->erased.kind == SemanticType::Kind::Class &&
+              !impl.classInfo(result.type->erased.classId).bases.empty();
+          if (!result.inherits)
             result = {};
+          result.arguments.clear();
+          result.lifetimes.clear();
         });
   } catch (const Incomplete &incomplete) {
     result = {.incomplete = incomplete.reason};

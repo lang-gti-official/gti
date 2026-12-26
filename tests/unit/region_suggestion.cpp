@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace lang;
@@ -40,7 +41,9 @@ Checked check(const std::string &source) {
   // The checks that this one replaces refuse some correct signatures.
   const auto replaced = [](const Diagnostic &found) {
     return found.code == "GTI-S2017" || found.code == "GTI-S2045" ||
-           found.code == "GTI-S2085" || found.code == "GTI-S2127";
+           found.code == "GTI-S2085" || found.code == "GTI-S2127" ||
+           (found.code == "GTI-S2022" &&
+            found.message.contains("consuming method"));
   };
   options.overlook = replaced;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
@@ -224,16 +227,6 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
        "  return int(base.pick(\"a\").size()); }\n",
        {},
        "the base class decides what an override can promise"},
-      {"a method that consumes what its result borrows",
-       box +
-           "class Holder<lifetime o> {\n  mut Box&<o> box;\npublic:\n"
-           "  Holder(mut Box&<o> b) : box(b) {}\n"
-           "  int&<o> take() && { return this.box.value; }\n};\n" +
-           "int&<a> use<lifetime a>(mut Box&<a> b) { return "
-           "Holder(b).take(); }\n" +
-           start,
-       {},
-       "the method consumes the object that its result borrows"},
       {"a result whose class has two lifetimes, from one argument",
        "class Ref<lifetime a> { int&<a> n; public: Ref(int&<a> n) : n(n) {} "
        "};\n"
@@ -497,17 +490,15 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
            start,
        {"std::string_view<b> pick <lifetime a, lifetime b>(std::string&<b> s, "
         "std::string_view<a> t, char c = '{', int n = 1)"}},
+      // The body holds the result to `a` as well, so no signature helps alone.
       {"a body that writes the lifetime of its result",
        "struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };\n"
        "View<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y) {\n"
        "  // View<a> here is no use\n"
        "  return View<a>(y);\n}\n" +
            start,
-       {"View<b> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y)"},
        {},
-       {},
-       {},
-       "a:4 "},
+       "it needs one lifetime where two are written"},
       {"a body that writes the lifetime for something else",
        "struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };\n"
        "View<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y) {\n"
@@ -559,4 +550,39 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
            first.corrected + second.diagnostics);
   }
   return failures;
+}
+
+// No signature can make the consumed object last for what is returned. With a
+// destructor that uses the borrow, no lifetime is missing at all. Today's
+// check refuses these programs and leaves no complete MIR, so only what the
+// new check says about them counts here.
+GTI_UNIT_TEST(region_suggestion_for_a_consumed_object) {
+  const std::string owns = box + "class Holder {\n  Box box;\npublic:\n"
+                                 "  Holder(int v) : box(Box(v)) {}\n"
+                                 "  int& take() && { return this.box.value; }\n"
+                                 "};\n"
+                                 "int main() { return Holder(3).take(); }\n";
+  const std::string destructor =
+      box +
+      "class Holder<lifetime o> {\n  mut Box&<o> box;\npublic:\n"
+      "  Holder(mut Box&<o> b) : box(b) {}\n"
+      "  ~Holder() { this.box.value = 0; }\n"
+      "  int&<o> take() && { return this.box.value; }\n};\n"
+      "int&<a> use<lifetime a>(mut Box&<a> b) { return Holder(b).take(); }\n" +
+      start;
+  int failures = 0;
+  const std::pair<std::string, std::string> cases[] = {
+      {owns, "the method consumes the object that its result borrows"},
+      {destructor, ""}};
+  for (const auto &[source, reason] : cases) {
+    const Checked checked = check(source);
+    if (checked.rejected != 0 && checked.heads.empty() &&
+        checked.none == reason)
+      continue;
+    std::cerr << source << checked.rejected << " rejected, reason: '"
+              << checked.none << "'\n"
+              << checked.diagnostics;
+    ++failures;
+  }
+  return failures == 0 ? 0 : 1;
 }

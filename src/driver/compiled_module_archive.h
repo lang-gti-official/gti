@@ -21,7 +21,8 @@ void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
 // All of one length: the reader takes the magic off by its size.
-inline constexpr std::string_view packageMagic = "gti.package-code.B\n";
+inline constexpr std::string_view packageMagic = "gti.package-code.C\n";
+inline constexpr std::string_view relationPackageMagic = "gti.package-code.B\n";
 inline constexpr std::string_view namedStoresPackageMagic =
     "gti.package-code.A\n";
 inline constexpr std::string_view retentionPackageMagic =

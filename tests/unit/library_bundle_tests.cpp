@@ -2,11 +2,13 @@
 #include "../../src/driver/sha256.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/driver/library_bundle.h"
+#include "gti/region_relations.h"
 #include "unit_test.h"
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+using lang::determinedRegionRelations;
 using namespace lang::driver;
 namespace {
 void expect(bool value, const char *why) {
@@ -236,6 +238,9 @@ GTI_UNIT_TEST(package_format_retentions) {
       std::string(lang::compiledModuleFunctionPrefix) + hash("add");
   archive.symbols.insert(name);
   archive.retentions.emplace(name, "complete 1<2 n");
+  const std::string numbering = "numbering";
+  archive.relations.emplace(name,
+                            determinedRegionRelations(numbering, {{2, 1}}));
   LibraryBundle bundle;
   bundle.packageCode = true;
   bundle.objects.push_back({"package.o", "object"});
@@ -243,11 +248,27 @@ GTI_UNIT_TEST(package_format_retentions) {
 
   const auto current = readPackage(bundle);
   expect(current.nativeClosure == archive.nativeClosure &&
-             current.retentions == archive.retentions,
+             current.retentions == archive.retentions &&
+             current.relations == archive.relations,
          "the current format lost what a function keeps");
 
-  // The previous formats lack the list of relations, empty here, which
-  // follows what the functions keep.
+  const auto older = [&](std::string bytes, std::string_view magic) {
+    expect(magic.size() == packageMagic.size(), "format size");
+    bundle.interfaceMetadata = std::move(bytes);
+    bundle.interfaceMetadata.replace(0, packageMagic.size(), magic);
+    const auto read = readPackage(bundle);
+    expect(read.retentions.empty() && read.relations.empty() &&
+               read.nativeClosure.empty(),
+           "an older format's record was read with the new meaning");
+    expect(read.sources == archive.sources,
+           "an older format cannot be compiled from source");
+  };
+  older(bundle.interfaceMetadata, compiled_module::relationPackageMagic);
+
+  // The formats before lack the list of relations, empty here, which follows
+  // what the functions keep.
+  archive.relations.clear();
+  bundle.interfaceMetadata = compiled_module::encodePackage(archive);
   std::string previous = bundle.interfaceMetadata;
   std::string kept, none;
   compiled_module::field(kept, "complete 1<2 n");
@@ -256,15 +277,7 @@ GTI_UNIT_TEST(package_format_retentions) {
   expect(relations != std::string::npos, "no list of relations");
   previous.erase(relations + kept.size(), none.size());
   for (const auto magic :
-       {compiled_module::namedStoresPackageMagic, retentionPackageMagic}) {
-    expect(magic.size() == packageMagic.size(), "format size");
-    bundle.interfaceMetadata = previous;
-    bundle.interfaceMetadata.replace(0, packageMagic.size(), magic);
-    const auto older = readPackage(bundle);
-    expect(older.retentions.empty() && older.nativeClosure.empty(),
-           "an older format's record was read with the new meaning");
-    expect(older.sources == archive.sources,
-           "an older format cannot be compiled from source");
-  }
+       {compiled_module::namedStoresPackageMagic, retentionPackageMagic})
+    older(previous, magic);
   return 0;
 }

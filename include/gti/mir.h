@@ -1238,6 +1238,23 @@ struct MirSourceDebugTables {
                          const MirSourceDebugTables &) = default;
 };
 
+struct MirScopeEnd {
+  HirBindingId binding = 0;
+  MirDebugPoint point;
+};
+
+// Where the storage of the body's variables ends, for the lifetime check.
+// Lowering records it only if its `recordScopeEnds` is set. It changes nothing
+// about the body, so comparisons, verification keys and archives leave it out:
+// a body from an archive has none recorded.
+struct MirScopeEnds {
+  bool recorded = false;
+  std::vector<MirScopeEnd> ends;
+  friend bool operator==(const MirScopeEnds &, const MirScopeEnds &) {
+    return true;
+  }
+};
+
 // Where an async body's await stands in the source, for failure reports
 // (draft RFC 0015 question 16): the `await`, or the `?` whose exit waits.
 struct MirAwaitLocation {
@@ -1295,6 +1312,7 @@ struct MirBody {
   std::vector<MirValue> values;
   std::vector<std::vector<MirValueUse>> valueUses;
   SourceDebugRecord<MirSourceDebugTables> sourceDebug;
+  MirScopeEnds scopeEnds;
 
   [[nodiscard]] const MirBlock *findBlock(MirBlockId id) const {
     return id == 0 || id > blocks.size() ? nullptr : &blocks[id - 1];

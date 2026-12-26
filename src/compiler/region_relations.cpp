@@ -15,6 +15,7 @@ static_assert(staticRelationPosition == staticSlotPosition);
 
 constexpr std::string_view undetermined = "?";
 constexpr std::string_view staticName = "static";
+constexpr std::string_view lendsElements = " lends";
 constexpr std::size_t digestSize = 64;
 
 std::string digest(std::string_view text) {
@@ -32,9 +33,10 @@ void canonicalize(RegionRelationPairs &pairs) {
 } // namespace
 
 RegionRelations determinedRegionRelations(std::string_view positions,
-                                          RegionRelationPairs pairs) {
+                                          RegionRelationPairs pairs,
+                                          bool lends) {
   canonicalize(pairs);
-  return {true, digest(positions), std::move(pairs)};
+  return {true, digest(positions), std::move(pairs), lends};
 }
 
 std::optional<RegionRelationPairs>
@@ -63,13 +65,15 @@ std::string encodeRegionRelations(const RegionRelations &row) {
     text += shorter == staticRelationPosition ? std::string(staticName)
                                               : std::to_string(shorter);
   }
+  if (row.lends)
+    text += lendsElements;
   return text;
 }
 
 RegionRelations decodeRegionRelations(std::string_view text) {
   if (text == undetermined)
     return {};
-  RegionRelations row{true, std::string(text.substr(0, digestSize)), {}};
+  RegionRelations row{true, std::string(text.substr(0, digestSize)), {}, false};
   auto rest = text.substr(std::min(digestSize, text.size()));
   const auto invalid = [] {
     throw std::invalid_argument("invalid borrow relations");
@@ -86,7 +90,7 @@ RegionRelations decodeRegionRelations(std::string_view text) {
     rest.remove_prefix(static_cast<std::size_t>(end - rest.data()));
     return value;
   };
-  while (rest.starts_with(' ')) {
+  while (rest.starts_with(' ') && rest != lendsElements) {
     rest.remove_prefix(1);
     const std::size_t longer = number();
     if (!rest.starts_with(':'))
@@ -99,6 +103,7 @@ RegionRelations decodeRegionRelations(std::string_view text) {
       shorter = number();
     row.pairs.emplace_back(longer, shorter);
   }
+  row.lends = !rest.empty();
   if (encodeRegionRelations(row) != text)
     invalid();
   return row;

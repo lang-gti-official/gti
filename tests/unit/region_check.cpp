@@ -6,9 +6,12 @@
 #include "unit_test.h"
 
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
+#include <regex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -39,14 +42,27 @@ void remove(MirProgram &program, MirInstructionKind kind) {
           const_cast<MirInstruction &>(instruction).tombstone = true;
 }
 
-// `library` takes the place of `std.array`, for code that only the standard
+// `library` takes the place of `libraryFile`, for code that only the standard
 // library can contain.
 int check(std::string_view what, const std::string &source,
           const std::vector<Expected> &expected, const Edit &edit = {},
-          const std::string &library = {}) {
+          const std::string &library = {}, bool pastRefusals = false,
+          const char *libraryFile = "std/array.gti") {
   RegionCheckReport report;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  if (std::string_view(libraryFile) == "std/mutex.gti") {
+    options.target = TargetInfo::host();
+    options.target.executionProfile = ExecutionProfile::Concurrent;
+    options.target.runtimeCapabilities.threads = true;
+  }
+  // The program is one that the compiler refuses today for the same reason.
+  if (pastRefusals)
+    options.overlook = [](const Diagnostic &error) {
+      return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+             error.code == "GTI-S2045" ||
+             (error.code == "GTI-S2022" &&
+              error.message.starts_with("A consuming reference result"));
+    };
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     if (!edit) {
@@ -65,7 +81,7 @@ int check(std::string_view what, const std::string &source,
   std::unordered_map<std::string, std::string> overlay;
   if (!library.empty())
     overlay.emplace(
-        std::filesystem::weakly_canonical(root / "std" / "array.gti").string(),
+        std::filesystem::weakly_canonical(root / libraryFile).string(),
         library);
   const FrontendResult result = Frontend(options).analyze(
       std::filesystem::current_path() / "regions.gti", source,
@@ -813,15 +829,10 @@ int main() {
 // a body. An error of the caller stands if no need could make it right.
 GTI_UNIT_TEST(region_check_unjudged_callees) {
   return check("unjudged callees", classes + R"(
-int look(View<_> value) {
-  std::string_view<static> text = "text";
-  return value.get();
-}
+int only<T, U = View<static>>(T value) { return 1; }
+int look(View<_> value) { return only(1) + value.get(); }
 void take<T>(T value) {}
-int fixed<lifetime a>(View<a> value) {
-  std::string_view<static> text = "text";
-  return value.get();
-}
+int fixed<lifetime a>(View<a> value) { return only(1) + value.get(); }
 int conflict() {
   mut int x = 1; View<_> seen{x};
   int first = look(seen);
@@ -860,10 +871,10 @@ int main() {
                 {"Two::both", rejected, "'b' must outlive 'a'"},
                 // `fixed` writes all that it could need.
                 {"Two::judged", rejected, "must outlive 'a'"},
-                // Wrong, until the check reads what a body writes (K2b): the
-                // written `static` makes `next` one, and then the store is
-                // right. It has to be accepted, and `main` rejected.
-                {"Two::written", rejected, "must outlive 'a'"}});
+                // The written `static` makes `next` one, and then the store is
+                // right. The caller has to provide it.
+                {"Two::written", accepted},
+                {"main", rejected, "conflicts"}});
 }
 
 // LC-7: a global keeps only what is `static`. Where the lifetime of an input
@@ -2244,6 +2255,454 @@ int main() {
                 {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
 }
 
+// A temporary without a destructor ends where its own full expression does: on
+// every way out of it, and not with a statement that a macro runs inside it.
+GTI_UNIT_TEST(region_check_full_expressions) {
+  return check("full expressions", R"(
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+class Plain {
+public:
+  int n;
+  Plain(int n) : n(n) {}
+  V<_> view(int by) { return V<_>(this.n); }
+  int size(int by) { return this.n + by; }
+};
+int sum(V<_> view, int by) { return view.p + by; }
+V<a> after<lifetime a>(V<a> view, int by) { return view; }
+expected<int, int> check(int x) {
+  if (x > 5) { return unexpected<int>(1); }
+  return x;
+}
+#macro int inner(int by) {
+  int here = by;
+  int& alias = here;
+  return alias;
+}
+#macro int dies(int by) {
+  V<_> kept = Plain(by).view(by);
+  return kept.p;
+}
+expected<int, int> kept() {
+  V<_> kept = Plain(4).view(?check(1));
+  return kept.p;
+}
+expected<int, int> keptAfterTwo() {
+  V<_> kept = Plain(4).view(?check(1) + ?check(2));
+  return kept.p;
+}
+expected<int, int> used() { return sum(Plain(4).view(2), ?check(1)); }
+expected<int, int> usedInTry() { return ?check(sum(Plain(4).view(1), 2)); }
+expected<int, int> keptBehindOr(bool b) {
+  V<_> kept = Plain(4).view(b || ?check(1) > 0 ? 1 : 2);
+  return kept.p;
+}
+expected<int, int> keptInLoop() {
+  int k = 1;
+  mut V<_> kept{k};
+  for (mut int i = 0; i < 2; ++i) {
+    kept = Plain(4).view(?check(i));
+    if (i == 0) { continue; }
+    break;
+  }
+  return kept.p;
+}
+int chosen(bool b) {
+  V<_> kept = Plain(4).view(b ? 1 : 2);
+  return kept.p;
+}
+int besideMacro() { return sum(Plain(4).view(1), inner!(2)); }
+int afterMacro() {
+  V<_> kept = Plain(4).view(inner!(2));
+  return kept.p;
+}
+int insideMacro() { return dies!(2); }
+int field() {
+  V<_> kept = V<_>(Plain(4).n);
+  return kept.p;
+}
+expected<int, int> fieldAfterTwo() {
+  V<_> kept = after(V<_>(Plain(4).n), ?check(1) + ?check(2));
+  return kept.p;
+}
+expected<int, int> fieldInLoop() {
+  int k = 1;
+  mut V<_> kept{k};
+  for (mut int i = 0; i < 2; ++i) {
+    kept = after(V<_>(Plain(4).n), ?check(i));
+    if (i == 0) { continue; }
+    break;
+  }
+  return kept.p;
+}
+int fieldAfterMacro() {
+  V<_> kept = after(V<_>(Plain(4).n), inner!(2));
+  return kept.p;
+}
+expected<int, int> fieldUsed() {
+  return sum(after(V<_>(Plain(4).n), ?check(1)), inner!(2));
+}
+int main() {
+  [[discard]] kept();
+  [[discard]] keptAfterTwo();
+  [[discard]] keptBehindOr(true);
+  [[discard]] keptInLoop();
+  [[discard]] used();
+  [[discard]] usedInTry();
+  [[discard]] fieldAfterTwo();
+  [[discard]] fieldInLoop();
+  [[discard]] fieldUsed();
+  return chosen(true) + besideMacro() + afterMacro() + insideMacro() +
+         field() + fieldAfterMacro();
+}
+)",
+               {{"kept", rejected, "the end of its value"},
+                {"keptAfterTwo", rejected, "the end of its value"},
+                {"keptBehindOr", rejected, "the end of its value"},
+                {"keptInLoop", rejected, "the end of its value"},
+                {"used", accepted},
+                {"usedInTry", accepted},
+                {"chosen", rejected, "the end of its value"},
+                {"besideMacro", accepted},
+                {"afterMacro", rejected, "the end of its value"},
+                {"insideMacro", rejected, "the end of its value"},
+                {"field", rejected, "the end of its storage"},
+                {"fieldAfterTwo", rejected, "the end of its storage"},
+                {"fieldInLoop", rejected, "the end of its storage"},
+                {"fieldAfterMacro", rejected, "the end of its storage"},
+                {"fieldUsed", accepted}},
+               {}, {}, true) != 0;
+}
+
+// The same where only one way through an expression makes the temporary. Its
+// end is on every way, and says nothing about a borrow that was never made.
+GTI_UNIT_TEST(region_check_conditional_temporaries) {
+  return check("temporaries made on one way", R"(
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+class Plain {
+public:
+  int n;
+  Plain(int n) : n(n) {}
+  V<_> view(int by) { return V<_>(this.n); }
+  V<_> also(bool by) { return V<_>(this.n); }
+  V<_> with(Plain by) { return V<_>(this.n); }
+};
+class Loud { public: int n; Loud(int n) : n(n) {} ~Loud() { int gone = this.n; } V<_> view(int by) { return V<_>(this.n); } };
+expected<int, int> check(int x) { if (x > 5) { return unexpected<int>(1); } return x; }
+bool test(int x) { return x > 2; }
+bool put<lifetime a>(mut V<a>& into, V<a> v) { into = v; return true; }
+int read(V<_> v) { return v.p; }
+V<a> after<lifetime a>(V<a> v, int by) { return v; }
+expected<int, int> okArg() { int got = read(Plain(4).view(?check(1))); return got; }
+expected<int, int> okTwo() { int got = read(Plain(4).view(?check(1) + ?check(2))); return got; }
+expected<int, int> okLoud() { int got = read(Loud(4).view(?check(1))); return got; }
+expected<int, int> okInner() { int got = read(Plain(4).with(Plain(?check(1)))); return got; }
+expected<int, int> okShort() { int got = read(Plain(4).also(test(1) && ?check(1) > 0)); return got; }
+expected<int, int> okChoice(bool b) { int got = read(Plain(4).view(b ? ?check(1) : 2)); return got; }
+expected<int, int> okAssign() { mut int got = 0; got = read(Plain(4).view(?check(1))); return got; }
+expected<int, int> okLoop() { mut int got = 0; for (mut int i = 0; i < 2; ++i) { got = read(Plain(4).view(?check(i))); if (i == 1) { break; } else { continue; } } return got; }
+int oneAnd(bool b) { bool got = b && read(Plain(4).view(1)) > 0; return got ? 1 : 0; }
+int oneAndLoud(bool b) { bool got = b && read(Loud(4).view(1)) > 0; return got ? 1 : 0; }
+expected<int, int> oneAndTry(bool b) { bool got = b && read(Plain(4).view(?check(1))) > 0; return got ? 1 : 0; }
+int oneArm(bool b) { int got = b ? read(Plain(4).view(1)) : 2; return got; }
+int oneArmLoud(bool b) { int got = b ? read(Loud(4).view(1)) : 2; return got; }
+expected<int, int> oneArmTry(bool b) { int got = b ? read(Plain(4).view(?check(1))) : 2; return got; }
+expected<int, int> twoArmsTry(bool b) { int got = b ? read(Plain(4).view(?check(1))) : read(Loud(5).view(?check(2))); return got; }
+expected<int, int> oneLoop(bool b) { int k = 1; mut V<_> kept{k}; mut int got = 0; for (mut int i = 0; i < 3; ++i) { got += b && read(Loud(4).view(?check(i))) > 0 ? read(kept) : 2; kept = V<_>(k); } return got + kept.p; }
+int badAnd(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Plain(4).view(1)); return kept.p; }
+expected<int, int> badAndTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Plain(4).view(?check(1))); return kept.p; }
+expected<int, int> badAndLoud(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, Loud(4).view(?check(1))); return kept.p; }
+expected<int, int> badArmTry(bool b) { int k = 1; mut V<_> kept{k}; bool did = b ? put(kept, Plain(4).view(?check(1))) : false; return kept.p; }
+expected<int, int> badAndLoop(bool b) { int k = 1; mut V<_> kept{k}; for (mut int i = 0; i < 2; ++i) { bool did = b && put(kept, Loud(4).view(?check(i))); } return kept.p; }
+int oneField(bool b) { bool got = b && read(V<_>(Plain(4).n)) > 0; return got ? 1 : 0; }
+expected<int, int> oneFieldTry(bool b) { int got = b ? read(after(V<_>(Plain(4).n), ?check(1))) : 2; return got; }
+int badField(bool b) { int k = 1; mut V<_> kept{k}; bool did = b && put(kept, V<_>(Plain(4).n)); return kept.p; }
+int main() { return 0; }
+)",
+               {{"okArg", accepted},
+                {"okTwo", accepted},
+                {"okLoud", accepted},
+                {"okInner", accepted},
+                {"okShort", accepted},
+                {"okChoice", accepted},
+                {"okAssign", accepted},
+                {"okLoop", accepted},
+                {"oneAnd", accepted},
+                {"oneAndLoud", accepted},
+                {"oneAndTry", accepted},
+                {"oneArm", accepted},
+                {"oneArmLoud", accepted},
+                {"oneArmTry", accepted},
+                {"oneLoop", accepted},
+                {"badAnd", rejected, "the end of its value"},
+                {"badAndTry", rejected, "the end of its value"},
+                {"badAndLoud", rejected, "the end of its value"},
+                {"badArmTry", rejected, "the end of its value"},
+                {"badAndLoop", rejected, "the end of its value"},
+                {"oneField", accepted},
+                {"oneFieldTry", accepted},
+                {"badField", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
+// What a consumed object borrowed may leave a consuming method. The caller,
+// who destroys the object, answers for a destructor that may still use it.
+GTI_UNIT_TEST(region_check_consumed_objects) {
+  return check("consumed objects", R"(
+import std.memory;
+import std.utility;
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Quiet<lifetime o> {
+protected:
+  mut Box&<o> direct;
+  mut int own = 0;
+public:
+  Quiet(mut Box&<o> direct) : direct(direct) {}
+  int&<o> consumed() && { return this.direct.value; }
+  int&<o> inside() && { return this.own; }
+};
+class Loud<lifetime o> : public Quiet<o> {
+public:
+  Loud(mut Box&<o> direct) : Quiet<o>(direct) {}
+  ~Loud() { this.direct.value = 99; }
+};
+class Reader<lifetime o> {
+  Box&<o> direct;
+public:
+  Reader(Box&<o> direct) : direct(direct) {}
+  ~Reader() { int last = this.direct.value; }
+  int&<o> consumed() && { return this.direct.value; }
+};
+class Inner<lifetime o> {
+public:
+  mut Box&<o> direct;
+  Inner(mut Box&<o> direct) : direct(direct) {}
+  ~Inner() { this.direct.value = 98; }
+};
+class Outer<lifetime o> {
+  mut Inner<o> inner;
+public:
+  Outer(mut Box&<o> direct) : inner(Inner<o>(direct)) {}
+  int&<o> consumed() && { return this.inner.direct.value; }
+};
+class Ref<lifetime a> {
+public:
+  mut Box&<a> direct;
+  Ref(mut Box&<a> direct) : direct(direct) {}
+};
+class Two<lifetime a, lifetime b> {
+  mut Ref<a>&<b> far;
+public:
+  Two(mut Ref<a>&<b> far) : far(far) {}
+  int&<b> near() && { return this.far.direct.value; }
+  int&<a> wide() && { return this.far.direct.value; }
+};
+class LoudTwo<lifetime a, lifetime b> : public Two<a, b> {
+public:
+  LoudTwo(mut Ref<a>&<b> far) : Two<a, b>(far) {}
+  ~LoudTwo() {}
+};
+class Owner<lifetime o> {
+  mut std::unique_ptr<Ref<o>> item;
+public:
+  Owner(std::unique_ptr<Ref<o>> item) : item(std::move(item)) {}
+  int&<o> pointed() && { return this.item->direct.value; }
+};
+enum class Maybe<lifetime a> { none, some(Ref<a> value) };
+class Hold<lifetime o> {
+  mut Maybe<o> held;
+  mut Box&<o> other;
+public:
+  Hold(Maybe<o> held, mut Box&<o> other)
+      : held(std::move(held)), other(other) {}
+  int&<o> chosen() && {
+    switch (this.held) {
+    case Maybe::some(mut auto& r): return r.direct.value;
+    case Maybe::none: return this.other.value;
+    }
+  }
+};
+class Row<lifetime o> {
+  mut Ref<o> cells[1];
+public:
+  Row(mut Ref<o> cells[1]) : cells(std::move(cells)) {}
+  int&<o> element() && { return this.cells[0].direct.value; }
+};
+class Open<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Open(mut Box&<o> direct) : direct(direct) {}
+  virtual int&<o> consumed() && { return this.direct.value; }
+};
+class Borrowed<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Borrowed(mut Box&<o> direct) : direct(direct) {}
+  int&<o> kept() mut { return this.direct.value; }
+};
+
+int quiet() { mut Box b{3}; int& r = Quiet<_>(b).consumed(); return r; }
+int loud() { mut Box b{3}; int& r = Loud<_>(b).consumed(); return r; }
+int copied() { mut Box b{3}; int k = Loud<_>(b).consumed(); return k; }
+int moved() {
+  mut Box b{3};
+  mut Loud<_> l{b};
+  int& r = std::move(l).consumed();
+  return r;
+}
+int movedQuiet() {
+  mut Box b{3};
+  mut Quiet<_> l{b};
+  int& r = std::move(l).consumed();
+  return r;
+}
+int movedCopied() {
+  mut Box b{3};
+  mut Loud<_> l{b};
+  int k = std::move(l).consumed();
+  return k;
+}
+int reader() { Box b{3}; int& r = Reader<_>(b).consumed(); return r; }
+int nested() { mut Box b{3}; int& r = Outer<_>(b).consumed(); return r; }
+int farther() {
+  mut Box b{3};
+  mut Ref<_> f{b};
+  int& r = LoudTwo<_, _>(f).near();
+  return r;
+}
+int&<a> leaves<lifetime a>(mut Box&<a> b) { return Loud<_>(b).consumed(); }
+int&<a> leavesQuiet<lifetime a>(mut Box&<a> b) {
+  return Quiet<_>(b).consumed();
+}
+int main() {
+  mut Box b{3};
+  mut Ref<_> f{b};
+  int first = Two<_, _>(f).near();
+  int second = Two<_, _>(f).wide();
+  int third = Quiet<_>(b).inside();
+  mut Borrowed<_> k{b};
+  int fourth = k.kept();
+  int fifth = leaves(b) + leavesQuiet(b);
+  return quiet() + loud() + copied() + moved() + movedQuiet() +
+         movedCopied() + reader() + nested() + farther() + first + second +
+         third + fourth + fifth;
+}
+)",
+               {{"Quiet::consumed", accepted},
+                {"Quiet::inside", rejected},
+                {"Reader::consumed", accepted},
+                {"Outer::consumed", accepted},
+                {"Two::near", accepted},
+                {"Two::wide", rejected},
+                {"Owner::pointed", rejected},
+                {"Open::consumed", rejected},
+                {"Hold::chosen", rejected},
+                {"Row::element", rejected},
+                {"Borrowed::kept", rejected},
+                {"quiet", accepted},
+                {"loud", rejected, "a destructor"},
+                {"copied", accepted},
+                {"moved", rejected, "a destructor"},
+                {"movedQuiet", accepted},
+                {"movedCopied", accepted},
+                {"reader", accepted},
+                {"nested", rejected, "a destructor"},
+                {"farther", rejected, "a destructor"},
+                {"leaves", rejected, "a destructor"},
+                {"leavesQuiet", accepted}},
+               {}, {}, true) != 0;
+}
+
+// Whoever calls through a callable sees only its signature. A function whose
+// body or signature asks for more is not accepted where it becomes one, also
+// if nothing in sight calls it. Each has a twin that asks for nothing.
+GTI_UNIT_TEST(region_check_lost_needs) {
+  const std::string text = R"(
+import std.functional;
+import std.string;
+class List<lifetime a> {
+public:
+  mut std::string_view<a> text;
+  List() : text("") {}
+};
+class Look<lifetime a, lifetime b> {
+public:
+  List<a>&<b> list;
+  Look(List<a>&<b> list) : list(list) {}
+};
+class Kept { public: static mut c_string text = nullptr; };
+using Report = (int, c_string) -> void;
+using Put = std::function_ptr<void(mut List<_>&, std::string_view)>;
+using Show = std::function_ptr<void(std::string_view)>;
+
+// Before their functions, which have to be judged first all the same.
+void beforeStores() { Put put{stores}; }
+void beforeKeeps() { Report report = keeps; }
+
+void stores(mut List<_>& list, std::string_view text) { list.text = text; }
+void reads(mut List<_>& list, std::string_view text) {}
+void shares<lifetime a>(mut List<a>& list, std::string_view<a> text) {}
+void relates<lifetime a, lifetime b>(mut List<a>& list, std::string_view<b> text)
+    requires outlives<b, a> {}
+void fixed(std::string_view<static> text) {}
+void open(std::string_view text) {}
+int nested(Look<_, _>& look) { return 0; }
+void keeps(int code, c_string text) { unsafe { Kept::text = text; } }
+void passes(int code, c_string text) { keeps(code, text); }
+void looks(int code, c_string text) {}
+
+void fromStores() { Put put{stores}; }
+void fromReads() { Put put{reads}; }
+void fromShares() { Put put{shares}; }
+void fromRelates() { Put put{relates}; }
+void fromFixed() { Show show{fixed}; }
+void fromOpen() { Show show{open}; }
+void fromNested() { std::function_ptr<int(Look<_, _>&)> look{nested}; }
+void fromStoring() {
+  Put put{[](mut List<_>& list, std::string_view text) { list.text = text; }};
+}
+void fromReading() {
+  Put put{[](mut List<_>& list, std::string_view text) {}};
+}
+void fromKeeps() { Report report = keeps; }
+void fromPasses() { Report report = passes; }
+void fromLooks() { Report report = looks; }
+int main() { return 0; }
+)";
+  const std::string_view lost = "cannot say what the function needs";
+  const std::string_view through = "a body that is not covered";
+  return check("lost needs", text,
+               {{"stores", accepted},
+                {"beforeStores", unsupported, through},
+                {"beforeKeeps", unsupported, lost},
+                {"fromStores", unsupported, through},
+                {"fromReads", accepted},
+                {"fromShares", unsupported, through},
+                {"fromRelates", unsupported, through},
+                {"fromFixed", unsupported, through},
+                {"fromOpen", accepted},
+                {"fromNested", accepted},
+                {"fromStoring", unsupported, through},
+                {"fromReading", accepted},
+                {"keeps", accepted},
+                {"fromKeeps", unsupported, lost},
+                {"fromPasses", unsupported, lost},
+                {"fromLooks", accepted}},
+               {}, {}, true) +
+             // Nobody knows what a function needs whose body is not judged.
+             check("the needs of a body that is not judged", R"(
+import std.functional;
+import std.string;
+using Show = std::function_ptr<void(std::string_view)>;
+void unsure(Show& show, std::string_view text) { show(text); }
+void convert() { std::function_ptr<void(Show&, std::string_view)> p{unsure}; }
+int main() { return 0; }
+)",
+                   {{"unsure", unsupported},
+                    {"function_ptr::constructor", unsupported, through},
+                    {"convert", unsupported, through}}) !=
+         0;
+}
+
 // A body's verdict comes from the body and from the signatures and published
 // relations of what it calls, never from a callee's code. Each pair differs
 // only in a callee, and the caller's result has to be the same.
@@ -2330,6 +2789,128 @@ int main() { return 0; }
                 {"Holder::constructor", rejected, "conflicts with a borrow"},
                 {"Shape::constructor", rejected, "conflicts with a borrow"},
                 {"Fine::constructor", accepted}}) != 0;
+}
+
+// LC-7: a constructor with an unwritten parameter lifetime says by its body
+// that the object keeps it. With a lifetime of its own it has to write that.
+GTI_UNIT_TEST(region_check_constructor_lifetimes) {
+  const std::string common = R"(
+class Plain<lifetime a> { public: int&<a> n; Plain(int&<a> x) : n(x) {} };
+class Under<lifetime a> { public: int&<a> n; Under(int& x) : n(x) {} };
+class Rows<lifetime a> { public: mut std::vector<Plain<a>> all{}; Rows() {}
+  void keep(int&<a> x) mut { this.all.push_back(Plain<a>(x)); } };
+)";
+  const std::string missing =
+      "must outlive 'a', and the signature does not say so";
+  // Where the object keeps the parameter: C is the class, P what is before its
+  // parameter list and I the end of the signature.
+  const std::pair<std::string, std::string> places[] = {
+      {"an initializer",
+       "class C<lifetime a> { public: int&<a> n; CP(int&R x) I : n(x) {} "
+       "int get() { return this.n; } };"},
+      {"a nested object",
+       "class C<lifetime a> { public: Plain<a> n; CP(int&R x) I : "
+       "n(Plain<a>(x)) {} int get() { return this.n.n; } };"},
+      {"a base",
+       "class C<lifetime a> : public Plain<a> { public: CP(int&R x) I : "
+       "Plain<a>(x) {} int get() { return this.n; } };"},
+      {"a base with an unwritten parameter",
+       "class C<lifetime a> : public Under<a> { public: CP(int&R x) I : "
+       "Under<a>(x) {} int get() { return this.n; } };"},
+      {"the body",
+       "class C<lifetime a> { public: mut std::vector<Plain<a>> all{}; "
+       "CP(int&R x) I { this.all.push_back(Plain<a>(x)); } "
+       "int get() { return this.all[std::size_t(0)].n; } };"},
+      {"a method", "class C<lifetime a> { public: mut Rows<a> rows{}; "
+                   "CP(int&R x) I { this.rows.keep(x); } "
+                   "int get() { return this.rows.all[std::size_t(0)].n; } };"},
+  };
+  const std::string use = R"(
+int right() { int x = 1; C<_> c{x}; return c.get(); }
+int wrong() { mut int x = 1; C<_> c{x}; x = 2; return c.get(); }
+int main() { return right() + wrong(); }
+)";
+  int failures = 0;
+  for (const auto &[place, shape] : places) {
+    const auto source = [&](std::string own, std::string region,
+                            std::string requirement) {
+      std::string text;
+      for (std::size_t at = 0; at < shape.size(); ++at)
+        if (shape.compare(at, 3, "CP(") == 0) {
+          text += "C" + own + "(";
+          at += 2;
+        } else if (shape.compare(at, 2, "&R") == 0) {
+          text += "&" + region;
+          ++at;
+        } else if (shape.compare(at, 3, " I ") == 0) {
+          text += " " + requirement + " ";
+          at += 2;
+        } else {
+          text += shape[at];
+        }
+      return "import std.vector;\n" + common + text;
+    };
+    const std::vector<Expected> callers = {
+        {"right", accepted}, {"wrong", rejected, "conflicts with a borrow"}};
+    const auto with = [&](Expected made) {
+      std::vector<Expected> all = callers;
+      all.push_back(std::move(made));
+      return all;
+    };
+    failures +=
+        check(place + ": an unwritten lifetime", source("", "", "") + use,
+              with({"C::constructor", accepted}), {}, {}, true) +
+        check(place + ": the lifetime of the class",
+              source("", "<a>", "") + use, with({"C::constructor", accepted}),
+              {}, {}, true) +
+        check(place + ": a lifetime of its own",
+              source("<lifetime b>", "<b>", "") + "int main() { return 0; }",
+              {{"C::constructor", rejected, missing}}, {}, {}, true) +
+        check(place + ": one that is said to outlive the class's",
+              source("<lifetime b>", "<b>", "requires outlives<b, a>") + use,
+              with({"C::constructor", accepted}), {}, {}, true);
+  }
+  // A lifetime that a class has no name for is inferred for every parameter,
+  // and one of its lifetimes says nothing about another.
+  return failures +
+         check("without a name in the class", R"(
+class Ref { int& n; public: Ref<lifetime b>(int&<b> x) : n(x) {}
+  int get() { return this.n; } };
+int right() { int x = 1; Ref r{x}; return r.get(); }
+int wrong() { mut int x = 1; Ref r{x}; x = 2; return r.get(); }
+int main() { return right() + wrong(); }
+)",
+               {{"Ref::constructor", accepted},
+                {"right", accepted},
+                {"wrong", rejected, "conflicts with a borrow"}}) +
+         check("a generic class", R"(
+class H<lifetime a, T> {
+public:
+  T kept; int&<a> n;
+  H(T kept, int& x) : kept(kept), n(x) {}
+};
+int main() { int x = 1; H<_, int> h{1, x}; return h.n - 1; }
+)",
+               {{"H::constructor", accepted}, {"main", accepted}}, {}, {},
+               true) +
+         check("a generic class with a lifetime of its own", R"(
+class H<lifetime a, T> {
+public:
+  T kept; int&<a> n;
+  H<lifetime b>(T kept, int&<b> x) : kept(kept), n(x) {}
+};
+int main() { int x = 1; H<_, int> h{1, x}; return h.n - 1; }
+)",
+               {{"H::constructor", rejected, missing}}, {}, {}, true) +
+         check("two lifetimes of the class", R"(
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> n; int&<b> second;
+  Pair(int&<b> x) : n(x), second(x) {}
+};
+int main() { return 0; }
+)",
+               {{"Pair::constructor", rejected, missing}}, {}, {}, true);
 }
 
 // The callee's signature says whether it borrows its argument. MIR passes a
@@ -2550,6 +3131,7 @@ int main() { return endless(3); }
 // A call through a base may run an override that the check does not cover.
 GTI_UNIT_TEST(region_check_doubted_overrides) {
   return check("doubted overrides", classes + R"(
+mut int calls = 1;
 class Shape {
 public:
   mut int n = 0;
@@ -2563,8 +3145,8 @@ class Odd : public Shape {
 public:
   Odd() = default;
   View<a> look<lifetime a>(int&<a> from) mut override {
-    auto add = [&from](int n) { return from + n; };
-    this.n = add(1);
+    int& seen = calls;
+    this.n = from + seen;
     return View<_>(from);
   }
 };
@@ -2975,7 +3557,6 @@ int main() {
 )";
   std::string text;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   SourceManager sources;
   const std::filesystem::path path =
       std::filesystem::current_path() / "regions.gti";
@@ -3019,7 +3600,6 @@ using Places = std::set<std::pair<std::size_t, std::size_t>>;
 int checkPlaces(const std::string &source, const Places &expected) {
   Places found;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     for (const RegionBodyReport &body : checkRegions(hir, mir, schemes).bodies)
@@ -3155,7 +3735,23 @@ int main() {
 }
 )",
                      {{24, 24}}) +
-         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}});
+         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}}) +
+         // rustc 1.99 also marks `inner.as_str()` as the borrow that does not
+         // live long enough, not the later use of `outer`.
+         checkPlaces(R"(import std.string;
+int outerScope() {
+  mut std::string_view outer = "";
+  {
+    std::string inner{"temporary"};
+    std::string_view w = inner.view();
+    auto h = [w]() -> std::string_view { return w; };
+    outer = h();
+  }
+  return int(outer.size());
+}
+int main() { return outerScope(); }
+)",
+                     {{6, 6}});
 }
 
 // Measuring tools read this line, so its form is fixed.
@@ -3167,7 +3763,8 @@ GTI_UNIT_TEST(region_check_summary) {
   report.bodies[2].verdict = RegionVerdict::Unsupported;
   report.bodies[2].errors.resize(1);
   report.bodies[2].unsupported["a body that was not lowered completely"] = 1;
-  if (!formatRegionReport(report, false).contains(" incomplete=1 ")) {
+  if (formatRegionReport(report, false).find(" incomplete=1 ") ==
+      std::string::npos) {
     std::cerr << "an incomplete body is not counted\n";
     return 1;
   }
@@ -3694,6 +4291,10 @@ GTI_UNIT_TEST(region_check_override_clauses) {
             changed.emplace(function.declaration, std::move(scheme));
           }
     }
+    PersistentInstanceIdentities
+    instanceIdentities(const HirProgram &program) const override {
+      return from.instanceIdentities(program);
+    }
     const RegionScheme &regionScheme(const SchemeOwner &owner) override {
       const auto found = changed.find(owner.id);
       return owner.kind == SchemeOwner::Kind::Function && found != changed.end()
@@ -3742,7 +4343,6 @@ GTI_UNIT_TEST(region_check_override_clauses) {
   RegionCheckReport report;
   std::size_t changes = 0;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     Changed changed(schemes, hir);
@@ -3964,6 +4564,330 @@ int main() { return 0; }
                 {"quiet", accepted}});
 }
 
+// The slots of a closure are those of its captures (LC-1). Its body is judged
+// like a method of the closure, and a call of it like a call of that method.
+GTI_UNIT_TEST(region_check_closures) {
+  return check("closures", R"(
+import std.string;
+import std.string_view;
+import std.vector;
+class Meter {
+  mut int32_t n;
+public:
+  Meter(int32_t n) : n(n) {}
+  int32_t read() { return this.n; }
+  void set(int32_t to) mut { this.n = to; }
+  int32_t twice() {
+    auto f = [&this]() -> int32_t { return this.n + this.read(); };
+    return f();
+  }
+  void both() mut {
+    mut auto f = [mut &this]() -> void { this.n += 1; };
+    this.n = 4;
+    f();
+  }
+};
+int32_t captures() {
+  mut int32_t total = 0;
+  Meter meter{1};
+  int32_t k = 3;
+  mut auto add = [mut &total](int32_t x) -> void { total += x; };
+  add(4);
+  auto get = [&meter, k, n = meter.read()]() -> int32_t {
+    return meter.read() + k + n;
+  };
+  return get() + total;
+}
+int32_t writtenWhileCaptured() {
+  mut int32_t n = 0;
+  mut auto f = [mut &n]() -> void { n += 1; };
+  n = 4;
+  f();
+  return n;
+}
+int32_t writtenWhileRead() {
+  mut int32_t n = 0;
+  auto f = [&n]() -> int32_t { return n; };
+  n = 4;
+  return f();
+}
+int32_t writtenAfterLastCall() {
+  mut int32_t n = 0;
+  auto f = [&n]() -> int32_t { return n; };
+  int32_t first = f();
+  n = 4;
+  return first + n;
+}
+int32_t copiedView() {
+  mut std::string text{"abc"};
+  std::string_view view = text.view();
+  auto f = [view]() -> std::string_view { return view; };
+  text.clear();
+  return int32_t(f().size());
+}
+int32_t returnedView() {
+  mut std::string text{"abc"};
+  std::string_view view = text.view();
+  auto f = [view]() -> std::string_view { return view; };
+  std::string_view got = f();
+  text.clear();
+  return int32_t(got.size());
+}
+int32_t stores() {
+  std::string text{"abc"};
+  mut std::vector<std::string_view> list{};
+  mut auto push = [mut &list](std::string_view s) -> void { list.push_back(s); };
+  push(text.view());
+  return int32_t(list.size());
+}
+int32_t storesTooShort() {
+  mut std::vector<std::string_view> list{};
+  {
+    std::string text{"abc"};
+    mut auto push = [mut &list](std::string_view s) -> void { list.push_back(s); };
+    push(text.view());
+  }
+  return int32_t(list.size());
+}
+int32_t swaps() {
+  mut std::string_view kept = "";
+  {
+    std::string text{"abc"};
+    auto swap = [](mut std::string_view& to, std::string_view from) -> void { to = from; };
+    swap(kept, text.view());
+  }
+  return int32_t(kept.size());
+}
+int32_t unsafeBeside() {
+  mut std::string_view kept = "";
+  {
+    std::string text{"abc"};
+    unsafe { kept = ""; }
+    auto swap = [](mut std::string_view& to, std::string_view from) -> void { to = from; };
+    swap(kept, text.view());
+  }
+  return int32_t(kept.size());
+}
+int32_t inside() {
+  auto f = []() -> int32_t {
+    mut int32_t n = 1;
+    int32_t& seen = n;
+    n = 2;
+    return seen;
+  };
+  return f();
+}
+// The result of `outer` borrows what `inner` captured, not `inner`.
+int32_t chain() {
+  std::string text{"abc"};
+  mut std::string_view kept = "";
+  {
+    std::string_view view = text.view();
+    auto inner = [view]() -> std::string_view { return view; };
+    auto outer = [&inner]() -> std::string_view { return inner(); };
+    kept = outer();
+  }
+  return int32_t(kept.size());
+}
+int32_t chainTooShort() {
+  mut std::string_view kept = "";
+  {
+    std::string text{"abc"};
+    std::string_view view = text.view();
+    auto inner = [view]() -> std::string_view { return view; };
+    auto outer = [&inner]() -> std::string_view { return inner(); };
+    kept = outer();
+  }
+  return int32_t(kept.size());
+}
+mut std::string_view last = "";
+void literal() {
+  std::string_view name = "abc";
+  auto keep = [name]() -> void { last = name; };
+  keep();
+}
+void localText() {
+  std::string text{"abc"};
+  std::string_view name = text.view();
+  auto keep = [name]() -> void { last = name; };
+  keep();
+}
+int main() {
+  literal();
+  localText();
+  mut Meter meter{1};
+  meter.both();
+  return captures() + writtenWhileCaptured() + writtenWhileRead() +
+         writtenAfterLastCall() + copiedView() + returnedView() + stores() +
+         storesTooShort() + swaps() + unsafeBeside() + inside() + meter.twice() +
+         chain() + chainTooShort();
+}
+)",
+               {{"Meter::twice", accepted},
+                {"Meter::both", rejected, "conflicts with a borrow"},
+                {"captures", accepted},
+                {"writtenWhileCaptured", rejected, "an assignment"},
+                {"writtenWhileRead", rejected, "an assignment"},
+                {"writtenAfterLastCall", accepted},
+                {"copiedView", rejected, "first use of a mutable borrow"},
+                {"returnedView", rejected, "first use of a mutable borrow"},
+                {"stores", accepted},
+                {"storesTooShort", rejected, "the end of its value"},
+                {"swaps", rejected, "the end of its value"},
+                {"unsafeBeside", rejected, "the end of its value"},
+                {"inside", accepted},
+                {"chain", accepted},
+                {"chainTooShort", rejected, "the end of its value"},
+                {"literal", accepted},
+                {"localText", rejected, "the end of its value"}});
+}
+
+// A closure's text is a part of the function around it. A lifetime written in
+// either one leaves both unjudged.
+GTI_UNIT_TEST(region_check_written_in_closures) {
+  return check("lifetimes written in closures", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int take<T>(T x) { return 1; }
+int around<lifetime b>(V<b> y) {
+  auto f = [](V<_> x) -> int { return take<V<static>>(x); };
+  return f(y);
+}
+// What is written about a capture binds the calls of the closure.
+void made<lifetime b>(V<b> y) {
+  auto g = [y]() -> void { [[discard]] take<V<static>>(y); };
+}
+void called<lifetime b>(V<b> y) {
+  auto g = [y]() -> void { [[discard]] take<V<static>>(y); };
+  g();
+}
+void run<F>(F f) { f(); }
+void passed<lifetime b>(V<b> y) {
+  auto g = [y]() -> void { [[discard]] take<V<static>>(y); };
+  run(g);
+}
+// The same for the parameter of a constructor.
+class K { public: int v; K(V<_> y) : v(take<V<static>>(y)) {} };
+int constructed() { int k = 1; K z{V(k)}; return z.v; }
+int main() { return 0; }
+)",
+               {{"around", rejected, "must outlive static"},
+                {"closure 1", accepted},
+                {"made", accepted},
+                {"called", rejected, "must outlive static"},
+                {"passed", rejected, "must outlive static"},
+                {"K::constructor", accepted},
+                {"constructed", rejected, "the end of its storage"}});
+}
+
+// What a closure's signature writes is in its scheme, so it binds its calls. A
+// lifetime of the function or class around it says more than the scheme does:
+// it is the same one in every call.
+GTI_UNIT_TEST(region_check_written_closure_signatures) {
+  return check("lifetimes in the signatures of closures", R"(
+import std.string;
+using Text = std::string_view<static>;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Keep<lifetime a> { mut std::string_view<a> v; public: Keep(std::string_view<a> v) : v(v) {} void put(std::string_view<a> n) mut { this.v = n; } std::string_view<a> get() { return this.v; } };
+void run<F>(F f, mut std::string_view<static>& kept) { std::string s{"abc"}; kept = f(s.view()); }
+int resultWrong() { std::string s{"abc"}; auto f = [](std::string_view v) -> std::string_view<static> { return v; }; std::string_view<static> w = f(s.view()); return int(w.size()); }
+int resultRight() { std::string s{"abc"}; auto f = [](std::string_view v) -> std::string_view<static> { return "x"; }; std::string_view<static> w = f(s.view()); return int(w.size()); }
+int aliasWrong() { std::string s{"abc"}; auto f = [](std::string_view v) -> Text { return v; }; Text w = f(s.view()); return int(w.size()); }
+int parameterWrong() { int k = 1; auto f = [](V<static> v) -> int { return v.n; }; return f(V<_>(k)); }
+int parameterRight() { auto f = [](std::string_view<static> v) -> int { return int(v.size()); }; return f("abc"); }
+int genericWrong() { mut std::string_view<static> kept = "none"; run([](std::string_view v) -> std::string_view<static> { mut Keep<static> own{"none"}; own.put(v); return own.get(); }, kept); return int(kept.size()); }
+int genericRight() { mut std::string_view<static> kept = "none"; run([](std::string_view v) -> std::string_view<static> { mut Keep<static> own{"none"}; return own.get(); }, kept); return int(kept.size()); }
+int insideWrong() { int k = 1; auto f = [](V<_> v) -> int { auto g = [](V<static> w) -> int { return w.n; }; return g(v); }; return f(V<_>(k)); }
+int named<lifetime a>(V<a> p) { int k = 1; auto f = [](V<a> v) -> int { return v.n; }; return f(p) + f(V<_>(k)); }
+class Inside<lifetime a> {
+public:
+  int&<a> kept;
+  Inside(int&<a> kept) : kept(kept) {}
+  int asks() { int k = 1; auto f = [](V<a> v) -> int { return v.n; }; return f(V<_>(k)); }
+};
+std::string_view<a> namedResult<lifetime a>(std::string_view<a> p) { auto f = [](std::string_view<a> q) -> std::string_view<a> { return q; }; std::string_view<a> w = f(p); return w; }
+int main() { return resultWrong() + resultRight() + aliasWrong() + parameterWrong() + parameterRight() + genericWrong() + genericRight() + insideWrong(); }
+)",
+               {{"resultWrong", rejected, "the end of its value"},
+                {"resultRight", accepted},
+                {"aliasWrong", rejected, "the end of its value"},
+                {"parameterWrong", rejected, "the end of its storage"},
+                {"parameterRight", accepted},
+                {"genericWrong", accepted},
+                {"genericRight", accepted},
+                {"insideWrong", rejected, "the end of its storage"},
+                {"named", unsupported, "a lifetime written in the body"},
+                {"Inside::asks", unsupported, "a lifetime written in the body"},
+                {"namedResult", unsupported, "a lifetime written in the body"}},
+               {}, {}, true) != 0;
+}
+
+// A callee that takes a closure as `F` sees only its captures' slots. What the
+// closure stores is a relation between the callee's argument and one of them,
+// and each call inside is judged by itself.
+GTI_UNIT_TEST(region_check_closure_argument) {
+  constexpr std::string_view head = R"(
+import std.string;
+import std.string_view;
+)";
+  constexpr std::string_view keeps = R"(
+int32_t user() {
+  mut std::string_view last = "";
+  std::string text{"abc"};
+  int32_t done = run([mut &last](std::string_view s) -> void { last = s; },
+                     text.view());
+  return done + int32_t(last.size());
+}
+int main() { return user(); }
+)";
+  constexpr std::string_view reads = R"(
+int32_t user() {
+  mut int32_t n = 0;
+  std::string text{"abc"};
+  int32_t done = run([mut &n](std::string_view s) -> void { n += int32_t(s.size()); },
+                     text.view());
+  return done + n;
+}
+int main() { return user(); }
+)";
+  constexpr std::string_view one = R"(
+int32_t run<F>(mut F f, std::string_view a) { f(a); f("static"); return 1; }
+)";
+  constexpr std::string_view two = R"(
+int32_t run<F>(mut F f, std::string_view a) {
+  f(a);
+  {
+    std::string own{"own"};
+    f(own.view());
+  }
+  f("static");
+  return 1;
+}
+)";
+  constexpr std::string_view dies = R"(
+int32_t user() {
+  mut std::string_view last = "";
+  {
+    std::string text{"abc"};
+    [[discard]] run([mut &last](std::string_view s) -> void { last = s; },
+                    text.view());
+  }
+  return int32_t(last.size());
+}
+int main() { return user(); }
+)";
+  const auto program = [&](std::string_view run, std::string_view user) {
+    return std::string(head) + std::string(run) + std::string(user);
+  };
+  return check("keeps one", program(one, keeps),
+               {{"run", accepted}, {"user", accepted}}) +
+         check("keeps two", program(two, keeps),
+               {{"run", rejected, "the end of its value"}}) +
+         check("reads two", program(two, reads),
+               {{"run", accepted}, {"user", accepted}}) +
+         check("keeps too short", program(one, dies),
+               {{"run", accepted}, {"user", rejected, "the end of its value"}});
+}
+
 // The same where the lifetime reaches the signature through a type parameter,
 // by each kind of place that can hold it.
 GTI_UNIT_TEST(region_check_signature_type_parameters) {
@@ -4041,8 +4965,7 @@ int main() { return 0; }
                 {"plain", accepted}});
 }
 
-// LC-3: a lifetime written in a body is the lifetime of that name. MIR does not
-// have it, so a body that writes one is not judged yet.
+// LC-3: a lifetime written in a body is the lifetime of that name.
 GTI_UNIT_TEST(region_check_written_lifetimes) {
   constexpr std::string_view reason = "written in the body";
   return check("written lifetimes", R"(
@@ -4086,21 +5009,22 @@ int unwritten<lifetime a>(V<a> x) {
 }
 int main() { return 0; }
 )",
-               {{"local", unsupported, reason},
-                {"shorter", unsupported, reason},
-                {"reference", unsupported, reason},
-                {"always", unsupported, reason},
-                {"typeArgument", unsupported, reason},
-                {"callArgument", unsupported, reason},
-                {"made", unsupported, reason},
-                {"madeStatic", unsupported, reason},
+               {{"local", accepted},
+                {"shorter", accepted},
+                {"reference", accepted},
+                {"always", accepted},
+                {"typeArgument", accepted},
+                {"callArgument", accepted},
+                {"made", accepted},
+                {"madeStatic", accepted},
                 {"madeFresh", accepted},
                 {"inClosure", unsupported, reason},
-                {"Box::constructor", unsupported, reason},
-                {"Box::read", unsupported, reason},
+                {"Box::constructor", accepted},
+                {"Box::read", accepted},
                 {"unwritten", accepted}}) +
-         // The forms of a lifetime that is wrong for the value. Whatever is
-         // not told apart here would be accepted.
+         // The forms of a lifetime that is wrong for the value. A list whose
+         // variable is `auto` can take a shorter element than its constructor
+         // names, as in Rust.
          check("wrong written lifetimes", R"(
 import std.vector;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -4163,31 +5087,32 @@ int throughDefault<lifetime a>(V<a> x) {
 int plainAlias<lifetime a>(V<a> x) { Named<_> y = x; return 1; }
 int main() { return Fields().k; }
 )",
-               {{"argumentUnrelated", unsupported, reason},
-                {"argumentShort", unsupported, reason},
-                {"argumentStatic", unsupported, reason},
-                {"elementUnrelated", unsupported, reason},
-                {"elementShort", unsupported, reason},
-                {"elementStatic", unsupported, reason},
-                {"containerReference", unsupported, reason},
-                {"throughAlias", unsupported, "can bring a lifetime: Always"},
-                {"throughAliases", unsupported, "can bring a lifetime: Again"},
-                {"genericAlias", unsupported, reason},
-                {"throughDefault", unsupported,
-                 "can bring a lifetime: Defaulted"},
-                {"Inside::own", unsupported, "can bring a lifetime: Mine"},
+               {{"argumentUnrelated", rejected, "'a' must outlive 'b'"},
+                {"argumentShort", rejected, "the end of its storage"},
+                {"argumentStatic", rejected, "must outlive static"},
+                {"elementUnrelated", accepted},
+                {"elementShort", accepted},
+                {"elementStatic", accepted},
+                {"containerReference", rejected, "'b' must outlive 'a'"},
+                {"throughAlias", rejected, "must outlive static"},
+                {"throughAliases", rejected, "must outlive static"},
+                {"genericAlias", rejected, "'a' must outlive 'b'"},
+                {"throughDefault", rejected, "must outlive static"},
+                {"Inside::own", rejected, "must outlive 'a'"},
                 {"Fields::fields", unsupported, reason},
                 {"module", unsupported, reason},
                 {"plainAlias", accepted}}) +
-         // A name that goes through a class. The parser does not keep the
-         // class's lifetimes there, so none of these is judged.
-         check("members of classes with lifetimes", R"(class V<lifetime a> {
+         // A name that goes through a class (gti#1475). `V<static>::read`
+         // needs `static`; without a lifetime each call chooses its own.
+         check(
+             "members of classes with lifetimes", R"(class V<lifetime a> {
 public:
   static constexpr int count = 1;
   int&<a> n;
   V(int&<a> n) : n(n) {}
   static int read(int&<a> x) { return x; }
   int through<lifetime b>(int&<b> x) { return read(x); }
+  int own() { return this.n; }
 };
 class Outer {
 public:
@@ -4208,6 +5133,20 @@ public:
   static int twice(int x) { return x; }
   Plain() = default;
 };
+class Again : public Derived {
+public:
+  Again(int&<static> n) : Derived(n) {}
+  int bare<lifetime b>(int&<b> y) { return read(y); }
+  int base() { return this.own(); }
+};
+class Middle<lifetime m> : public V<m> {
+public:
+  Middle(int&<m> n) : V(n) {}
+};
+int again<lifetime b>(int&<b> y) { return Again::read(y); }
+int derivedOk(int&<static> y) { return Again::read(y); }
+int middle<lifetime b, lifetime c>(int&<b> y) { return Middle<c>::read(y); }
+int middleOk<lifetime b>(int&<b> y) { return Middle<b>::read(y) + Middle<_>::read(y); }
 int written<lifetime b>(int&<b> y) { return V<static>::read(y); }
 int inferred<lifetime b>(int&<b> y) { return V<_>::read(y); }
 int nested<lifetime b>(int&<b> y) { return Outer::In<static>::read(y); }
@@ -4216,16 +5155,22 @@ int field<lifetime b>(int&<b> y) { return V<static>::count; }
 int plain(int x) { return Plain::twice(x); }
 int main() { return plain(1); }
 )",
-               {{"written", unsupported, "a member of V"},
-                {"inferred", unsupported, "a member of V"},
-                {"nested", unsupported, "a member of In"},
-                {"field", unsupported, "a member of V"},
-                {"derived", unsupported, "a static call"},
-                {"V::through", unsupported, "a static call"},
-                {"plain", accepted}}) +
+             {{"written", rejected, "must outlive static"},
+              {"inferred", accepted},
+              {"nested", rejected, "must outlive static"},
+              {"field", accepted},
+              // A class sets its base's lifetimes for the members it inherits.
+              {"derived", rejected, "must outlive static"},
+              {"again", rejected, "must outlive static"},
+              {"derivedOk", accepted},
+              {"middle", rejected, "'b' must outlive 'c'"},
+              {"middleOk", accepted},
+              {"Again::bare", unsupported, "does not show its class"},
+              {"Again::base", accepted},
+              {"V::through", accepted},
+              {"plain", accepted}}) +
          // An associated type, and what the program does not say by name.
-         check(
-             "written lifetimes of other declarations", R"(
+         check("written lifetimes of other declarations", R"(
 import std.meta;
 import std.utility;
 import std.vector;
@@ -4349,30 +5294,285 @@ int harmless<T>(T x) requires std::vector_element<T> {
 int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
   return harmless(1) + l.own(1) + c.own(1); }
 )",
-             {{"argument", unsupported, "can bring a lifetime: element"},
-              {"local", unsupported, "can bring a lifetime: element"},
-              {"element", unsupported, "can bring a lifetime: element"},
-              {"behind", unsupported, "can bring a lifetime: Behind"},
-              {"expanded", unsupported, reason},
-              {"defaulted", unsupported, "can bring a lifetime: put"},
-              {"ofClass", unsupported, "can bring a lifetime: iterator"},
-              {"ofGeneric", unsupported, "can bring a lifetime: Held"},
-              {"ofNested", unsupported, "can bring a lifetime: Deep"},
-              {"Fixed::own", unsupported, "can bring a lifetime: iterator"},
-              {"Owner::own", unsupported, "can bring a lifetime: iterator"},
-              {"chosen", unsupported, "can bring a lifetime: Chosen"},
-              {"List::own", accepted},
-              {"ChoiceOf::own", accepted},
-              {"Own::called", unsupported, "can bring a lifetime: Same"},
-              {"Own::calledTwice", unsupported, "can bring a lifetime: Twice"},
-              {"Own::typed", unsupported, "can bring a lifetime: Same"},
-              {"Own::asArgument", unsupported, "can bring a lifetime: Same"},
-              {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
-              {"Own::throughClass", unsupported, "can bring a lifetime: Same"},
-              {"Own::plain", accepted},
-              {"placeholder", unsupported, "__constexpr_for_element"},
-              {"elsewhere", accepted},
-              {"harmless", accepted}});
+               {{"argument", rejected, "must outlive static"},
+                {"local", rejected, "must outlive static"},
+                {"element", accepted},
+                {"behind", rejected, "must outlive static"},
+                {"expanded", rejected, "must outlive static"},
+                {"defaulted", accepted},
+                {"ofClass", rejected, "must outlive static"},
+                {"ofGeneric", rejected, "must outlive static"},
+                {"ofNested", rejected, "must outlive static"},
+                {"Fixed::own", rejected, "must outlive static"},
+                {"Owner::own", rejected, "'b' must outlive 'a'"},
+                {"chosen", rejected, "must outlive static"},
+                {"List::own", accepted},
+                {"ChoiceOf::own", accepted},
+                {"Own::called", rejected, "'b' must outlive 'a'"},
+                {"Own::calledTwice", rejected, "'b' must outlive 'a'"},
+                {"Own::typed", rejected, "'b' must outlive 'a'"},
+                {"Own::asArgument", rejected, "'b' must outlive 'a'"},
+                {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
+                {"Own::throughClass", accepted},
+                {"Own::plain", accepted},
+                {"placeholder", unsupported, "__constexpr_for_element"},
+                {"elsewhere", accepted},
+                {"harmless", accepted}});
+}
+
+// A case of an enum with lifetimes needs only what its payload's type says. A
+// lifetime written before the `::` is one like any other (LC-3, gti#1476).
+// What a written lifetime reaches: the type of a variable for as long as it
+// lives, every type argument, and the lifetimes of a class before a `::`.
+GTI_UNIT_TEST(region_check_written_reach) {
+  return check("reach of written lifetimes", R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {}
+  static void need(int&<a> kept) {}
+  int me(int&<_> other) { V<this>::need(other); return 1; }
+  int mine() { V<this>::need(this.n); return 1; }
+  T same<T>(T x) { return x; }
+};
+class Home<T> { public: using iterator = T; Home() = default; };
+class Both<lifetime a, lifetime b> {
+public:
+  int&<a> x;
+  int&<b> y;
+  Both(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+using Same<lifetime s> = Both<s, s>;
+void need<lifetime b>(int&<b> k) { V<static>::need(k); }
+void needCaller(int& k) { V<static>::need(k); }
+void needDead() { int k = 1; needCaller(k); }
+void needNamed<lifetime b, lifetime c>(int&<c> k) { V<b>::need(k); }
+void needOk<lifetime b>(int&<b> k) { V<b>::need(k); V<_>::need(k); }
+void later<lifetime b>(V<b> y) {
+  mut std::vector<V<static>> list{};
+  list.push_back(y);
+}
+void late<lifetime b>(V<static> x, V<b> y) { mut V<static> z = x; z = y; }
+void alias<lifetime b>(V<b> y) { Home<V<static>>::iterator z = y; }
+void aliasOk(V<static> y) { Home<V<static>>::iterator z = y; }
+V<a> pass<T, lifetime a>(V<a> view) { return view; }
+void lifetimeOk<lifetime b, lifetime c>(V<b> y, V<c> z) {
+  [[discard]] pass<int, b>(y);
+}
+void method<lifetime b>(V<b> y) { [[discard]] y.same<V<static>>(y); }
+void methodOk<lifetime b>(V<b> y) { [[discard]] y.same<V<b>>(y); }
+void loop<lifetime b>(std::vector<V<b>>& y) {
+  for (V<static>& z : y) { int n = z.n; }
+}
+void loopOk<lifetime b>(std::vector<V<b>>& y) { for (V<b>& z : y) { int n = z.n; } }
+int linked(int& x, mut int& y) {
+  Same<_> z = Same<_>(x, y); int& r = z.x; y = 2; return r;
+}
+int linkedValue(int& x, mut int& y) {
+  auto z = Same<_>(x, y); int& r = z.x; y = 2; return r;
+}
+int linkedLocal(int& x, mut int& y) {
+  Same<_> z = Both<_, _>(x, y); int& r = z.x; y = 2; return r;
+}
+int apart(int& x, mut int& y) {
+  Both<_, _> z = Both<_, _>(x, y); int& r = z.x; y = 2; return r;
+}
+int main() { int k = 1; V v{k}; return v.me(k) + v.mine(); }
+)",
+               {{"need", rejected, "must outlive static"},
+                {"needNamed", rejected, "'c' must outlive 'b'"},
+                {"needOk", accepted},
+                // An input that is not written makes the callers provide it.
+                {"V::me", accepted},
+                {"needCaller", accepted},
+                {"needDead", rejected, "the end of its storage"},
+                {"V::mine", accepted},
+                {"later", rejected, "must outlive static"},
+                {"late", rejected, "must outlive static"},
+                {"alias", rejected, "must outlive static"},
+                {"aliasOk", accepted},
+                {"lifetimeOk", accepted},
+                {"method", rejected, "must outlive static"},
+                {"methodOk", accepted},
+                {"loop", rejected, "must outlive static"},
+                {"loopOk", accepted},
+                {"linked", rejected, "conflicts"},
+                {"linkedValue", rejected, "conflicts"},
+                {"linkedLocal", rejected, "conflicts"},
+                {"apart", accepted}}) +
+         check("a written lifetime argument", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+V<a> pass<T, lifetime a>(V<a> view) { return view; }
+void wrong<lifetime b, lifetime c>(V<b> y, V<c> z) { V<_> x = pass<int, c>(y); }
+void fixed<lifetime b>(V<b> y) { V<_> x = pass<int, static>(y); }
+int main() { return 0; }
+)",
+               {{"wrong", rejected, "'b' must outlive 'c'"},
+                {"fixed", rejected, "must outlive static"}},
+               {}, {}, true);
+}
+
+// What a field's initializer writes is not described, and neither is a lifetime
+// of the function around a closure. These stay without a verdict, like what no
+// operation of the MIR shows.
+GTI_UNIT_TEST(region_check_written_beyond_reach) {
+  return check("written lifetimes beyond reach", R"(
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+  static int read(int&<a> x) { return x; }
+};
+int three = 3;
+int none<T>() { return 1; }
+int take<T>(T x) { return 1; }
+class Own<lifetime a> {
+public:
+  using Same = V<a>;
+  int&<a> n;
+  mut int k = take<Same>(V<_>(three));
+  Own(int&<a> n) : n(n) {}
+};
+class List<T> {
+public:
+  using iterator = T;
+  mut int k = none<iterator>();
+  List() {}
+};
+class Fixed { public: using iterator = V<static>; Fixed() {} };
+class Choice<T> {
+public:
+#if target.os == "windows"
+  using Picked = T;
+#else
+  using Picked = T;
+#endif
+  mut int k = none<Picked>();
+  Choice() {}
+};
+class Through { public: mut int k = V<static>::read(three); Through() {} };
+int inClosure<lifetime a>(V<a> x) {
+  auto f = [](V<_> y) -> int { return take<V<a>>(y); };
+  return 1;
+}
+int dead<lifetime b>(V<b> y) { return 1; [[discard]] take<V<static>>(y); }
+int main() {
+  Own<_> o{three}; List<int> l{}; Choice<int> c{}; Through t{}; Fixed f{};
+  return o.k + l.k + c.k + t.k;
+}
+)",
+               {{"Own::fields", unsupported, "can bring a lifetime: Same"},
+                {"List::fields", accepted},
+                {"Choice::fields", accepted},
+                {"Through::fields", unsupported, "a member of V"},
+                {"inClosure", unsupported, "written in the body"},
+                {"closure 1", unsupported, "written in the body"},
+                {"dead", unsupported, "no operation shows it"}});
+}
+
+// Each captured variable is a part of the closure with its own lifetimes.
+GTI_UNIT_TEST(region_check_second_capture) {
+  return check("the second capture", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int first(mut int& a, int& b) {
+  V<_> x{a}; V<_> y{b}; mut V<_> z{b};
+  mut auto f = [x, y, mut &z]() -> void { z = y; };
+  f(); a = 5; return z.n;
+}
+int second(int& a, mut int& b) {
+  V<_> x{a}; V<_> y{b}; mut V<_> z{a};
+  mut auto f = [x, y, mut &z]() -> void { z = y; };
+  f(); b = 5; return z.n;
+}
+int main() { return 0; }
+)",
+               {{"first", accepted}, {"second", rejected, "an assignment"}});
+}
+
+// The analysis for the check evaluates constants as the ordinary one does. One
+// that it refused would leave the whole program without a verdict.
+GTI_UNIT_TEST(region_check_constant_address) {
+  return check("a constant that holds an address", R"(
+constexpr int one = 3;
+constexpr const int* where = &one;
+consteval int now() { unsafe { return *where; } }
+int main() { return now() - 3; }
+)",
+               {{"main", accepted}});
+}
+
+// A default type argument of a function can write a lifetime that the call does
+// not show. The check judges the call only if it does not rely on one.
+GTI_UNIT_TEST(region_check_default_type_arguments) {
+  constexpr std::string_view reason = "can bring a lifetime";
+  return check("default type arguments", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+void filled<T, U = V<static>>(T x, U y) {}
+int only<T, U = V<static>>(T x) { return 1; }
+int zero<U = V<static>>() { return 1; }
+void given<lifetime b>(V<b> y) { filled(1, y); }
+void wrong<lifetime b>(V<b> y) { filled<int, V<static>>(1, y); }
+int relies<lifetime b>(V<b> y) { return only(1); }
+int inClosure(int x) {
+  auto f = [](int y) -> int { return only(y); };
+  return f(x);
+}
+int reliesAll<lifetime b>(V<b> y) { return zero(); }
+int allWritten<lifetime b>(V<b> y) { return only<int, V<b>>(1); }
+int main() { return 0; }
+)",
+               {{"given", accepted},
+                {"wrong", rejected, "must outlive static"},
+                {"inClosure", unsupported, reason},
+                {"relies", unsupported, reason},
+                {"reliesAll", unsupported, reason},
+                {"allWritten", accepted}});
+}
+
+GTI_UNIT_TEST(region_check_enum_cases) {
+  return check("enum cases", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+enum class Slot<lifetime a> { none, some(V<a> value) };
+enum class Of<T> { none, some(T value) };
+using Always = Slot<static>;
+class Own<lifetime a> {
+public:
+  using Same = Slot<a>;
+  int&<a> n;
+  Own(int&<a> n) : n(n) {}
+  void aliased<lifetime b>(V<b> y) { auto z = Same::some(y); }
+  void written<lifetime b>(V<b> y) { auto z = Slot<a>::some(y); }
+  Slot<a> plain() { return Slot<_>::some(V(this.n)); }
+  int empty() { auto z = Slot<_>::none; return 1; }
+};
+Slot<b> passes<lifetime b>(V<b> y) { return Slot<_>::some(y); }
+int reads<lifetime b>(Slot<b>& slot) {
+  switch (slot) { case Slot::none: return 0; case Slot::some(auto& v): return v.n; }
+}
+void always<lifetime b>(V<b> y) { auto z = Slot<static>::some(y); }
+void named<lifetime b, lifetime c>(V<b> y, V<c> x) { auto z = Slot<c>::some(y); }
+void aliased<lifetime b>(V<b> y) { auto z = Always::some(y); }
+void argument<lifetime b>(V<b> y) { auto z = Of<V<static>>::some(y); }
+Of<V<b>> generic<lifetime b>(V<b> y) { return Of<V<_>>::some(y); }
+int good() { int k = 1; auto held = Slot<_>::some(V(k)); return reads(held); }
+int bad() {
+  mut auto held = Slot<_>::none;
+  { int k = 1; held = Slot<_>::some(V(k)); }
+  return reads(held);
+}
+int main() { return good(); }
+)",
+               {{"passes", accepted},
+                {"reads", accepted},
+                {"generic", accepted},
+                {"good", accepted},
+                {"Own::plain", accepted},
+                {"Own::empty", accepted},
+                {"bad", rejected, "the end of its storage"},
+                {"Own::written", rejected, "'b' must outlive 'a'"},
+                {"Own::aliased", rejected, "'b' must outlive 'a'"},
+                {"always", rejected, "must outlive static"},
+                {"named", rejected, "'b' must outlive 'c'"},
+                {"argument", rejected, "must outlive static"},
+                {"aliased", rejected, "must outlive static"}});
 }
 
 // A callable's slots leave out what its signature names. That is right for a
@@ -4561,4 +5761,1407 @@ int main() {
                 {"bad", rejected, "conflicts with a borrow"},
                 {"Store::written", rejected},
                 {"Store::given", accepted}});
+}
+
+// The library's views that change their elements: their parts and entries
+// borrow the view, and today's rules for the callers stay.
+GTI_UNIT_TEST(region_check_library_mutable_views) {
+  return check(
+      "mutable views", R"(
+import std.map;
+import std.span;
+import std.unordered_map;
+import std.utility;
+import std.vector;
+std::vector<int> three() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  values.push_back(2);
+  values.push_back(3);
+  return std::move(values);
+}
+
+int twoChildren() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto left = all.first(2u64);
+  mut auto right = all.last(2u64);
+  left[1u64] = 5;
+  return right[0u64];
+}
+int parentUsed() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.subspan(0u64, 2u64);
+  all[0u64] = 7;
+  part[0u64] = 5;
+  return 0;
+}
+int elementKept() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut int& first = part[0u64];
+  all[0u64] = 7;
+  first = 5;
+  return 0;
+}
+int ownerGrown() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  values.push_back(4);
+  return part[0u64];
+}
+int parentMoved() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut auto other = std::move(all);
+  other[0u64] = 3;
+  return part[0u64];
+}
+int grandchild() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(2u64);
+  mut auto deep = part.first(1u64);
+  part[0u64] = 1;
+  return deep[0u64];
+}
+int oneAfterTheOther() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  { mut auto left = all.first(2u64); left[1u64] = 5; }
+  mut auto right = all.last(2u64);
+  return right[0u64];
+}
+int parts() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto middle = all.subspan(1u64, 1u64);
+  return middle[0u64];
+}
+int twoEntries() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at;
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int entryPastStep() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  values.insert_or_assign(2, 20);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at;
+  one.second() = 1;
+  return 0;
+}
+int changedMap() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30);
+  one.second() = 1;
+  return 0;
+}
+int unorderedTwo() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at;
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int unorderedStep() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at;
+  one.second() = 1;
+  return 0;
+}
+int unorderedChanged() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30);
+  one.second() = 1;
+  return 0;
+}
+int oneEntryAfterTheOther() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut std::unordered_map<int, int> others{};
+  others.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  { mut auto& one = *at; one.second() = 1; }
+  { mut auto& two = *at; two.second() = 2; }
+  mut auto there = others.begin_mut();
+  { mut auto& one = *there; one.second() = 1; }
+  { mut auto& two = *there; two.second() = 2; }
+  return 0;
+}
+int main() { return oneAfterTheOther() + parts() + oneEntryAfterTheOther(); }
+)",
+      {{"mutable_span::first", accepted},
+       {"mutable_span::last", accepted},
+       {"mutable_span::subspan", accepted},
+       {"map_mut_iterator::__gti_operator_dereference", accepted},
+       {"unordered_map_mut_iterator::__gti_operator_dereference", accepted},
+       {"oneAfterTheOther", accepted},
+       {"parts", accepted},
+       {"oneEntryAfterTheOther", accepted},
+       {"twoChildren", rejected},
+       {"parentUsed", rejected},
+       {"elementKept", rejected},
+       {"ownerGrown", rejected},
+       {"parentMoved", rejected},
+       {"grandchild", rejected},
+       {"twoEntries", rejected},
+       {"entryPastStep", rejected},
+       {"changedMap", rejected},
+       {"unorderedTwo", rejected},
+       {"unorderedStep", rejected},
+       {"unorderedChanged", rejected}});
+}
+
+// An error that is overlooked fails no instance of a generic function, either.
+GTI_UNIT_TEST(region_check_past_refusal_in_an_instance) {
+  return check("a generic body that is refused today", R"(
+T& local<T>(T value) { return value; }
+int main() { return local<int>(2); }
+)",
+               {{"local", rejected, "conflicts"}}, {}, {}, true);
+}
+
+// A function of the library that returns a borrow of its own local. Only the
+// library can use the operations below its owners, so each owner gets `peek`.
+GTI_UNIT_TEST(region_check_library_returns_a_local) {
+  struct Case {
+    const char *name;
+    const char *file;
+    const char *line;
+    std::string peek;
+    std::string main;
+  };
+  const std::string copy = " peek(T extra) mut requires std::copyable<T> ";
+  const std::vector<Case> cases{
+      {"unique_ptr", "std/detail/memory_core.gti",
+       "export class unique_ptr<T> {",
+       "T&" + copy + "{ mut unique_ptr<T> own{}; return *own; }",
+       "import std.memory;\nint main() { mut std::unique_ptr<int> o = "
+       "std::make_unique<int>(1); [[discard]] o.peek(3); return 0; }"},
+      {"shared_ptr", "std/memory.gti", "class shared_ptr<T> {",
+       "T&" + copy + "{ mut shared_ptr<T> own{}; return *own; }",
+       "import std.memory;\nint main() { mut std::shared_ptr<int> o = "
+       "std::make_shared<int>(1); [[discard]] o.peek(3); return 0; }"},
+      {"vector", "std/vector.gti",
+       "export class vector<std::vector_element T> {",
+       "T&" + copy + "{ mut vector<T> own{}; return own.front(); }",
+       "import std.vector;\nint main() { mut std::vector<int> o{}; "
+       "o.push_back(1); [[discard]] o.peek(3); return 0; }"},
+      {"list", "std/list.gti", "export class list<T> {",
+       "T&" + copy + "{ mut list<T> own{}; return own.front(); }",
+       "import std.list;\nint main() { mut std::list<int> o{}; "
+       "o.push_back(1); [[discard]] o.peek(3); return 0; }"},
+      {"deque", "std/deque.gti", "export class deque<T> {",
+       "T&" + copy + "{ mut deque<T> own{}; return own.front(); }",
+       "import std.deque;\nint main() { mut std::deque<int> o{}; "
+       "o.push_back(1); [[discard]] o.peek(3); return 0; }"},
+      {"map", "std/map.gti", "export class map<K, V, Compare = std::less<K>> {",
+       "V& peek(V extra) mut requires std::copyable<V> "
+       "{ mut unique_ptr<V> own{}; return *own; }",
+       "import std.map;\nint main() { mut std::map<int, int> o{}; o[1] = 1; "
+       "[[discard]] o.peek(3); return 0; }"},
+      {"optional", "std/optional.gti",
+       "export class optional<std::move_constructible T> {",
+       "T&" + copy + "{ mut optional<T> own{}; return own.value(); }",
+       "import std.optional;\nint main() { mut std::optional<int> o = 1; "
+       "[[discard]] o.peek(3); return 0; }"},
+      {"string", "std/string.gti", "export class string {",
+       "char& peek(char extra) mut { mut string own = \"cd\"; return "
+       "own.at(0u64); }",
+       "import std.string;\nint main() { mut std::string o = \"ab\"; "
+       "[[discard]] o.peek('c'); return 0; }"},
+      {"mutex", "std/mutex.gti", "class mutex<std::movable T> {",
+       "T&" + copy + "{ mut auto guard = this.lock(); return guard.get(); }",
+       "import std.mutex;\nint main() { mut std::mutex<int> o{1}; "
+       "[[discard]] o.peek(3); return 0; }"},
+  };
+  int failures = 0;
+  for (const Case &one : cases) {
+    std::ifstream file(std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib" / one.file);
+    std::string library((std::istreambuf_iterator<char>(file)), {});
+    const std::string_view access = "public:\n";
+    const std::size_t at =
+        library.find(access, library.find(std::string(one.line) + "\n"));
+    if (at == std::string::npos) {
+      std::cerr << one.name << ": the library has no such class\n";
+      ++failures;
+      continue;
+    }
+    library.insert(at + access.size(), one.peek + "\n");
+    failures += check(one.name, one.main,
+                      {{std::string(one.name) + "::peek", rejected,
+                        "conflicts with a borrow"}},
+                      {}, library, true, one.file);
+  }
+  return failures;
+}
+
+// Programs that are accepted although a model of the rules rejected them. Each
+// was translated to Rust, for rustc 1.99.
+GTI_UNIT_TEST(region_check_accepted_beside_the_model) {
+  const std::string view = R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+)";
+  // rustc accepts these. The operand decides `U`, so the default type argument
+  // that writes `static` is never used:
+  //   fn put<T, U>(x: T, y: U) {}
+  //   fn inferred<'b>(y: V<'b>) { put(1, y); put::<i32, _>(1, y); }
+  // It rejects `put::<i32, V<'static>>(1, y)`, and so does this check.
+  const std::string associated = R"(
+concept observed<T> { typename element; int id(T source); };
+class H { public: H() {} };
+for concept observed<H> { using element = V<static>; int id(H source) { return 1; } };
+)";
+  const std::string defaults = R"(
+void put<T, U = V<static>>(T x, U y) {}
+void putAssociated<T, U = observed<H>::element>(T x, U y) {}
+)";
+  const std::string calls = R"(
+void inferred<lifetime b>(V<b> y) { put(1, y); }
+void partly<lifetime b>(V<b> y) { put<int>(1, y); }
+void byAssociated<lifetime b>(V<b> y) { putAssociated(1, y); }
+void written<lifetime b>(V<b> y) { put<int, V<static>>(1, y); }
+int main() { return 0; }
+)";
+  const std::vector<Expected> verdicts{
+      {"inferred", accepted},
+      {"partly", accepted},
+      {"byAssociated", accepted},
+      {"written", rejected, "must outlive static"}};
+  // The same with the declarations in another module.
+  const std::string module = std::regex_replace(
+      view + associated + defaults, std::regex("(^|\n)(class|concept|void)"),
+      "$1export $2");
+  return check("a default type argument that is not used",
+               view + associated + defaults + calls, verdicts) +
+         check("a default type argument of another module",
+               "import std.array;" + calls, verdicts, {},
+               "export module array;" + module) +
+         // rustc accepts `let q: E<V<'static>> = E::<V<'static>>::None;` with
+         // a `y: V<'b>` in scope. Nothing of `y` goes into the value.
+         check(
+             "a payload type without a value", view + R"(
+enum class E<T> { none, some(T x) };
+void none<lifetime b>(V<b> y) { E<V<static>> q = E<V<static>>::none; }
+void some<lifetime b>(V<b> y) { E<V<static>> q = E<V<static>>::some(y); }
+int main() { return 0; }
+)",
+             {{"none", accepted}, {"some", rejected, "must outlive static"}}) +
+         // rustc rejects this constructor, `is::<V<'static>>(y)` for a
+         // `y: V<'_>`. GTI infers that an unwritten input has to be `static`
+         // and requires it from every caller, so no short value gets in.
+         check("a field initializer that needs `static`", view + R"(
+int is<T>(T x) { return 0; }
+class K { public: int v; K(V<_> y) : v(is<V<static>>(y)) {} };
+int always(V<static> y) { return K(y).v; }
+int dead() { int k = 1; V v{k}; return K(v).v; }
+int passes<lifetime b>(V<b> y) { return K(y).v; }
+int main() { return dead(); }
+)",
+               {{"K::constructor", accepted},
+                {"always", accepted},
+                {"dead", rejected, "the end of its storage"},
+                {"passes", rejected, "must outlive static"}}) +
+         // rustc rejects a closure `|| take::<V<'static>>(y)` even when nothing
+         // calls it. Here the relation belongs to running the body, so a call
+         // is rejected, and so is giving the closure to a function that could
+         // call it. A closure that never runs reads nothing.
+         check("a closure that needs `static`", view + R"(
+void take<T>(T x) {}
+void run<F>(F f) { f(); }
+void never<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; }
+void calls<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; g(); }
+void copied<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; auto h = g; h(); }
+void given<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; run(g); }
+void moved<lifetime b>(V<b> y) { auto g = [y]() { take<V<static>>(y); }; run(std::move(g)); }
+int main() { return 0; }
+)",
+               {{"never", accepted},
+                {"calls", rejected, "must outlive static"},
+                {"copied", rejected, "must outlive static"},
+                {"given", rejected, "must outlive static"},
+                {"moved", rejected, "must outlive static"}});
+}
+
+// A step of a loop makes its variables anew, and the same place is another
+// object then: a borrow made through the old reference is not one of what the
+// new reference names (gti#1337). GTI cannot assign an object that keeps a
+// `mut` reference, so only a loop overwrites one. The comments give rustc
+// 1.99's verdict on a translation.
+GTI_UNIT_TEST(region_check_overwritten_reference) {
+  return check("borrows through a reference that is overwritten", R"(
+import std.memory;
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+struct Pool<lifetime o> {
+  mut Box* boxes = nullptr;
+  mut Box&<o> owner;
+  Pool(mut Box&<o> owner) : owner(owner) { this.boxes = &this.owner; }
+};
+struct Found<lifetime o> {
+  mut Box&<o> box;
+  mut int tag = 0;
+  Found(mut Box&<o> box) : box(box) {}
+};
+Found<o> found<lifetime o>(Pool<o>& pool) { unsafe { return Found<o>(*pool.boxes); } }
+int loop() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    one.box.add(); keep(kept, one.box.number);
+  }
+  return kept.number;
+}
+int sameStep() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    keep(kept, one.box.number); one.box.add();
+  }
+  return kept.number;
+}
+int oldOwner() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    keep(kept, one.box.number);
+  }
+  a.add();
+  return kept.number;
+}
+int another() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  mut Found stays = found(pool);
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    one.box.add(); keep(kept, stays.box.number); stays.box.add();
+  }
+  return kept.number;
+}
+int copied() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    mut Box& copy = one.box;
+    keep(kept, copy.number); one.box.add();
+  }
+  return kept.number;
+}
+int variable() {
+  mut Box a{}; int zero = 0; mut Kept kept{zero}; mut Pool pool{a};
+  for (mut int i = 0; i < 2; i++) {
+    mut Found one = found(pool);
+    keep(kept, one.tag);
+  }
+  return kept.number;
+}
+int pointer() {
+  mut Box a{}; mut Box b{}; mut Box* p = &a;
+  unsafe { int& k = p->number; p = &b; p->add(); return k; }
+}
+int owner() {
+  mut std::unique_ptr<Box> p = std::make_unique<Box>();
+  int& k = p->number;
+  p = std::make_unique<Box>();
+  return k;
+}
+int main() { return 0; }
+)",
+               {{"loop", accepted},                       // accepts
+                {"sameStep", rejected, "conflicts"},      // rejects
+                {"oldOwner", rejected, "conflicts"},      // rejects
+                {"another", rejected, "conflicts"},       // rejects
+                {"copied", rejected, "conflicts"},        // rejects
+                {"variable", rejected, "the end of its"}, // rejects
+                {"pointer", accepted},                    // accepts
+                {"owner", rejected, "the end of its value"}},
+               {}, {}, true); // rejects
+}
+
+// LC-5: an element of a mutable `for` loop borrows what an
+// `[[unsafe_disjoint]]` cursor holds, unless the cursor lends a part of itself.
+// tests/unit/region_loop_elements.cpp has the plain cases.
+GTI_UNIT_TEST(region_check_loop_element_sources) {
+  return check("what an element of a range loop borrows", R"(
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class End { public: End() {} };
+class Pair {
+public:
+  mut Box first; mut Box second;
+  Pair() : first(Box()), second(Box()) {}
+  // Lends its own part and what it refers to, on two paths.
+  Mixed<_> mixed() mut { return Mixed<_>(this); }
+};
+[[unsafe_disjoint]] class Mixed<lifetime a> {
+  mut Pair&<a> pair; mut Box own; mut int position = 0;
+public:
+  Mixed(mut Pair&<a> pair) : pair(pair), own(Box()) {}
+  mut Box& operator*() mut {
+    if (this.position == 0) { return this.pair.first; }
+    return this.own;
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class MixedRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  MixedRange(mut Pair&<a> pair) : pair(pair) {}
+  Mixed<_> begin_mut() mut { return Mixed<_>(this.pair); }
+  End end() { return End(); }
+};
+mut Box& second_of(mut Pair& pair) { return pair.second; }
+[[unsafe_disjoint]] class Relay<lifetime a, lifetime b> {
+  mut Pair&<a> left; mut Pair&<b> right; mut int position = 0;
+public:
+  Relay(mut Pair&<a> left, mut Pair&<b> right) : left(left), right(right) {}
+  mut Box& operator*() mut {
+    if (this.position == 0) { return second_of(this.left); }
+    return second_of(this.right);
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class Two<lifetime a, lifetime b> {
+  mut Pair&<a> left; mut Pair&<b> right;
+public:
+  Two(mut Pair&<a> left, mut Pair&<b> right) : left(left), right(right) {}
+  Relay<_, _> begin_mut() mut { return Relay<_, _>(this.left, this.right); }
+  End end() { return End(); }
+};
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+// It holds the range only by address.
+[[unsafe_disjoint]] class Address {
+  mut Box* at = nullptr; mut int position = 0;
+public:
+  Address(mut Box& first) { this.at = &first; }
+  mut Box& operator*() mut { unsafe { return *this.at; } }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 1; }
+};
+class AddressRange {
+  mut Box box;
+public:
+  AddressRange() : box(Box()) {}
+  Address begin_mut() mut { return Address(this.box); }
+  End end() { return End(); }
+};
+// It has not the attribute.
+class Plain<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Plain(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class PlainRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  PlainRange(mut Pair&<a> pair) : pair(pair) {}
+  Plain<_> begin_mut() mut { return Plain<_>(this.pair); }
+  End end() { return End(); }
+};
+int onlyAnAddress() {
+  mut AddressRange range{}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int withoutTheAttribute() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero};
+  mut PlainRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int partOfTheCursor() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero};
+  mut MixedRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int throughACall() {
+  mut Pair left{}; mut Pair right{}; int zero = 0; mut Kept kept{zero};
+  mut Two range{left, right};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int changesTheFirst() {
+  mut Pair left{}; mut Pair right{}; int zero = 0; mut Kept kept{zero};
+  mut Two range{left, right};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  left.first.add();
+  return kept.number;
+}
+int changesTheSecond() {
+  mut Pair left{}; mut Pair right{}; int zero = 0; mut Kept kept{zero};
+  mut Two range{left, right};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  right.first.add();
+  return kept.number;
+}
+int byHandInALoop() {
+  mut Pair left{}; mut Pair right{}; mut Pair other{};
+  mut Two range{left, right}; mut Two hand{left, right};
+  mut int sum = 0;
+  for (mut Box& box : range) { box.add(); }
+  for (mut int i = 0; i < 2; i++) {
+    mut auto step = hand.begin_mut();
+    mut Box& one = *step;
+    mut Box& two = *step;
+    two.add(); one.add();
+    sum += one.number;
+  }
+  return sum;
+}
+int main() { return 0; }
+)",
+               {{"partOfTheCursor", rejected, "conflicts"},
+                {"onlyAnAddress", rejected, "conflicts"},
+                {"withoutTheAttribute", rejected, "conflicts"},
+                {"throughACall", accepted},
+                {"changesTheFirst", rejected, "conflicts"},
+                {"changesTheSecond", rejected, "conflicts"},
+                {"byHandInALoop", rejected, "conflicts"}},
+               {}, {}, true);
+}
+
+// MIR borrows the operands of an operator in the one instruction that calls it.
+// Each of them is needed until the call, so they are compared with each other
+// as the arguments of a function are. rustc 1.99 gives the same verdicts for
+// `Item: AddAssign<&Item>` and so on.
+GTI_UNIT_TEST(region_check_operands_of_one_instruction) {
+  return check("operators that borrow a place twice", R"(
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(Item& other) mut { this.n += other.n; }
+  void operator-=(int other) mut { this.n -= other; }
+  void operator*=(Item other) mut { this.n *= other.n; }
+  Item operator+(mut Item& other) { other.n = 2; return Item(); }
+  bool operator==(Item& other) { return this.n == other.n; }
+  int operator[](Item& other) mut { this.n = 3; return other.n; }
+  int operator()(mut Item& left, Item& right) { left.n = 4; return right.n; }
+  int operator()(mut Item& left, mut Item& right, int by) { left.n = by; return right.n; }
+  void operator++() mut { this.n += 1; }
+  mut int& operator*() mut { return this.n; }
+  mut Item& operator<<(mut Item& other) mut { other.n = 4; return this; }
+};
+Item& same(Item& of) { return of; }
+class Outer { public: mut Item left; mut Item right; Outer() : left(Item()), right(Item()) {} };
+class Refs<lifetime a, lifetime b> { public: mut Item&<a> x; mut Item&<b> y; Refs(mut Item&<a> x, mut Item&<b> y) : x(x), y(y) {} };
+void local() { mut Item x{}; x += x; }
+void reference(mut Item& x) { x += x; }
+void field(mut Outer& o) { o.left += o.left; }
+void element() { mut Item v[2] = {Item(), Item()}; v[0] += v[0]; }
+void stored(mut Refs& r) { r.x += r.x; }
+void earlier(mut Item& x) { Item& r = x; x += r; }
+void returned(mut Item& x) { x += same(x); }
+void index(mut Item& x) { int a = x[x]; }
+void indexOther(mut Item& x, Item& y) { int a = x[y]; }
+void callBoth(Item& f, mut Item& x) { int a = f(x, x); }
+void callMut(Item& f, mut Item& x) { int a = f(x, x, 1); }
+void callTwoMut(Item& f, mut Item& x, mut Item& y) { int a = f(x, y, 1); }
+void callTwo(Item& f, mut Item& x, Item& y) { int a = f(x, y); }
+void plus(mut Item& x) { Item a = x + x; }
+void plusOther(mut Item& x, mut Item& y) { Item a = x + y; }
+void shift(mut Item& x) { x << x; }
+void shiftField(mut Outer& x) { x.left << x.right; }
+void compare(Item& x) { bool a = x == x; }
+void byValue(mut Item& x) { x -= x.n; }
+void fields(mut Outer& o) { o.left += o.right; }
+void storedFields(mut Refs& r) { r.x += r.y; }
+void elements() { mut Item v[2] = {Item(), Item()}; Item w[2] = {Item(), Item()}; v[0] += w[0]; }
+void step(mut Item& x) { ++x; int a = *x; }
+void both(mut Item& a, Item& b) { a.n = b.n; }
+void whole(mut Item& a, Outer& b) { a.n = b.left.n; }
+void fieldAndWhole(mut Outer& o) { whole(o.left, o); }
+void kept(mut Item& x) { mut Refs r{x, x}; r.x += r.x; }
+void keptApart(mut Outer& o) { mut Refs r{o.left, o.right}; r.x += r.y; }
+class Sum { public: mut int n = 0; Sum() = default; void operator+=(Outer& all) mut { this.n += all.left.n; } };
+class Holder { public: mut Sum sum; mut Outer all; Holder() : sum(Sum()), all(Outer()) {} void add() mut { this.sum += this.all; } };
+int main() { return 0; }
+)",
+               {
+                   {"local", rejected, "conflicts"},
+                   {"reference", rejected, "conflicts"},
+                   {"field", rejected, "conflicts"},
+                   {"element", rejected, "conflicts"},
+                   {"stored", rejected, "conflicts"},
+                   {"earlier", rejected, "conflicts"},
+                   {"returned", rejected, "conflicts"},
+                   {"index", rejected, "conflicts"},
+                   {"callBoth", rejected, "conflicts"},
+                   {"callMut", rejected, "conflicts"},
+                   {"callTwoMut", accepted},
+                   {"plus", rejected, "conflicts"},
+                   {"shift", rejected, "conflicts"},
+                   {"fieldAndWhole", rejected, "conflicts"},
+                   {"kept", rejected, "conflicts"},
+                   {"indexOther", accepted},
+                   {"callTwo", accepted},
+                   {"plusOther", accepted},
+                   {"shiftField", accepted},
+                   {"compare", accepted},
+                   {"byValue", accepted},
+                   {"fields", accepted},
+                   {"storedFields", accepted},
+                   {"elements", accepted},
+                   {"step", accepted},
+                   {"keptApart", accepted},
+                   {"Holder::add", accepted},
+               },
+               {}, {}, true);
+}
+
+// An operator's receiver is borrowed after the arguments, but what its path
+// goes through is borrowed before them: a call that finds an element or an
+// owner's object, a payload. An argument that changes which place that is, or
+// frees it, is rejected, by rustc 1.99 too. A stored reference can't be set
+// again, and the value of an index is read before, so an argument cannot change
+// those paths. GTI accepts `through`, `whole` and `element`, which rustc
+// rejects (E0499): the argument has ended when the receiver is borrowed.
+GTI_UNIT_TEST(region_check_operator_receiver_paths) {
+  return check("arguments that change the receiver's path", R"(
+import std.vector;
+import std.memory;
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  Item(int n) { this.n = n; }
+  void operator+=(int other) mut { this.n += other; }
+  void add(int other) mut { this.n += other; }
+  int operator+(int other) { return this.n + other; }
+};
+int grow(mut std::vector<Item>& v) { v.push_back(Item(5)); return 1; }
+int touch(mut Item& x) { x.n = 3; return 1; }
+int replace(mut std::unique_ptr<Item>& p) { p = std::make_unique<Item>(7); return 1; }
+int bump(mut int& x) { x = 2; return 1; }
+class RefInt<lifetime a> { public: mut Item&<a> x; int by; RefInt(mut Item&<a> x, int by) : x(x), by(by) {} };
+enum class Box { Empty, Full(Item item) };
+int empty(mut Box& b) { b = Box::Empty; return 1; }
+
+void vectorElement(mut std::vector<Item>& v) { v[0u64] += grow(v); }
+void vectorElementPlus(mut std::vector<Item>& v) { int a = v[0u64] + grow(v); }
+void vectorElementField(mut std::vector<Item>& v) { v[0u64].n += grow(v); }
+void vectorConstructor(mut std::vector<Item>& v) { mut RefInt r{v[0u64], grow(v)}; r.x += 1; }
+void arrayOfVectors() { mut std::vector<Item> v[2] = {std::vector<Item>(), std::vector<Item>()}; v[0][0u64] += grow(v[0]); }
+void owned(mut std::unique_ptr<Item>& p) { *p += replace(p); }
+void ownedPlus(mut std::unique_ptr<Item>& p) { int a = *p + replace(p); }
+void ownedConstructor(mut std::unique_ptr<Item>& p) { mut RefInt r{*p, replace(p)}; r.x += 1; }
+void payload(mut Box& b) { switch (b) { case Box::Full(mut auto& i): i += empty(b); break; case Box::Empty: break; } }
+
+void vectorOther(mut std::vector<Item>& v, mut std::vector<Item>& w) { v[0u64] += grow(w); }
+void vectorOtherPlus(mut std::vector<Item>& v, mut std::vector<Item>& w) { int a = v[0u64] + grow(w); }
+void vectorOtherConstructor(mut std::vector<Item>& v, mut std::vector<Item>& w) { mut RefInt r{v[0u64], grow(w)}; r.x += 1; }
+void ownedOther(mut std::unique_ptr<Item>& p, mut std::unique_ptr<Item>& q) { *p += replace(q); }
+void payloadOther(mut Box& b, mut Box& c) { switch (b) { case Box::Full(mut auto& i): i += empty(c); break; case Box::Empty: break; } }
+class Hold<lifetime a> { public: mut Item&<a> ref; mut int other = 0; Hold(mut Item&<a> ref) : ref(ref) {} };
+int write(mut Hold& h) { h.ref.n = 4; return 1; }
+int next(mut int& i) { i = 1; return 1; }
+void through(mut Hold& h) { h.ref += write(h); }
+void refFieldOther(mut Hold& h) { h.ref += bump(h.other); }
+void whole(mut Item& x) { x += touch(x); }
+void element() { mut Item v[2] = {Item(), Item()}; v[0] += touch(v[0]); }
+void indexChanged(mut int i) { mut Item v[2] = {Item(), Item()}; v[i] += next(i); }
+void indexChangedMethod(mut int i) { mut Item v[2] = {Item(), Item()}; v[i].add(next(i)); }
+int main() { return 0; }
+)",
+               {
+                   {"vectorElement", rejected, "conflicts"},
+                   {"vectorElementPlus", rejected, "conflicts"},
+                   {"vectorElementField", rejected, "conflicts"},
+                   {"vectorConstructor", rejected, "conflicts"},
+                   {"arrayOfVectors", rejected, "conflicts"},
+                   {"owned", rejected, "conflicts"},
+                   {"ownedPlus", rejected, "conflicts"},
+                   {"ownedConstructor", rejected, "conflicts"},
+                   {"payload", rejected, "conflicts"},
+                   {"vectorOther", accepted},
+                   {"vectorOtherPlus", accepted},
+                   {"vectorOtherConstructor", accepted},
+                   {"ownedOther", accepted},
+                   {"payloadOther", accepted},
+                   {"refFieldOther", accepted},
+                   {"indexChangedMethod", accepted},
+                   {"indexChanged", accepted},
+                   {"through", rejected, "conflicts"},
+                   {"whole", accepted},
+                   {"element", accepted},
+               },
+               {}, {}, true);
+}
+
+// What a receiver's path goes through decides when it counts as borrowed. A
+// variable, a part of it and an element of an array that it holds by value stay
+// where they are, so they are borrowed after the operand (LC-5). A stored
+// reference counts as borrowed before, as rustc 1.99 has it for every receiver:
+// it rejects `rowField`, `rowLocal`, `rows` and `whole` too.
+GTI_UNIT_TEST(region_check_operator_receiver_order) {
+  return check("operands that use the receiver", R"(
+import std.vector;
+import std.memory;
+class Item { public: mut int n = 1; Item() = default; void operator+=(int other) mut { this.n += other; } int operator+(int o) { return this.n + o; } int operator[](int o) mut { return o; } };
+class Hold<lifetime a> { public: mut Item&<a> ref; mut int other = 0; Hold(mut Item&<a> ref) : ref(ref) {} };
+class Row { public: mut Item cells[2]; mut int other = 0; Row() : cells({Item(), Item()}) {} };
+class RowRef<lifetime a> { public: mut Row&<a> row; mut int other = 0; RowRef(mut Row&<a> row) : row(row) {} };
+int write(mut Hold& h) { h.ref.n = 4; return 1; }
+int touch(mut Item& x) { x.n = 3; return 1; }
+int turn(mut RowRef& r) { r.row.cells[0].n = 2; return 1; }
+int bump(mut int& x) { x = 2; return 1; }
+bool yes() { return true; }
+void ref(mut Hold& h) { h.ref += write(h); }
+void refPlus(mut Hold& h) { int a = h.ref + write(h); }
+void refIndex(mut Hold& h) { int a = h.ref[write(h)]; }
+void refNested(mut Hold& h) { h.ref += 1 + (2 * write(h)); }
+void refChoice(mut Hold& h) { h.ref += yes() ? 1 : write(h); }
+void refChoiceFirst(mut Hold& h, bool b) { h.ref += b ? write(h) : 1; }
+void refAnd(mut Hold& h, bool b) { h.ref += (b && write(h) == 1) ? 2 : 1; }
+void refRow(mut RowRef& r) { r.row.cells[0] += turn(r); }
+void refRowElement(mut RowRef& r) { r.row.cells[0] += touch(r.row.cells[0]); }
+void vectorRow(mut std::vector<Row>& v) { v[0u64].cells[0] += touch(v[0u64].cells[0]); }
+void ownedRow(mut std::unique_ptr<Row>& p) { (*p).cells[0] += touch((*p).cells[0]); }
+void refOther(mut Hold& h) { h.ref += bump(h.other); }
+void refRead(mut Hold& h) { h.ref += h.ref.n; }
+void refReadCall(mut Hold& h) { h.ref += h.ref + 1; }
+void refTwice(mut Hold& h) { h.ref += bump(h.other); h.ref += bump(h.other); h.ref.n = 1; int a = write(h); }
+void refLoop(mut Hold& h) { for (mut int i = 0; i < 3; i += 1) { h.ref += bump(h.other); int a = write(h); } }
+void refRowOther(mut RowRef& r) { r.row.cells[0] += bump(r.other); }
+void rowField(mut Row& r) { r.cells[0] += touch(r.cells[0]); }
+void rowLocal() { mut Row r{}; r.cells[0] += touch(r.cells[0]); }
+void rows() { mut Row r[2] = {Row(), Row()}; r[1].cells[0] += touch(r[1].cells[0]); }
+void whole(mut Item& x) { x += touch(x); }
+int main() { return 0; }
+)",
+               {
+                   {"ref", rejected, "conflicts"},
+                   {"refPlus", rejected, "conflicts"},
+                   {"refIndex", rejected, "conflicts"},
+                   {"refNested", rejected, "conflicts"},
+                   {"refChoice", rejected, "conflicts"},
+                   {"refChoiceFirst", rejected, "conflicts"},
+                   {"refAnd", rejected, "conflicts"},
+                   {"refRow", rejected, "conflicts"},
+                   {"refRowElement", rejected, "conflicts"},
+                   {"vectorRow", rejected, "conflicts"},
+                   {"ownedRow", rejected, "conflicts"},
+                   {"refOther", accepted},
+                   {"refRead", accepted},
+                   {"refReadCall", accepted},
+                   {"refTwice", accepted},
+                   {"refLoop", accepted},
+                   {"refRowOther", accepted},
+                   {"rowField", accepted},
+                   {"rowLocal", accepted},
+                   {"rows", accepted},
+                   {"whole", accepted},
+               },
+               {}, {}, true);
+}
+
+// An implicit constructor makes the argument of a function or a method, never
+// that of an operator or a constructor. What it keeps is borrowed until the
+// call.
+GTI_UNIT_TEST(region_check_implicit_constructor_operands) {
+  return check("arguments made by implicit constructors", R"(
+class Data { public: mut int n = 1; Data() = default; };
+class Wrap<lifetime a> { public: Data&<a> of; implicit Wrap(Data&<a> of) : of(of) {} };
+class Item {
+public:
+  mut Data data; mut Data rest;
+  Item() : data(Data()), rest(Data()) {}
+  void operator+=(Wrap other) mut { this.data.n += other.of.n; }
+  void add(Wrap other) mut { this.data.n += other.of.n; }
+};
+void change(mut Data& x, Wrap by) { x.n = by.of.n; }
+void implicitArgument(mut Data& x) { change(x, x); }
+void implicitMethod(mut Item& x) { x.add(x.data); }
+void implicitOther(mut Data& x, Data& y) { change(x, y); }
+void implicitField(mut Item& x) { change(x.data, x.rest); }
+void implicitMethodOther(mut Item& x, Data& y) { x.add(y); }
+int main() { return 0; }
+)",
+               {{"implicitArgument", rejected, "conflicts"},
+                {"implicitMethod", rejected, "conflicts"},
+                {"implicitOther", accepted},
+                {"implicitField", accepted},
+                {"implicitMethodOther", accepted}},
+               {}, {}, true);
+}
+
+// No operand may be made at the point of another that it conflicts with: the
+// solver would not compare them. Lowering makes no such join.
+GTI_UNIT_TEST(region_check_operands_of_one_step) {
+  const std::string source = R"(
+class Item { public: mut int n = 1; Item() = default; };
+void joined(bool first, mut Item& x) { int n = first ? 1 : 2; x.n = n; }
+int main() { return 0; }
+)";
+  return check("as lowered", source, {{"joined", accepted}}) +
+         check(
+             "with a join of two borrows", source, {{"joined", unsupported}},
+             [](const HirProgram &hir, MirProgram &program) {
+               MirBody &body = bodyOf(hir, program, "joined");
+               const auto item =
+                   std::ranges::find_if(body.places, [](const MirPlace &place) {
+                     return place.type.kind == SemanticType::Kind::Class &&
+                            place.projections.size() == 1;
+                   });
+               const auto jump =
+                   std::ranges::find_if(body.blocks, [](const MirBlock &block) {
+                     return block.terminator.kind == MirTerminatorKind::Goto;
+                   });
+               const MirBlockId target = jump->terminator.target;
+               for (const auto kind :
+                    {MirOperandKind::BorrowWrite, MirOperandKind::BorrowRead}) {
+                 MirValue value = body.values.front();
+                 value.id = body.values.size() + 1;
+                 value.info.type = SemanticType::referenceTo(
+                     item->type, kind == MirOperandKind::BorrowWrite
+                                     ? AccessMode::Mutable
+                                     : AccessMode::ReadOnly);
+                 body.values.push_back(value);
+                 MirOperand operand;
+                 operand.kind = kind;
+                 operand.place = item->id;
+                 operand.type = item->type;
+                 for (MirBlock &block : body.blocks) {
+                   if (block.id == target)
+                     block.parameters.push_back(
+                         {.value = value.id, .type = value.info.type});
+                   if (block.terminator.target == target)
+                     block.terminator.targetArguments.push_back(operand);
+                   if (block.terminator.elseTarget == target)
+                     block.terminator.elseArguments.push_back(operand);
+                 }
+               }
+             });
+}
+
+// Programs with cursors over a pair of boxes, which keep the elements' numbers.
+std::string cursorProgram(std::string_view rest) {
+  return std::string(R"(
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class End { public: End() {} };
+class Pair {
+public:
+  mut Box first; mut Box second;
+  Pair() : first(Box()), second(Box()) {}
+};
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+)") + std::string(rest) +
+         "int main() { return 0; }\n";
+}
+
+// A lifetime written in the result decides what an element borrows. The body is
+// held to it, except that the attribute lets it return a stored `mut`
+// reference's lifetime out of a shorter `mut this`. By hand such an element
+// borrows the cursor, or two of them could be the same.
+GTI_UNIT_TEST(region_check_written_loop_elements) {
+  return check("elements with a written lifetime", cursorProgram(R"(
+int zero = 0;
+[[unsafe_disjoint]] class Written<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Written(mut Pair&<a> pair) : pair(pair) {}
+  mut Box&<a> operator*() mut { if (this.position == 0) { return this.pair.first; } return this.pair.second; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class WrittenRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  WrittenRange(mut Pair&<a> pair) : pair(pair) {}
+  Written<_> begin_mut() mut { return Written<_>(this.pair); }
+  End end() { return End(); }
+};
+class Bare<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Bare(mut Pair&<a> pair) : pair(pair) {}
+  mut Box&<a> operator*() mut { if (this.position == 0) { return this.pair.first; } return this.pair.second; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+[[unsafe_disjoint]] class Hoard<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+  mut Kept<a> held;
+public:
+  Hoard(mut Pair&<a> pair, Kept<a> held) : pair(pair), held(held) {}
+  mut Box&<a> operator*() mut { this.held = Kept<a>(this.pair.first.number); return this.pair.second; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+[[unsafe_disjoint]] class Part<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+  mut Box own;
+public:
+  Part(mut Pair&<a> pair) : pair(pair), own(Box()) {}
+  mut Box&<a> operator*() mut { return this.own; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+[[unsafe_disjoint]] class Other<lifetime a, lifetime b> {
+  mut Pair&<a> pair; mut Pair&<b> other;
+public:
+  Other(mut Pair&<a> pair, mut Pair&<b> other) : pair(pair), other(other) {}
+  mut Box&<b> operator*() mut { return this.pair.first; }
+};
+[[unsafe_disjoint]] class Vouched<lifetime a> {
+  mut Pair&<a> pair; mut Box* at = nullptr;
+public:
+  Vouched(mut Pair&<a> pair, mut Box* at) : pair(pair) { this.at = at; }
+  mut Box&<a> operator*() mut { unsafe { return *this.at; } }
+};
+int loop() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut WrittenRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int changedAfter() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut WrittenRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  pair.first.add();
+  return kept.number;
+}
+int twiceByHand() {
+  mut Pair pair{}; mut Written step{pair};
+  mut Box& one = *step; mut Box& two = *step;
+  two.add(); one.add();
+  return 0;
+}
+int byHandInALoop() {
+  mut Pair pair{}; mut Pair other{}; mut Written step{pair}; mut WrittenRange range{other};
+  int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : range) { box.add(); mut Box& hand = *step; hand.add(); keep(kept, hand.number); }
+  return kept.number;
+}
+int onceByHand() {
+  mut Pair pair{}; mut Written step{pair};
+  mut Box& one = *step; one.add();
+  ++step;
+  mut Box& two = *step; two.add();
+  return 0;
+}
+int vouchedByHand(mut Box* at) {
+  mut Pair pair{}; mut Vouched step{pair, at};
+  mut Box& one = *step; mut Box& two = *step;
+  two.add(); one.add();
+  return 0;
+}
+)"),
+               {{"Written::__gti_operator_dereference", accepted},
+                {"Bare::__gti_operator_dereference", rejected, "must outlive"},
+                {"Hoard::__gti_operator_dereference", rejected, "must outlive"},
+                {"Part::__gti_operator_dereference", rejected, "must outlive"},
+                {"Other::__gti_operator_dereference", rejected, "must outlive"},
+                {"Vouched::__gti_operator_dereference", accepted},
+                {"loop", accepted},
+                {"changedAfter", rejected, "conflicts"},
+                {"twiceByHand", rejected, "conflicts"},
+                {"byHandInALoop", rejected, "conflicts"},
+                {"onceByHand", accepted},
+                {"vouchedByHand", accepted}},
+               {}, {}, true);
+}
+
+// Without a written lifetime an element borrows the cursor until the body is
+// proved to lend what the cursor refers to.
+GTI_UNIT_TEST(region_check_unproved_loop_elements) {
+  return check("elements that borrow the cursor", cursorProgram(R"(
+mut int steps = 0;
+mut Box& again_of(mut Again<_>& step) { return *step; }
+[[unsafe_disjoint]] class Again<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Again(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { if (this.position == 0) { return this.pair.first; } this.position = 0; return again_of(this); }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class AgainRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  AgainRange(mut Pair&<a> pair) : pair(pair) {}
+  Again<_> begin_mut() mut { return Again<_>(this.pair); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Global<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Global(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { mut int& count = steps; count += 1; return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class GlobalRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  GlobalRange(mut Pair&<a> pair) : pair(pair) {}
+  Global<_> begin_mut() mut { return Global<_>(this.pair); }
+  End end() { return End(); }
+};
+mut Box& counted(mut Pair& pair) { mut int& count = steps; count += 1; return pair.first; }
+[[unsafe_disjoint]] class Called<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Called(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { return counted(this.pair); }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class CalledRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  CalledRange(mut Pair&<a> pair) : pair(pair) {}
+  Called<_> begin_mut() mut { return Called<_>(this.pair); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Open<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Open(mut Pair&<a> pair) : pair(pair) {}
+  virtual mut Box& operator*() mut { return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class OpenRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  OpenRange(mut Pair&<a> pair) : pair(pair) {}
+  Open<_> begin_mut() mut { return Open<_>(this.pair); }
+  End end() { return End(); }
+};
+[[unsafe_disjoint]] class Both<lifetime a> {
+  mut Pair&<a> pair; mut int position = 0;
+public:
+  Both(mut Pair&<a> pair) : pair(pair) {}
+  mut Box& operator*() mut { return this.pair.first; }
+  Box& operator*() { return this.pair.first; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+class BothRange<lifetime a> {
+  mut Pair&<a> pair;
+public:
+  BothRange(mut Pair&<a> pair) : pair(pair) {}
+  Both<_> begin_mut() mut { return Both<_>(this.pair); }
+  End end() { return End(); }
+};
+class BothReadRange<lifetime a> {
+  mut Pair&<a> pair; mut Pair* at = nullptr;
+public:
+  BothReadRange(mut Pair&<a> pair, mut Pair* at) : pair(pair) { this.at = at; }
+  Both<_> begin() { unsafe { return Both<_>(*this.at); } }
+  End end() { return End(); }
+};
+int again() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut AgainRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int unjudged() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut GlobalRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int unjudgedCallee() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut CalledRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int overridable() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut OpenRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int both() {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut BothRange range{pair};
+  for (mut Box& box : range) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int readOnly(mut Pair* at) {
+  mut Pair pair{}; int zero = 0; mut Kept kept{zero}; mut BothReadRange range{pair, at};
+  for (Box& box : range) { keep(kept, box.number); }
+  return kept.number;
+}
+)"),
+               {{"again", rejected, "conflicts"},
+                {"unjudged", rejected, "conflicts"},
+                {"unjudgedCallee", unsupported},
+                {"overridable", rejected, "conflicts"},
+                {"both", accepted},
+                {"readOnly", rejected, "conflicts"}},
+               {}, {}, true);
+}
+
+// The compiler walks a fixed array itself, and each step has another element.
+// rustc 1.99 gives the same verdicts for `for box in boxes.iter_mut()`.
+GTI_UNIT_TEST(region_check_array_loop_elements) {
+  return check("elements of an array in a range loop", R"(
+class Box {
+public:
+  mut int number = 0;
+  Box() = default;
+  void add() mut { this.number += 1; }
+};
+class Kept<lifetime o> { public: int&<o> number; Kept(int&<o> number) : number(number) {} };
+void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number); }
+int kept() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int sameStep() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); box.add(); }
+  return kept.number;
+}
+int afterTheLoop() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); }
+  boxes[0].add();
+  return kept.number;
+}
+int throughTheArray() {
+  mut Box boxes[2] = {Box(), Box()};
+  mut int sum = 0;
+  for (mut Box& box : boxes) { boxes[0].add(); sum += box.number; }
+  return sum;
+}
+int pastTheArray() {
+  int zero = 0; mut Kept kept{zero};
+  { mut Box boxes[2] = {Box(), Box()}; for (mut Box& box : boxes) { keep(kept, box.number); } }
+  return kept.number;
+}
+int twoLoops() {
+  mut Box boxes[2] = {Box(), Box()};
+  for (mut Box& outer : boxes) { for (mut Box& inner : boxes) { inner.add(); } outer.add(); }
+  return 0;
+}
+int overwritten() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); boxes = {Box(), Box()}; }
+  return kept.number;
+}
+int moved() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes) { keep(kept, box.number); }
+  auto gone = std::move(boxes);
+  return kept.number;
+}
+int indexed() {
+  mut Box boxes[2] = {Box(), Box()}; int zero = 0; mut Kept kept{zero};
+  for (mut int i = 0; i < 2; i++) { boxes[i].add(); keep(kept, boxes[i].number); }
+  return kept.number;
+}
+class Boxes { public: mut Box all[2] = {Box(), Box()}; Boxes() = default; };
+int part() {
+  mut Boxes boxes{}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { box.add(); keep(kept, box.number); }
+  return kept.number;
+}
+int partAndWhole() {
+  mut Boxes boxes{}; int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { keep(kept, box.number); boxes = Boxes(); }
+  return kept.number;
+}
+void behind(mut Boxes& boxes) {
+  int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { box.add(); keep(kept, box.number); }
+  boxes.all[0].add();
+}
+int behindAndUsed(mut Boxes& boxes) {
+  int zero = 0; mut Kept kept{zero};
+  for (mut Box& box : boxes.all) { keep(kept, box.number); }
+  boxes.all[0].add();
+  return kept.number;
+}
+int main() { return 0; }
+)",
+               {{"overwritten", rejected, "conflicts"},
+                {"moved", rejected, "conflicts"},
+                {"indexed", rejected, "conflicts"},
+                {"part", accepted},
+                {"partAndWhole", rejected, "conflicts"},
+                {"behind", accepted},
+                {"behindAndUsed", rejected, "conflicts"},
+                {"kept", accepted},
+                {"sameStep", rejected, "conflicts"},
+                {"afterTheLoop", rejected, "conflicts"},
+                {"throughTheArray", rejected, "conflicts"},
+                {"pastTheArray", rejected, "the end of its"},
+                {"twoLoops", rejected, "conflicts"}},
+               {}, {}, true);
+}
+
+// A written lifetime binds the type of the expression it is in or the variable
+// it declares. A variable with an inferred type takes the value, and
+// `V<static>` is a value that can also live shorter. rustc 1.99 says the same
+// of `let mut v = Vec::<V<'static>>::new()` and `let mut v: Vec<V<'static>>`.
+GTI_UNIT_TEST(region_check_written_lifetime_of_a_value) {
+  return check("a lifetime written in the value of an `auto` variable", R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int inferred<lifetime b>(V<b> y) {
+  mut auto v = std::vector<V<static>>(); v.push_back(y); return int(v.size());
+}
+int annotated<lifetime b>(V<b> y) {
+  mut std::vector<V<static>> v{}; v.push_back(y); return int(v.size());
+}
+int both<lifetime b>(V<b> y) {
+  mut std::vector<V<static>> v = std::vector<V<static>>(); v.push_back(y);
+  return int(v.size());
+}
+int main() { return 0; }
+)",
+               {{"inferred", accepted},
+                {"annotated", rejected, "must outlive static"},
+                {"both", rejected, "must outlive static"}},
+               {}, {}, true);
+}
+
+// The definitions of tests/ui/borrow/declared_stores/referent_escape_through
+// keep one unwritten input in another. rustc 1.99 rejects them, because a
+// signature must say that the one outlives the other. Here nothing is written,
+// so the signature leaves the relation to its callers (LC-7), and each of them
+// has to provide it: what the object keeps ends no sooner than the object is
+// last used. A signature that names both lifetimes is held to its text.
+GTI_UNIT_TEST(region_check_unwritten_inputs_kept_in_inputs) {
+  return check("an unwritten input kept in another one", R"(
+class Pt { public: mut int x; Pt(int x) : x(x) {} };
+class PV { public: Pt& p; PV(Pt& p) : p(p) {} };
+class Holder {
+  PV lease;
+public:
+  Holder(Pt& p) : lease(PV(p)) {}
+  void lend(mut PV& h) { h = PV(this.lease.p); }
+};
+class Ctx {
+  Pt& r;
+public:
+  Ctx(Pt& r) : r(r) {}
+  void lend(mut PV& h) { h = PV(this.r); }
+};
+void rebuild(mut PV& h, PV src) { h = PV(src.p); }
+void throughLambda(mut PV& h, Pt& s) {
+  auto f = [](mut PV& o, Pt& q) -> void { o = PV(q); };
+  f(h, s);
+}
+void named<lifetime a, lifetime b, lifetime c>(mut PV<a>&<c> h, PV<b> src) { h = PV(src.p); }
+int lives() {
+  Pt first{1}; Pt second{2}; mut PV view{first};
+  Holder(second).lend(view); Ctx(second).lend(view);
+  rebuild(view, PV(second)); throughLambda(view, second);
+  return view.p.x;
+}
+int deadHolder() { Pt a{1}; mut PV view{a}; { Pt b{2}; Holder(b).lend(view); } return view.p.x; }
+int deadCtx() { Pt a{1}; mut PV view{a}; { Pt b{2}; Ctx(b).lend(view); } return view.p.x; }
+int deadRebuild() { Pt a{1}; mut PV view{a}; { Pt b{2}; rebuild(view, PV(b)); } return view.p.x; }
+int deadLambda() { Pt a{1}; mut PV view{a}; { Pt b{2}; throughLambda(view, b); } return view.p.x; }
+int main() { return 0; }
+)",
+               {{"Holder::lend", accepted},
+                {"Ctx::lend", accepted},
+                {"rebuild", accepted},
+                {"throughLambda", accepted},
+                {"named", rejected, "must outlive"},
+                {"lives", accepted},
+                {"deadHolder", rejected, "the end of its value"},
+                {"deadCtx", rejected, "the end of its value"},
+                {"deadRebuild", rejected, "the end of its value"},
+                {"deadLambda", rejected, "the end of its value"}},
+               {}, {}, true);
+}
+
+// A body that uses a name which is an alias for a type with a lifetime
+// somewhere is not judged. A variable of that name is no such use.
+GTI_UNIT_TEST(region_check_variables_named_like_types) {
+  return check(
+      "a variable with the name of an alias", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int one = 1;
+class Keeps { public: using mark = V<static>; Keeps() {} mark make() { return mark(one); } };
+class Reader { public: mut int n = 1; Reader() = default; int position() { return this.n; } };
+int parameter(Reader mark) { return mark.position(); }
+int local() { mut Reader mark{}; mark.n = 2; return mark.position(); }
+int loop() { mut int sum = 0; for (mut int mark = 0; mark < 2; mark++) { sum += mark; } return sum; }
+int main() { return 0; }
+)",
+      {{"parameter", accepted}, {"local", accepted}, {"loop", accepted}});
+}
+
+// A constructor can choose what its one reference refers to among several
+// parameters. Bodies are lowered for the check whether or not a construction
+// reaches them, with the suppliers that a construction would name.
+GTI_UNIT_TEST(region_check_constructor_with_two_suppliers) {
+  return check("one stored reference from two parameters", R"(
+int&<s> choose<lifetime s>(int&<s> left, int&<s> right, bool first) {
+  if (first) { return left; }
+  return right;
+}
+struct Called<lifetime d> {
+  int&<d> value;
+  Called(int&<d> l, int&<d> r, bool f) : value(choose(l, r, f)) {}
+};
+struct Uncalled<lifetime d> {
+  int&<d> value;
+  Uncalled(int&<d> i) : value(i) {}
+  Uncalled(int&<d> l, int&<d> r, bool f) : value(choose(l, r, f)) {}
+};
+int right() {
+  int a = 1; int b = 2;
+  Called one{a, b, true}; Uncalled other{b};
+  return one.value + other.value;
+}
+int main() { return 0; }
+)",
+               {{"right", accepted}});
 }

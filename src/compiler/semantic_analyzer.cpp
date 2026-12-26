@@ -186,6 +186,11 @@ const RegionScheme &SemanticVisitor::regionScheme(const SchemeOwner &owner) {
   return impl->regionScheme(owner);
 }
 
+PersistentInstanceIdentities
+SemanticVisitor::instanceIdentities(const HirProgram &program) const {
+  return persistentInstanceIdentities(model(), program);
+}
+
 RegionTypes SemanticVisitor::substituteRegionTypes(
     const std::vector<RegionType> &types,
     const RegionSubstitution &substitution,

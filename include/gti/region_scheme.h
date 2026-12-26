@@ -11,6 +11,7 @@
 // scheme with a region type substituted for each type parameter, so every use
 // of one type parameter keeps the same regions (LC-2).
 
+#include "gti/instance_identities.h"
 #include "gti/semantic_core.h"
 
 #include <array>
@@ -306,6 +307,9 @@ struct RegionTypes {
 struct WrittenRegions {
   // The class it constructs, the target of a cast, or the type before `::`.
   std::optional<RegionType> type;
+  // Nothing is written for the class before `::`, but it has bases, and one of
+  // them can supply the member and have its lifetimes written.
+  bool inherits = false;
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
@@ -320,6 +324,11 @@ using RegionSource = std::function<SchemeRegion()>;
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  // What an analysis of the same sources in another build finds each instance
+  // of `program` by.
+  [[nodiscard]] virtual PersistentInstanceIdentities
+  instanceIdentities(const HirProgram &program) const = 0;
 
   [[nodiscard]] virtual const RegionScheme &
   regionScheme(const SchemeOwner &owner) = 0;

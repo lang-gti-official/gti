@@ -85,7 +85,8 @@ using Inspect = std::function<void(RegionSchemeProvider &, const HirProgram &,
 FrontendResult analyze(const std::filesystem::path &root,
                        std::shared_ptr<const CheckedPackageEntries> entries,
                        Inspect inspect = {},
-                       const std::string &text = application) {
+                       const std::string &text = application,
+                       SourceDebugProfile debug = SourceDebugProfile::None) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
   auto graph = loader.load(root / "main.gti", text, {},
@@ -101,7 +102,7 @@ FrontendResult analyze(const std::filesystem::path &root,
                                std::move(entries));
   FrontendOptions options;
   options.lowerReachableOnly = true;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.sourceDebugProfile = debug;
   options.inspectMir = std::move(inspect);
   return Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
                                          loader.sources());
@@ -181,6 +182,12 @@ GTI_UNIT_TEST(region_relations_rows) {
   const std::string text = encodeRegionRelations(row);
   expect(text == row.positions + " 1:static 2:0", text);
   expect(decodeRegionRelations(text) == row, "a row does not read back");
+  RegionRelations lending = row;
+  lending.lends = true;
+  const std::string lent = encodeRegionRelations(lending);
+  expect(lent == text + " lends", lent);
+  expect(decodeRegionRelations(lent) == lending,
+         "a row that lends does not read back");
   expect(decodeRegionRelations(encodeRegionRelations({})) == RegionRelations{},
          "an undetermined row does not read back");
   for (const std::string &bad :
@@ -190,7 +197,8 @@ GTI_UNIT_TEST(region_relations_rows) {
         row.positions + " 2:0 1:0", row.positions + " 1:0 1:0",
         row.positions + " 18446744073709551615:0",
         row.positions + " 1:18446744073709551615", row.positions + " 1:staticx",
-        'G' + row.positions.substr(1)})
+        row.positions + " lend", row.positions + " lends 1:0",
+        row.positions + " lends lends", 'G' + row.positions.substr(1)})
     expect(rejects(bad), "read: " + bad);
 
   expect(regionRelationsForCall(&row, numbering, 3) == pairs,
@@ -310,7 +318,8 @@ GTI_UNIT_TEST(region_relations_bindings) {
 GTI_UNIT_TEST(region_relations_source_facts) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
-  const FrontendResult result = analyze(root, producer.entries);
+  const FrontendResult result = analyze(root, producer.entries, {}, application,
+                                        SourceDebugProfile::LexicalV1);
   int failures = 0;
   const auto expect = [&](bool value, std::string_view what) {
     if (!value) {
@@ -366,6 +375,7 @@ GTI_UNIT_TEST(region_relations_facts) {
   int failures = 0;
   for (const RegionRelations &row :
        {determinedRegionRelations(numbering, {{2, 1}}),
+        determinedRegionRelations(numbering, {}, true),
         determinedRegionRelations("another numbering", {}),
         RegionRelations{}}) {
     const auto after = facts(row);
