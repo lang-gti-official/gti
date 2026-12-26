@@ -6449,11 +6449,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         return rejected;
       };
       if (active[loan - 1] == MirLoanFlowState::Inactive) {
-        return expiredRead(
-            failure(body, owner,
-                    "loan " + std::to_string(loan) +
-                        " is used after its borrow has ended in " + context,
-                    block.id, instruction, MirVerificationObligation::BorrowRule));
+        return expiredRead(failure(
+            body, owner,
+            "loan " + std::to_string(loan) +
+                " is used after its borrow has ended in " + context,
+            block.id, instruction, MirVerificationObligation::BorrowRule));
       }
       if (active[loan - 1] == MirLoanFlowState::Reserved) {
         return failure(

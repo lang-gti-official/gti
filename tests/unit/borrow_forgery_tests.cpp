@@ -2881,11 +2881,14 @@ int main() {
         !forgedResult.valid() &&
             std::any_of(
                 forgedResult.errors.begin(), forgedResult.errors.end(),
-                [](const lang::MirVerificationError &error) {
-                  return error.obligation() ==
+                [&](const lang::MirVerificationError &error) {
+                  return error.bodyKind == lang::MirBodyKind::Function &&
+                         error.owner == forgedGet.id &&
+                         error.obligation() ==
                              lang::MirVerificationObligation::OwnerEvidence &&
                          error.message.find(
-                             "summarized static storage place") !=
+                             "global-dependent return does not originate from "
+                             "the summarized static storage place") !=
                              std::string::npos;
                 }),
         "the MIR verifier should reject a forged global return origin");

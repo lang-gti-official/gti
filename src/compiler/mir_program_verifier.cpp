@@ -13099,7 +13099,7 @@ verifyMirOpaqueReturn(const MirProgram &program,
             body, instance.id,
             "global-dependent return does not originate from the "
             "summarized static storage place",
-            block.id);
+            block.id, 0, MirVerificationObligation::OwnerEvidence);
       }
     }
     returnedLoans.insert(loan->id);
