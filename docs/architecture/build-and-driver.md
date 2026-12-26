@@ -131,7 +131,12 @@ cleanup and reached initializers. Merely converting a function is not an invocat
 sealed intrinsic definitions keep stateless pointer formation free of runtime
 access effects. Each signature instantiation retains the same fresh slot mapping
 used by its ordinary argument/result flows, including separate maps for repeated
-calls of one callee. Cleanup output acquisition still needs its receiver mapping.
+calls of one callee. Generated provenance retains instruction points and access
+loan authority. Separate acquisition targets map private result copies and writable
+input slots to signature positions without changing ordinary lifetime inference.
+Origin queries distinguish ordinary caller sources from explicit ambient sources,
+retain widening through aliases, and leave missing source holdings unknown.
+Cleanup output acquisition still needs its receiver mapping.
 Missing identities, omitted bodies, unresolved callback inventories and output
 acquisition mappings leave the global row unknown. This includes global origins
 reaching private result-lifetime copies or unnamed caller-owned regions, not only

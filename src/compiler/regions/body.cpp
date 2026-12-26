@@ -102,6 +102,7 @@ public:
           stagedAt = output.problem.pointCount;
           output.problem.pointCount += stagedOperands(instruction);
           const Point at = nextPoint();
+          output.instructionPoints.emplace(instruction.id, at);
           stagedEnd = at;
           receiverOperand =
               instruction.receiver ? &*instruction.receiver : nullptr;
@@ -1598,18 +1599,18 @@ private:
                                                    kind == AccessKind::End);
     if (!replaces)
       use(place.storage, at);
-    output.globalAccesses.push_back(
-        {at, place.place, kind, place.references, place.widenAt});
-    // Global conflicts are enabled with the transitive invocation effects.
-    // Until then, mutable process globals retain their unsupported verdict.
-    if (storages[place.storage].root == Root::Symbol)
-      return;
     if (!through && kind == AccessKind::Read)
       if (const auto range = rangeReads.find(current);
           range != rangeReads.end())
         if (const auto loan = exclusiveLoans.find(range->second);
             loan != exclusiveLoans.end())
           through = loan->second;
+    output.globalAccesses.push_back({at, place.place, kind, place.references,
+                                     place.widenAt, current, through});
+    // Global conflicts are enabled with the transitive invocation effects.
+    // Until then, mutable process globals retain their unsupported verdict.
+    if (storages[place.storage].root == Root::Symbol)
+      return;
     accessOperands.resize(output.problem.accesses.size());
     accessOperands.push_back(evaluation);
     output.problem.accesses.push_back({at, place.place, kind, through});
@@ -2255,8 +2256,8 @@ private:
       const auto widenAt =
           std::min(place.widenAt.value_or(place.place.projections.size()),
                    place.place.projections.size());
-      output.globalAccesses.push_back(
-          {at, part, AccessKind::Exclusive, place.references, widenAt});
+      output.globalAccesses.push_back({at, part, AccessKind::Exclusive,
+                                       place.references, widenAt, current});
       if (storages[place.storage].root == Root::Symbol)
         continue;
       output.problem.accesses.push_back(
@@ -2716,6 +2717,22 @@ private:
     for (const auto &[longer, shorter] : shape->declared)
       output.problem.known.emplace_back(region(longer), region(shorter));
 
+    const auto inputSlots = [&](const Typed &declared) {
+      if (declared.regions.empty())
+        return;
+      const auto &layout = types.layout(declared.type);
+      for (std::size_t i = 0; i < declared.regions.size(); ++i)
+        if (layout.variance[i] != RegionVariance::Covariant)
+          if (const auto position = output.positionOf.find(declared.regions[i]);
+              position != output.positionOf.end())
+            output.globalOutputSlots[declared.regions[i]].emplace(
+                RegionGlobalOutput::Kind::MutableInput, position->second);
+    };
+    for (const auto &parameter : shape->parameters)
+      inputSlots(renamed(parameter, positions));
+    if (shape->receiver)
+      inputSlots(renamed(*shape->receiver, positions));
+
     if (shape->receiver) {
       if (const MirFunctionInstance *function =
               address.kind == MirBodyKind::Function
@@ -2766,17 +2783,28 @@ private:
       // that only `return` needs is told apart from one a store needs.
       declaredResult = renamed(*shape->result, positions);
       hasResult = true;
+      const auto resultSlot = [&](Region target, Region original) {
+        if (const auto position = output.positionOf.find(original);
+            position != output.positionOf.end())
+          output.globalOutputSlots[target].emplace(
+              RegionGlobalOutput::Kind::Result, position->second);
+      };
       // The callers of a closure provide what its result needs, too.
-      if (closure)
+      if (closure) {
+        for (const Region region : declaredResult.regions)
+          resultSlot(region, region);
         return;
+      }
       const TypeLayout layout = types.layout(declaredResult.type);
       for (std::size_t i = 0; i < declaredResult.regions.size(); ++i) {
         Region &region = declaredResult.regions[i];
         // A slot of a type argument is the caller's choice wherever it
         // occurs, so its relations are inferred.
         if (region != staticRegion &&
-            output.positionOf.at(region) >= shape->names.size())
+            output.positionOf.at(region) >= shape->names.size()) {
+          resultSlot(region, region);
           continue;
+        }
         const Region copy = callerRegion();
         if (region == staticRegion)
           output.staticResults.insert(copy);
@@ -2784,6 +2812,7 @@ private:
           output.problem.known.emplace_back(region, copy);
         if (layout.variance[i] != RegionVariance::Covariant)
           output.problem.known.emplace_back(copy, region);
+        resultSlot(copy, region);
         region = copy;
       }
     }

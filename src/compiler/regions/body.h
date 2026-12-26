@@ -53,6 +53,8 @@ struct GlobalObservation {
   std::vector<std::pair<std::size_t, Region>> references;
   // The first overlapping union/payload selector, if any.
   std::optional<std::size_t> widenAt;
+  MirInstructionId instruction = 0;
+  std::optional<LoanIndex> through;
 };
 
 // The exact fresh lifetimes of one invocation, shared with its ordinary
@@ -65,11 +67,29 @@ struct CallSlots {
   std::vector<Region> regions;
 };
 
+struct GlobalOrigin {
+  RegionGlobalPlace place;
+  bool widened = false;
+  bool operator==(const GlobalOrigin &) const = default;
+};
+struct AmbientGlobalSource {
+  GlobalOrigin origin;
+  // The borrow whose source lifetime this represents, for exclusivity and
+  // diagnostics. Ambient sources are universal but never the static region.
+  LoanIndex loan = 0;
+};
+
 struct GeneratedBody {
   Problem problem;
   std::map<std::uint32_t, SymbolId> globalRoots;
   std::vector<GlobalObservation> globalAccesses;
   std::vector<CallSlots> callSlots;
+  std::map<MirInstructionId, Point> instructionPoints;
+  std::map<Region, AmbientGlobalSource> globalSources;
+  // Caller-visible acquisition targets, separate from lifetime inference.
+  // Private result copies map back to their original signature positions.
+  std::map<Region, std::set<std::pair<RegionGlobalOutput::Kind, std::size_t>>>
+      globalOutputSlots;
   // Parallel to problem.loans; only the reference path is needed here.
   std::vector<std::vector<std::pair<std::size_t, Region>>> loanReferences;
   std::vector<std::optional<std::size_t>> loanWidenAt;

@@ -15,6 +15,10 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
   std::vector<CallSlots> calls;
   std::size_t regionCount = 0;
   bool verified = false;
+  bool outputMapped = false;
+  bool inputMapped = false;
+  bool immutableInput = true;
+  bool pointsMapped = true;
   std::vector<std::set<LoanIndex>> origins;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
@@ -25,16 +29,38 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
         target = function.id;
     TypeTable types(mir, schemes);
     for (const auto &function : hir.functionInstances()) {
-      if (!function.source || function.source->name().lexeme != "main")
+      if (!function.source)
+        continue;
+      const std::string name = function.source->name().lexeme;
+      if (name != "main" && name != "identity" && name != "fill")
         continue;
       auto generated =
           generateBody(hir, mir, types, {MirBodyKind::Function, function.id},
                        {}, {}, &function.body, {});
+      if (name != "main") {
+        for (const auto &[region, slots] : generated.globalOutputSlots)
+          for (const auto &[kind, slot] : slots) {
+            if (name == "identity" && kind == RegionGlobalOutput::Kind::Result)
+              outputMapped |= !generated.positionOf.contains(region) &&
+                              slot < generated.signature->unwritten.size();
+            if (name == "identity" &&
+                kind == RegionGlobalOutput::Kind::MutableInput)
+              immutableInput = false;
+            if (name == "fill" &&
+                kind == RegionGlobalOutput::Kind::MutableInput)
+              inputMapped |= generated.positionOf.contains(region) &&
+                             generated.positionOf.at(region) == slot;
+          }
+        continue;
+      }
       regionCount = generated.problem.regions.size();
       const auto solution = solve(generated.problem);
       verified = !verifySolution(generated.problem, solution);
       for (auto &call : generated.callSlots)
         if (call.callee == CalleeKey{MirBodyKind::Function, target}) {
+          pointsMapped &=
+              generated.instructionPoints.contains(call.instruction) &&
+              generated.instructionPoints.at(call.instruction) == call.at;
           std::set<LoanIndex> held;
           if (!call.regions.empty())
             for (const auto &batch : solution.batches) {
@@ -56,15 +82,19 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
   const auto result = Frontend(options).analyze("global-call-slots.gti", R"(
 class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
 View<a> identity<lifetime a>(View<a> value) { return value; }
+void fill<lifetime a>(mut View<a>& out, View<a> value) { out = value; }
 int main() { int first = 1; int second = 2;
   View<_> one{first}; View<_> two{second};
-  auto a = identity(one); auto b = identity(two); return a.value + b.value; }
+  auto a = identity(one); auto b = identity(two);
+  mut View<_> out{first}; fill(out, one); return a.value + b.value + out.value; }
 )");
   if (!result.canGenerateCode() || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
   }
+  if (!outputMapped || !inputMapped || !pointsMapped || !immutableInput)
+    return 8;
   if (!verified || calls.size() != 2 || calls[0].regions.empty() ||
       calls[1].regions.size() != calls[0].regions.size() ||
       calls[0].instruction == calls[1].instruction ||

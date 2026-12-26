@@ -17,10 +17,7 @@ class Origins {
   bool complete = true;
   std::set<LoanIndex> expanding;
 
-  struct Origin {
-    RegionGlobalPlace place;
-    bool widened = false;
-  };
+  using Origin = GlobalOrigin;
   using References = std::vector<std::pair<std::size_t, Region>>;
 
   // Unknown array indexes include their whole containing array. Do not append
@@ -80,8 +77,17 @@ class Origins {
             found = true;
             // An input's referent is the caller's obligation, not an ambient
             // global effect. A global loan that also reaches it is separate.
-            if (batch.callers)
+            if (batch.callers) {
+              if (const auto global =
+                      body.globalSources.find(batch.sources[bit]);
+                  global != body.globalSources.end()) {
+                auto origin = global->second.origin;
+                if (append(origin, source.projections, projection + 1,
+                           source.projections.size(), widenAt))
+                  result.push_back(std::move(origin));
+              }
               continue;
+            }
             for (auto origin : loan(batch.sources[bit]))
               if (append(origin, source.projections, projection + 1,
                          source.projections.size(), widenAt))
@@ -91,7 +97,8 @@ class Origins {
       // A caller region can have no loan batch when no value has reached it.
       // Static, unlike an ordinary caller lifetime, may hide a global origin.
       if (!found &&
-          (region == staticRegion || region >= body.problem.regions.size() ||
+          (region == staticRegion || body.globalSources.contains(region) ||
+           region >= body.problem.regions.size() ||
            !body.problem.regions[region].universal))
         complete = false;
       return result;
@@ -122,47 +129,94 @@ class Origins {
 public:
   Origins(const GeneratedBody &body, const Solution &solution, TypeTable &types,
           const HirProgram &hir)
-      : body(body), solution(solution), types(types), hir(hir) {}
+      : body(body), solution(solution), types(types), hir(hir) {
+    for (const auto &[region, source] : body.globalSources) {
+      (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                       source.origin.place, false,
+                                       source.origin.widened},
+                                      {});
+      if (region == staticRegion || region >= body.problem.regions.size() ||
+          !body.problem.regions[region].universal ||
+          source.loan >= body.problem.loans.size())
+        complete = false;
+    }
+  }
 
-  RegionGlobalEffects run() {
-    RegionGlobalEffects result{.known = true};
+  GlobalLoanOrigins loanSources() {
+    GlobalLoanOrigins result{.known = true};
+    for (LoanIndex index = 0; index < body.problem.loans.size(); ++index) {
+      auto origins = loan(index);
+      // Validate the same persisted identities and path bounds before these
+      // facts can be used to construct an augmented borrow problem.
+      for (const auto &origin : origins)
+        (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                         origin.place, false, origin.widened},
+                                        {});
+      result.loans.push_back(std::move(origins));
+    }
+    return complete ? std::move(result) : GlobalLoanOrigins{};
+  }
+
+  GlobalAccessOrigins accessSources() {
+    GlobalAccessOrigins result{.known = true};
     for (const GlobalObservation &access : body.globalAccesses) {
       if (access.kind == AccessKind::EndBody)
         continue;
-      auto origins =
-          place(access.place, access.references, access.at, access.widenAt);
+      for (auto &origin :
+           place(access.place, access.references, access.at, access.widenAt))
+        result.accesses.push_back({access.at, access.instruction,
+                                   std::move(origin), access.kind,
+                                   access.through});
+      // Reading a reference in global storage also reads the reference itself.
+      if (!access.references.empty()) {
+        Place prefix = access.place;
+        prefix.projections.resize(access.references.front().first);
+        for (auto &origin : place(prefix, {}, access.at, access.widenAt))
+          result.accesses.push_back({access.at, access.instruction,
+                                     std::move(origin), AccessKind::Read});
+      }
+    }
+    for (const auto &access : result.accesses)
+      (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                       access.origin.place, false,
+                                       access.origin.widened},
+                                      {});
+    return complete ? std::move(result) : GlobalAccessOrigins{};
+  }
+
+  RegionGlobalEffects run() {
+    RegionGlobalEffects result{.known = true};
+    const auto observed = accessSources();
+    if (!observed.known)
+      return {};
+    for (const auto &access : observed.accesses) {
       auto &dest = access.kind == AccessKind::Read ? result.accesses.reads
                                                    : result.accesses.writes;
-      for (auto &origin : origins)
-        dest.push_back(std::move(origin.place));
-      // Loading a reference stored in a global also reads the reference
-      // itself, even when the resulting access names caller-owned storage.
-      if (!access.references.empty()) {
-        const auto first = access.references.front().first;
-        Place prefix = access.place;
-        prefix.projections.resize(first);
-        auto roots = place(prefix, {}, access.at, access.widenAt);
-        for (auto &origin : roots)
-          result.accesses.reads.push_back(std::move(origin.place));
-      }
+      dest.push_back(access.origin.place);
     }
     // Global-origin outputs need a call-site acquisition contract. Until that
     // mapping is emitted, the row is incomplete rather than claiming that a
     // lifetime-only signature proves the returned reference.
     for (const Batch &batch : solution.batches) {
-      if (batch.callers)
+      if (batch.callers && body.globalSources.empty())
         continue;
       for (const Holding &holding : batch.holdings) {
         // Result lifetimes have private universal copies that are absent
         // from positionOf. Receiver/constructor lifetimes can be unnamed too.
         // Any global origin reaching the caller needs an acquisition contract.
         if (holding.region >= body.problem.regions.size() ||
-            !body.problem.regions[holding.region].universal)
+            !body.problem.regions[holding.region].universal ||
+            body.globalSources.contains(holding.region))
           continue;
-        for (std::size_t bit = 0; bit < batch.sources.size(); ++bit)
-          if ((holding.loans & (std::uint64_t{1} << bit)) &&
-              !loan(batch.sources[bit]).empty())
+        for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
+          if (!(holding.loans & (std::uint64_t{1} << bit)))
+            continue;
+          if (batch.callers) {
+            if (body.globalSources.contains(batch.sources[bit]))
+              complete = false;
+          } else if (!loan(batch.sources[bit]).empty())
             complete = false;
+        }
       }
     }
     if (!complete)
@@ -171,6 +225,28 @@ public:
   }
 };
 } // namespace
+
+GlobalLoanOrigins bodyGlobalLoanOrigins(const GeneratedBody &body,
+                                        const Solution &solution,
+                                        TypeTable &types,
+                                        const HirProgram &hir) {
+  try {
+    return Origins(body, solution, types, hir).loanSources();
+  } catch (const std::invalid_argument &) {
+    return {};
+  }
+}
+
+GlobalAccessOrigins bodyGlobalAccessOrigins(const GeneratedBody &body,
+                                            const Solution &solution,
+                                            TypeTable &types,
+                                            const HirProgram &hir) {
+  try {
+    return Origins(body, solution, types, hir).accessSources();
+  } catch (const std::invalid_argument &) {
+    return {};
+  }
+}
 
 RegionGlobalEffects bodyGlobalEffects(const GeneratedBody &body,
                                       const Solution &solution,

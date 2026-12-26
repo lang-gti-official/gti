@@ -118,6 +118,67 @@ GTI_UNIT_TEST(region_global_origins) {
   if (bodyGlobalEffects(body, solution, types, hir).known)
     return 9;
   body.problem.regions[1].universal = false;
+  const auto accesses = bodyGlobalAccessOrigins(body, solution, types, hir);
+  if (!accesses.known || accesses.accesses.size() != 1 ||
+      accesses.accesses[0].origin != GlobalOrigin{field, true} ||
+      accesses.accesses[0].at != 1 ||
+      accesses.accesses[0].kind != AccessKind::Read)
+    return 17;
+  const auto loans = bodyGlobalLoanOrigins(body, solution, types, hir);
+  if (!loans.known || loans.loans.size() != 1 || loans.loans[0].size() != 1 ||
+      loans.loans[0][0].place != field || !loans.loans[0][0].widened)
+    return 10;
+  auto unresolved = body;
+  unresolved.problem.loans[0].place.projections = {
+      {Projection::Kind::SharedReference, 0}};
+  unresolved.loanReferences[0] = {{0, staticRegion}};
+  if (bodyGlobalLoanOrigins(unresolved, solution, types, hir).known)
+    return 11;
+  auto caller = unresolved;
+  caller.loanReferences[0] = {{0, 2}};
+  Solution input;
+  input.batches.push_back({{2}, true, {{2, {0, 2}, 1}}});
+  auto inputOrigins = bodyGlobalLoanOrigins(caller, input, types, hir);
+  if (!inputOrigins.known || inputOrigins.loans.size() != 1 ||
+      !inputOrigins.loans[0].empty())
+    return 12;
+  // An explicit ambient lifetime source is not an ordinary caller source.
+  caller.globalSources.emplace(2, AmbientGlobalSource{{field, true}, 0});
+  if (bodyGlobalLoanOrigins(caller, Solution{}, types, hir).known)
+    return 20;
+  inputOrigins = bodyGlobalLoanOrigins(caller, input, types, hir);
+  if (!inputOrigins.known || inputOrigins.loans[0].size() != 1 ||
+      inputOrigins.loans[0][0] != GlobalOrigin{field, true})
+    return 13;
+  auto invalidSource = caller;
+  invalidSource.globalSources.emplace(staticRegion,
+                                      AmbientGlobalSource{{field, true}, 0});
+  if (bodyGlobalLoanOrigins(invalidSource, input, types, hir).known)
+    return 14;
+  invalidSource = caller;
+  invalidSource.globalSources.at(2).origin.place.storage.clear();
+  if (bodyGlobalEffects(invalidSource, input, types, hir).known)
+    return 18;
+  caller.globalAccesses = {{1,
+                            {1, {{Projection::Kind::SharedReference, 0}}},
+                            AccessKind::Read,
+                            {{0, 2}},
+                            {},
+                            9,
+                            0}};
+  const auto ambientAccess = bodyGlobalAccessOrigins(caller, input, types, hir);
+  if (!ambientAccess.known || ambientAccess.accesses.size() != 1 ||
+      ambientAccess.accesses[0].origin != GlobalOrigin{field, true} ||
+      ambientAccess.accesses[0].instruction != 9 ||
+      ambientAccess.accesses[0].through != 0)
+    return 19;
+  // Holding a source in itself is not an output; reaching static is.
+  caller.globalAccesses.clear();
+  if (!bodyGlobalEffects(caller, input, types, hir).known)
+    return 15;
+  input.batches[0].holdings.push_back({staticRegion, {0, 2}, 1});
+  if (bodyGlobalEffects(caller, input, types, hir).known)
+    return 16;
   // Caller-origin holdings carry no ambient root.
   solution.batches[0].callers = true;
   effects = bodyGlobalEffects(body, solution, types, hir);
