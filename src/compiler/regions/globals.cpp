@@ -604,11 +604,17 @@ bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
           // Consult the sealed operation definitions, never an inferred
           // legacy body/storage summary. Pure representation operations
           // (notably function-pointer formation) do not invoke a target.
+          // A pure defined-failure detector is not an ambient access. Its
+          // failure successor and cleanup are explicit MIR. Preserve the
+          // existing barrier for place-bearing operations until their holder
+          // access is proven even when intrinsic scheme information is absent.
+          // Runtime and user-code operations remain conservative independently.
           const auto ambient = [](const MirEffectTraits &effect) {
             return effect.readsUnknownMemory || effect.writesUnknownMemory ||
                    effect.allocates || effect.invokesRuntime ||
                    effect.invokesUserCode || effect.maySynchronize ||
-                   effect.mayTrap;
+                   (effect.mayTrap &&
+                    (effect.readsPlace || effect.writesPlace));
           };
           if (ambient(effects(instruction.intrinsic)) ||
               ambient(effects(instruction.synchronization.kind)))

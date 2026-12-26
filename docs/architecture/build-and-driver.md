@@ -133,7 +133,14 @@ does not carry overlapping-storage provenance.
 A separate invocation graph reaches a fixed point over actual calls, construction,
 cleanup and reached initializers. Merely converting a function is not an invocation:
 sealed intrinsic definitions keep stateless pointer formation free of runtime
-access effects. Each signature instantiation retains the same fresh slot mapping
+access effects. A scalar defined-failure detector does not itself read or write
+ambient storage: the graph visits its explicit failure successor and cleanup.
+Hosted containment ends the invocation after cleanup, without resuming its normal
+continuation; the current embedding backend admits only infallible closures.
+Opaque runtime, unknown-memory and user-code operations remain conservative.
+Place-bearing intrinsic operations retain their previous failure barrier until
+holder-access coverage is established even with missing intrinsic scheme facts.
+Each signature instantiation retains the same fresh slot mapping
 used by its ordinary argument/result flows, including separate maps for repeated
 calls of one callee. Generated provenance retains instruction points and access
 loan authority. Separate acquisition targets map private result copies and writable

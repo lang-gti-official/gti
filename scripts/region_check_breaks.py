@@ -430,6 +430,38 @@ brk('nobody looks for a captured variable in its closure', BODY,
     'return place.capture != 0; }', 'return !BROKEN && place.capture != 0; }')
 
 
+# --- ambient effects and coupled proof convergence (permanent names)
+GLOBALS = 'src/compiler/regions/globals.cpp'
+GLOBAL_RECORDS = 'src/compiler/region_global_effects.cpp'
+brk('global: a mutable receiver never activates', BODY,
+    '        if (reserve)\n          *reserve = Reservation{place, loan, own};',
+    '        if (reserve && !BROKEN)\n          *reserve = Reservation{place, loan, own};')
+brk('global: known call writes are omitted', GLOBALS,
+    '    for (const auto &place : effects.accesses.writes)\n      add(place, AccessKind::Write);',
+    '    for (const auto &place : effects.accesses.writes)\n      if (!BROKEN) add(place, AccessKind::Write);')
+brk('global: an unknown call row is treated as empty', GLOBALS,
+    'point == body.instructionPoints.end() || !effects.known ||',
+    'point == body.instructionPoints.end() || (!effects.known && !BROKEN) ||')
+brk('global: a mutable loan loses its nonstatic source flow', GLOBALS,
+    '      body.problem.flows.push_back({loan.issued, source, loan.region});\n      body.flows.push_back(\n          {body.loans[borrow.index], "a global borrow\'s source"});',
+    '      if (!BROKEN) {\n        body.problem.flows.push_back({loan.issued, source, loan.region});\n        body.flows.push_back(\n            {body.loans[borrow.index], "a global borrow\'s source"});\n      }')
+brk('global: failure cleanup loses its invocation target', GLOBALS,
+    '      for (const auto target : targets.addresses)\n        node.invokes.emplace_back(target.kind, target.owner);',
+    '      for (const auto target : targets.addresses)\n        if (!BROKEN || !block.activeFailure)\n          node.invokes.emplace_back(target.kind, target.owner);')
+brk('global: a restart retains provisional inferred needs', CHECK,
+    '      fresh.blockedGlobalProofs = std::move(blocked);',
+    '      fresh.blockedGlobalProofs = std::move(blocked);\n      if (BROKEN) fresh.inferred = inferred;')
+brk('global: a widened output origin becomes precise', GLOBAL_RECORDS,
+    '    w.number(o.widened);', '    w.number(o.widened && !BROKEN);')
+brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
+    '  if (!input.known) {', '  if (!input.known && !BROKEN) {')
+
+
+brk('global: a trapping holder is classified as checked empty', GLOBALS,
+    '                   (effect.mayTrap &&',
+    '                   (!BROKEN && effect.mayTrap &&')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

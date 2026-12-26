@@ -141,3 +141,113 @@ int main() { int first = 1; int second = 2;
   }
   return remapped[0] != remapped[1] ? 0 : 5;
 }
+
+// Failure-side cleanup remains in the invocation graph when a scalar detector
+// itself has no ambient memory effect.
+GTI_UNIT_TEST(region_global_failure_cleanup_invocation) {
+  using namespace lang;
+  using namespace lang::regions;
+  bool normalDrop = false;
+  bool failureDrop = false;
+  bool retained = false;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    MirProgram observed = mir;
+    HirFunctionInstanceId target = 0;
+    for (const auto &function : hir.functionInstances())
+      if (function.source && function.source->name().lexeme == "convert")
+        target = function.id;
+    if (!target)
+      return;
+    auto *body = const_cast<MirBody *>(
+        findMirBody(observed, {MirBodyKind::Function, target}));
+    if (!body)
+      return;
+    // Isolate the collector's failure edges by hiding normal drops. This
+    // altered observation is not admitted as a verified source program.
+    for (auto &block : body->blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.kind == MirInstructionKind::Drop &&
+            !instruction.tombstone) {
+          if (block.activeFailure)
+            failureDrop = true;
+          else {
+            normalDrop = true;
+            instruction.tombstone = true;
+          }
+        }
+    GlobalEffectsTable local;
+    const RegionGlobalPlace written{"cleanup-observation", {}};
+    for (const auto address : enumerateMirBodyAddresses(observed)) {
+      auto &row = local[{address.kind, address.owner}];
+      row.known = true;
+      if (address.kind == MirBodyKind::Destructor)
+        row.accesses.writes.push_back(written);
+    }
+    TypeTable types(observed, schemes);
+    const auto rows = programGlobalEffects(hir, observed, types, local);
+    if (const auto found = rows.find({MirBodyKind::Function, target});
+        found != rows.end())
+      retained = found->second.known &&
+                 std::ranges::find(found->second.accesses.writes, written) !=
+                     found->second.accesses.writes.end();
+  };
+  const auto result = Frontend(options).analyze("global-failure-cleanup.gti", R"(
+namespace numbers { using Number = uint8_t; }
+mut int state = 0;
+class Cleanup { public: Cleanup() {} ~Cleanup() { state = 1; } };
+int convert(int value) { Cleanup cleanup{}; return int(numbers::Number(value)); }
+int main() { return convert(1); }
+)");
+  if (!result.canGenerateCode() || !result.mirValid) {
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.message << '\n';
+    return 1;
+  }
+  return normalDrop && failureDrop && retained ? 0 : 2;
+}
+
+// Incomplete intrinsic scheme facts cannot turn a trapping holder operation
+// into a checked-empty ambient row. This tests the invocation collector only;
+// the operand-free synthetic instructions are not admitted as verified MIR.
+GTI_UNIT_TEST(region_global_trapping_holder_barrier) {
+  using namespace lang;
+  using namespace lang::regions;
+  int failures = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    TypeTable types(mir, schemes);
+    const IntrinsicKind holders[] = {
+        IntrinsicKind::UniqueOwnerBorrow,
+        IntrinsicKind::UniqueOwnerBorrowMut,
+        IntrinsicKind::OptionalStorageRead,
+        IntrinsicKind::OptionalStorageReadMut,
+        IntrinsicKind::PolymorphicStorageRead,
+        IntrinsicKind::PolymorphicStorageReadMut,
+        IntrinsicKind::PolymorphicStorageConstruct};
+    for (const auto kind : holders) {
+      MirBody body;
+      body.entry = 1;
+      MirBlock block;
+      block.id = 1;
+      block.reachable = true;
+      MirInstruction call;
+      call.id = 1;
+      call.kind = MirInstructionKind::Call;
+      call.intrinsic = kind;
+      block.instructions.push_back(std::move(call));
+      body.blocks.push_back(std::move(block));
+      mir_detail::MirInvocationQueries queries(mir);
+      const auto rows = bodyGlobalInvocations(body, mir, types, queries);
+      if (rows.size() != 1 || !rows.front().direct.known ||
+          !rows.front().direct.accesses.readsAll ||
+          !rows.front().direct.accesses.writesAll)
+        ++failures;
+    }
+  };
+  const auto result = Frontend(options).analyze(
+      "global-holder-barrier.gti", "int main() { return 0; }");
+  return result.canGenerateCode() && result.mirValid && failures == 0 ? 0 : 1;
+}

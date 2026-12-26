@@ -3357,7 +3357,9 @@ void first(int& p, bool again) {
 }
 void second(int& p, bool again) { first(p, again); }
 void directCaller(int& p) { direct(p, true); }
+void directLocalCaller() { int local = 1; direct(local, true); }
 void mutualCaller(int& p) { first(p, true); }
+void mutualLocalCaller() { int local = 1; first(local, true); }
 void acyclic(int& p) { need(p); }
 void acyclicCaller(int&<static> p) { acyclic(p); }
 void acyclicBad() { int local = 1; acyclic(local); }
@@ -3368,7 +3370,9 @@ int main() { return independent(); }
                 {"first", unsupported},
                 {"second", unsupported},
                 {"directCaller", unsupported},
+                {"directLocalCaller", unsupported},
                 {"mutualCaller", unsupported},
+                {"mutualLocalCaller", unsupported},
                 {"acyclic", accepted},
                 {"acyclicCaller", accepted},
                 {"acyclicBad", rejected},
@@ -3414,6 +3418,41 @@ int main() { return directGood() + callGood() + nestedGood() + fieldGood() + thr
                 {"fieldGood", accepted},
                 {"threadBad", rejected},
                 {"threadGood", accepted}},
+               {}, {}, true) != 0;
+}
+
+// Scalar failure detectors do not access globals. Actual calls and cleanup
+// reached through their failure successors still contribute their effects.
+GTI_UNIT_TEST(region_check_global_failure_detectors) {
+  return check("global loans across scalar failure detectors", R"(
+namespace numbers { using Number = uint64_t; }
+mut int state = 1;
+mut int other = 2;
+int narrow(int value) { return int(numbers::Number(value)); }
+void write(int value) { int converted = int(numbers::Number(value)); state = 3; }
+void writeOther(int value) { int converted = int(numbers::Number(value)); other = 4; }
+class Cleanup {
+public:
+  Cleanup() {}
+  ~Cleanup() { state = 5; }
+};
+int withCleanup(int value) { Cleanup cleanup{}; return int(numbers::Number(value)); }
+int readOnly(int value) { int& r = state; int converted = narrow(value); return r + converted; }
+int exclusive(int value) { mut int& r = state; int converted = narrow(value); return r + converted; }
+int explicitWrite(int value) { int& r = state; write(value); return r; }
+int disjointWrite(int value) { int& r = state; writeOther(value); return r; }
+int cleanupWrite(int value) { int& r = state; [[discard]] withCleanup(value); return r; }
+int endedBeforeCleanup(int value) { int& r = state; int result = r;
+  [[discard]] withCleanup(value); return result; }
+int main() { return readOnly(1) + exclusive(2) +
+  disjointWrite(3) + endedBeforeCleanup(4); }
+)",
+               {{"readOnly", accepted},
+                {"exclusive", accepted},
+                {"explicitWrite", rejected},
+                {"disjointWrite", accepted},
+                {"cleanupWrite", rejected},
+                {"endedBeforeCleanup", accepted}},
                {}, {}, true) != 0;
 }
 
