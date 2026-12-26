@@ -3177,7 +3177,7 @@ int main() { return 0; }
 // A callable for any lifetime must not become one for a single lifetime where
 // an object keeps others: the next call would get what this one put there.
 GTI_UNIT_TEST(region_check_shared_callable_slot) {
-  return check("shared callable slot", R"(
+  const std::string source = R"(
 import std.functional;
 import std.memory;
 import std.utility;
@@ -3222,11 +3222,37 @@ Simple<int(V<_>)> simple(std::function_ptr<int(V<_>)> f) {
       std::upcast_unique<Call<V<_>>, Plain<V<_>>>(std::make_unique<Plain<V<_>>>(f));
   return Simple<int(V<_>)>(std::move(slot));
 }
+int putNarrow<T>(Shared<int(T)>& s, T x, std::function_ptr<int(T)> f) { s.slot->put(f); return 1; }
+int installed<lifetime a>(Shared<int(V<_>)>& s, V<a> x, std::function_ptr<int(V<a>)> f) { return putNarrow(s, x, f); }
+int installedStatic(Shared<int(V<_>)>& s, V<static> x, std::function_ptr<int(V<static>)> f) { return putNarrow(s, x, f); }
+Slot<T>& expose<T>(Shared<int(T)>& s, T x) { return *s.slot; }
+void exposed<lifetime a>(Shared<int(V<_>)>& s, V<a> x, std::function_ptr<int(V<a>)> f) { expose(s, x).put(f); }
 int main() { return 0; }
-)",
-               {{"changed", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
-                {"called", accepted}});
+)";
+  const std::string_view narrow = "a callable for one lifetime where";
+  const Edit unknown = [](const HirProgram &hir, MirProgram &mir) {
+    bool found = false;
+    auto &incomplete =
+        const_cast<std::vector<MirBodyAddress> &>(mir.incompleteBodies());
+    for (const HirFunctionInstance &function : hir.functionInstances())
+      if (function.source && function.source->name().lexeme == "swap") {
+        incomplete.push_back({MirBodyKind::Function, function.id});
+        found = true;
+      }
+    if (!found)
+      throw std::runtime_error("no swap instance to mark incomplete");
+  };
+  return check("shared callable slot", source,
+               {{"changed", accepted},
+                {"called", accepted},
+                {"installed", unsupported, narrow},
+                {"installedStatic", unsupported, narrow},
+                {"exposed", unsupported, narrow}}) +
+         check("shared callable slot with an unknown helper", source,
+               {{"swap", unsupported, "not lowered completely"},
+                {"changed", unsupported, narrow},
+                {"called", accepted}},
+               unknown);
 }
 
 // A temporary without a destructor ends where its own full expression does: on
