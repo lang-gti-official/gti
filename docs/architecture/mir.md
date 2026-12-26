@@ -2183,7 +2183,10 @@ marker role used by `?` propagation, which through `std::tryable` branches on
 its `has_value` call and returns the residual's construction or registered conversion. Each propagation
 failure edge retains a path-exclusive boundary alongside the one ordinary
 continuation boundary, so verification can prove exact temporary and lexical
-cleanup without reopening HIR. Program v48 and body v44 serialize the exact
+cleanup without reopening HIR. If propagation leaves nested result regions,
+the residual path unwinds each region from the inside out. Each region's locals
+end before the enclosing expression's loans and temporaries. The success path
+keeps its original scope and temporary state. Program v48 and body v44 serialize the exact
 designated stored-reference field on a by-value carrier's `Stored` entry loan.
 Verification binds that field to the unprojected formal-parameter source and
 uses it to prove the exact runtime referent or returned carrier transfer without

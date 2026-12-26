@@ -1,0 +1,39 @@
+// A residual exits every nested result region, dropping locals before enclosing call temporaries.
+//@ run-pass
+mut int trace = 0;
+
+struct Guard {
+  int digit;
+  Guard(int n) : digit(n) {}
+  ~Guard() { trace = trace * 10 + digit; }
+  int add(int n) { return digit + n; }
+};
+
+expected<int, int> checked(bool fail) {
+  if (fail) { return unexpected(17); }
+  return 4;
+}
+
+#macro int inner(int expression) {
+  Guard local{3};
+  return expression;
+}
+
+#macro int outer(int expression) {
+  Guard local{2};
+  return inner!(expression);
+}
+
+expected<int, int> run(bool fail) {
+  Guard caller{9};
+  return Guard(1).add(outer!(?checked(fail)));
+}
+
+int main() {
+  auto failure = run(true);
+  if (failure || failure.error() != 17 || trace != 3219) { return 1; }
+  trace = 0;
+  auto success = run(false);
+  if (!success || success.value() != 5 || trace != 3219) { return 2; }
+  return 0;
+}
