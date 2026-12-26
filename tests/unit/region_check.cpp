@@ -9904,7 +9904,7 @@ public:
  Calls(std::function_ptr<int(X)> f): f(f) {}
  int run(X x) mut { return this.f(x); }
 };
-interface Sink { void put(int& x) mut; }
+interface Sink { void put(int& x) mut; };
 class Keeper<lifetime a> : public Sink {
 public:
  mut std::vector<View<a>> items{};
