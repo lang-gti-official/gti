@@ -712,6 +712,15 @@ by a reviewer from the rules of
 be rejected is paired with the nearest valid one, so a checker that rejects everything
 fails too.
 
+Keep the source and oracle consistent when repairing a fixture. For example, the
+#927 unwritten-result case must omit the result lifetime: its call borrows the
+local holder and cannot store that reference beyond the holder. Its explicit-result
+companion names the stored referent's lifetime and is valid. The pair differs only
+in `get`'s signature, so the inventory's same-place check detects accidentally
+turning the negative into the positive. Preserve a formerly mislabeled valid
+program as an accepted control with a matching Rust program; do not relabel an
+old measurement after changing its source or expected outcome.
+
 ```sh
 python3 scripts/debug/borrow_reports.py run --compiler build-release/gti
 python3 scripts/debug/borrow_reports.py run --only 'i1101_*' --gaps
