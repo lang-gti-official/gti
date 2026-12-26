@@ -64,6 +64,8 @@ struct GeneratedBody {
   std::map<Region, std::size_t> positionOf;
   // The result's copies of `static`: what `return` needs is no store.
   std::set<Region> staticResults;
+  // The slot of the result that each of its copies stands for.
+  std::map<Region, std::size_t> resultSlots;
   // LC-5: whether the elements that this `operator*() mut` of a cursor returns
   // are made from what the cursor refers to, and never from the cursor itself.
   bool lends = false;
