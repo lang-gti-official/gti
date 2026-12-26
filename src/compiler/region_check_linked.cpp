@@ -6,6 +6,9 @@
 #include "gti/region_check.h"
 #include "gti/semantic_model.h"
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/BLAKE3.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -47,6 +50,38 @@ std::string at(const Token &token) {
 // how many there are.
 std::string numbered(const std::string &name, std::size_t index) {
   return name + " #" + std::to_string(index);
+}
+
+// What the check says about a body that it did not accept: where, what, and by
+// which steps.
+std::string complaints(const RegionBodyReport &body) {
+  if (body.verdict == RegionVerdict::Accepted)
+    return "none";
+  std::string all;
+  const auto add = [&](std::string_view text) {
+    all += std::to_string(text.size()) + ":" + std::string(text);
+  };
+  const auto place = [&](const std::optional<SourceSpan> &span) {
+    if (span) {
+      add(span->source);
+      add(std::to_string(span->start) + "-" + std::to_string(span->end));
+    }
+    add(span ? "" : "nowhere");
+  };
+  for (const RegionCheckError &error : body.errors) {
+    add(error.kind);
+    add(error.message);
+    place(error.source);
+    place(error.borrow);
+    for (const std::string &step : error.path)
+      add(step);
+  }
+  for (const auto &[reason, count] : body.unsupported)
+    add(reason + " x" + std::to_string(count));
+  return llvm::toHex(
+      llvm::BLAKE3::hash<16>(llvm::ArrayRef<std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(all.data()), all.size())),
+      true);
 }
 
 class BodyNames {
@@ -144,76 +179,6 @@ private:
 
 } // namespace
 
-bool ConstantBodies::Row::sameBody(const Row &other) const {
-  return kind == other.kind && source == other.source && types == other.types &&
-         values == other.values;
-}
-
-std::vector<ConstantBodies::Row>
-ConstantBodies::rows(const HirProgram &program) {
-  std::vector<Row> found;
-  const auto add = [&](MirBodyKind kind, const auto &row, HirClassInstanceId of,
-                       std::string name) {
-    if (row.bodyOmitted || !row.source || !row.source->body())
-      return;
-    Row one{kind, row.source, {}, {}, std::move(name)};
-    const auto take = [&](const auto &arguments) {
-      one.types.insert(one.types.end(), arguments.typeArguments.begin(),
-                       arguments.typeArguments.end());
-      one.values.insert(one.values.end(), arguments.valueArguments.begin(),
-                        arguments.valueArguments.end());
-    };
-    if (of && of <= program.classInstances().size())
-      take(program.classInstances()[of - 1]);
-    if constexpr (requires { row.typeArguments; })
-      take(row);
-    found.push_back(std::move(one));
-  };
-  for (const auto &row : program.functionInstances())
-    if (row.source)
-      add(MirBodyKind::Function, row, row.owner.value_or(0),
-          at(row.source->name()));
-  for (const auto &row : program.constructorInstances())
-    if (row.source)
-      add(MirBodyKind::Constructor, row, row.owner,
-          "constructor " + at(row.source->name()));
-  for (const auto &row : program.destructorInstances())
-    if (row.source)
-      add(MirBodyKind::Destructor, row, row.owner,
-          "destructor " + at(row.source->name()));
-  // A closure in two instances of a generic function counts as one if its own
-  // types are the same. The function around it has a row of its own.
-  for (const auto &row : program.lambdaInstances())
-    if (row.source)
-      found.push_back({MirBodyKind::Lambda,
-                       row.source,
-                       row.parameterTypes,
-                       {},
-                       "closure " + at(row.source->bracket())});
-  return found;
-}
-
-void ConstantBodies::note(const HirProgram &constant,
-                          const FunctionDecl *entry) {
-  for (Row &row : rows(constant))
-    if (row.source != entry &&
-        std::ranges::none_of(
-            noted, [&](const Row &known) { return known.sameBody(row); }))
-      noted.push_back(std::move(row));
-}
-
-std::vector<std::string>
-ConstantBodies::notIn(const HirProgram &program) const {
-  const auto present = rows(program);
-  std::vector<std::string> names;
-  for (const Row &row : noted)
-    if (std::ranges::none_of(present,
-                             [&](const Row &one) { return one.sameBody(row); }))
-      names.push_back(row.name);
-  std::ranges::sort(names);
-  return names;
-}
-
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
                         const RegionSchemeProvider &schemes,
                         RegionCheckReport &report) {
@@ -299,13 +264,77 @@ std::string formatLinkedBodies(const FrontendResult &built,
   return out.str();
 }
 
+std::string recordRegionRows(FrontendResult &result,
+                             const RegionCheckReport &report, bool part,
+                             RegionRecordMode mode) {
+  if (mode == RegionRecordMode::Disabled)
+    return {};
+  // An inspection may have succeeded before a later step failed. Even then
+  // its observations are useful for comparison, never for a later build.
+  const bool store =
+      mode == RegionRecordMode::Store && report.hasMir &&
+      result.canGenerateCode() && !result.cancelled &&
+      !result.hadSuppressedDiagnostics && result.inspectionGap.empty() &&
+      !result.mirBorrowRejected &&
+      std::ranges::none_of(result.diagnostics, [](const Diagnostic &d) {
+        return d.severity == DiagnosticSeverity::Error;
+      });
+  const BodyNames names(
+      result.hir, persistentInstanceIdentities(result.semantics, result.hir));
+  // A name that two bodies share says nothing about either.
+  std::map<std::string, const RegionBodyReport *> judged;
+  for (const RegionBodyReport &body : report.bodies)
+    if (const auto name =
+            report.names.find({body.address.kind, body.address.owner});
+        name != report.names.end() && !name->second.instance.empty())
+      if (const auto [known, first] =
+              judged.emplace(name->second.instance, &body);
+          !first)
+        known->second = nullptr;
+  static constexpr std::string_view verdicts[] = {"accepted", "rejected",
+                                                  "unsupported"};
+  std::ostringstream out;
+  std::set<std::string> met;
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(result.mir)) {
+    const std::string name = names.instance(address);
+    if (name.empty() || !met.insert(name).second)
+      continue;
+    // A part has only some of the module's initializers. An edit changes none
+    // of them.
+    if (part && address.kind == MirBodyKind::Module)
+      continue;
+    if (omitted(result.hir, address)) {
+      const RegionRelations *row = result.mir.regionRelations(address);
+      out << "region-check reused: " << names.declaration(address)
+          << " row=" << encodeRegionRelations(row ? *row : RegionRelations{})
+          << " name=" << name << '\n';
+      continue;
+    }
+    const auto found = judged.find(name);
+    if (found == judged.end() || !found->second)
+      continue;
+    const RegionBodyReport &body = *found->second;
+    if (store && (address.kind == MirBodyKind::Function ||
+                  address.kind == MirBodyKind::Constructor ||
+                  address.kind == MirBodyKind::Destructor))
+      result.mir.recordRegionRelations(address, body.row);
+    out << (part ? "region-check part record: " : "region-check record: ")
+        << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
+        << names.declaration(address)
+        << " row=" << encodeRegionRelations(body.row)
+        << " constraints=" << body.constraints << " errors=" << complaints(body)
+        << " name=" << name << '\n';
+  }
+  return out.str();
+}
+
 std::optional<std::string> settleRegionCheckSetting() {
   const char *const set = std::getenv("GTI_REGION_CHECK");
   if (!set)
     return std::nullopt;
   const std::string_view value = set;
-  static constexpr std::string_view words[] = {"all", "beside-errors",
-                                               "past-refusals", "second"};
+  static constexpr std::string_view words[] = {
+      "all", "beside-errors", "past-refusals", "records", "second"};
   const auto known = [&] {
     std::string_view rest = value;
     while (true) {
@@ -325,7 +354,8 @@ std::optional<std::string> settleRegionCheckSetting() {
   }
   return "unknown value '" + std::string(value) +
          "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, "
-         "past-refusals and second with commas between them, or 0 or off for "
+         "past-refusals, records and second with commas between them, or 0 or "
+         "off for "
          "no check";
 }
 
