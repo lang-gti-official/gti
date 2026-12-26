@@ -499,6 +499,21 @@ brk('a returned bound callable requires an ordinary supplier', TYPES,
     'return unmatched.contains(region) && (BROKEN || positionOf[region] != boundRegion);')
 
 
+# --- Exact callable-rank proof contexts (not production admission).
+brk('rank context ignores a selected bound input', TYPES,
+    '      if ((*pattern)[i]) {',
+    '      if (!BROKEN && (*pattern)[i]) {')
+brk('rank context applies ordinary needs without renumbering', BODY,
+    '        const Region from = context->ordinaryPositions[longer];',
+    '        const Region from = BROKEN ? static_cast<Region>(longer + 1) : context->ordinaryPositions[longer];')
+brk('rank context drops an ordinary lifetime obligation', BODY,
+    '        output.problem.known.emplace_back(region(from), region(to));',
+    '        if (!BROKEN) output.problem.known.emplace_back(region(from), region(to));')
+brk('rank body is generated with the ordinary input pattern', BODY,
+    '      shape = &context->shape;',
+    '      if (!BROKEN) shape = &context->shape;')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

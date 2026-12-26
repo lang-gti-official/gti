@@ -82,4 +82,13 @@ generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
              const std::set<CalleeKey> &lending, const HirBody *source,
              const BodyWrites &writes);
 
+// Isolated proof generation. This does not judge or publish a contract. The
+// caller supplies the complete ordinary needs, keeps dependent judgments
+// separate, and must reject every extra missing relation or unsupported part.
+[[nodiscard]] GeneratedBody generateBodyInContext(
+    const HirProgram &hir, const MirProgram &program, TypeTable &types,
+    const RankSignature &context, const InferredRelations &ordinaryNeeds,
+    const InferredTable &inferred, const std::set<CalleeKey> &lending,
+    const HirBody *source, const BodyWrites &writes);
+
 } // namespace lang::regions

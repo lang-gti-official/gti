@@ -191,6 +191,9 @@ struct SignatureShape {
 // A contextual shape is not an admitted call contract. Its body and dependency
 // graph must be proved for this exact pattern before any caller may use it.
 struct RankSignature {
+  MirBodyAddress address;
+  bool ordinaryBindsCallables = false;
+  std::vector<bool> pattern;
   SignatureShape shape;
   // Ordinary position n + 1 maps to ordinaryPositions[n] in this shape.
   std::vector<Region> ordinaryPositions;

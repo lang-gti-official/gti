@@ -51,9 +51,12 @@ public:
   Generator(const HirProgram &hir, const MirProgram &program, TypeTable &types,
             MirBodyAddress address, const MirBody &body,
             const InferredTable &inferred, const std::set<CalleeKey> &lending,
-            const HirBody *source, const BodyWrites &writes)
+            const HirBody *source, const BodyWrites &writes,
+            const RankSignature *context = nullptr,
+            const InferredRelations *ordinaryNeeds = nullptr)
       : hir(hir), program(program), types(types), address(address), body(body),
-        inferred(inferred), lending(lending), source(source), writes(writes) {
+        inferred(inferred), lending(lending), source(source), writes(writes),
+        context(context), ordinaryNeeds(ordinaryNeeds) {
     types.setReport([this](std::string reason) { unsupported(reason); });
     output.problem.regions.push_back({.universal = true});
   }
@@ -225,6 +228,8 @@ private:
   // What the source has in this body, and the lifetimes it writes there.
   const HirBody *source;
   const BodyWrites &writes;
+  const RankSignature *context;
+  const InferredRelations *ordinaryNeeds;
   GeneratedBody output;
   MirInstructionId current = 0;
 
@@ -2856,6 +2861,17 @@ private:
                                   parameters ? *parameters : noTypes, result);
     if (!shape)
       return;
+    if (context) {
+      if (context->address.kind != address.kind ||
+          context->address.owner != address.owner || !ordinaryNeeds ||
+          context->ordinaryBindsCallables !=
+              types.bindsCallables(address.kind, address.owner) ||
+          context->shape.rankInputs != shape->rankInputs ||
+          context->ordinaryPositions.size() != shape->unwritten.size())
+        return unsupported(
+            "a rank context without its stable ordinary signature");
+      shape = &context->shape;
+    }
     output.signature = shape;
     for (std::size_t i = 0; i < shape->unwritten.size(); ++i) {
       positions.push_back(callerRegion());
@@ -2868,6 +2884,23 @@ private:
     };
     for (const auto &[longer, shorter] : shape->declared)
       output.problem.known.emplace_back(region(longer), region(shorter));
+
+    if (context)
+      for (const auto &[longer, shorter] : *ordinaryNeeds) {
+        if (longer >= context->ordinaryPositions.size() ||
+            (shorter != staticSlotPosition &&
+             shorter >= context->ordinaryPositions.size()))
+          return unsupported("a rank context without all ordinary needs");
+        const Region from = context->ordinaryPositions[longer];
+        const Region to = shorter == staticSlotPosition
+                              ? staticRegion
+                              : context->ordinaryPositions[shorter];
+        if (from == staticRegion || from == boundRegion ||
+            from > positions.size() || to == boundRegion ||
+            to > positions.size())
+          return unsupported("a rank context that cannot map an ordinary need");
+        output.problem.known.emplace_back(region(from), region(to));
+      }
 
     if (shape->receiver) {
       if (const MirFunctionInstance *function =
@@ -4587,6 +4620,22 @@ GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
   }
   return Generator(hir, program, types, address, *body, inferred, lending,
                    source, writes)
+      .run();
+}
+
+GeneratedBody generateBodyInContext(
+    const HirProgram &hir, const MirProgram &program, TypeTable &types,
+    const RankSignature &context, const InferredRelations &ordinaryNeeds,
+    const InferredTable &inferred, const std::set<CalleeKey> &lending,
+    const HirBody *source, const BodyWrites &writes) {
+  const MirBody *body = findMirBody(program, context.address);
+  if (!body) {
+    GeneratedBody missing;
+    ++missing.unsupported["a rank context without its body"];
+    return missing;
+  }
+  return Generator(hir, program, types, context.address, *body, inferred,
+                   lending, source, writes, &context, &ordinaryNeeds)
       .run();
 }
 

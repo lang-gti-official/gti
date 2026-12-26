@@ -870,9 +870,12 @@ std::optional<RankSignature> TypeTable::signatureInContext(
     defect("a rank context changed the identities of its signature");
     return std::nullopt;
   }
-  RankSignature context{.shape = std::move(*shape),
-                        .ordinaryPositions =
-                            std::vector<Region>(ordinary->unwritten.size())};
+  RankSignature context{
+      .address = {.kind = kind, .owner = instance},
+      .ordinaryBindsCallables = bindsCallables(kind, instance),
+      .pattern = pattern,
+      .shape = std::move(*shape),
+      .ordinaryPositions = std::vector<Region>(ordinary->unwritten.size())};
   for (std::size_t i = 0; i < ordinary->sourcePositions.size(); ++i) {
     const Region before = ordinary->sourcePositions[i];
     if (before == staticRegion || before == boundRegion)

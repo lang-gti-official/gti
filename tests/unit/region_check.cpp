@@ -1,6 +1,7 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/regions/body.h"
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
@@ -9500,4 +9501,170 @@ int main() {
           std::cerr << failures << " rank context contract failures\n";
         return failures;
       });
+}
+
+// A context is checked on the actual body, with ordinary needs translated to
+// its own numbering. A failed mixed context says nothing about an all-bound
+// one.
+GTI_UNIT_TEST(region_check_rank_context_bodies) {
+  int failures = 1;
+  int inspections = 0;
+  int overlooked = 0;
+  std::optional<SourceSpan> expectedSite;
+  const auto expectedLegacy = [](const Diagnostic &d) {
+    return d.code == "GTI-S2127" && d.phase == DiagnosticPhase::Semantics &&
+           d.severity == DiagnosticSeverity::Error &&
+           d.message == "This call requires type 'Y' to outlive 'static', "
+                        "which the caller does not establish.";
+  };
+  FrontendOptions options;
+  options.overlook = [&](const Diagnostic &d) {
+    if (!expectedLegacy(d) || !expectedSite || d.primary != *expectedSite)
+      return false;
+    ++overlooked;
+    return true;
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++inspections;
+    const auto ordinary = checkRegions(hir, mir, schemes);
+    regions::InferredTable needs;
+    for (const auto &report : ordinary.bodies)
+      if (report.verdict == accepted)
+        needs[{report.address.kind, report.address.owner}] = report.inferred;
+    regions::TypeTable types(mir, schemes);
+    failures = 0;
+    const auto find =
+        [&](std::string_view name) -> const MirFunctionInstance & {
+      for (const auto &f : hir.functionInstances())
+        if (f.source && f.source->name().lexeme == name)
+          return *mir.findFunctionInstance(f.id);
+      throw std::runtime_error("missing rank body");
+    };
+    const auto prove = [&](std::string_view name,
+                           const std::vector<bool> &pattern, bool supplyNeeds,
+                           bool expected) {
+      const auto &f = find(name);
+      const auto *owner = f.owner ? mir.findClassInstance(*f.owner) : nullptr;
+      auto context = types.signatureInContext(
+          {SchemeOwner::Kind::Function, f.declaration}, MirBodyKind::Function,
+          f.id, owner ? &owner->type : nullptr, f.typeArguments,
+          f.parameterTypes, &f.returnType, pattern);
+      const auto known = needs.find({MirBodyKind::Function, f.id});
+      if (!context || known == needs.end()) {
+        std::cerr << name << ": missing context or accepted ordinary body\n";
+        ++failures;
+        return;
+      }
+      const auto &source = hir.findFunctionInstance(f.id)->body;
+      const auto writes = regions::findWrites(
+          source, {SchemeOwner::Kind::Function, f.declaration}, hir, schemes);
+      const auto generated = regions::generateBodyInContext(
+          hir, mir, types, *context,
+          supplyNeeds ? known->second : regions::InferredRelations{}, needs, {},
+          &source, writes);
+      const auto solved = regions::solve(generated.problem);
+      const bool passed = generated.signature &&
+                          generated.unsupported.empty() &&
+                          solved.conflicts.empty() && solved.missing.empty() &&
+                          !regions::verifySolution(generated.problem, solved);
+      if (passed != expected) {
+        std::cerr << name << ": unexpected contextual proof " << passed
+                  << ", unsupported=" << generated.unsupported.size()
+                  << ", missing=" << solved.missing.size() << "\n";
+        ++failures;
+      }
+      if (name == "needsStatic") {
+        if (known->second.empty()) {
+          ++failures;
+          std::cerr << "needsStatic has no ordinary inferred need\n";
+        }
+        bool changed = false;
+        for (std::size_t i = 0; i < context->ordinaryPositions.size(); ++i)
+          changed |= context->ordinaryPositions[i] != i + 1;
+        if (!changed) {
+          ++failures;
+          std::cerr << "needsStatic numbering unchanged:";
+          for (auto p : context->ordinaryPositions)
+            std::cerr << " " << p;
+          std::cerr << "\n";
+        }
+      }
+    };
+    prove("run", {true}, true, true);
+    // A generic F cannot inherit the receiver certificate implicitly: its
+    // call of run still uses the ordinary signature in this isolated layer.
+    prove("genericForward", {true}, true, false);
+    prove("narrow", {true}, true, false);
+    prove("access", {true}, true, false);
+    prove("copySecond", {true, false}, true, false);
+    prove("copySecond", {true, true}, true, true);
+    prove("needsStatic", {true}, false, false);
+    prove("needsStatic", {true}, true, true);
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const std::string source = R"(
+import std.functional;
+import std.meta;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+int global = 1;
+std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f,X x) { return f; }
+class Calls<X> {
+public:
+ mut std::function_ptr<int(X)> f;
+ mut int count = 0;
+ Calls(std::function_ptr<int(X)> f) : f(f) {}
+ int run(X x) mut { this.count += 1; return this.f(x); }
+ int operator()(X x) mut { return this.run(x); }
+ void narrow(X x) mut { this.f = specific(this.f,x); }
+ mut std::function_ptr<int(X)>& access(X x) mut { return this.f; }
+};
+class Pair<X,Y> {
+public:
+ mut std::function_ptr<int(X)> first; mut std::function_ptr<int(Y)> second;
+ Pair(std::function_ptr<int(X)> a,std::function_ptr<int(Y)> b) : first(a),second(b) {}
+ void copySecond() mut { if constexpr (std::meta::is_same<X,Y>()) { this.first = this.second; } }
+};
+int genericForward<F,X>(mut F& f,X x) { return f(x); }
+void requireStatic<Y>(Y y) requires outlives<Y,static> {}
+void needsStatic<X,Y>(Calls<X> f,Y y) { requireStatic(y); }
+int main() {
+ int n=1;
+ std::function_ptr<int(V<_>)> f{read};
+ mut Calls<V<_>> c{f};
+ int result=c.run(V(n));
+ int forwarded=genericForward(c,V(n));
+ needsStatic(c,V(global));
+ c.narrow(V(n)); [[discard]] c.access(V(n));
+ mut Pair<V<_>,V<_>> p{f,f}; p.copySecond();
+ return result+forwarded;
+}
+)";
+  const auto path = std::filesystem::current_path() / "rank-context-bodies.gti";
+  const auto baseline =
+      Frontend().analyze(path, source, {root / "prelude.gti"}, {}, {root});
+  const bool baselineCorrect = baseline.diagnostics.size() == 1 &&
+                               expectedLegacy(baseline.diagnostics.front());
+  if (baselineCorrect)
+    expectedSite = baseline.diagnostics.front().primary;
+  const auto result = Frontend(options).analyze(
+      path, source, {root / "prelude.gti"}, {}, {root});
+  if (!baselineCorrect || overlooked == 0 || inspections != 1) {
+    ++failures;
+    std::cerr << "baseline=" << baselineCorrect
+              << " diagnostics=" << baseline.diagnostics.size()
+              << " overlooked=" << overlooked << " inspections=" << inspections
+              << "\n";
+    for (const auto &d : baseline.diagnostics)
+      std::cerr << d.code << ": " << d.message << "\n";
+  }
+  if (failures)
+    for (const auto &d : result.diagnostics)
+      std::cerr << d.message << '\n';
+  return failures;
 }
