@@ -206,9 +206,13 @@ private:
 // written-while-borrowed, borrowed-while-mutably-borrowed,
 // mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
 // relation-missing.
+//
+// `foreign` has the files that the program's author cannot change, so nothing
+// is written into them.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                   const SourceManager *sources = nullptr);
+                   const SourceManager *sources = nullptr,
+                   const std::set<std::string> &foreign = {});
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the

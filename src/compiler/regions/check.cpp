@@ -1517,7 +1517,8 @@ std::string formatRegionSummary(const RegionCheckReport &report) {
 }
 
 std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                               const SourceManager *sources) {
+                               const SourceManager *sources,
+                               const std::set<std::string> &foreign) {
   std::ostringstream out;
   out << formatRegionSummary(report);
   std::map<std::string, std::size_t> reasons;
@@ -1565,6 +1566,13 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
           << " does not borrow what its signature says\n";
     if (body.suggestion && !body.suggestion->none.empty())
       out << "  no signature is suggested: " << body.suggestion->none << '\n';
+    else if (body.suggestion &&
+             std::ranges::any_of(
+                 body.suggestion->declarations, [&](const auto &declaration) {
+                   return foreign.contains(declaration.name.source);
+                 }))
+      out << "  no signature is suggested: it is in the library or in another "
+             "package\n";
     else if (body.suggestion && sources)
       if (const auto written = writeSuggestion(*body.suggestion, *sources)) {
         for (const WrittenSuggestion::Head &head : written->heads)
@@ -1706,6 +1714,23 @@ std::string formatPastRefusal(const std::vector<Diagnostic> &overlooked,
   return out.str() + marked(report, "past-refusal ");
 }
 
+namespace {
+
+// The files outside the package that is compiled.
+std::set<std::string> foreignFiles(const SourceGraph &graph) {
+  std::set<std::string> foreign;
+  const auto &units = graph.sourceUnits();
+  const auto entry = std::ranges::find(units, true, &SourceUnit::entry);
+  if (entry != units.end())
+    for (const SourceUnit &unit : units)
+      if (unit.role != entry->role ||
+          unit.packageIdentity != entry->packageIdentity)
+        foreign.insert(unit.path.string());
+  return foreign;
+}
+
+} // namespace
+
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
@@ -1720,6 +1745,7 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!internal && diagnostic.phase == DiagnosticPhase::Backend)
       internal = &diagnostic;
   }
+  const std::set<std::string> foreign = foreignFiles(result.sourceGraph);
   std::string reason;
   if (internal)
     reason = "internal error: " + internal->message;
@@ -1735,11 +1761,11 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!report || !result.hirValid)
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
-    return text +
-           marked(formatRegionReport(*report, everyBody, &result.sources),
-                  "beside-error ");
+    return text + marked(formatRegionReport(*report, everyBody, &result.sources,
+                                            foreign),
+                         "beside-error ");
   }
-  return formatRegionReport(*report, everyBody, &result.sources);
+  return formatRegionReport(*report, everyBody, &result.sources, foreign);
 }
 
 bool regionCheckRequested() {

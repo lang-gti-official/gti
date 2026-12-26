@@ -1,0 +1,6 @@
+// The text does not come from the object, but its signature says so.
+import store;
+int main() {
+  std::string_view name = store::Fixed().name();
+  return int(name.size()) - 5;
+}
