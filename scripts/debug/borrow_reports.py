@@ -465,7 +465,10 @@ def run(args: argparse.Namespace) -> int:
         if left := [entry for entry in entries if entry.only_today]:
             print(f"{len(left)} programs only for today's checker:" + "".join(f"\n  {e.name}: {e.only_today}" for e in left))
         skipped = [entry.name for entry in entries if entry.only_today]
-        entries = [entry for entry in entries if not entry.only_today]
+        if strict:
+            skipped = []  # Run the original fault placement; a second fault never substitutes for it.
+        else:
+            entries = [entry for entry in entries if not entry.only_today]
         # A rejection is judged together with its valid pair.
         there = {entry.name for entry in entries}
         pairs = {entry.pair for entry in entries if entry.pair} - there

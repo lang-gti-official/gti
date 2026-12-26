@@ -1179,6 +1179,8 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
     args = parser.parse_args(arguments)
     if args.strict:
+        if args.default_setting not in (None, ""):
+            parser.error("--strict requires the native default without a checker environment setting")
         if not all((args.previous_source, args.previous_source_commit, args.build_record, args.previous_build_record)):
             parser.error("--strict needs candidate/previous build records and pinned previous source")
         if not args.previous_compiler or not args.previous_library or not args.previous_sha256:

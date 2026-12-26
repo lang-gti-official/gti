@@ -128,6 +128,14 @@ class OldErrors(unittest.TestCase):
         found = self.reported('void go(int a) {\n  emit(DiagnosticId::Kept);\n  if (one.code == "GTI-S2017") return;\n}\n')
         self.assertEqual(found, [{"code": "GTI-S2140", "function": "go", "text": "keeps it"}])
 
+    def test_inventory_records_emission_coordinates_and_source_hash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "a.cpp"
+            file.write_text('void check() {\n  report("GTI-S2017");\n}\n')
+            found = borrow_old_errors.reported(Path(folder), sites=True)
+            self.assertEqual((found[0]["file"], found[0]["line"], found[0]["function"]), ("a.cpp", 2, "check"))
+            self.assertRegex(found[0]["source_sha256"], "^[0-9a-f]{64}$")
+
     def test_a_new_and_a_missing_message_are_both_named(self):
         one, two = ({"code": "GTI-S2017", "function": "f", "text": text} for text in ("new", "old"))
         self.assertEqual(borrow_old_errors.differences([one], [one]), [])

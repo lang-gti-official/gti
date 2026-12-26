@@ -16,6 +16,8 @@ doesn't have, and an entry whose message is gone, are problems.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import subprocess
 import json
 import re
 import sys
@@ -54,7 +56,7 @@ def catalogue(folder: Path) -> dict[str, dict]:
     return named
 
 
-def reported(source: Path, named: dict[str, dict] | None = None) -> list[dict]:
+def reported(source: Path, named: dict[str, dict] | None = None, *, sites: bool = False) -> list[dict]:
     """Each place that reports one of the codes: its function and the fixed parts of its message."""
     found, named = [], named or {}
     for file in sorted([*source.rglob("*.cpp"), *source.rglob("*.h")]):
@@ -76,11 +78,22 @@ def reported(source: Path, named: dict[str, dict] | None = None) -> list[dict]:
                     parts.append(part[1])
                 end = part.end()
             function = next((name for start, name in reversed(starts) if start < one.start()), "?")
-            found.append({"code": one[1], "function": function, "text": "|".join(parts)})
+            entry = {"code": one[1], "function": function, "text": "|".join(parts)}
+            if sites:
+                entry.update(file=str(file.relative_to(source)), line=text.count("\n", 0, one.start()) + 1,
+                             column=one.start() - text.rfind("\n", 0, one.start()),
+                             source_sha256=hashlib.sha256(file.read_bytes()).hexdigest(),
+                             statement_sha256=hashlib.sha256(text[first:last + 1].encode()).hexdigest())
+            found.append(entry)
         for one in re.finditer(r"DiagnosticId::(\w+)", text):
             if one[1] in named:
                 function = next((name for start, name in reversed(starts) if start < one.start()), "?")
-                found.append({"code": named[one[1]]["code"], "function": function, "text": named[one[1]]["format"]})
+                entry = {"code": named[one[1]]["code"], "function": function, "text": named[one[1]]["format"]}
+                if sites:
+                    entry.update(file=str(file.relative_to(source)), line=text.count("\n", 0, one.start()) + 1,
+                                 column=one.start() - text.rfind("\n", 0, one.start()), diagnostic_id=one[1],
+                                 source_sha256=hashlib.sha256(file.read_bytes()).hexdigest())
+                found.append(entry)
     return found
 
 
@@ -96,10 +109,60 @@ def differences(source: list[dict], listed: list[dict]) -> list[str]:
            [f"no longer reported: {name(one)}" for one in sorted(have - want)]
 
 
+def site_inventory(source: Path, listed: list[dict]) -> dict:
+    """Source-site migration candidates, not authorization to replace a diagnostic."""
+    root = source.parents[1]
+    entries = reported(source, catalogue(root / "diagnostics"), sites=True)
+    result = []
+    for entry in entries:
+        if entry["code"] not in ("GTI-S2017", "GTI-S2045", "GTI-S2127"):
+            continue
+        matches = [one for one in listed if key(one) == key(entry)]
+        variants = [dict(one, **variant) for one in matches for variant in one.get("messages", [{}])]
+        classes = {one.get("class", "unclassified") for one in variants} or {"unclassified"}
+        disposition = ("split" if len(classes) > 1 else {"stays": "must_stay", "goes": "candidate_for_regions",
+                       "unreachable": "requires_reachability_review"}.get(next(iter(classes)), "needs_proof"))
+        coverage = []
+        for one in variants:
+            mapped = {field: one[field] for field in ("class", "rule", "about", "test", "program", "wrong", "pair", "lines", "verdicts") if field in one}
+            inputs = []
+            for field, directory, suffix in (("test", root / "tests/ui", ""),
+                    ("program", LIST.parent / "old_errors", ".gti"), ("wrong", LIST.parent / "old_errors", ".gti"),
+                    ("pair", LIST.parent / "rules_that_stay", "_bad.gti"), ("pair", LIST.parent / "rules_that_stay", "_ok.gti")):
+                if field not in one:
+                    continue
+                file = directory / (one[field] + suffix)
+                item = {"role": field, "file": str(file.relative_to(root)) if file.is_relative_to(root) else str(file.relative_to(ROOT))}
+                if file.exists():
+                    contents = file.read_text()
+                    item.update(sha256=hashlib.sha256(file.read_bytes()).hexdigest(),
+                                annotated_lines=[number for number, line in enumerate(contents.splitlines(), 1)
+                                    if re.search(r"//~\s+ERROR\s+" + re.escape(entry["code"]) + r"\b", line)])
+                else:
+                    item["missing"] = True
+                inputs.append(item)
+            mapped["inputs"] = inputs
+            mapped["evidence_status"] = "historical_mapping_requires_candidate_replay"
+            coverage.append(mapped)
+        result.append(entry | {"site": f"{entry['file']}:{entry['line']}:{entry['column']}",
+                     "purpose": sorted({one.get("rule", "unclassified") for one in variants}),
+                     "disposition": disposition, "coverage": coverage})
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return {"schema": 1, "source_commit": head.stdout.strip() if not head.returncode else None,
+            "qualification": False, "sites": result,
+            "notes": ["Function attribution is lexical; verify each enclosing function before compiler edits.",
+                      "Classification maps reviewed metadata to emission sites; production classification must not inspect diagnostic text.",
+                      "Historical mappings and verdict counts are not candidate validation."]}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", type=Path, default=ROOT / "src/compiler")
+    parser.add_argument("--inventory", type=Path, help="write source-qualified emission sites and historical coverage mappings")
     args = parser.parse_args()
+    if args.inventory:
+        args.inventory.write_text(json.dumps(site_inventory(args.source, json.loads(LIST.read_text())["messages"]), indent=2) + "\n")
+        return 0
     problems = differences(reported(args.source, catalogue(args.source.parents[1] / "diagnostics")), json.loads(LIST.read_text(encoding="utf-8"))["messages"])
     print("\n".join(problems) or "each message is in the list")
     return bool(problems)

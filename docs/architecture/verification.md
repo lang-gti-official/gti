@@ -602,6 +602,20 @@ unknown result. A required or previously compiling case additionally needs an
 explicit `compatibility_review` reference before a rejection can be approved.
 No decisions are manufactured by the tooling.
 
+`borrow_old_errors.py --source SOURCE/src/compiler --inventory FILE.json`
+emits a source-qualified inventory for S2017, S2045 and S2127. Rows pin the file,
+function, line, column and source hash and link historical purpose/fixture
+metadata. `candidate_for_regions` is a migration candidate, not a validated
+replacement. A mixed emission site needs classification at its semantic branch;
+production logic must not inspect the diagnostic message string. Fixture hashes
+and annotated lines are replay inputs, not proof of actual emission-site coverage.
+
+Strict report replay runs the two historical `only_today` cases instead of
+skipping them. Their original fault placements remain required; rejection of a
+second fault alone cannot pass. Written-lifetime counterparts still provide the
+separate single-fault coverage. A final native compiler run must resolve any
+placement differences before these cases qualify.
+
 ## Breaking the checker on purpose
 
 `scripts/debug/borrow_breaks.py` asks which program would show a mistake in the checker. It
