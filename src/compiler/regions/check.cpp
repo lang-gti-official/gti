@@ -1079,8 +1079,7 @@ private:
         }
     const Solution solution = solve(generated.problem);
     Judged result;
-    result.wrong =
-        wrongPairs(key, generated, solution);
+    result.wrong = wrongPairs(key, generated, solution);
     const auto same = trial.same.find(key);
     if (same != trial.same.end())
       result.asks = same->second;
