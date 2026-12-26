@@ -1053,7 +1053,6 @@ GTI_UNIT_TEST(region_check_record_admission) {
   else
     unsetenv("GTI_REGION_CHECK");
   return failures;
-
 }
 
 // One stable body identity must correspond to one accepted judgment. A

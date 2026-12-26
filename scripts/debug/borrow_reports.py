@@ -331,15 +331,23 @@ class Options:
     new: bool = False
     execute: bool = True
     proof: re.Pattern | None = None
+    strict: bool = False
 
 
 def shadow_verdict(entry: Entry, status: int, output: str, source: str,
-                   mir: str | None) -> Verdict:
+                   mir: str | None, strict: bool = False) -> Verdict:
     """The new checker's own verdict. A rejection counts only at the right place.
 
     It never depends on what today's checker says.
     """
     verdict, report = judge_new(status, output, source, mir)
+    if strict:
+        try:
+            if report is None:
+                raise region_check.NotJudged("no instance report")
+            region_check.audit_instances(report)
+        except region_check.NotJudged as error:
+            return Verdict(NOT_JUDGED, message=str(error))
     if verdict.kind == REJECT:
         return placed(entry, report.rejections)
     if report and accepts_wrong_function(entry, verdict.kind, report):
@@ -420,7 +428,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     if options.new:
         verdict = shadow_verdict(
             entry, status, output, source,
-            mir.read_text(encoding="utf-8") if mir.exists() else None)
+            mir.read_text(encoding="utf-8") if mir.exists() else None, options.strict)
     mir.unlink(missing_ok=True)
     if options.execute and verdict.kind == ACCEPT and entry.expect == ACCEPT:
         binary = work / name
@@ -478,7 +486,7 @@ def run(args: argparse.Namespace) -> int:
     compiler = [*(["env", *environment] if environment else []),
                 str(args.compiler.resolve(strict=True)), *args.compiler_arg]
     options = Options(compiler, new, not args.no_run,
-                      re.compile(args.proof) if args.proof else None)
+                      re.compile(args.proof) if args.proof else None, strict)
     with tempfile.TemporaryDirectory(prefix="gti-reports-") as folder:
         with ThreadPoolExecutor(args.jobs) as pool:
             measured = dict(zip((e.name for e in entries), pool.map(

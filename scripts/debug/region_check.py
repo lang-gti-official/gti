@@ -70,6 +70,10 @@ class Report:
     program: int = 0
     empty: int = 0
     omitted: int = 0
+    startup: int = 0
+    incomplete: int = 0
+    other_instances: dict[str, dict[str, str]] = field(default_factory=dict)
+    missing_constants: list[dict[str, str]] = field(default_factory=list)
     # Bodies that only the evaluation of a constant uses: name, and the file where it is written.
     constant_only: list[tuple[str, str]] = field(default_factory=list)
     # Address -> compilation qualifier. Kept separate from names, which may repeat.
@@ -145,6 +149,10 @@ def read(output: str) -> Report:
     report.reasons = [found[1] for line in lines if (found := REASON.fullmatch(line))]
     report.program, report.empty = whole, _count(total, "skipped-empty")
     report.omitted = _count(total, ELSEWHERE) if ELSEWHERE in total else 0
+    report.startup = _count(total, "skipped-startup")
+    report.incomplete = _count(total, "incomplete") if "incomplete" in total else 0
+    if total.get("unaccounted", "0") != "0":
+        raise NotJudged("unaccounted instance inventory")
     report.constant_only = [(found[1], found[2]) for line in lines if (found := CONSTANT.fullmatch(line))]
     current_body = ""
     for index, line in enumerate(lines):
@@ -163,10 +171,10 @@ def read(output: str) -> Report:
                                                (re.search(r" file=(.*)$", line)[1] if " file=" in line else ""),
                                                _count(place, "line") or None, current_body, int(place.get("column", "0")),
                                                int(place.get("borrow-line", "0")), int(place.get("borrow-column", "0"))))
-        if line.startswith("region-check instance:"):
+        if line.startswith(("region-check instance:", "region-check other-instance:")):
             facts = _numbers(line)
             address = f"{_count(facts, 'body-kind')} {_count(facts, 'body-owner')}"
-            if address in report.instances:
+            if address in report.instances or address in report.other_instances:
                 raise NotJudged("repeated instance identity")
             for key in ("file", "instance"):
                 value = facts.get(key, "")
@@ -175,7 +183,19 @@ def read(output: str) -> Report:
             _count(facts, "offset")
             if any(facts.get(key) not in ("yes", "no") for key in ("constant", "omitted")):
                 raise NotJudged("missing instance declaration facts")
-            report.instances[address] = facts
+            judged = line.startswith("region-check instance:")
+            coverage = facts.get("coverage")
+            if (judged and coverage != "judged") or (not judged and coverage not in ("empty", "external", "startup", "omitted", "unjudged")):
+                raise NotJudged("instance coverage marker contradicts record kind")
+            if (facts["omitted"] == "yes") != (coverage == "omitted"):
+                raise NotJudged("omitted instance flag contradicts coverage")
+            (report.instances if judged else report.other_instances)[address] = facts
+        if line.startswith("region-check missing-constant:"):
+            facts = _numbers(line)
+            if not re.fullmatch(r"(?:[0-9a-f]{2})+", facts.get("file", "")):
+                raise NotJudged("missing constant has no source identity")
+            _count(facts, "offset")
+            report.missing_constants.append(facts)
         if line.startswith("region-check proof:"):
             proof = _numbers(line)
             address = f"{_count(proof, 'body-kind')} {_count(proof, 'body-owner')}"
@@ -200,8 +220,8 @@ def read(output: str) -> Report:
                       if name.replace(" ", "-") == rejection.function and verdict == "rejected"]
         body = rejection.body if rejection.body in candidates else candidates[0] if len(candidates) == 1 else ""
         rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body, rejection.column, rejection.borrow_line, rejection.borrow_column, rejection.borrow_file))
-    if report.instances.keys() - report.bodies.keys():
-        raise NotJudged("instance facts without enumerated body")
+    if report.instances or report.other_instances:
+        audit_instances(report, complete=False)
     report.rejections = rejections
     if report.proofs and report.proofs.keys() != report.bodies.keys():
         raise NotJudged("body proof identities do not cover the listed bodies")
@@ -265,10 +285,43 @@ def functions(source: str) -> set[str]:
     return set(FUNCTION.findall(source))
 
 
+def audit_instances(report: Report, complete: bool = True) -> None:
+    """Reconcile judged and explicitly skipped inventory; external declarations are outside program counts."""
+    if report.instances.keys() != report.bodies.keys():
+        raise NotJudged("judged instance facts do not match body inventory")
+    if report.other_instances.keys() & report.bodies.keys():
+        raise NotJudged("judged and other instance inventories overlap")
+    counts = {kind: sum(f["coverage"] == kind for f in report.other_instances.values())
+              for kind in ("empty", "startup", "external", "omitted", "unjudged")}
+    if (counts["empty"], counts["startup"], counts["omitted"]) != (report.empty, report.startup, report.omitted):
+        raise NotJudged("empty/startup/omitted instance counts contradict totals")
+    if any((f["coverage"] == "startup") != (address.split()[0] == STARTUP_KIND)
+           for address, f in report.other_instances.items()):
+        raise NotJudged("startup coverage contradicts its body kind")
+    if any(f["coverage"] in ("external", "omitted") and address.split()[0] not in INSTANCE_KINDS
+           for address, f in report.other_instances.items()):
+        raise NotJudged("external/omitted coverage requires a callable instance")
+    if report.program != len(report.instances) + counts["empty"] + counts["startup"] + counts["omitted"] + counts["unjudged"]:
+        raise NotJudged("instance inventory does not reconcile with program count")
+    if complete:
+        if counts["unjudged"]:
+            raise NotJudged("explicit unjudged instances remain")
+        if counts["omitted"]:
+            raise NotJudged("explicit omitted instances lack independent judgment")
+        if report.incomplete:
+            raise NotJudged("incomplete bodies remain")
+        if report.missing_constants:
+            raise NotJudged("constant evaluations lack their own instance judgment")
+
+
 def left_out(report: Report) -> str:
     """Bodies of the program that the checker itself says it has no verdict for, or ""."""
     if report.omitted:
-        return f"{report.omitted} bodies are left to another object, and the report does not name them"
+        return f"{report.omitted} omitted bodies lack independent judgments"
+    if report.incomplete:
+        return f"{report.incomplete} incomplete bodies remain"
+    if report.missing_constants:
+        return f"{len(report.missing_constants)} constants lack instance judgments"
     if own := sorted({name for name, file in report.constant_only if not of_the_library(file)}):
         return f"used in constants only and never judged: {', '.join(own)}"
     return ""

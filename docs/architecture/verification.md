@@ -574,15 +574,27 @@ Declaration evidence is separate from proof hints. The planned compiler record
 is parsed without inferring identity from a function's display name:
 
 ```text
-region-check instance: body-kind=3 body-owner=17 file=612e677469 offset=0 instance=616263 constant=no omitted=no
+region-check instance: body-kind=3 body-owner=17 file=612e677469 offset=0 instance=616263 constant=no omitted=no coverage=judged
 ```
 
 `file` and `instance` are lowercase hex byte strings, or `-` when unknown;
-`offset` is a zero-based source byte offset. One record describes each enumerated
-MIR body. Missing source/instance identities cannot establish declaration or
-constant coverage. Uninstantiated generics are counted separately; a fixture's
-filename cannot prove lifetime-bearing instantiation. Constant-only functions
-need the same source/offset/instance in an independently judged nonconstant body.
+`offset` is a zero-based source byte offset. Judged records have
+`coverage=judged` and correspond exactly to the listed body judgments. Other
+addresses use `region-check other-instance:` with otherwise identical fields
+and `coverage=empty|external|startup|omitted|unjudged`. No address may appear
+in both inventories. Empty, startup and omitted row counts must equal their
+explicit totals; external declarations lie outside the program-body count.
+Startup rows must have the startup body kind. Omitted rows must have
+`omitted=yes`, and other rows must have `omitted=no`.
+
+Strict qualification rejects unjudged, omitted and incomplete bodies and
+missing constant judgments distinctly. `region-check missing-constant:` carries
+its source file hex and byte offset, and never supplies affirmative coverage.
+`constant=yes` means the instance was evaluated: a fully checked constant
+instance supplies its own judgment and needs no nonconstant twin. Missing
+source/instance facts still cannot establish declaration identity. Uninstantiated
+generics are counted separately; a fixture's filename cannot prove
+lifetime-bearing instantiation.
 
 Strict source provenance also requires `--previous-source`,
 `--previous-source-commit`, `--build-record` and `--previous-build-record`.

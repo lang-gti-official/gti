@@ -406,12 +406,16 @@ class Gate:
                 "bodies": found.report.bodies if found.report else {},
                 "proofs": found.report.proofs if found.report else {},
                 "instances": found.report.instances if found.report else {},
+                "other_instances": found.report.other_instances if found.report else {},
                 "rejections": [vars(rejection) | {"file": Path(rejection.file).name} for rejection in found.report.rejections] if found.report else []}
             if found.report and (found.report.proofs.keys() != found.report.bodies.keys()
                                  or any(value != str(source.resolve()).encode("utf-8").hex() for value in found.report.proofs.values())):
                 self.problems.append(f"coverage: {source.name}: incomplete or wrong source-qualified body inventory")
-            if found.report and found.report.instances.keys() != found.report.bodies.keys():
-                self.problems.append(f"coverage: {source.name}: incomplete independent declaration inventory")
+            if found.report:
+                try:
+                    region_check.audit_instances(found.report)
+                except region_check.NotJudged as error:
+                    self.problems.append(f"coverage: {source.name}: {error}")
             if found.kind == "accept" and not found.counted:
                 self.problems.append(f"coverage: {source.name}: accepted without an independent MIR inventory")
             if not negative_probe and found.report and found.report.counts["unsupported"]:
@@ -432,7 +436,7 @@ class Gate:
                 if facts["constant"] == "yes":
                     self.constants[key] = self.constants.get(key, 0) + 1
                     represented[(bytes.fromhex(facts["file"]).decode("utf-8", errors="replace"), report.bodies[body][0])] += 1
-                elif facts["omitted"] == "no" and report.bodies[body][1] in ("accepted", "rejected"):
+                if facts["omitted"] == "no" and report.bodies[body][1] in ("accepted", "rejected"):
                     self.judged_instances.add(key)
             for name, file in set(report.constant_only):
                 if region_check.of_the_library(file) and represented[(file, name)] != 1:
@@ -446,7 +450,7 @@ class Gate:
         labels = {json.dumps(key): key for key in self.constants}
         self.report("library constants", {label: "accept" for label in labels}, {
             label: (RIGHT, "") if key in self.judged_instances else
-            (NOT_JUDGED, "no independently judged identical declaration and instance") for label, key in labels.items()})
+            (NOT_JUDGED, "no fully judged identical declaration and instance") for label, key in labels.items()})
 
     def compile(self, source: Path, arguments: list[str], setting: str) -> tuple[int, str]:
         """As a user compiles it: without a report, and through the backend."""
@@ -794,12 +798,14 @@ class Gate:
             for part in region_check.split(output):
                 try:
                     report = region_check.read(part)
+                    if self.strict:
+                        region_check.audit_instances(report)
                 except region_check.NotJudged as reason:
                     return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {reason}"
                 if self.strict and (not report.reached or not report.bodies or region_check.left_out(report) or report.proofs.keys() != report.bodies.keys() or "-" in report.proofs.values()):
                     return NOT_JUDGED, f"{directory.name}: incomplete source-qualified body evidence"
                 self.evidence.setdefault("project bodies " + one["project"], {"reports": []})["reports"].append(
-                    {"bodies": report.bodies, "proofs": report.proofs})
+                    {"bodies": report.bodies, "proofs": report.proofs, "instances": report.instances, "other_instances": report.other_instances})
                 self.note(report)
                 counts.update(report.counts)
                 names |= {name for name, _ in report.bodies.values()}

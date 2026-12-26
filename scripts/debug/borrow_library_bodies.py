@@ -232,6 +232,7 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         report = region_check.read(output)
         region_check.check_coverage(report, "", text or None)
         run.report = report
+        region_check.audit_instances(report)
         if gap := region_check.left_out(report):
             raise region_check.NotJudged(gap)
         if status and not report.counts["rejected"] and not report.counts["unsupported"]:
@@ -269,6 +270,7 @@ def judge_program(compiler: Path, library: Path, program: Path) -> Run:
         report = region_check.read(output)
         region_check.check_coverage(report, source, None)
         run.report = report
+        region_check.audit_instances(report)
         if gap := region_check.left_out(report):
             raise region_check.NotJudged(gap)
         if status and not report.counts["rejected"] and not report.counts["unsupported"]:
@@ -307,7 +309,7 @@ def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
         used = list(pool.map(lambda p: judge_program(compiler, library, p), programs))
     result = Result({})
     result.evidence = [{"name": run.name, "status": run.status, "bodies": run.report.bodies if run.report else {},
-                        "proofs": run.report.proofs if run.report else {}, "instances": run.report.instances if run.report else {}, "compilation": run.compilation} for run in plain + used]
+                        "proofs": run.report.proofs if run.report else {}, "instances": run.report.instances if run.report else {}, "other_instances": run.report.other_instances if run.report else {}, "compilation": run.compilation} for run in plain + used]
     result.problems = [f"{program}: there is no such file" for program in programs if not program.exists()]
     result.problems += [f"{run.name}: {run.problem}" for run in plain + used if run.problem]
     for run in plain:

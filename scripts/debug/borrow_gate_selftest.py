@@ -570,6 +570,57 @@ class StrictQualification(unittest.TestCase):
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_judged_and_other_instance_partition_matches_totals(self):
+        def fact(address, coverage, omitted="no"):
+            kind, owner = address.split()
+            tag = "instance" if coverage == "judged" else "other-instance"
+            return f"region-check {tag}: body-kind={kind} body-owner={owner} file=612e677469 offset=0 instance=616263 constant=no omitted={omitted} coverage={coverage}\n"
+        judged = fact("3 0", "judged")
+        extras = fact("0 0", "empty") + fact("7 0", "startup") + fact("3 9", "external")
+        text = GOOD.replace("program=1", "program=3").replace("skipped-empty=0", "skipped-empty=1").replace("skipped-startup=0", "skipped-startup=1") + judged + extras
+        parsed = gate.region_check.read(text)
+        gate.region_check.audit_instances(parsed)
+        self.assertEqual(set(parsed.instances), {"3 0"})
+        self.assertEqual(len(parsed.other_instances), 3)
+        for invalid in (text + fact("3 0", "external"), text.replace("coverage=empty", "coverage=external"),
+                        text.replace("coverage=startup", "coverage=empty"), text.replace("coverage=external", "coverage=unknown"),
+                        text.replace("omitted=no coverage=external", "omitted=yes coverage=external"),
+                        text.replace(judged, "")):
+            with self.assertRaises(gate.region_check.NotJudged):
+                gate.region_check.read(invalid)
+        omitted = text.replace("program=3", "program=4").replace("skipped-omitted=0", "skipped-omitted=1") + fact("3 8", "omitted", "yes")
+        parsed = gate.region_check.read(omitted)
+        self.assertEqual(parsed.omitted, 1)
+        with self.assertRaisesRegex(gate.region_check.NotJudged, "omitted"):
+            gate.region_check.audit_instances(parsed)
+        with self.assertRaises(gate.region_check.NotJudged):
+            gate.region_check.read(omitted.replace("coverage=omitted", "coverage=external"))
+        unjudged = gate.region_check.read(text)
+        unjudged.other_instances["3 9"]["coverage"] = "unjudged"
+        unjudged.program += 1
+        with self.assertRaisesRegex(gate.region_check.NotJudged, "unjudged"):
+            gate.region_check.audit_instances(unjudged)
+        incomplete = gate.region_check.read(text)
+        incomplete.incomplete = 1
+        with self.assertRaisesRegex(gate.region_check.NotJudged, "incomplete"):
+            gate.region_check.audit_instances(incomplete)
+
+    def test_evaluated_constant_with_own_judgment_needs_no_runtime_twin(self):
+        facts = "region-check instance: body-kind=3 body-owner=0 file=612e677469 offset=0 instance=616263 constant=yes omitted=no coverage=judged\n"
+        parsed = gate.region_check.read(GOOD + facts)
+        gate.region_check.audit_instances(parsed)
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder) / "compiler"
+            compiler.touch()
+            check = gate.Gate(argparse.Namespace(compiler=compiler, only=["*"], strict=True, record=False, output=None))
+            check.note(parsed)
+            with contextlib.redirect_stdout(io.StringIO()):
+                check.library_constants()
+            self.assertEqual(check.problems, [])
+        parsed.missing_constants.append({"file": "612e677469", "offset": "9"})
+        with self.assertRaisesRegex(gate.region_check.NotJudged, "constant"):
+            gate.region_check.audit_instances(parsed)
+
     def test_negative_probe_parser_failure_never_proves_unknown_handling(self):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "entry.gti"
@@ -621,7 +672,7 @@ class ReviewRegressions(unittest.TestCase):
             self.assertEqual(gate.judge(1, output).kind, NOT_JUDGED)
 
     def test_instance_facts_have_explicit_address_and_source_identity(self):
-        facts = "region-check instance: body-kind=3 body-owner=0 file=612e677469 offset=0 instance=616263 constant=no omitted=no\n"
+        facts = "region-check instance: body-kind=3 body-owner=0 file=612e677469 offset=0 instance=616263 constant=no omitted=no coverage=judged\n"
         parsed = gate.region_check.read(GOOD + facts)
         self.assertEqual(parsed.instances["3 0"]["file"], "612e677469")
         for invalid in (facts + facts, facts.replace("owner=0", "owner=99"), facts.replace("constant=no", "constant=maybe"), facts.replace("instance=616263", "instance=GG")):
