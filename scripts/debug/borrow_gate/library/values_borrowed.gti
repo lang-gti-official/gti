@@ -1,0 +1,31 @@
+// Values that hold one or more others: what they hold borrows.
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+using size_t = uint64_t;
+
+size_t optionals(std::string_view a, std::string_view b) {
+  mut std::optional<std::string_view> o = a;
+  mut size_t n = o.has_value() ? o.value().size() : size_t(0);
+  n += (*o).size() + o->size();
+  n += std::move(o).value().size();
+  return n;
+}
+
+size_t pairs(std::string_view a, std::string_view b) {
+  mut std::pair<std::string_view, std::string_view> p{a, b};
+  mut std::string_view x = a;
+  mut std::string_view y = b;
+  std::swap(x, y);
+  std::string_view old = std::exchange(x, a);
+  return p.first.size() + p.second.size() + x.size() + y.size() + old.size();
+}
+
+int main() {
+  std::string text{"first"};
+  std::string other{"second"};
+  size_t sum = optionals(text.view(), other.view()) + pairs(text.view(), other.view());
+  return sum > size_t(0) ? 0 : 1;
+}

@@ -1,0 +1,6 @@
+import std.utility;
+class Res { int id; public: Res(int v) : id(v) {} Res(Res& o) = delete; Res(Res&& o) = default; ~Res() {} int read() { return this.id; } };
+int eat(Res r) { return r.read(); }
+int main() {
+  mut int t = 0; for (mut int i = 0; i < 2; i += 1) { Res r{1}; t += eat(std::move(r)); } return t - 2;
+}

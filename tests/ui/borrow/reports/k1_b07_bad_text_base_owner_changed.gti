@@ -1,0 +1,7 @@
+// RFC 0021: The base keeps text whose owner is replaced.
+//@ check-fail
+import std.string;
+import std.string_view;
+class Named<lifetime a> { public: std::string_view<a> text; Named(std::string_view<a> text) : text(text) {} };
+class Text<lifetime a> : public Named<a> { public: Text(std::string_view text) : Named<a>(text) {} };
+int main() { mut std::string s = std::string("a text long enough for the heap, yes"); Text<_> t{s.view()}; s = std::string("another text, which is longer than the first one was, so new storage"); return int(t.text.size()) - 36; }  //~ ERROR GTI-S2017

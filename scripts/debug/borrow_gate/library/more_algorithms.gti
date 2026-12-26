@@ -1,0 +1,121 @@
+import std.algorithm;
+import std.array;
+import std.format;
+import std.iterator;
+import std.map;
+import std.string;
+import std.unordered_map;
+import std.unordered_set;
+import std.vector;
+
+using size_t = uint64_t;
+
+int copies() {
+  mut int n = 0;
+  std::vector<int> v = {3, 1, 2};
+  mut std::vector<int> w = {0, 0, 0};
+  std::copy_n(v.begin(), size_t(2), w.begin_mut());
+  n += int(w.size());
+  return n;
+}
+
+int replaces() {
+  mut int n = 0;
+  std::vector<int> v = {3, 1, 2};
+  mut std::vector<int> w = {0, 0, 0};
+  int one = 1;
+  int nine = 9;
+  std::replace_copy(v.begin(), v.end(), w.begin_mut(), one, nine);
+  n += w[1];
+  return n;
+}
+
+int replaces_if() {
+  mut int n = 0;
+  std::vector<int> v = {3, 1, 2};
+  mut std::vector<int> w = {0, 0, 0};
+  int nine = 9;
+  std::replace_copy_if(v.begin(), v.end(), w.begin_mut(), [](int& x) -> bool { return x == 1; }, nine);
+  n += w[1];
+  return n;
+}
+
+int removes() {
+  mut int n = 0;
+  std::vector<int> v = {3, 1, 2};
+  mut std::vector<int> w = {0, 0, 0};
+  int one = 1;
+  std::remove_copy(v.begin(), v.end(), w.begin_mut(), one);
+  n += int(w.size());
+  return n;
+}
+
+int removes_if() {
+  mut int n = 0;
+  std::vector<int> v = {3, 1, 2};
+  mut std::vector<int> w = {0, 0, 0};
+  std::remove_copy_if(v.begin(), v.end(), w.begin_mut(), [](int& x) -> bool { return x == 1; });
+  n += int(w.size());
+  return n;
+}
+
+int erase_from_map() {
+  mut int n = 0;
+  mut std::map<int, int> m{};
+  m.insert(1, 2);
+  n += int(std::erase_if(m, [](std::map<int, int>::value_type& e) -> bool { return e.first < e.second; }));
+  return n;
+}
+
+int erase_from_unordered_map() {
+  mut int n = 0;
+  mut std::unordered_map<int, int> m{};
+  m.insert(1, 2);
+  n += int(std::erase_if(m, [](std::map<int, int>::value_type& e) -> bool { return e.first < e.second; }));
+  return n;
+}
+
+int erase_from_string() {
+  mut int n = 0;
+  mut std::string s{"abc"};
+  n += int(std::erase_if(s, [](char& c) -> bool { return c == 'a'; }));
+  return n;
+}
+
+int erase_from_string_value() {
+  mut int n = 0;
+  mut std::string s{"abc"};
+  n += int(std::erase_if(s, [](char c) -> bool { return c == 'a'; }));
+  return n;
+}
+
+int buckets() {
+  mut int n = 0;
+  mut std::unordered_map<int, int> m{size_t(8)};
+  m.insert(1, 2);
+  n += int(m.size());
+  return n;
+}
+
+int literal_set() {
+  mut int n = 0;
+  std::unordered_set<int> s = {1, 2, 3};
+  n += int(s.size());
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += copies();
+  sum += replaces();
+  sum += replaces_if();
+  sum += removes();
+  sum += removes_if();
+  sum += erase_from_map();
+  sum += erase_from_unordered_map();
+  sum += erase_from_string();
+  sum += erase_from_string_value();
+  sum += buckets();
+  sum += literal_set();
+  return sum >= 0 ? 0 : 1;
+}

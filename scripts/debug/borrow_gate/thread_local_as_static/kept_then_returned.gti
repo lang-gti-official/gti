@@ -1,0 +1,6 @@
+//@ execution-profile: concurrent
+import std.string;
+
+thread_local std::string name{"a text"};
+std::string&<static> text() { std::string& near = name; std::string&<static> far = near; return far; }
+int main() { std::string& kept = text(); return kept[0] == 'a' ? 0 : 9; }

@@ -1,0 +1,26 @@
+// #1411: The types name the lifetime, and the owner outlives what keeps the borrow.
+//@ check-pass
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Item<lifetime a> { none, some(std::string_view<a> text) };
+struct Box<lifetime a> { mut std::vector<Item<a>> items{}; Box() = default; };
+void copy<lifetime a>(mut Box<a>& from, mut Box<a>& to) {
+  mut auto store = std::move_only_function<void(Item<a>, mut std::vector<Item<a>>&)>([](Item<a> x, mut std::vector<Item<a>>& v) -> void { v.push_back(x); });
+  store(from.items[0u64], to.items);
+}
+int main() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  mut Box<_> to{};
+  {
+    mut Box<_> from{};
+    from.items.push_back(Item<_>::some(owner.view()));
+    copy(from, to);
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  switch (to.items[0u64]) {
+    case Item::some(text): return text == "a text long enough for the heap, yes" ? 0 : 1;
+    case Item::none: return 2;
+  }
+}

@@ -1,0 +1,36 @@
+// #1092: Lists are exchanged by methods with written lifetimes, and the owner ends first.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+mut int64_t dropped = 0;
+struct Entry<lifetime a> {
+  mut std::string_view<a> text = "literal";
+  Entry() = default;
+  ~Entry() { dropped = dropped + 1; }
+};
+class Holder<lifetime a> {
+public:
+  mut std::vector<Entry<a>> data{};
+  Holder() = default;
+  std::vector<Entry<a>> replace(std::vector<Entry<a>> next) mut {
+    auto previous = std::move(this.data);
+    this.data = std::move(next);
+    return std::move(previous);
+  }
+  void exchange(mut Holder<a>& other) mut {
+    auto previous = std::move(this.data);
+    this.data = other.replace(std::move(previous));
+  }
+};
+int main() {
+  mut Holder<_> keep{};
+  {
+    std::string owner{"text"};
+    mut Holder<_> scratch{};
+    scratch.data.push_back(Entry<_>());
+    scratch.data[0u64].text = owner.view();
+    keep.exchange(scratch);
+  }
+  return keep.data[0u64].text == "text" ? 0 : 1;  //~ ERROR GTI-S2017
+}

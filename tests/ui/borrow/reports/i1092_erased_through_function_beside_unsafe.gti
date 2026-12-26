@@ -1,0 +1,20 @@
+// #1092: A callable that a function passed on swaps two lists.
+//@ check-fail
+import std.functional;
+import std.string;
+import std.utility;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+std::function<int(mut List&, mut List&)> same(std::function<int(mut List&, mut List&)> call) { return call; }
+int main() {
+  std::function<int(mut List&, mut List&)> call = same(std::function<int(mut List&, mut List&)>([](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }));
+  mut List out{};
+  {
+    std::string owner{"text"};
+    mut List in{};
+    in.push_back(owner.view());
+    int done = call(out, in);  //~ ERROR GTI-S2017
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}

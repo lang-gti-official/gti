@@ -1,0 +1,30 @@
+// #1559: A global vector holds a borrow of a global that is declared after it. Neither is destroyed at the end.
+import std.memory;
+import std.panic;
+import std.vector;
+
+class Late<lifetime a> {
+public:
+  int&<a> of;
+  mut std::unique_ptr<int> live = std::make_unique<int>(1);
+  Late(int&<a> of) : of(of) {}
+  Late(Late<a>&) = delete;
+  Late(Late<a>&&) = default;
+  ~Late() {
+    if (this.live && this.of != 41) { std::panic("a destroyed global is read"); }
+  }
+};
+
+std::vector<int> numbers() {
+  mut std::vector<int> all{};
+  all.push_back(41);
+  return all;
+}
+
+mut std::vector<Late<static>> held{};
+std::vector<int> name = numbers();
+
+int main() {
+  held.push_back(Late<static>(name[0]));
+  return 0;
+}

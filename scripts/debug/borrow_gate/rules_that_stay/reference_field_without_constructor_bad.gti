@@ -1,0 +1,4 @@
+class View { int& value; public: int read() { return this.value; } };
+int main() {
+  return 0;
+}

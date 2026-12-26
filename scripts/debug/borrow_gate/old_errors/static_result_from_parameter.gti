@@ -1,0 +1,9 @@
+class Ref<lifetime a> {
+public:
+  int&<a> v;
+  Ref(int&<a> v) : v(v) {}
+};
+
+Ref<static> forever(int& a) { return Ref(a); }
+
+int main() { return 0; }
