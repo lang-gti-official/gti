@@ -181,6 +181,12 @@ GTI_UNIT_TEST(region_relations_rows) {
   const std::string text = encodeRegionRelations(row);
   expect(text == row.positions + " 1:static 2:0", text);
   expect(decodeRegionRelations(text) == row, "a row does not read back");
+  RegionRelations lending = row;
+  lending.lends = true;
+  const std::string lent = encodeRegionRelations(lending);
+  expect(lent == text + " lends", lent);
+  expect(decodeRegionRelations(lent) == lending,
+         "a row that lends does not read back");
   expect(decodeRegionRelations(encodeRegionRelations({})) == RegionRelations{},
          "an undetermined row does not read back");
   for (const std::string &bad :
@@ -190,7 +196,8 @@ GTI_UNIT_TEST(region_relations_rows) {
         row.positions + " 2:0 1:0", row.positions + " 1:0 1:0",
         row.positions + " 18446744073709551615:0",
         row.positions + " 1:18446744073709551615", row.positions + " 1:staticx",
-        'G' + row.positions.substr(1)})
+        row.positions + " lend", row.positions + " lends 1:0",
+        row.positions + " lends lends", 'G' + row.positions.substr(1)})
     expect(rejects(bad), "read: " + bad);
 
   expect(regionRelationsForCall(&row, numbering, 3) == pairs,
@@ -366,6 +373,7 @@ GTI_UNIT_TEST(region_relations_facts) {
   int failures = 0;
   for (const RegionRelations &row :
        {determinedRegionRelations(numbering, {{2, 1}}),
+        determinedRegionRelations(numbering, {}, true),
         determinedRegionRelations("another numbering", {}),
         RegionRelations{}}) {
     const auto after = facts(row);
