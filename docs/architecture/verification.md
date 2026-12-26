@@ -461,18 +461,77 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
-`scripts/debug/borrow_gate.py` decides whether the borrow checker of RFC 0021 may become
-the default. It judges hand-written programs with a known place of the error, small groups
-of the generated pairs, the programs and projects in `examples/`, and the reported bugs. It
-fails on an accepted wrong program, a crash, and every other outcome that isn't in
-`scripts/debug/borrow_gate/known.json`. It also prints which constructs none of them covers. With
-`--default-setting` it compiles every program as it would be with that checker as the default:
-what the checker can't prove must then end with an error.
+`scripts/debug/borrow_gate.py` separates exploratory comparison from qualification.
+The exploratory run retains `known.json` to show progress; its success does not
+qualify a checker for the default. `--strict` runs the complete generated key
+inventory as well as the hand-written sets, past reports, examples, projects,
+library and retained-rule checks. Every missing, duplicated, skipped,
+unsupported, unconfirmed or wrong result fails, including documented exceptions.
+The exit status and structured result of each downstream comparison must agree.
+Optional `--decisions FILE` records reviewed language differences separately:
+each entry pins an exact generated key, `gti_sha256`, `rust_sha256`, actual
+`outcomes` (`gti` and `rust`, each exactly `accept` or `reject`), a written
+`rationale` and a completed `review` reference. There are no built-in entries.
+The source hashes cover the exact UTF-8 generated text. A decision cannot waive
+an incomplete verdict, a rejection elsewhere, failed normal compilation proof,
+or downstream process failure. Its review remains a human approval gate, not
+something the presence of a reference proves. Uninstantiated library generics
+are counted separately; every reached instance still needs a judgment.
+Per-route counts and source-qualified body evidence are retained in
+`--output/qualification.json`; `gate_qualified` describes this gate alone, not
+performance, mutation evidence, independent review or release readiness.
+
+A strict run pins a clean `--source-commit`, its `--library` directory, and
+`--compiler-sha256`. The coordinated build record must establish that this
+binary was built from that source; comparing a supplied hash alone cannot
+establish its origin. The selected stdlib is applied to every subprocess.
+`--strict` rejects subset selection, recording exemptions, inherited checker
+settings and an opt-in default setting. `--default-setting ''` tests ordinary
+native compilation. `--default-diagnostic CODE` identifies the native borrow
+error, and can be repeated; an unrelated diagnostic, an internal error, a
+mixed failure, timeout or unexpected exit status cannot prove a rejection.
 
 ```sh
 python3 scripts/debug/rust_borrow_comparison.py rustc rustc.json
 python3 scripts/debug/borrow_gate.py --compiler build-release/gti --rust-verdicts rustc.json
+# Qualification additionally requires --strict --source-commit <full-commit>
+# --compiler-sha256 <binary-sha256> --source <clean-source> --library <clean-source>/stdlib
+# --output <evidence-directory> --default-setting '' --default-diagnostic <native-code>
 ```
+
+### Source-qualified borrow proof identity
+
+Every listed body has an additive, machine-readable line; existing summary,
+body, rejection and total lines retain their format:
+
+```text
+region-check proof: compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected
+```
+
+`compilation` is the lowercase hex encoding of the entry source path's UTF-8
+bytes (`a.gti` in this example). The source path comes from the frontend source
+graph. `-` means unavailable and cannot qualify. Together with the body kind
+and owner, it separates duplicate function names, generic instances and
+separately compiled sources. These addresses describe one analysis; consumers
+must not mix identities from different compiler revisions or compilations.
+The external source/binary identity and program content digest remain part of
+the evidence. `formatRegionProofIdentity` supplies the same fields to native
+diagnostic emission.
+
+A native error's note must carry the same fields, followed by its verdict:
+
+```text
+region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing
+region-proof compilation=612e677469 body-kind=3 body-owner=18 verdict=unsupported
+```
+
+For a rejection, the native diagnostic must also have the same source location
+and stable rejection kind as that body's shadow rejection. Proof fields from
+another diagnostic cannot satisfy it. Unsupported bodies use their identity
+and the stable `unsupported` verdict: no English reason or reason ID is needed
+to prove refusal. They still fail strict qualification; proving refusal never
+turns unknown semantic behavior into a pass. Missing, contradictory or repeated
+proof identities fail, and the inventory must account for every listed body.
 
 ## Breaking the checker on purpose
 
@@ -484,6 +543,14 @@ some for mistakes that reviewers found. One build holds all of them:
 python3 scripts/debug/borrow_breaks.py build --tree ../checker-copy
 python3 scripts/debug/borrow_breaks.py run --tree ../checker-copy --unit unit.txt
 ```
+
+Both `build --strict` and `run --strict` are required for mutation qualification.
+They require the complete mutation and program inventory, unique applicable
+anchors, an exact unmutated proof, and a real wrong verdict for every mutation.
+Missing anchors, crashes, incomplete reports, unsupported outcomes and the
+exploratory `coverage only`, `later` or `no program can catch` lists cannot pass.
+The coordinator also runs the strict unit mutation drivers; this source-program
+harness does not replace them.
 
 For each break it names the first past report or generated pair that gets a wrong verdict.
 Unsupported bodies, crashes and rejections at another place do not count and are listed apart.

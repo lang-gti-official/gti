@@ -340,6 +340,10 @@ def classify_gti(status: int, output: str) -> Verdict:
         return Verdict(OVER_LIMIT, codes, output)
     if status < 0 or status > 128:  # a shell reports signal 11 as 139
         return Verdict(CRASHED, codes, f"signal {-status if status < 0 else status - 128}")
+    if status not in (0, 1, 65):
+        return Verdict(ICE, codes, f"unexpected compiler exit status {status}")
+    if status == 0 and errors:
+        return Verdict(ICE, codes, "error diagnostics with a successful exit status")
     if status == 0 and not errors:
         return Verdict(ACCEPT)
     if GTI_ICE in codes or not errors:
@@ -361,6 +365,8 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     it is never a verdict; only an internal error counts, since it ends the compilation.
     """
     outcome = classify_gti(status, output)
+    if status == 0 and GTI_ICE not in outcome.codes and re.search(r"error\[GTI-", output):
+        return Verdict(UNCHECKED, message="error diagnostics with a successful exit status"), None
     if outcome.kind in BROKEN:
         return outcome, None
     # An analysis that fails after its bodies were judged judged a broken program.

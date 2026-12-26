@@ -424,5 +424,141 @@ class SecondLock(unittest.TestCase):
             self.assertEqual(gate.second_lock_outcome(program, start=0.5, wait=0.5), "stopped after []")
 
 
+
+
+class StrictQualification(unittest.TestCase):
+    def test_unrelated_and_internal_errors_do_not_prove_default_rejection(self):
+        for text in (OTHER, "x.gti:1:1: error[GTI-B0001]: Internal compiler error\n", BORROW + OTHER):
+            self.assertNotEqual(gate.as_default(Found("reject"), 1, text), "")
+        self.assertNotEqual(gate.as_default(Found("accept"), 0, BORROW), "")
+        self.assertEqual(gate.as_default(Found("reject"), 65, BORROW), "")
+        for status in (-1, 2, 124, 127, 130):
+            self.assertNotEqual(gate.as_default(Found("reject"), status, BORROW), "")
+
+    def test_explicit_native_diagnostic_is_used_by_shadow_classification(self):
+        output = report(("f", "rejected", 7)) + "x.gti:7:1: error[GTI-S2144]: unproven borrow\n"
+        self.assertEqual(gate.judge(1, output, diagnostics={"GTI-S2144"}).kind, "reject")
+        self.assertEqual(gate.judge(1, output).kind, INVALID)
+
+    def test_native_proof_matches_body_line_and_constraint_in_one_diagnostic(self):
+        found = gate.judge(1, report(("f", "rejected", 7)))
+        found.report.proofs = {"3 0": "782e677469"}
+        right = "/x.gti:7:1: error[GTI-S2144]: unproven borrow\n  region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        self.assertEqual(gate.as_default(found, 1, right, {"GTI-S2144"}, True), "")
+        for text in (right.replace(":7:", ":8:"), right.replace("body-owner=0", "body-owner=1"), right.replace("body-owner=0", "body-owner=01"),
+                     right.replace("compilation=782e677469", "compilation=792e677469"),
+                     right.replace("kind=relation-missing", "kind=not-static"),
+                     right.replace("verdict=rejected kind=relation-missing", "verdict=unsupported\n  region-proof body-owner=1 verdict=rejected kind=relation-missing"),
+                     right.replace("body-owner=0", "body-owner=0 body-owner=1"),
+                     right.split("  region-proof")[0] + "y.gti:8:1: error[GTI-S2144]: other\n" + right.split("\n", 1)[1]):
+            self.assertNotEqual(gate.as_default(found, 1, text, {"GTI-S2144"}, True), "")
+
+    def test_proof_identity_disambiguates_duplicate_function_names(self):
+        text = report(("same", "rejected", 7), ("same", "rejected", 9))
+        text = text.replace("region-check body same [3 0]:", "region-check body same [3 0]:")
+        # Real reports put each rejection immediately after its own body.
+        lines = text.splitlines()
+        rejected = [line for line in lines if line.startswith("region-check reject:")]
+        lines = [line for line in lines if not line.startswith("region-check reject:")]
+        expanded = []
+        for line in lines:
+            expanded.append(line)
+            if "body same [3 " in line:
+                owner = re.search(r"\[3 (\d+)\]", line)[1]
+                expanded.append(f"region-check proof: compilation=782e677469 body-kind=3 body-owner={owner} verdict=rejected")
+                expanded.append(rejected[int(owner)])
+        found = gate.judge(1, "\n".join(expanded))
+        missing = [line for line in expanded if not (line.startswith("region-check reject:") and "line=9 " in line)]
+        self.assertEqual(gate.judge(1, "\n".join(missing)).kind, NOT_JUDGED)
+        mixed = "\n".join(expanded).replace("compilation=782e677469 body-kind=3 body-owner=1", "compilation=792e677469 body-kind=3 body-owner=1")
+        self.assertEqual(gate.judge(1, mixed).kind, NOT_JUDGED)
+        self.assertEqual([r.body for r in found.report.rejections], ["3 0", "3 1"])
+        first = "/x.gti:7:1: error[GTI-S2144]: borrow\n  region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        second = first.replace(":7:", ":9:").replace("body-owner=0", "body-owner=1")
+        self.assertEqual(gate.as_default(found, 1, first + second, {"GTI-S2144"}, True), "")
+        self.assertNotEqual(gate.as_default(found, 1, first + second.replace("body-owner=1", "body-owner=0"), {"GTI-S2144"}, True), "")
+
+    def test_partial_or_contradictory_proof_inventory_is_unjudged(self):
+        good = GOOD + "region-check proof: compilation=782e677469 body-kind=3 body-owner=0 verdict=accepted\n"
+        self.assertEqual(gate.judge(0, good).kind, "accept")
+        for text in (good + good.splitlines()[-1] + "\n", good.replace("proof: compilation=782e677469", "proof: compilation=invalid"),
+                     good.replace("verdict=accepted", "verdict=rejected"), BAD + good.splitlines()[-1] + "\n"):
+            self.assertEqual(gate.judge(0, text).kind, NOT_JUDGED)
+
+    def test_unsupported_body_requires_its_reason(self):
+        found = gate.judge(0, report(("main", "unsupported", 0)))
+        found.report.proofs = {"3 0": "782e677469"}
+        good = "x.gti:3:1: error[GTI-S2144]: unproven borrow\n  region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=unsupported\n"
+        self.assertEqual(gate.as_default(found, 1, good, {"GTI-S2144"}, True), "")
+        self.assertNotEqual(gate.as_default(found, 1, good.replace("verdict=unsupported", "verdict=rejected"), {"GTI-S2144"}, True), "")
+        self.assertNotEqual(gate.as_default(Found(NOT_JUDGED), 1, good, {"GTI-S2144"}, True), "")
+
+    def test_known_exceptions_and_unknown_results_never_qualify(self):
+        for what in (UNSUPPORTED, NOT_JUDGED, FALSE, "new unknown verdict"):
+            self.assertTrue(gate.worse("set", {"program": what}, {"program": what}, strict=True))
+        self.assertFalse(gate.worse("set", {"program": RIGHT}, {}, strict=True))
+
+    def test_inventory_is_identity_based_and_not_just_a_count(self):
+        self.assertFalse(gate.inventory_problems("route", {"a", "b"}, ["b", "a"]))
+        problems = gate.inventory_problems("route", {"a", "b"}, ["a", "a"])
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any("missing" in problem for problem in problems))
+        self.assertTrue(any("repeated" in problem for problem in problems))
+
+    def test_unconfirmed_acceptance_is_not_a_correct_pair(self):
+        result = {"rust": {"kind": "accept"}, "new": {"kind": "accepted, bodies not confirmed"}, "accepted_wrong": []}
+        self.assertEqual(gate.pair_outcome(result, False), NOT_JUDGED)
+
+    def test_reviewed_decision_pins_exact_sources_and_completed_outcomes(self):
+        source, rust = "gti source", "rust source"
+        decision = {"key": "a/b/route/c/d/e", "gti_sha256": gate.hashlib.sha256(source.encode()).hexdigest(),
+                    "rust_sha256": gate.hashlib.sha256(rust.encode()).hexdigest(),
+                    "outcomes": {"gti": "accept", "rust": "reject"}, "rationale": "different language rule", "review": "review-reference"}
+        result = {"key": decision["key"], "new": {"kind": "accept"}, "rust": {"kind": "reject"}}
+        self.assertTrue(gate.decision_matches(result, decision, source, rust))
+        for changed in (result | {"new": {"kind": "accepted, bodies not confirmed"}}, result | {"elsewhere": True},
+                        result | {"accepted_wrong": ["f"]}, result | {"key": "other"}):
+            self.assertFalse(gate.decision_matches(changed, decision, source, rust))
+        self.assertFalse(gate.decision_matches(result, decision, source + " changed", rust))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "decisions.json"
+            path.write_text(json.dumps([decision]))
+            self.assertEqual(gate.load_decisions(path), {decision["key"]: decision})
+            for invalid in ([decision, decision], [decision | {"review": ""}], [decision | {"outcomes": {"gti": "unsupported", "rust": "reject"}}]):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    gate.load_decisions(path)
+
+    def test_strict_options_cannot_select_or_record(self):
+        for option in (["--record"], ["--only", "valid"]):
+            with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+                gate.main(["--compiler", "/no/compiler", "--strict", *option])
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_downstream_failure_cannot_be_replaced_with_a_successful_summary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder) / "gti"
+            compiler.touch()
+            args = argparse.Namespace(compiler=compiler, only=["past bugs"], output=None, jobs=1)
+            check = gate.Gate(args)
+            output = "1 programs\n  0 of the 1 judged programs that must be rejected are accepted\n"
+            def run(command, **kwargs):
+                Path(command[command.index("--json") + 1]).write_text(json.dumps({"problems": [], "inventory": ["a"]}))
+                return gate.subprocess.CompletedProcess(command, 1, output, "")
+            with mock.patch.object(gate.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+                check.reports()
+            self.assertTrue(any("process exited 1" in problem for problem in check.problems))
+
+    def test_missing_structured_report_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder) / "gti"
+            compiler.touch()
+            check = gate.Gate(argparse.Namespace(compiler=compiler, only=["past bugs"], output=None, jobs=1))
+            output = "1 programs\n  0 of the 1 judged programs that must be rejected are accepted\n"
+            with mock.patch.object(gate.subprocess, "run", return_value=gate.subprocess.CompletedProcess([], 0, output, "")), contextlib.redirect_stdout(io.StringIO()):
+                check.reports()
+            self.assertIn("past bugs: no complete structured result", check.problems)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1040,5 +1040,34 @@ class TypeKinds(unittest.TestCase):
                 self.assertIn(view, shapes.VIEWS, name)
 
 
+
+
+class StrictMutationQualification(unittest.TestCase):
+    def test_no_mir_is_not_a_mutant_acceptance(self):
+        text = ("region-check summary: mir=no checked=0 accepted=0 rejected=0 unsupported=0\n"
+                "region-check total: program=0 bodies=0 accepted=0 rejected=0 unsupported=0 skipped-empty=0 skipped-startup=0 verify-us=1\n")
+        self.assertEqual(breaks.judged(text)[0], breaks.DEAD)
+
+    def test_ambiguous_anchor_is_missing_in_strict_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder)
+            check = tree / breaks.CHECK
+            check.parent.mkdir(parents=True)
+            check.write_text("void f() {\n" + breaks.RUN_ONCE + "}\nvoid printRegionCheck() {\n}\n")
+            (tree / "a.cpp").write_text("one one")
+            _, missing = breaks.broken(tree, [breaks.Break("ambiguous", [("a.cpp", "one", "BROKEN")])], strict=True)
+            self.assertEqual(missing, {1})
+
+    def test_strict_build_stops_before_writing_missing_mutations(self):
+        import argparse
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as folder:
+            args = argparse.Namespace(tree=Path(folder), lists=[], strict=True, sources_to=Path(folder), jobs=1)
+            with mock.patch.object(breaks, "breaks_of", return_value=[]), mock.patch.object(breaks, "broken", return_value=({"changed.cpp": "changed"}, {3})), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(breaks.build(args), 1)
+            self.assertFalse((Path(folder) / "changed.cpp").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_reports, region_check
-from debug.rust_borrow_comparison import invoke
+from debug.rust_borrow_comparison import GTI_ICE, invoke
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).parent / "borrow_gate"
@@ -198,6 +198,8 @@ class Run:
     # Places of the declarations with a verdict, as `file:position`.
     places: set[str] = field(default_factory=set)
     wanted: int = 0
+    report: region_check.Report | None = None
+    status: int = 0
 
 
 def _open(output: str) -> dict[str, str]:
@@ -220,9 +222,16 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},second", f"GTI_STDLIB_PATH={copy}", str(compiler),
                                  str(copy / file), "--execution-profile", "concurrent", "--emit-mir", "-o", str(mir)], copy, 120)
         text = mir.read_text(encoding="utf-8") if status == 0 else ""
+    run.status = status
+    if status not in (0, 1, 65) or f"error[{GTI_ICE}]" in output or status == 0 and "error[" in output:
+        run.problem = f"compiler failed with status {status}"
+        return run
     try:
         report = region_check.read(output)
         region_check.check_coverage(report, "", text or None)
+        run.report = report
+        if status and not report.counts["rejected"] and not report.counts["unsupported"]:
+            raise region_check.NotJudged("compiler failed after an accepted report")
     except region_check.NotJudged as reason:
         run.problem = str(reason)
         return run
@@ -245,10 +254,18 @@ def judge_program(compiler: Path, library: Path, program: Path) -> Run:
     run, source = Run(program.name), program.read_text(encoding="utf-8")
     # An example doesn't name the setting that its threads need.
     threads = ["--execution-profile", "concurrent"] if re.search(r"^import std\.(thread|async|atomic|mutex)\b", source, re.M) else []
-    _, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},records", f"GTI_STDLIB_PATH={library}", str(compiler),
+    status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},records", f"GTI_STDLIB_PATH={library}", str(compiler),
                         str(program), *(borrow_reports.profile(source) or threads), "--emit-llvm", "-o", os.devnull], program.parent, 120)
+    run.status = status
+    if status not in (0, 1, 65) or f"error[{GTI_ICE}]" in output or status == 0 and "error[" in output:
+        run.problem = f"compiler failed with status {status}"
+        return run
     try:
-        region_check.read(output)
+        report = region_check.read(output)
+        region_check.check_coverage(report, source, None)
+        run.report = report
+        if status and not report.counts["rejected"] and not report.counts["unsupported"]:
+            raise region_check.NotJudged("compiler failed after an accepted report")
     except region_check.NotJudged as reason:
         run.problem = str(reason)
         return run
@@ -272,6 +289,7 @@ class Result:
     unborrowed: Counter[str] = field(default_factory=Counter)  # exported ones, never used with a lifetime
     problems: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
+    evidence: list[dict] = field(default_factory=list)
 
 
 def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
@@ -281,6 +299,8 @@ def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
         plain = list(pool.map(lambda f: judge_file(compiler, library, f), files))
         used = list(pool.map(lambda p: judge_program(compiler, library, p), programs))
     result = Result({})
+    result.evidence = [{"name": run.name, "status": run.status, "bodies": run.report.bodies if run.report else {},
+                        "proofs": run.report.proofs if run.report else {}} for run in plain + used]
     result.problems = [f"{program}: there is no such file" for program in programs if not program.exists()]
     result.problems += [f"{run.name}: {run.problem}" for run in plain + used if run.problem]
     for run in plain:

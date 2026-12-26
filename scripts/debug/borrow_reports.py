@@ -299,10 +299,14 @@ def undiscriminating(entries: list[Entry], results: dict[str, str]) -> list[str]
             and results.get(e.pair) == REJECT]
 
 
-def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict]) -> list[Finding]:
+def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict], strict: bool = False) -> list[Finding]:
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
+        if strict:
+            if got != entry.expect:
+                findings.append(Finding(entry, got, f"qualification requires {entry.expect}, got: {got}"))
+            continue
         if got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
             findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"
                                     if got == WRONG_FUNCTION else "the new checker did not judge it"))
@@ -449,6 +453,8 @@ def select(args: argparse.Namespace) -> list[Entry]:
 
 def run(args: argparse.Namespace) -> int:
     entries, known = select(args), gaps(args.checker)
+    strict = getattr(args, "strict", False)
+    skipped = []
     everything = load(args.reviewer)
     if unknown := known.keys() - {entry.name for entry in everything}:
         raise ValueError(f"known_gaps.json names no entry: {', '.join(sorted(unknown))}")
@@ -458,6 +464,7 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError(f"the new checker does not judge these gaps: {', '.join(pointless)}")
         if left := [entry for entry in entries if entry.only_today]:
             print(f"{len(left)} programs only for today's checker:" + "".join(f"\n  {e.name}: {e.only_today}" for e in left))
+        skipped = [entry.name for entry in entries if entry.only_today]
         entries = [entry for entry in entries if not entry.only_today]
         # A rejection is judged together with its valid pair.
         there = {entry.name for entry in entries}
@@ -477,7 +484,16 @@ def run(args: argparse.Namespace) -> int:
     both = undiscriminating(entries, results)
     if new:
         results |= dict.fromkeys(both, WITH_PAIR)
-    findings = judge(entries, results, known)
+    findings = judge(entries, results, known, strict)
+    if strict:
+        for entry in entries:
+            measured_entry = measured[entry.name]
+            if measured_entry.unbuilt:
+                findings.append(Finding(entry, measured_entry.got, "accepted program was not built and executed"))
+            if measured_entry.behind:
+                findings.append(Finding(entry, measured_entry.got, "a verdict behind another failure is not qualification"))
+            if entry.expect == REJECT and measured_entry.got == REJECT and measured_entry.verdict.message:
+                findings.append(Finding(entry, measured_entry.got, "rejection also reports another function: " + measured_entry.verdict.message))
     wrong = [e for e in entries if results[e.name] != e.expect
              and (results[e.name], e.expect) != (TAKEN_BACK, ACCEPT)
              or known.get(e.name, {}).get("got") == e.expect]
@@ -537,7 +553,19 @@ def run(args: argparse.Namespace) -> int:
               f"     {why}\n     {finding.entry.program}")
     print(f"{len(wrong)} known gaps, {len(findings)} failures" if not findings
           else f"{len(findings)} failures")
-    return 1 if findings else 0
+    problems = [f"{finding.entry.name}: {finding.problem}" for finding in findings]
+    if strict:
+        problems += [f"{name}: skipped because it only exercises today's checker" for name in skipped]
+    if getattr(args, "json", None):
+        args.json.write_text(json.dumps({"schema": 1, "strict": strict,
+            "inventory": [entry.name for entry in entries], "skipped": skipped,
+            "results": {entry.name: {"expected": entry.expect, "got": results[entry.name],
+                "unbuilt": measured[entry.name].unbuilt, "behind": measured[entry.name].behind,
+                "message": measured[entry.name].verdict.message} for entry in entries},
+            "problems": problems}, indent=1) + "\n", encoding="utf-8")
+    for name in skipped if strict else []:
+        print(f"FAIL {name}: skipped in qualification")
+    return 1 if problems else 0
 
 
 def rust(args: argparse.Namespace) -> int:
@@ -610,7 +638,11 @@ def main(arguments: list[str] | None = None) -> int:
         command.add_argument("--no-run", action="store_true",
                              help="do not execute accepted programs")
         command.add_argument("--gaps", action="store_true", help="list the known gaps too")
+        command.add_argument("--strict", action="store_true", help="complete inventory with exact outcomes, no known-gap exemptions")
+        command.add_argument("--json", type=Path, help="complete structured inventory and results")
     args = parser.parse_args(arguments)
+    if getattr(args, "strict", False) and (args.only or args.no_run or args.gaps or args.reviewer != DATA / "reviewer"):
+        parser.error("--strict cannot narrow the inventory, skip execution, replace reviewer inputs, or allow gaps")
     return args.handler(args)
 
 

@@ -522,5 +522,24 @@ class NewCheckerRunTest(unittest.TestCase):
         self.assertEqual(status, 1)
 
 
+
+
+class StrictQualification(unittest.TestCase):
+    def test_known_gap_and_taken_back_are_not_qualification(self):
+        entry = next(entry for entry in tool.load() if entry.expect == "accept")
+        for got in ("unsupported", tool.TAKEN_BACK, "ice", "new unknown verdict"):
+            findings = tool.judge([entry], {entry.name: got}, {entry.name: {"got": got}}, strict=True)
+            self.assertEqual(len(findings), 1)
+        self.assertEqual(tool.judge([entry], {entry.name: "accept"}, {}, strict=True), [])
+
+    def test_strict_disallows_skips_gaps_and_subsets(self):
+        import contextlib
+        import io
+        for option in (["--no-run"], ["--gaps"], ["--only", "one"]):
+            with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+                tool.main(["run", "--strict", *option])
+            self.assertEqual(caught.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

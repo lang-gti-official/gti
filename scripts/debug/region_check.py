@@ -46,6 +46,7 @@ class Rejection:
     function: str
     file: str
     line: int | None
+    body: str = ""
 
 
 @dataclass
@@ -65,6 +66,8 @@ class Report:
     omitted: int = 0
     # Bodies that only the evaluation of a constant uses: name, and the file where it is written.
     constant_only: list[tuple[str, str]] = field(default_factory=list)
+    # Address -> compilation qualifier. Kept separate from names, which may repeat.
+    proofs: dict[str, str] = field(default_factory=dict)
 
     @property
     def taken_back(self) -> bool:
@@ -133,6 +136,7 @@ def read(output: str) -> Report:
     report.program, report.empty = whole, _count(total, "skipped-empty")
     report.omitted = _count(total, ELSEWHERE) if ELSEWHERE in total else 0
     report.constant_only = [(found[1], found[2]) for line in lines if (found := CONSTANT.fullmatch(line))]
+    current_body = ""
     for line in lines:
         if line.startswith(REJECTION):
             place = _numbers(line)
@@ -140,13 +144,40 @@ def read(output: str) -> Report:
                 raise NotJudged(f"unreadable: {line}")
             report.rejections.append(Rejection(place["kind"], place["function"],
                                                place.get("file", ""),
-                                               _count(place, "line") or None))
+                                               _count(place, "line") or None, current_body))
+        if line.startswith("region-check proof:"):
+            proof = _numbers(line)
+            address = f"{_count(proof, 'body-kind')} {_count(proof, 'body-owner')}"
+            qualifier = proof.get("compilation", "")
+            if address in report.proofs or address not in report.bodies or proof.get("verdict") != report.bodies[address][1]:
+                raise NotJudged("repeated or contradictory body proof identity")
+            if qualifier != "-" and not re.fullmatch(r"(?:[0-9a-f]{2})+", qualifier):
+                raise NotJudged("malformed compilation qualifier")
+            report.proofs[address] = qualifier
         if not line.startswith("region-check body "):
             continue
         found = BODY.fullmatch(line)
         if not found or found[2] in report.bodies:
             raise NotJudged(f"unreadable or repeated: {line}")
         report.bodies[found[2]] = found[1], found[3]
+        current_body = found[2]
+    # Older/synthetic reports may put rejection lines before bodies. Infer only
+    # an unambiguous identity; duplicate names never borrow another body's proof.
+    rejections = []
+    for rejection in report.rejections:
+        candidates = [address for address, (name, verdict) in report.bodies.items()
+                      if name.replace(" ", "-") == rejection.function and verdict == "rejected"]
+        body = rejection.body if rejection.body in candidates else candidates[0] if len(candidates) == 1 else ""
+        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body))
+    report.rejections = rejections
+    if report.proofs and report.proofs.keys() != report.bodies.keys():
+        raise NotJudged("body proof identities do not cover the listed bodies")
+    if report.proofs:
+        if len(set(report.proofs.values())) != 1:
+            raise NotJudged("one report contains several compilation qualifiers")
+        rejected_bodies = {address for address, (_, verdict) in report.bodies.items() if verdict == "rejected"}
+        if rejected_bodies != {rejection.body for rejection in report.rejections}:
+            raise NotJudged("rejection identities do not cover the rejected bodies")
     listed = [verdict for _, verdict in report.bodies.values()]
     # With another value than `all` the accepted bodies are only counted.
     accepted = {0, counts["accepted"]} if len(listed) < count else {counts["accepted"]}

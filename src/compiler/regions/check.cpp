@@ -1058,8 +1058,24 @@ std::string formatRegionSummary(const RegionCheckReport &report) {
   return out.str();
 }
 
+std::string formatRegionProofIdentity(MirBodyAddress address,
+                                      std::string_view compilation) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string encoded;
+  encoded.reserve(compilation.size() * 2);
+  for (const char character : compilation) {
+    const auto byte = static_cast<unsigned char>(character);
+    encoded += digits[byte >> 4];
+    encoded += digits[byte & 15];
+  }
+  return "compilation=" + (encoded.empty() ? "-" : encoded) +
+         " body-kind=" + std::to_string(static_cast<unsigned>(address.kind)) +
+         " body-owner=" + std::to_string(address.owner);
+}
+
 std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                               const SourceManager *sources) {
+                               const SourceManager *sources,
+                               std::string_view compilation) {
   std::ostringstream out;
   out << formatRegionSummary(report);
   std::map<std::string, std::size_t> reasons;
@@ -1136,6 +1152,10 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
           << '\n';
     for (const auto &[reason, count] : body.unsupported)
       out << "  unsupported: " << reason << " x" << count << '\n';
+    out << "region-check proof: "
+        << formatRegionProofIdentity(body.address, compilation)
+        << " verdict=" << verdicts[static_cast<std::size_t>(body.verdict)]
+        << '\n';
   }
   std::size_t accounted = report.bodies.size();
   for (const auto &[reason, count] : report.skipped)
@@ -1254,6 +1274,9 @@ std::string refusal(const Diagnostic &error) {
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
+  const SourceUnit *entry =
+      result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+  const std::string compilation = entry ? entry->path.string() : std::string();
   // After an internal error nobody knows whether the check read the program's
   // real MIR. After an ordinary one, lowering marks what it left incomplete.
   const Diagnostic *internal = nullptr, *first = nullptr;
@@ -1279,11 +1302,11 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!report || !result.hirValid)
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
-    return text +
-           marked(formatRegionReport(*report, everyBody, &result.sources),
-                  "beside-error ");
+    return text + marked(formatRegionReport(*report, everyBody, &result.sources,
+                                            compilation),
+                         "beside-error ");
   }
-  return formatRegionReport(*report, everyBody, &result.sources);
+  return formatRegionReport(*report, everyBody, &result.sources, compilation);
 }
 
 bool regionCheckRequested() {

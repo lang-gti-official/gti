@@ -794,3 +794,35 @@ GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
   }
   return failures;
 }
+
+// Source-qualified body addresses distinguish equal names and separate
+// compilations.
+GTI_UNIT_TEST(region_check_proof_identity) {
+  RegionBodyReport first;
+  first.address = {MirBodyKind::Function, 17};
+  first.name = "same";
+  RegionBodyReport second;
+  second.address = {MirBodyKind::Function, 18};
+  second.name = "same";
+  second.verdict = RegionVerdict::Unsupported;
+  second.unsupported["a reason for display only"] = 1;
+  RegionCheckReport report;
+  report.bodies = {first, second};
+  report.programBodies = 2;
+  report.hasMir = true;
+  const std::string firstIdentity =
+      formatRegionProofIdentity(first.address, "a b.gti");
+  const std::string text = formatRegionReport(report, true, nullptr, "a b.gti");
+  if (firstIdentity != "compilation=6120622e677469 body-kind=3 body-owner=17" ||
+      !contains(text,
+                "region-check proof: " + firstIdentity + " verdict=accepted") ||
+      !contains(text, "body-kind=3 body-owner=18 verdict=unsupported") ||
+      formatRegionProofIdentity(first.address, "other.gti") == firstIdentity ||
+      !contains(formatRegionReport(report, true), "compilation=-") ||
+      contains(formatRegionReport(report, false, nullptr, "a b.gti"),
+               "body-owner=17 verdict=accepted")) {
+    std::cerr << text;
+    return 1;
+  }
+  return 0;
+}

@@ -151,7 +151,14 @@ private:
 // relation-missing.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                   const SourceManager *sources = nullptr);
+                   const SourceManager *sources = nullptr,
+                   std::string_view compilation = {});
+
+// Machine-readable identity shared by shadow reports and native diagnostics.
+// The compilation is the entry source path; its UTF-8 bytes are hex encoded.
+// An absent qualifier is printed as "-" and cannot qualify a default switch.
+[[nodiscard]] std::string
+formatRegionProofIdentity(MirBodyAddress address, std::string_view compilation);
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the

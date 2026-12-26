@@ -141,7 +141,7 @@ static void tryRegionBreaks(const HirProgram &hir, const MirProgram &mir,
         regionBreakSelected = number;
         const std::string text =
             "region-break begin " + std::to_string(number) + "\\n" +
-            formatRegionReport(checkRegions(hir, mir, schemes), false, nullptr) +
+            formatRegionReport(checkRegions(hir, mir, schemes), true, nullptr) +
             "region-break end\\n";
         for (std::size_t done = 0; done < text.size();) {
           const ssize_t more = write(2, text.data() + done, text.size() - done);
@@ -189,7 +189,7 @@ def breaks_of(tree: Path, lists: list[str]) -> list[Break]:
     return found + [Break(title, edits) for title, edits in OWN]
 
 
-def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
+def broken(tree: Path, breaks: list[Break], strict: bool = False) -> tuple[dict[str, str], set[int]]:
     """The changed sources, and the breaks that do not apply to this version."""
     texts: dict[str, str] = {}
     missing = set()
@@ -199,7 +199,7 @@ def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
 
     # Those of `OWN` keep their anchors, which the others may need as well.
     for number, item in sorted(enumerate(breaks, 1), key=lambda entry: entry[0] <= len(breaks) - len(OWN)):
-        if any(anchor not in text(path) for path, anchor, _ in item.edits):
+        if any((text(path).count(anchor) != 1 if strict else anchor not in text(path)) for path, anchor, _ in item.edits):
             missing.add(number)
             continue
         for path, anchor, replacement in item.edits:
@@ -218,7 +218,10 @@ def broken(tree: Path, breaks: list[Break]) -> tuple[dict[str, str], set[int]]:
 
 def build(args: argparse.Namespace) -> int:
     tree = args.tree.resolve()
-    changed, missing = broken(tree, breaks_of(tree, args.lists))
+    changed, missing = broken(tree, breaks_of(tree, args.lists), getattr(args, "strict", False))
+    if getattr(args, "strict", False) and missing:
+        print("qualification: missing or ambiguous mutation anchors: " + ", ".join(map(str, sorted(missing))))
+        return 1
     if args.sources_to:  # a copy that is thrown away and built by other means
         for path, text in changed.items():
             (args.sources_to / path).write_text(text, encoding="utf-8")
@@ -294,6 +297,8 @@ def judged(section: str) -> tuple[str, region_check.Report | None]:
         report = region_check.read(section)
     except region_check.NotJudged:
         return DEAD, None
+    if not report.reached:
+        return DEAD, report
     counts = report.counts
     return (REJECT if counts["rejected"] else UNSUPPORTED if counts["unsupported"] else ACCEPT), report
 
@@ -301,8 +306,9 @@ def judged(section: str) -> tuple[str, region_check.Report | None]:
 class Harness:
     def __init__(self, compiler: Path, breaks: list[Break], numbers: list[int], rustc: str,
                  work: Path, recorded: dict[str, Verdict] | None = None,
-                 library: Path | None = None) -> None:
+                 library: Path | None = None, strict: bool = False) -> None:
         self.compiler, self.breaks, self.work, self.library = compiler, breaks, work, library
+        self.strict = strict
         self.tools = Tools(str(compiler), rustc, work, recorded=recorded)
         self.results = {number: Outcome() for number in numbers}
         self.lock = threading.Lock()
@@ -326,7 +332,7 @@ class Harness:
         # These reports list only what is not accepted.
         def left(report: region_check.Report) -> bool:
             return any(body == name and verdict != "accepted" for body, verdict in report.bodies.values())
-        if not name or not left(before) or left(now):
+        if not name or not left(before) or left(now) or (self.strict and not region_check.accepts(now, name)):
             return ""
         if program.function:
             return name
@@ -338,7 +344,7 @@ class Harness:
         file, mir = self.work / f"{name}.gti", self.work / f"{name}.mir"
         file.write_text(program.source, encoding="utf-8")
         alive = self.alive()
-        if not alive:
+        if not alive and not self.strict:
             return
         environment = [region_check.ENVIRONMENT]
         copy = self.work / f"{name}.library"
@@ -353,13 +359,16 @@ class Harness:
         sections = {int(number): text for number, text in SECTION.findall(output)}
         dead = {int(number) for number in DIED.findall(output)}
         plain = DIED.sub("", SECTION.sub("", output))
-        whole, _ = judge_new(status, plain, program.source,
+        whole, whole_report = judge_new(status, plain, program.source,
                              mir.read_text(encoding="utf-8") if mir.exists() else None)
         mir.unlink(missing_ok=True)
         file.unlink()
         shutil.rmtree(copy, ignore_errors=True)
         if program.library:
             if 0 not in sections:  # today's checker refused it before anything could be judged
+                if self.strict:
+                    with self.lock:
+                        self.misjudged.append(f"{program.name}: no unmutated report")
                 return
             whole = Verdict(judged(sections[0])[0])
             if whole.kind not in (program.expect, UNSUPPORTED):
@@ -367,6 +376,18 @@ class Harness:
                     self.misjudged.append(f"{program.name}: {whole.kind}, and it must {program.expect}")
         with self.lock:
             self.base[whole.kind] += 1
+        if self.strict:
+            if whole.kind not in (ACCEPT, REJECT) or whole_report is None or whole_report.counts["unsupported"] or self.wrong(program, whole.kind):
+                with self.lock:
+                    self.misjudged.append(f"{program.name}: no exact correct unmutated proof ({whole.kind})")
+                return
+            try:
+                baseline = region_check.read(sections.get(0, ""))
+                region_check.check_coverage(baseline, program.source, None)
+            except region_check.NotJudged as problem:
+                with self.lock:
+                    self.misjudged.append(f"{program.name}: incomplete unmutated body inventory: {problem}")
+                return
         if 0 not in sections or whole.kind not in (ACCEPT, REJECT, TAKEN_BACK, UNSUPPORTED):
             return
         kind, report = judged(sections[0])
@@ -378,6 +399,13 @@ class Harness:
             if number not in sections and number not in dead:
                 continue
             now, broken_report = (DEAD, None) if number in dead else judged(sections[number])
+            if self.strict and broken_report:
+                try:
+                    region_check.check_coverage(broken_report, program.source, None)
+                except region_check.NotJudged:
+                    now, broken_report = DEAD, None
+                if broken_report and broken_report.counts["unsupported"]:
+                    now, broken_report = UNSUPPORTED, None
             if now in (ACCEPT, REJECT) and now != kind and now not in faults:
                 faults[now] = self.wrong(program, now)
             function = "" if now == ACCEPT or not (report and broken_report) else \
@@ -471,7 +499,11 @@ def verdict_of(result: Outcome, unit: str) -> str:
 def run(args: argparse.Namespace) -> int:
     tree = args.tree.resolve()
     breaks = breaks_of(tree, args.lists)
-    _, missing = broken(tree, breaks)
+    strict = getattr(args, "strict", False)
+    _, missing = broken(tree, breaks, strict)
+    if strict and missing:
+        print("qualification: missing or ambiguous mutation anchors: " + ", ".join(map(str, sorted(missing))))
+        return 1
     numbers = [n for n in (args.only or range(1, len(breaks) + 1)) if n not in missing]
     _, recorded = load_rust(args.rust_verdicts) if args.rust_verdicts else ("", None)
     rustc = "recorded" if recorded is not None else args.rustc or shutil.which("rustc")
@@ -483,7 +515,7 @@ def run(args: argparse.Namespace) -> int:
         chosen.sort(key=lambda program: program.name not in early)
     with tempfile.TemporaryDirectory(prefix="gti-borrow-breaks-") as scratch:
         harness = Harness((args.compiler or tree / "build-release/gti").resolve(), breaks, numbers,
-                          rustc, Path(scratch), recorded, tree / "stdlib")
+                          rustc, Path(scratch), recorded, tree / "stdlib", strict)
         with ThreadPoolExecutor(args.jobs) as pool:
             for done, _ in enumerate(pool.map(harness.ask, range(len(chosen)), chosen), 1):
                 if done % 200 == 0:
@@ -517,7 +549,8 @@ def run(args: argparse.Namespace) -> int:
              for number, result in harness.results.items()}, indent=1) + "\n", encoding="utf-8")
     for line in sorted(harness.misjudged):
         print(f"the whole checker is wrong on {line}")
-    return 1 if uncaught or harness.misjudged else 0
+    return 1 if uncaught or harness.misjudged or (strict and (missing or waiting or coverage or impossible or not numbers
+                                                           or any(not result.caught for result in harness.results.values()))) else 0
 
 
 def main() -> int:
@@ -531,6 +564,7 @@ def main() -> int:
         command.add_argument("--lists", nargs="*", default=["region_check_breaks"],
                              help="scripts of the tree that list breaks; the same for build and run")
         command.add_argument("--jobs", type=int, default=6 if name == "build" else 4)
+        command.add_argument("--strict", action="store_true", help="require every mutation, exact unmutated proof, and no exemptions")
     commands.choices["build"].add_argument(
         "--sources-to", type=Path, metavar="COPY",
         help="only write the broken sources, to a copy of the tree that is built by other means")
@@ -547,6 +581,8 @@ def main() -> int:
     command.add_argument("--rustc")
     command.add_argument("--json", type=Path)
     args = parser.parse_args()
+    if args.strict and (args.lists != ["region_check_breaks"] or args.command == "run" and (args.only or args.programs or args.quick)):
+        parser.error("--strict cannot narrow the mutation or program inventory")
     return args.action(args)
 
 
