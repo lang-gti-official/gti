@@ -1,0 +1,88 @@
+// A container exchanged out of an element of a local keeps what the element held and may be read while the owners live.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Reader {
+  int& value;
+public:
+  Reader(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Writer {
+  mut int& value;
+public:
+  Writer(mut int& value) : value(value) {}
+  void bump() mut { this.value += 1; }
+  int get() { return this.value; }
+};
+
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+
+std::vector<Guard<a>> take_guards<lifetime a>(mut std::vector<Guard<a>>& v) {
+  return std::exchange(v, std::vector<Guard<a>>());
+}
+
+std::vector<Guard<a>> take_nested<lifetime a>(mut std::vector<std::vector<Guard<a>>>& v) {
+  std::vector<Guard<a>> empty{};
+  return std::exchange(v[0u64], std::move(empty));
+}
+
+int shared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  std::vector<int>& lens = owner;
+  mut std::vector<Reader> t{};
+  t.push_back(Reader(lens[0u64]));
+  mut std::vector<std::vector<Reader>> v{};
+  v.push_back(std::move(t));
+  std::vector<Reader> r = std::exchange(v[0u64], std::vector<Reader>());
+  int peek = owner[0u64];
+  return r[0u64].get() + peek - 82;
+}
+
+int exclusive() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Writer> t{};
+  t.push_back(Writer(owner[0u64]));
+  mut std::vector<std::vector<Writer>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<Writer> r = std::exchange(v[0u64], std::vector<Writer>());
+  r[0u64].bump();
+  return r[0u64].get() - 42;
+}
+
+int assigned() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Reader> t{};
+  t.push_back(Reader(owner[0u64]));
+  mut std::vector<std::vector<Reader>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<Reader> r{};
+  r = std::exchange(v[0u64], std::vector<Reader>());
+  return r[0u64].get() - 41;
+}
+
+int guarded() {
+  int x = 3;
+  mut std::vector<Guard<_>> g{};
+  g.push_back(Guard<_>(x));
+  mut std::vector<std::vector<Guard<_>>> nested{};
+  nested.push_back(take_guards(g));
+  {
+    auto out = take_nested(nested);
+  }
+  return observed - 3;
+}
+
+int main() { return shared() + exclusive() + assigned() + guarded(); }

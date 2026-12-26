@@ -1,0 +1,106 @@
+// A function returns an object holding views beside a reference field when its region names the owners of both.
+//@ run-pass
+import std.vector;
+import std.utility;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Mixed<lifetime a, lifetime b> {
+  int&<a> r;
+  mut std::vector<Plain<b>> v;
+  Mixed(int&<a> r, std::vector<Plain<b>> v) : r(r), v(std::move(v)) {}
+};
+
+std::vector<Plain<a>> views<lifetime a>(int&<a> y) {
+  mut std::vector<Plain<a>> v{};
+  v.push_back(Plain<a>(y));
+  return v;
+}
+
+Mixed<a, a> direct<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Plain<a>> v{};
+  v.push_back(Plain<a>(y));
+  return Mixed<a, a>(x, std::move(v));
+}
+
+Mixed<a, a> through_local<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Plain<a>> v{};
+  {
+    v.push_back(Plain<a>(y));
+  }
+  Mixed<a, a> m = Mixed<a, a>(x, std::move(v));
+  {
+    int unrelated = 4;
+  }
+  return m;
+}
+
+Mixed<a, a> through_call<lifetime a>(int&<a> x, int&<a> y) {
+  return Mixed<a, a>(x, views(y));
+}
+
+Mixed<a, a> call_into_local<lifetime a>(int&<a> x, int&<a> y) {
+  std::vector<Plain<a>> v = views(y);
+  Mixed<a, a> m = Mixed<a, a>(x, std::move(v));
+  return m;
+}
+
+Mixed<a, a> either<lifetime a>(int&<a> x, int&<a> y, bool flip) {
+  mut std::vector<Plain<a>> v{};
+  if (flip) {
+    v.push_back(Plain<a>(x));
+    return Mixed<a, a>(y, std::move(v));
+  }
+  v.push_back(Plain<a>(y));
+  return Mixed<a, a>(x, std::move(v));
+}
+
+Mixed<a, a> relay<lifetime a>(int&<a> x, int&<a> y) {
+  Mixed<a, a> m = direct(x, y);
+  return m;
+}
+
+class Open<lifetime a> {
+public:
+  std::vector<Plain<a>>&<a> out;
+  mut std::vector<Plain<a>> held;
+  Open(std::vector<Plain<a>>&<a> out, std::vector<Plain<a>> held)
+      : out(out), held(std::move(held)) {}
+};
+
+Open<a> make<lifetime a>(std::vector<Plain<a>>&<a> out, int&<a> x) {
+  return Open<a>(out, views(x));
+}
+
+int sum(int r, int view) { return r * 10 + view; }
+
+int main() {
+  int x = 1;
+  mut int y = 2;
+  mut int total = 0;
+  {
+    Mixed<_, _> m = direct(x, y);
+    total = total + sum(m.r, m.v[0u64].get());
+  }
+  y = 3;
+  Mixed<_, _> local = through_local(x, y);
+  Mixed<_, _> call = through_call(x, y);
+  Mixed<_, _> into = call_into_local(x, y);
+  Mixed<_, _> flipped = either(x, y, true);
+  Mixed<_, _> kept = either(x, y, false);
+  Mixed<_, _> relayed = relay(x, y);
+  total = total + sum(local.r, local.v[0u64].get()) +
+          sum(call.r, call.v[0u64].get()) + sum(into.r, into.v[0u64].get()) +
+          sum(flipped.r, flipped.v[0u64].get()) +
+          sum(kept.r, kept.v[0u64].get()) +
+          sum(relayed.r, relayed.v[0u64].get());
+  std::vector<Plain<_>> out{};
+  Open<_> o = make(out, x);
+  total = total + o.held[0u64].get() + int(o.out.size());
+  return total - 12 - 13 * 5 - 31 - 1;
+}

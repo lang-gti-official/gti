@@ -1,0 +1,35 @@
+// A lambda whose written result names its enclosing function's region may return what its parameter stores in that region.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class VPair<lifetime a> {
+public:
+  mut View<a> v;
+  mut std::unique_ptr<int> box;
+  VPair(int&<a> r) : v(View<a>(r)), box(std::make_unique<int>(77)) {}
+};
+int&<a> pick<lifetime a>(VPair<a>& p) { return p.v.value; }
+
+int&<a> stored<lifetime a>(VPair<a>& p) {
+  return [](VPair<a>& q) -> int&<a> { return q.v.value; }(p);
+}
+int&<a> picked<lifetime a>(VPair<a>& p) {
+  auto f = [](VPair<a>& q) -> int&<a> { return pick(q); };
+  return f(p);
+}
+int&<a> outer<lifetime a>(int&<a> x) {
+  VPair<a> p = VPair<a>(x);
+  return stored(p);
+}
+
+int main() {
+  int x = 5;
+  VPair<_> p = VPair<_>(x);
+  return stored(p) + picked(p) + outer(x) - 15;
+}

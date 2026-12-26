@@ -207,7 +207,17 @@ set_source_files_properties(
 set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/procedural_omitted_refusal.cpp"
   PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_BINARY_DIR}/generated")
-add_test(NAME gti_unit_tests COMMAND gti_unit_tests)
+# Isolated unit cases share the existing worker budget. Keep the direct
+# invocation serial for debugging, mutation runs and the slow inventory.
+set(gti_unit_workers 2)
+if(DEFINED GTI_TEST_CASE_JOBS AND GTI_TEST_CASE_JOBS LESS gti_unit_workers)
+  set(gti_unit_workers ${GTI_TEST_CASE_JOBS})
+endif()
+if(gti_test_workers LESS gti_unit_workers)
+  set(gti_unit_workers ${gti_test_workers})
+endif()
+add_test(NAME gti_unit_tests COMMAND gti_unit_tests --jobs ${gti_unit_workers})
+set_tests_properties(gti_unit_tests PROPERTIES PROCESSORS ${gti_unit_workers})
 # The instrumented library job needs a larger aggregate limit. Individual
 # case limits still cover a stuck or excessively slow test.
 set(GTI_UNIT_TEST_TIMEOUT "300" CACHE STRING "Unscaled time limit for the unit test aggregate")

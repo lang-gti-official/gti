@@ -1,0 +1,29 @@
+// Exchanging an object that holds borrowed elements leaves the object free to change while the result lives.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(std::move(reading)); }
+  int first() { return this.items.empty() ? 0 : this.items[0u64].read(); }
+};
+
+int main() {
+  int a = 1;
+  int b = 2;
+  mut Shelf left{};
+  left.add(Reading(a));
+  Shelf old = std::exchange(left, Shelf());
+  left.add(Reading(b));
+  return old.first() + left.first() - 3;
+}

@@ -1,0 +1,30 @@
+// A container result may not borrow storage of a reference parameter its signature does not name.
+import std.vector;
+
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Wrapper {
+  Reading& reading;
+public:
+  Wrapper(Reading& reading) : reading(reading) {}
+  int read() { return this.reading.read(); }
+};
+
+std::vector<Wrapper> wrap(mut std::vector<Reading>& items) {
+  mut std::vector<Wrapper> out{};
+  out.push_back(Wrapper(items[0u64]));
+  return out;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int n = 41;
+  mut std::vector<Reading> source{};
+  source.push_back(Reading(n));
+  std::vector<Wrapper> wrapped = wrap(source);
+  return wrapped[0u64].read() - 41;  //~ ERROR GTI-S2017
+}

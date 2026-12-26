@@ -77,7 +77,8 @@ MIR_RECEIPT_FIELDS(
     HirFunctionInstance, id, sourceUnit, declaration, source, owner,
     typeArguments, valueArguments, returnType, parameterTypes,
     publishedTextFields,
-    declaredStores, dependentTextReturn, ownerlessTextContractProof, parameterBindings,
+    declaredStores, storedOnlyResultParameters, dependentTextReturn,
+    ownerlessTextContractProof, parameterBindings,
     entryKind, entryArgumentAppendTarget, returnBorrowOrigin,
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
@@ -106,7 +107,7 @@ MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
 #define HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
   id, sourceUnit, kind, role, source, idOf(Symbol, symbol), ownerClass, \
-      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      requiresActiveCleanup, binding, \
       initializer, statement, dataConstant
 MIR_LABELED_RECORD(HirProgramInitializationStep, HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS)
 #undef HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS

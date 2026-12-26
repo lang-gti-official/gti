@@ -775,8 +775,6 @@ struct ProgramInitializationStep {
   SymbolId symbol = 0;
   ClassId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  bool requiresNativeRetirement = false;
-  bool requiresSourceCleanup = false;
   bool threadLocal = false;
   FunctionId ownerFunction = 0;
   DefinedFailureOperation ensureFailure;
@@ -790,8 +788,6 @@ struct ProgramInitializationStep {
            left.declaration == right.declaration &&
            left.symbol == right.symbol && left.ownerClass == right.ownerClass &&
            left.requiresActiveCleanup == right.requiresActiveCleanup &&
-           left.requiresNativeRetirement == right.requiresNativeRetirement &&
-           left.requiresSourceCleanup == right.requiresSourceCleanup &&
            left.threadLocal == right.threadLocal &&
            left.ownerFunction == right.ownerFunction &&
            left.ensureFailure == right.ensureFailure &&
@@ -1063,6 +1059,11 @@ struct FunctionInfo {
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // Reference parameters, by position, whose referent the result never
+  // borrows itself: the result is written in a region the reference's own
+  // region is not declared to outlive, so only references the referent
+  // stores can supply it, as in `int&<a> pick(Pair<a>& p)` (RFC 0004).
+  std::vector<std::size_t> storedOnlyResultParameters;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;

@@ -5259,13 +5259,13 @@ void testCarrierShellDependencyMirFlow() {
   expect(lang::mirLoanProtectedSources(repeated, 2) ==
              std::vector<lang::MirPlaceId>{2, 1},
          "the complete protected-place query should deterministically dedup");
-  expect(lang::mirLoanProtectedSources(baseline, 99).empty(),
+  expect(!lang::mirLoanProtectedSources(baseline, 99),
          "missing protected-source identities should fail closed");
 
   auto missing = baseline;
   missing.loans[1].storedDependency = 99;
   expect(hasError(missing, "invalid identity") &&
-             lang::mirLoanProtectedSources(missing, 2).empty(),
+             !lang::mirLoanProtectedSources(missing, 2),
          "a missing dependency identity must be rejected before graph lookup");
   auto self = baseline;
   self.loans[1].storedDependency = 2;
@@ -5274,7 +5274,7 @@ void testCarrierShellDependencyMirFlow() {
   auto wrongKind = baseline;
   wrongKind.loans[0].kind = lang::MirLoanKind::Parameter;
   expect(hasError(wrongKind, "independent Stored dependency") &&
-             lang::mirLoanProtectedSources(wrongKind, 2).empty(),
+             !lang::mirLoanProtectedSources(wrongKind, 2),
          "an ordinary reference cannot replace exact Stored authority");
   auto earlyEnd = baseline;
   std::swap(earlyEnd.blocks[0].instructions[0],

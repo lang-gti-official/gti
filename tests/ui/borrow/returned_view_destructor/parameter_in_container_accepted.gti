@@ -1,0 +1,89 @@
+// A by-value parameter without a destructor ends without changing what the returned object holds.
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+
+class Bag<lifetime a> {
+public:
+  mut std::vector<View<a>> views{};
+  Bag() = default;
+};
+
+class Deep<lifetime a> {
+public:
+  mut Bag<a> bag{};
+  Deep() = default;
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Growing(mut std::vector<int>&<a> owner) : owner(owner) {}
+};
+
+std::vector<View<a>> listOf<lifetime a>(int&<a> at) {
+  mut std::vector<View<a>> views{};
+  views.push_back(View<a>(at));
+  return views;
+}
+
+std::vector<View<a>> list<lifetime a>(Growing<a> growing) {
+  mut std::vector<View<a>> views{};
+  views.push_back(View<a>(growing.owner[0u64]));
+  return views;
+}
+
+std::vector<View<a>> fromCall<lifetime a>(Growing<a> growing) {
+  return listOf(growing.owner[0u64]);
+}
+
+Bag<a> member<lifetime a>(Growing<a> growing) {
+  mut Bag<a> bag{};
+  bag.views.push_back(View<a>(growing.owner[0u64]));
+  return bag;
+}
+
+Deep<a> nested<lifetime a>(Growing<a> growing) {
+  mut Deep<a> deep{};
+  deep.bag.views.push_back(View<a>(growing.owner[0u64]));
+  return deep;
+}
+
+void into<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& views) {
+  views.push_back(View<a>(growing.owner[0u64]));
+}
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(3);
+  mut int sum = 0;
+  {
+    std::vector<View<_>> views = list(Growing<_>(owner));
+    sum += views[0u64].at;
+  }
+  {
+    std::vector<View<_>> views = fromCall(Growing<_>(owner));
+    sum += views[0u64].at;
+  }
+  {
+    Bag<_> bag = member(Growing<_>(owner));
+    sum += bag.views[0u64].at;
+  }
+  {
+    Deep<_> deep = nested(Growing<_>(owner));
+    sum += deep.bag.views[0u64].at;
+  }
+  {
+    mut std::vector<View<_>> views{};
+    into(Growing<_>(owner), views);
+    sum += views[0u64].at;
+  }
+  return sum - 15;
+}
