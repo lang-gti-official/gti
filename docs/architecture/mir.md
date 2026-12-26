@@ -3800,6 +3800,11 @@ data storage uses native per-thread literal-initialized data without dynamic gua
 registration; owning storage uses a byte slot and explicit object lifetime so
 emergency abandonment cannot accidentally run a native destructor.
 
+Program-initialization steps retain the type's active-cleanup requirement for
+embedding and compiled-package admission. MIR verifies this flag in both
+directions against the concrete type, independently of any cleanup recipe:
+a missing recipe does not establish that the type is passive.
+
 Nothing destroys program storage. Hosted teardown drains the main thread's TLS
 and ends the C-thread runtime; an ordinary failure finishes source cleanup and
 is contained. No generated operation, publication bit or module destructor

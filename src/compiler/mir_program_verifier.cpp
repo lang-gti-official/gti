@@ -38,6 +38,61 @@
 namespace lang {
 namespace {
 
+// The storage type owns this fact even when no destructor is emitted for a
+// process-lifetime global. A missing cleanup recipe is not proof of passivity.
+[[nodiscard]] std::optional<bool>
+mirTypeRequiresActiveCleanup(const MirProgram &program,
+                             const SemanticType &type) {
+  switch (type.kind) {
+  case SemanticType::UniqueOwner:
+  case SemanticType::SharedPointer:
+    return true;
+  case SemanticType::Array:
+    return type.arguments.size() == 1
+               ? mirTypeRequiresActiveCleanup(program, type.arguments.front())
+               : std::nullopt;
+  case SemanticType::Enum: {
+    const MirPayloadEnum *enumeration = program.findPayloadEnum(type);
+    return enumeration == nullptr
+               ? std::optional<bool>{false}
+               : std::optional<bool>{enumeration->requiresActiveCleanup};
+  }
+  case SemanticType::Class: {
+    const auto instance = program.findClassByType(type);
+    return instance == program.classInstances().end()
+               ? std::nullopt
+               : std::optional<bool>{instance->requiresActiveCleanup};
+  }
+  case SemanticType::Lambda:
+    if (type.lambdaId == 0) {
+      return std::nullopt;
+    }
+    {
+      std::optional<bool> result;
+      for (const MirLambdaInstance &lambda : program.lambdaInstances()) {
+        if (lambda.type != type) {
+          continue;
+        }
+        if (lambda.captureTypes.size() !=
+            lambda.captureRequiresActiveCleanup.size()) {
+          return std::nullopt;
+        }
+        const bool active =
+            std::any_of(lambda.captureRequiresActiveCleanup.begin(),
+                        lambda.captureRequiresActiveCleanup.end(),
+                        [](bool capture) { return capture; });
+        if (result && *result != active) {
+          return std::nullopt;
+        }
+        result = active;
+      }
+      return result;
+    }
+  default:
+    return false;
+  }
+}
+
 // A base constructor's by-value parameter that a staged initializer may hand
 // an owned prepared argument: an owning class, payload enum or closure.
 [[nodiscard]] bool ownedBaseParameterKind(const SemanticType &type) {
@@ -14282,12 +14337,17 @@ verifyMirProgramInitialization(const MirProgram &program) {
     const PlaceKey expectedKey{.domain = module.placeDomain,
                                .root = step.symbol};
     const bool realSource = !plan.units.empty();
-    const auto requiredCleanup =
-        storage ? mirUniqueCleanupType(program, storage->type) : std::nullopt;
-    if (requiredCleanup && requiredCleanup->requiresActiveCleanup &&
-        !step.requiresActiveCleanup)
-      add("program-initialization step omits required cleanup", step.entryBlock,
-          step.storageInitialization);
+    const auto requiresActiveCleanup =
+        storage ? mirTypeRequiresActiveCleanup(program, storage->type)
+                : std::nullopt;
+    if (!requiresActiveCleanup)
+      add("program-initialization storage has no cleanup classification",
+          step.entryBlock, step.storageInitialization);
+    else if (*requiresActiveCleanup != step.requiresActiveCleanup)
+      add(*requiresActiveCleanup
+              ? "program-initialization step omits required cleanup"
+              : "program-initialization step claims unneeded cleanup",
+          step.entryBlock, step.storageInitialization);
     if (step.id != index + 1 ||
         (realSource ? !sourceUnits.contains(step.sourceUnit)
                     : step.sourceUnit != 0) ||
@@ -24869,54 +24929,8 @@ verifyMirProgramContracts(const MirProgram &program,
   for (const auto &storage : program.threadLocalStorage())
     verifyBody(storage.initializer, storage.symbol);
   const auto typeRequiresActiveCleanup =
-      [&](const SemanticType &type, const auto &query) -> std::optional<bool> {
-    switch (type.kind) {
-    case SemanticType::UniqueOwner:
-    case SemanticType::SharedPointer:
-      return true;
-    case SemanticType::Array:
-      return type.arguments.size() == 1 ? query(type.arguments.front(), query)
-                                        : std::nullopt;
-    case SemanticType::Enum: {
-      const MirPayloadEnum *enumeration = program.findPayloadEnum(type);
-      return enumeration == nullptr
-                 ? std::optional<bool>{false}
-                 : std::optional<bool>{enumeration->requiresActiveCleanup};
-    }
-    case SemanticType::Class: {
-      const auto instance = program.findClassByType(type);
-      return instance == program.classInstances().end()
-                 ? std::nullopt
-                 : std::optional<bool>{instance->requiresActiveCleanup};
-    }
-    case SemanticType::Lambda:
-      if (type.lambdaId == 0) {
-        return std::nullopt;
-      }
-      {
-        std::optional<bool> result;
-        for (const MirLambdaInstance &lambda : program.lambdaInstances()) {
-          if (lambda.type != type) {
-            continue;
-          }
-          if (lambda.captureTypes.size() !=
-              lambda.captureRequiresActiveCleanup.size()) {
-            return std::nullopt;
-          }
-          const bool active =
-              std::any_of(lambda.captureRequiresActiveCleanup.begin(),
-                          lambda.captureRequiresActiveCleanup.end(),
-                          [](bool capture) { return capture; });
-          if (result && *result != active) {
-            return std::nullopt;
-          }
-          result = active;
-        }
-        return result;
-      }
-    default:
-      return false;
-    }
+      [&](const SemanticType &type, const auto &) -> std::optional<bool> {
+    return mirTypeRequiresActiveCleanup(program, type);
   };
   const auto lifecycleBoundDependency = [&](const SemanticType &type) {
     // Recompute dynamic dependency capacity from concrete MIR fields; do not
