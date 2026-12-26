@@ -4813,9 +4813,8 @@ private:
       // changing its final loan record after this failure edge was built.
       // Keep constructor entry capabilities through rollback on every edge,
       // then retire them child-first with the published dependencies.
-      if (output.kind == MirBodyKind::Constructor && record &&
-          record->entry && !record->lifecycleBound &&
-          !containsLoan(allEnded, loan)) {
+      if (output.kind == MirBodyKind::Constructor && record && record->entry &&
+          !record->lifecycleBound && !containsLoan(allEnded, loan)) {
         deferredConstructorLoans.push_back(loan);
         continue;
       }
