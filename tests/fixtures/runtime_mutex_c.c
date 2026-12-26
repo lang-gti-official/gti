@@ -1,3 +1,5 @@
+// For the kinds of a mutex and `nanosleep` in strict C.
+#define _XOPEN_SOURCE 700
 #include "gti/runtime_mutex.h"
 
 #include <assert.h>
