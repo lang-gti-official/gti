@@ -1,0 +1,48 @@
+// An async result whose elements borrow is rejected: awaiting it would not keep what they borrow (GTI-S2133).
+import std.async;
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+async std::vector<Plain> collect(int& x) {  //~ ERROR GTI-S2133
+  mut std::vector<Plain> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+class Source {
+  mut int n = 41;
+public:
+  Source() = default;
+  async std::vector<Plain> views() {  //~ ERROR GTI-S2133
+    mut std::vector<Plain> items{};
+    items.push_back(Plain(this.n));
+    return items;
+  }
+};
+
+async std::vector<Plain> relay(int& x) {  //~ ERROR GTI-S2133
+  return await collect(x);
+}
+
+async int lambdas(int& x) {
+  auto make = async [](int& input) -> std::vector<Plain> {  //~ ERROR GTI-S2133
+    mut std::vector<Plain> items{};
+    items.push_back(Plain(input));
+    return items;
+  };
+  return x;
+}
+
+async int total(mut int& x) {
+  std::vector<Plain> items = await collect(x);
+  x = 4;
+  return items[0u64].get();
+}
+
+int main() { return 0; }

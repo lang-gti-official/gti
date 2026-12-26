@@ -1,0 +1,56 @@
+// An object can change the storage it refers to after the last use of a container of views made through it.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> made{};
+  made.push_back(View<a>(value));
+  return made;
+}
+
+int made() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  std::vector<View<_>> kept = views(holder.near());
+  int seen = kept[0u64].get();
+  holder.items.clear();
+  return seen - 41;
+}
+
+int assigned(mut Holder<_>& holder) {
+  int other = 1;
+  mut std::vector<View<_>> kept = views(other);
+  kept = views(holder.items[0u64]);
+  holder.count = 2;
+  int seen = kept[0u64].get();
+  holder.drop_all();
+  return seen - 41;
+}
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  return made() + assigned(holder);
+}

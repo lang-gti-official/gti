@@ -1,0 +1,418 @@
+// A reference into an object that holds several references lasts until its last use.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+class Two<lifetime a, lifetime b> {
+public:
+  mut int n = 1;
+  mut std::vector<int> list{};
+  int&<a> first;
+  int&<b> second;
+  Two(int&<a> first, int&<b> second) : first(first), second(second) { this.list.push_back(1); }
+  static int& of(Two<_, _>& own) { return own.n; }
+};
+class Same<lifetime a> {
+public:
+  mut int n = 1;
+  int&<a> first;
+  int&<a> second;
+  Same(int&<a> first, int&<a> second) : first(first), second(second) {}
+};
+class Writers<lifetime a, lifetime b> {
+public:
+  mut int n = 1;
+  mut int&<a> first;
+  mut int&<b> second;
+  Writers(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+  static int& of(Writers<_, _>& own) { return own.n; }
+};
+class Three<lifetime a, lifetime b, lifetime c> {
+public:
+  mut int n = 1;
+  mut int&<a> first;
+  int&<b> second;
+  mut int&<c> third;
+  Three(mut int&<a> first, int&<b> second, mut int&<c> third) : first(first), second(second), third(third) {}
+};
+class Base<lifetime a> {
+public:
+  int&<a> base;
+  Base(int&<a> base) : base(base) {}
+};
+class Derived<lifetime a, lifetime b> : public Base<a> {
+public:
+  mut int n = 1;
+  int&<b> second;
+  Derived(int&<a> first, int&<b> second) : Base<a>(first), second(second) {}
+};
+class Outer<lifetime a, lifetime b> {
+public:
+  mut int n = 1;
+  View<a> held;
+  int&<b> second;
+  Outer(int&<a> first, int&<b> second) : held(View<_>(first)), second(second) {}
+};
+
+int& two(Two<_, _>& own) { return own.n; }
+int& element(Two<_, _>& own) { return own.list[0u64]; }
+mut int& two_writable(mut Two<_, _>& own) { return own.n; }
+int&<s> written<lifetime a, lifetime b, lifetime s>(Two<a, b>&<s> own) { return own.n; }
+int& one_lifetime<lifetime a>(Two<a, a>& own) { return own.n; }
+int& generic<T>(Two<_, _>& own, T pick) { return own.n; }
+int& same(Same<_>& own) { return own.n; }
+int& writers(Writers<_, _>& own) { return own.n; }
+mut int& writers_writable(mut Writers<_, _>& own) { return own.n; }
+int& three(Three<_, _, _>& own) { return own.n; }
+int& derived(Derived<_, _>& own) { return own.n; }
+int& outer(Outer<_, _>& own) { return own.n; }
+int& relayed(Two<_, _>& own) { return two(own); }
+int& relayed_twice(Two<_, _>& own) { return relayed(own); }
+
+int two_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = two(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int two_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{two(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int element_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = element(own);
+  int seen = r;
+  own.list.clear();
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int element_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{element(own)};
+  int seen = keep.at;
+  own.list.clear();
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int two_writable_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  mut int& r = two_writable(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int written_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = written(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int written_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{written(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int one_lifetime_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = one_lifetime(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int one_lifetime_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{one_lifetime(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int generic_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = generic(own, 0);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int generic_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{generic(own, 0)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int same_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  int& r = same(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int same_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  View<_> keep{same(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int writers_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = writers(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int writers_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{writers(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int writers_writable_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  mut int& r = writers_writable(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int three_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  int& r = three(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  c = 9;
+  return seen - 1;
+}
+int three_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  View<_> keep{three(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  c = 9;
+  return seen - 1;
+}
+int derived_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  int& r = derived(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int derived_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  View<_> keep{derived(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int outer_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  int& r = outer(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int outer_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  View<_> keep{outer(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int relayed_twice_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = relayed_twice(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int relayed_twice_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{relayed_twice(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_method_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = Two::of(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_method_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{Two::of(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_writers_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = Writers::of(own);
+  int seen = r;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int static_writers_stored() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{Writers::of(own)};
+  int seen = keep.at;
+  own.n = 2;
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int main() {
+  return two_read() +
+         two_stored() +
+         element_read() +
+         element_stored() +
+         two_writable_read() +
+         written_read() +
+         written_stored() +
+         one_lifetime_read() +
+         one_lifetime_stored() +
+         generic_read() +
+         generic_stored() +
+         same_read() +
+         same_stored() +
+         writers_read() +
+         writers_stored() +
+         writers_writable_read() +
+         three_read() +
+         three_stored() +
+         derived_read() +
+         derived_stored() +
+         outer_read() +
+         outer_stored() +
+         relayed_twice_read() +
+         relayed_twice_stored() +
+         static_method_read() +
+         static_method_stored() +
+         static_writers_read() +
+         static_writers_stored();
+}

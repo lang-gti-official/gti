@@ -1,0 +1,27 @@
+// A returned conditional container may not borrow the locals either arm reads.
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+std::vector<Guard> choose(bool first, int& outer) {
+  int local = 1;
+  return first ? guards(local) : guards(outer);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int outer = 2;
+  std::vector<Guard> items = choose(true, outer);
+  return int(items.size()) - 1;
+}

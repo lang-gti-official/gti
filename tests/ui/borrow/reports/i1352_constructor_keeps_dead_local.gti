@@ -1,0 +1,19 @@
+// #1352: The same, and the argument is a local of a function that returns the object.
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Keeper<lifetime a> {
+public:
+  mut View<a> item;
+  Keeper(int&<a> x, int& other) : item(View<a>(x)) { this.item = View<a>(other); }  //~ ERROR GTI-S2045
+};
+Keeper<a> make<lifetime a>(int&<a> x) {
+  int local = 7;
+  return Keeper<_>(x, local);
+}
+int main() {
+  int owner = 0;
+  Keeper<_> keeper = make(owner);
+  return keeper.item.value;
+}
