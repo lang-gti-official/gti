@@ -105,7 +105,10 @@ for every possible callee still counts as a rejection. Foreign calls use
 their declared contracts, and virtual calls use the checked interface contract.
 
 Only a successful build with `records` (optionally `all`) can save the
-observed rows. A cancelled build, suppressed diagnostics, an inspection gap
+observed rows. Each row requires a unique match in both programs and an
+accepted verdict with a verified solution. An ambiguous instance stays
+unproven even if another body with the same name passed.
+A cancelled build, suppressed diagnostics, an inspection gap
 or an error disqualifies the result. `second`, `beside-errors` and
 `past-refusals` can still print observations. Their comparison builds use a
 separate cache key and never publish rows from the diagnostic analysis.

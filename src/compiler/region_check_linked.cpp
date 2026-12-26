@@ -281,23 +281,48 @@ std::string recordRegionRows(FrontendResult &result,
       });
   const BodyNames names(
       result.hir, persistentInstanceIdentities(result.semantics, result.hir));
-  // A name that two bodies share says nothing about either.
-  std::map<std::string, const RegionBodyReport *> judged;
-  for (const RegionBodyReport &body : report.bodies)
-    if (const auto name =
-            report.names.find({body.address.kind, body.address.owner});
-        name != report.names.end() && !name->second.instance.empty())
-      if (const auto [known, first] =
-              judged.emplace(name->second.instance, &body);
-          !first)
-        known->second = nullptr;
+  // Match by persistent instance, never by declaration or by the order of
+  // lowering. Count even bodies without a verdict on both sides. A duplicate
+  // makes all uses of the name ambiguous, including the first.
+  struct Match {
+    const RegionBodyReport *judgment = nullptr;
+    std::size_t sources = 0;
+    std::size_t destinations = 0;
+    bool ambiguous = false;
+  };
+  std::map<std::string, Match> matches;
+  for (const auto &[address, name] : report.names)
+    if (!name.instance.empty())
+      ++matches[name.instance].sources;
+  for (const RegionBodyReport &body : report.bodies) {
+    const auto name =
+        report.names.find({body.address.kind, body.address.owner});
+    if (name == report.names.end() || name->second.instance.empty())
+      continue;
+    auto &match = matches.at(name->second.instance);
+    if (match.judgment)
+      match.ambiguous = true;
+    match.judgment = &body;
+  }
+  for (const auto *withoutJudgment : {&report.settled, &report.unjudged})
+    for (const auto address : *withoutJudgment) {
+      const auto name = report.names.find({address.kind, address.owner});
+      if (name != report.names.end() && !name->second.instance.empty())
+        matches.at(name->second.instance).ambiguous = true;
+    }
+  const auto addresses = enumerateMirBodyAddresses(result.mir);
+  for (const MirBodyAddress address : addresses)
+    if (const auto name = names.instance(address); !name.empty())
+      ++matches[name].destinations;
   static constexpr std::string_view verdicts[] = {"accepted", "rejected",
                                                   "unsupported"};
   std::ostringstream out;
-  std::set<std::string> met;
-  for (const MirBodyAddress address : enumerateMirBodyAddresses(result.mir)) {
+  for (const MirBodyAddress address : addresses) {
     const std::string name = names.instance(address);
-    if (name.empty() || !met.insert(name).second)
+    if (name.empty())
+      continue;
+    const auto &match = matches.at(name);
+    if (match.destinations != 1)
       continue;
     // A part has only some of the module's initializers. An edit changes none
     // of them.
@@ -310,13 +335,15 @@ std::string recordRegionRows(FrontendResult &result,
           << " name=" << name << '\n';
       continue;
     }
-    const auto found = judged.find(name);
-    if (found == judged.end() || !found->second)
+    if (match.sources != 1 || match.ambiguous || !match.judgment)
       continue;
-    const RegionBodyReport &body = *found->second;
-    if (store && (address.kind == MirBodyKind::Function ||
-                  address.kind == MirBodyKind::Constructor ||
-                  address.kind == MirBodyKind::Destructor))
+    const RegionBodyReport &body = *match.judgment;
+    if (store && body.verdict == RegionVerdict::Accepted &&
+        body.errors.empty() && body.unsupported.empty() && !body.verification &&
+        body.row.determined &&
+        (address.kind == MirBodyKind::Function ||
+         address.kind == MirBodyKind::Constructor ||
+         address.kind == MirBodyKind::Destructor))
       result.mir.recordRegionRelations(address, body.row);
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
