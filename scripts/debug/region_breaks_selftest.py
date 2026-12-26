@@ -45,6 +45,17 @@ class RegionBreakTest(unittest.TestCase):
             with self.subTest(status=code, output=output):
                 self.check_both(subprocess.CompletedProcess([], code, output), None)
 
+    def test_first_witness_after_complete_baseline(self):
+        cases = ["region_algebra_join", "region_scheme_fixed_point"]
+        with mock.patch.object(schemes, "fails", return_value=True) as run:
+            self.assertEqual(schemes.caught_by("unit", cases, 0), cases)
+            self.assertEqual(run.call_count, 2)
+        with mock.patch.object(schemes, "fails", side_effect=[True, AssertionError]) as run:
+            self.assertEqual(schemes.caught_by("unit", cases, 1), cases[:1])
+            run.assert_called_once_with("unit", cases[0], 1)
+        with mock.patch.object(schemes, "fails", side_effect=[False, True]):
+            self.assertEqual(schemes.caught_by("unit", cases, 1), cases[1:])
+
     def test_qualification_needs_every_break(self):
         for caught, strict, expected in (([], False, 1), (["case"], True, 0),
                                          ([schemes.NOTHING_YET + "known"], False, 0),

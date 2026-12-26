@@ -1055,3 +1055,63 @@ GTI_UNIT_TEST(region_check_record_admission) {
   return failures;
 
 }
+
+// One stable body identity must correspond to one accepted judgment. A
+// report that also names an unjudged sibling cannot certify that instance.
+GTI_UNIT_TEST(region_check_record_identity) {
+  int failures = 0;
+  const auto run = [&](const char *what, bool expectRow, const auto &edit) {
+    FrontendOptions options;
+    std::optional<RegionCheckReport> checked;
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      checked = checkRegions(hir, mir, schemes, true);
+      settleRegionBodies(hir, mir, schemes, *checked);
+    };
+    FrontendResult built =
+        Frontend(options).analyze("identity.gti", "int main() { return 0; }\n");
+    if (!built.canGenerateCode() || !checked ||
+        built.hir.functionInstances().empty()) {
+      std::cerr << what << ": no checked program\n";
+      ++failures;
+      return;
+    }
+    const MirBodyAddress address{MirBodyKind::Function,
+                                 built.hir.functionInstances().front().id};
+    const auto main = std::ranges::find_if(checked->bodies, [&](const auto &b) {
+      return b.address.kind == address.kind && b.address.owner == address.owner;
+    });
+    if (main == checked->bodies.end() || !main->row.determined) {
+      std::cerr << what << ": missing control judgment\n";
+      ++failures;
+      return;
+    }
+    edit(*checked, *main);
+    const std::string log =
+        recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+    const auto *row = built.mir.regionRelations(address);
+    if (bool(row && row->determined) != expectRow) {
+      std::cerr << what << ": incorrect proof admission\n" << log;
+      ++failures;
+    }
+  };
+  run("unique", true, [](auto &, auto &) {});
+  run("rejection", false,
+      [](auto &, auto &body) { body.verdict = RegionVerdict::Rejected; });
+  run("unsupported", false,
+      [](auto &, auto &body) { body.verdict = RegionVerdict::Unsupported; });
+  run("unverified", false, [](auto &, auto &body) {
+    body.verification = "solution did not verify";
+  });
+  run("duplicate judgment", false,
+      [](auto &report, auto &body) { report.bodies.push_back(body); });
+  run("conflicting bookkeeping", false, [](auto &report, auto &body) {
+    report.unjudged.push_back(body.address);
+  });
+  run("unjudged sibling", false, [](auto &report, auto &body) {
+    const auto [kind, owner] = body.address;
+    report.names[{kind, owner + 1}] = report.names.at({kind, owner});
+    report.unjudged.push_back({kind, owner + 1});
+  });
+  return failures;
+}
