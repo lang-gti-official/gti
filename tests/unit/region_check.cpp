@@ -3342,6 +3342,46 @@ int main() { return directGood() + callGood() + disjoint() + fieldDisjoint() +
                {}, {}, true) != 0;
 }
 
+// Global mutable receivers reserve first and activate at the call, exactly as
+// local receivers do. Activation must meet previously live shared borrows.
+GTI_UNIT_TEST(region_check_global_borrow_activation) {
+  return check("global receiver activation", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  int& look() { return this.n; }
+  int read() { return this.n; }
+  void set(int value) mut { this.n = value; }
+};
+mut State state{};
+class Statics { public: static mut State state{}; };
+thread_local mut State localState{};
+void change() { state.set(6); }
+int directBad() { int& r = state.look(); state.set(6); return r; }
+int directGood() { int& r = state.look(); int value = r; state.set(6); return value; }
+int callBad() { int& r = state.look(); change(); return r; }
+int callGood() { int& r = state.look(); int value = r; change(); return value; }
+int argumentBad() { int& r = state.look(); state.set(r); return r; }
+int nestedGood() { state.set(state.read()); return state.n; }
+int fieldBad() { int& r = Statics::state.look(); Statics::state.set(6); return r; }
+int fieldGood() { int& r = Statics::state.look(); int value = r; Statics::state.set(6); return value; }
+int threadBad() { int& r = localState.look(); localState.set(6); return r; }
+int threadGood() { int& r = localState.look(); int value = r; localState.set(6); return value; }
+int main() { return directGood() + callGood() + nestedGood() + fieldGood() + threadGood(); }
+)",
+               {{"directBad", rejected},
+                {"directGood", accepted},
+                {"callBad", rejected},
+                {"callGood", accepted},
+                {"argumentBad", rejected},
+                {"nestedGood", accepted},
+                {"fieldBad", rejected},
+                {"fieldGood", accepted},
+                {"threadBad", rejected},
+                {"threadGood", accepted}},
+               {}, {}, true) != 0;
+}
+
 GTI_UNIT_TEST(region_check_thread_local_borrows) {
   const std::string ends = "the end of the thread that 'name' belongs to";
   return check("borrows of a thread_local", R"(

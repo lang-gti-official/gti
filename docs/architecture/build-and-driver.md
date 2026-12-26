@@ -165,7 +165,9 @@ writable lifetime input also needs an acquisition contract, including a readonly
 receiver with noncovariant inner storage; read/write-all alone
 leaves its row unknown. Direct and transitive known accesses now constrain
 mutable namespace, static-field and thread-local borrows at actual invocation
-points. Linked callback obligations and output acquisitions remain incomplete;
+points. Mutable global receivers use the same two-phase reservation and exclusive
+activation as local receivers, including the exact reserved loan authority.
+Linked callback obligations and output acquisitions remain incomplete;
 those bodies retain the conservative guard rather than an empty effect.
 
 Only a successful build with `records` (optionally `all`) can save the

@@ -1688,7 +1688,9 @@ private:
       if (loaned && (!declaration || declaration->mutableStorage))
         unsupported("a borrow of a mutable global");
       if (loaned) {
-        const LoanIndex loan = addLoan(at, place, own, exclusive);
+        const LoanIndex loan = addLoan(at, place, own, exclusive && !reserve);
+        if (reserve)
+          *reserve = Reservation{place, loan, own};
         // Even a read-only thread-local declaration ends with its thread.
         if (!declaration || declaration->threadLocal) {
           output.problem.loans[loan].local = true;
