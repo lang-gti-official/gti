@@ -99,6 +99,15 @@ use, so **a package that exports such code isn't proven by its own check**.
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 
+Semantic lifetime schemes record both material storage and callable-signature
+occurrences of a type parameter, including specialization patterns and nested
+fields, bases and payloads. The experimental checker uses a positive signature
+occurrence together with the absence of material storage to keep invocation
+lifetimes fresh through a generic holder. Unused parameters and opaque uses do
+not establish that property. Named outside lifetimes retain covariance or
+contravariance; mutable paths retain invariance, and erased targets still have
+to satisfy their signature and override contracts.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache

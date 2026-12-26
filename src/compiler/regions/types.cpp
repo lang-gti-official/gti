@@ -49,6 +49,18 @@ RegionVariance signatureVariance(const RegionScheme &scheme,
   return RegionVariance::Covariant;
 }
 
+// Semantic variance analysis follows fields, bases, payloads and storage
+// capabilities. Use its positive signature fact; !held alone also includes
+// unused parameters and opaque polymorphic dependencies.
+bool onlyInSignatures(const RegionScheme &scheme,
+                      GenericParameterId parameter) {
+  return std::ranges::any_of(
+      scheme.typeParameters, [&](const SchemeTypeParameter &use) {
+        return use.id == parameter && use.signature && !use.held &&
+               use.variance != RegionVariance::Unused;
+      });
+}
+
 // Gives each place of a signature a number of its own. False if each had one.
 bool splitSignatures(RegionType &type, const RegionSource &fresh) {
   bool found = false;
@@ -150,7 +162,7 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
     for (const RegionVariance variance : inner.variance)
       result.variance.push_back(compose(outer, variance));
     for (const SlotKind kind : inner.kinds)
-      result.kinds.push_back(kind == SlotKind::Callable &&
+      result.kinds.push_back(kind != SlotKind::Value &&
                                      outer != RegionVariance::Covariant
                                  ? SlotKind::FixedCallable
                                  : kind);
@@ -250,6 +262,26 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
             pattern.erased.kind == Kind::FunctionSignature)
           variance = signatureVariance(*scheme, pattern);
       nested(type.arguments[i], variance);
+      if (!open.empty() && !this->open(type))
+        if (const SemanticType &pattern =
+                open[std::min(i, open.size() - 1)].erased;
+            isParameter(pattern) && !pattern.isAssociatedTypeProjection() &&
+            onlyInSignatures(*scheme, pattern.genericParameterId)) {
+          carriers.push_back(type);
+          for (std::size_t slot = result.offsets.back(); slot < result.count;
+               ++slot)
+            if (result.kinds[slot] == SlotKind::Value) {
+              result.kinds[slot] = variance == RegionVariance::Covariant
+                                       ? SlotKind::CovariantCallable
+                                   : variance == RegionVariance::Contravariant
+                                       ? SlotKind::ContravariantCallable
+                                       : SlotKind::FixedCallable;
+              result.carriers[slot] =
+                  result.kinds[slot] == SlotKind::FixedCallable
+                      ? carriers.size()
+                      : 0;
+            }
+        }
       if (type.arguments[i].kind == Kind::FunctionSignature &&
           variance != RegionVariance::Covariant) {
         carriers.push_back(type);

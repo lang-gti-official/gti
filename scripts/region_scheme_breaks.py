@@ -255,7 +255,7 @@ brk('variance: content behind a writable `T*` is covariant', """type.erased.poin
 """)
 brk("variance: a callable's parameter is covariant", 'index == 0 || captured ? variance : flip(variance),', 'index == 0 || captured || BROKEN ? variance : flip(variance),')
 brk('variance: untyped storage is covariant', '    return {RegionVariance::Invariant, true};\n  }\n', '    return {BROKEN ? RegionVariance::Covariant : RegionVariance::Invariant, true};\n  }\n')
-brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed);', '                    held && (captured || BROKEN), scheme, changed);')
+brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed, signature || !captured);', '                    held && (captured || BROKEN), scheme, changed, signature || !captured);')
 brk('held: a function pointer keeps what it mentions', '    return {RegionVariance::Covariant, false};', '    return {RegionVariance::Covariant, BROKEN};')
 brk('held: a stored value is not kept', 'parameter.held || (held && variance != RegionVariance::Unused);', 'parameter.held || (held && !BROKEN && variance != RegionVariance::Unused);')
 # --- owned element storage
@@ -320,6 +320,12 @@ brk('body: an alias without arguments writes nothing', '              if (writes
 brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
 brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
 brk('body: a bound on a type parameter is lost', '  if (!bounds.empty())\n    throw', '  if (!BROKEN && !bounds.empty())\n    throw')
+
+brk('signature: a stored callable mention is lost', '(signature && variance != RegionVariance::Unused)', '(!BROKEN && signature && variance != RegionVariance::Unused)')
+
+
+brk('signature occurrence in a specialization pattern is lost',
+    'parameter.signature = true;', 'parameter.signature = !BROKEN;')
 
 
 def broken_sources():

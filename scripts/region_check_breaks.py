@@ -434,11 +434,11 @@ HEADER = 'src/compiler/regions/types.h'
 brk('callable: one for a single lifetime serves any', HEADER,
     '    if (to == boundRegion)\n      return false;', '    if (to == boundRegion)\n      return BROKEN;')
 brk('callable: behind `mut` any lifetime serves one', HEADER,
-    'return kind == SlotKind::Callable;', 'return BROKEN || kind == SlotKind::Callable;')
+    'return kind != SlotKind::FixedCallable;', 'return BROKEN || kind != SlotKind::FixedCallable;')
 brk('callable: two of its lifetimes need not be equal', HEADER,
-    '    relate(from, to);\n    relate(to, from);\n', '    if (!BROKEN)\n      relate(from, to);\n    relate(to, from);\n')
+    '    if (kind != SlotKind::ContravariantCallable)\n      relate(from, to);', '    if (!BROKEN && kind != SlotKind::ContravariantCallable)\n      relate(from, to);')
 brk('callable: two of its lifetimes need not be equal, the other way', HEADER,
-    '    relate(from, to);\n    relate(to, from);\n', '    relate(from, to);\n    if (!BROKEN)\n      relate(to, from);\n')
+    '    if (kind != SlotKind::CovariantCallable)\n      relate(to, from);', '    if (!BROKEN && kind != SlotKind::CovariantCallable)\n      relate(to, from);')
 brk('callable: nothing keeps one where another use can change it', TYPES,
     '  fixing.emplace(carrier, found);\n  return found;', '  fixing.emplace(carrier, found && !BROKEN);\n  return found && !BROKEN;')
 brk('callable: derived classes keep nothing', TYPES,
@@ -463,6 +463,16 @@ brk('callable: a result that nothing lends is `static`', TYPES,
     '      if (i == 0 && region == staticRegion)\n', '      if (!BROKEN && i == 0 && region == staticRegion)\n')
 brk('a row leaves out which lifetimes any callable can have', TYPES,
     "  part(signature.generic, 'g');", "  if (!BROKEN)\n    part(signature.generic, 'g');")
+
+brk('callable: generic signature-only holder slots are material', TYPES,
+    '            onlyInSignatures(*scheme, pattern.genericParameterId))',
+    '            !BROKEN && onlyInSignatures(*scheme, pattern.genericParameterId))')
+brk('callable: a material occurrence becomes a signature slot', TYPES,
+    'use.signature && !use.held &&', 'use.signature && (BROKEN || !use.held) &&')
+
+brk('callable: generic outside slots lose contravariance', TYPES,
+    '                      ? SlotKind::ContravariantCallable',
+    '                      ? (BROKEN ? SlotKind::Callable : SlotKind::ContravariantCallable)')
 
 
 def broken_sources():

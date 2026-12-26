@@ -597,7 +597,8 @@ private:
   [[nodiscard]] bool storesNothing(ClassId id) const;
   void solveVariance(const std::vector<RegionScheme *> &schemes);
   void visitVariance(const RegionType &type, RegionVariance variance, bool held,
-                     RegionScheme &scheme, bool &changed);
+                     RegionScheme &scheme, bool &changed,
+                     bool signature = false);
   Frame ownerFrame(RegionScheme &scheme, ClassId owner);
   void addLifetimes(const std::vector<GenericParameter> &parameters,
                     Frame &frame);
@@ -3198,6 +3199,27 @@ void SemanticVisitor::Impl::RegionSchemes::solveVariance(
     for (SchemeTypeParameter &parameter : scheme->typeParameters)
       parameter.variance = RegionVariance::Invariant;
   }
+  // A specialization such as C<R(A...)> names R and A in a callable
+  // signature even when the fields use them only through an erased target.
+  // This records occurrence, not permission to forget storage: `held`,
+  // polymorphic targets and mutable paths are checked separately.
+  for (RegionScheme *scheme : schemes) {
+    const std::function<void(const RegionType &, bool)> mentions =
+        [&](const RegionType &type, bool signature) {
+          if (type.erased.isAssociatedTypeProjection())
+            return;
+          if (signature && isParameter(type.erased))
+            for (SchemeTypeParameter &parameter : scheme->typeParameters)
+              if (parameter.id == type.erased.genericParameterId)
+                parameter.signature = true;
+          signature |= type.erased.kind == SemanticType::FunctionSignature ||
+                       type.erased.kind == SemanticType::NativeFunction;
+          for (const RegionType &argument : type.arguments)
+            mentions(argument, signature);
+        };
+    if (scheme->receiver)
+      mentions(*scheme->receiver, false);
+  }
   const auto solve = [&] {
     for (bool changed = true; changed;) {
       changed = false;
@@ -3223,7 +3245,7 @@ void SemanticVisitor::Impl::RegionSchemes::solveVariance(
 
 void SemanticVisitor::Impl::RegionSchemes::visitVariance(
     const RegionType &type, RegionVariance variance, bool held,
-    RegionScheme &scheme, bool &changed) {
+    RegionScheme &scheme, bool &changed, bool signature) {
   const auto use = [&](SchemeRegion region, RegionVariance at) {
     RegionVariance &recorded = scheme.regions[region].variance;
     const RegionVariance joined = strictest(recorded, at);
@@ -3232,7 +3254,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
   };
   const auto nested = [&](RegionVariance at) {
     for (const RegionType &argument : type.arguments)
-      visitVariance(argument, at, held, scheme, changed);
+      visitVariance(argument, at, held, scheme, changed, signature);
   };
   constexpr RegionVariance fixed = RegionVariance::Invariant;
   switch (type.erased.kind) {
@@ -3290,9 +3312,14 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
         const RegionVariance joined = strictest(parameter.variance, variance);
         const bool keeps =
             parameter.held || (held && variance != RegionVariance::Unused);
-        changed |= joined != parameter.variance || keeps != parameter.held;
+        const bool mentioned =
+            parameter.signature ||
+            (signature && variance != RegionVariance::Unused);
+        changed |= joined != parameter.variance || keeps != parameter.held ||
+                   mentioned != parameter.signature;
         parameter.variance = joined;
         parameter.held = keeps;
+        parameter.signature = mentioned;
       }
     return;
   }
@@ -3304,7 +3331,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
                             index > type.erased.lambdaParameterCount;
       visitVariance(type.arguments[index],
                     index == 0 || captured ? variance : flip(variance),
-                    held && captured, scheme, changed);
+                    held && captured, scheme, changed, signature || !captured);
     }
     for (const SchemeRegion region : type.regions)
       use(region, variance);
@@ -3352,7 +3379,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
         (!solving.empty() || (held && variance == RegionVariance::Covariant)))
       continue;
     visitVariance(found->second, at(parameter.variance), held && parameter.held,
-                  scheme, changed);
+                  scheme, changed, signature || parameter.signature);
   }
 }
 

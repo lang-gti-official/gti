@@ -2854,6 +2854,112 @@ int main() { return 0; }
                 {"v_unbacked", accepted}});
 }
 
+// A generic holder whose type parameter occurs only inside a callable field
+// retains the callable's per-call slots rather than its arguments' borrows.
+GTI_UNIT_TEST(region_check_generic_callable_holder) {
+  return check("generic callable holder", R"(
+import std.functional;
+import std.utility;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+class Runner<X> {
+  std::function<int(X)> f;
+public:
+  Runner(std::function<int(X)> f) : f(std::move(f)) {}
+  int go(X x) { return this.f(x); }
+};
+int run() {
+  std::function<int(V<_>)> f{read};
+  Runner<V<_>> r{std::move(f)};
+  { int k = 1; int a = r.go(V(k)); }
+  int j = 2;
+  return r.go(V(j));
+}
+int main() { return run(); }
+)",
+               {{"run", accepted}});
+}
+
+// Material fields, explicit outside slots and a generic result tied to its
+// input keep their lifetimes even beside a stored callable.
+GTI_UNIT_TEST(region_check_generic_callable_holder_rejections) {
+  return check("generic callable holder rejections", R"(
+import std.functional;
+import std.vector;
+import std.utility;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int seven = 7;
+int read(V<_> v) { return v.n; }
+int fixed(V<static> v) { return v.n; }
+class Runner<X> {
+  std::function<int(X)> f;
+public:
+  Runner(std::function<int(X)> f) : f(std::move(f)) {}
+  int go(X x) { return this.f(x); }
+};
+class Mixed<X> {
+  std::function<int(X)> f;
+public:
+  mut X kept;
+  Mixed(std::function<int(X)> f, X kept) : f(std::move(f)), kept(kept) {}
+  int go(X x) { return this.f(x); }
+};
+class Patterned<int(X)> {
+public:
+  std::function<int(X)> f;
+  mut X kept;
+  Patterned(std::function<int(X)> f, X kept) : f(std::move(f)), kept(kept) {}
+};
+int patternedHolder() {
+  std::function<int(V<_>)> f{read};
+  mut Patterned<int(V<_>)> r{std::move(f), V(seven)};
+  { int k = 1; r.kept = V(k); }
+  return r.kept.n;
+}
+class DelayedMixed<std::vector_element X> {
+  std::function<int(X)> f;
+public:
+  mut std::vector<X> kept{};
+  DelayedMixed(std::function<int(X)> f) : f(std::move(f)) {}
+  void put(X value) mut { this.kept.push_back(std::move(value)); }
+};
+int delayedMixedHolder() {
+  std::function<int(V<_>)> f{read};
+  mut DelayedMixed<V<_>> r{std::move(f)};
+  { int k = 1; r.put(V(k)); }
+  return r.kept[0].n;
+}
+int fixedHolder() {
+  std::function<int(V<static>)> f{fixed};
+  Runner<V<static>> r{std::move(f)};
+  int k = 1;
+  return r.go(V(k));
+}
+int mixedHolder() {
+  std::function<int(V<_>)> f{read};
+  mut Mixed<V<_>> r{std::move(f), V(seven)};
+  { int k = 1; r.kept = V(k); }
+  return r.kept.n;
+}
+Runner<X> narrowed<X>(Runner<X> r, X value) { return std::move(r); }
+int narrowedHolder() {
+  std::function<int(V<_>)> f{read};
+  Runner<V<_>> r{std::move(f)};
+  int outer = 1;
+  auto next = narrowed(std::move(r), V(outer));
+  { int inner = 2; int a = next.go(V(inner)); }
+  return next.go(V(outer));
+}
+int main() { return 0; }
+)",
+               {{"fixedHolder", rejected},
+                {"mixedHolder", rejected},
+                {"narrowedHolder", rejected},
+                {"delayedMixedHolder", rejected},
+                {"patternedHolder", rejected}},
+               {}, {}, true);
+}
+
 // The same through generic code, containers and closures. A generic body that
 // calls its argument with its own local needs one for any lifetime.
 GTI_UNIT_TEST(region_check_callables_in_generic_code) {
@@ -6389,6 +6495,11 @@ void result<lifetime a, lifetime b>(mut G<V<a>>& d, G<V<b>> s) {
 void parameter<lifetime a, lifetime b>(mut P<V<a>>& d, P<V<b>> s) {
   d = std::move(s);
 }
+void parameterAllowed<lifetime a, lifetime b>(mut P<V<a>>& d, P<V<b>> s)
+    requires outlives<a, b> { d = std::move(s); }
+void resultAllowed<lifetime a, lifetime b>(mut G<V<a>>& d, G<V<b>> s)
+    requires outlives<b, a> { d = std::move(s); }
+
 void nested<lifetime a, lifetime b>(mut H<V<a>>& d, H<V<b>> s) {
   d = std::move(s);
 }
@@ -6417,6 +6528,8 @@ int main() { return 0; }
 )",
                {{"result", rejected, "'b' must outlive"},
                 {"parameter", rejected, "'a' must outlive"},
+                {"parameterAllowed", accepted},
+                {"resultAllowed", accepted},
                 {"nested", rejected, "'b' must outlive"},
                 {"both", rejected, "'b' must outlive"},
                 {"owning", rejected, "'b' must outlive"},

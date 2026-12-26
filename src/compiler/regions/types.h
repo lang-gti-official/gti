@@ -35,7 +35,15 @@ inline constexpr Region boundRegion = ~Region{0};
 // whose slots are bound can be used where lifetimes from outside are named, if
 // the place takes it as a whole (`Callable`). Behind a `mut` reference both
 // sides have to be the same (`FixedCallable`).
-enum class SlotKind : std::uint8_t { Value, Callable, FixedCallable };
+enum class SlotKind : std::uint8_t {
+  Value,
+  Callable,
+  FixedCallable,
+  // A generic parameter mentioned only through signatures keeps its declared
+  // variance when both values name outside lifetimes.
+  CovariantCallable,
+  ContravariantCallable
+};
 
 // A concrete type and the region in each of its slots.
 struct Typed {
@@ -252,9 +260,11 @@ public:
     if (to == boundRegion)
       return false;
     if (from == boundRegion)
-      return kind == SlotKind::Callable;
-    relate(from, to);
-    relate(to, from);
+      return kind != SlotKind::FixedCallable;
+    if (kind != SlotKind::ContravariantCallable)
+      relate(from, to);
+    if (kind != SlotKind::CovariantCallable)
+      relate(to, from);
     return true;
   }
   template <class Relate, class Callable>

@@ -158,6 +158,11 @@ struct SchemeTypeParameter {
   // arguments of an erased callable, only signatures mention the parameter: a
   // Bound region that substitution puts in it is fresh at each method call.
   bool held = false;
+  // A specialization pattern or stored member mentions this parameter through
+  // a callable signature, transitively through classes, bases and payloads.
+  // With !held this distinguishes signature-only slots from unused or opaque
+  // ones.
+  bool signature = false;
 
   friend bool operator==(const SchemeTypeParameter &,
                          const SchemeTypeParameter &) = default;
