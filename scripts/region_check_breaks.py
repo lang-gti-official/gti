@@ -447,6 +447,11 @@ brk("a lifetime in a specialization's pattern is not the object's", TYPES,
     '      if (BROKEN || !substitution.regions.contains(region)) {')
 
 
+brk('suggestion: a discarded relation still changes the signature', CHECK,
+    '      if (uncertainEdits.contains(key)) {',
+    '      if (!BROKEN && uncertainEdits.contains(key)) {')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

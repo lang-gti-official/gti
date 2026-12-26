@@ -216,6 +216,9 @@ private:
   // All that a body with such an error puts into the slots of its result, also
   // where the signature allows it: a new name must not lose that.
   std::map<Key, std::vector<SuggestionNeed>> resultNeeds;
+  // The precomputed edit depends on the complete set of missing relations.
+  // A surviving error alone cannot justify edits for the discarded ones.
+  std::set<Key> uncertainEdits;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   std::map<Key, BodyWrites> writes;
@@ -285,6 +288,8 @@ private:
       if (i >= known->second.size() || !known->second[i] ||
           !provable.contains(*known->second[i]))
         certain.push_back(std::move(report.errors[i]));
+    if (certain.size() != report.errors.size())
+      uncertainEdits.insert(key);
     report.errors = std::move(certain);
     if (!report.errors.empty())
       return;
@@ -710,6 +715,7 @@ private:
       report.instructions = body.instructionCount();
     }
     report.errors.clear();
+    uncertainEdits.erase(key);
 
     auto start = Clock::now();
     const GeneratedBody generated =
@@ -828,6 +834,9 @@ private:
         !report.verification) {
       report.unsupported.clear();
       report.inferred.clear();
+      // Reconstructing a result slot below also inspects the original body.
+      if (certain.size() != report.errors.size())
+        uncertainEdits.insert(key);
       report.errors = std::move(certain);
       about = std::move(certainAbout);
     }
@@ -1424,6 +1433,11 @@ private:
     for (auto &[key, report] : reports) {
       if (report.verdict != RegionVerdict::Rejected)
         continue;
+      if (uncertainEdits.contains(key)) {
+        report.suggestion = LifetimeSuggestion{
+            .none = "a lifetime requirement depends on an uncovered callee"};
+        continue;
+      }
       std::vector<SuggestionNeed> needs;
       const auto &found = errorNeeds[key];
       const auto &about = errorRelations[key];
