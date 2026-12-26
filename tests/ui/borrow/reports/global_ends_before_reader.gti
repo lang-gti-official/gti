@@ -1,0 +1,19 @@
+// RFC 0021: Globals end in reverse order. The destructor of the first one reads text of the second, which ended before.
+import std.io;
+import std.string;
+import std.string_view;
+
+class Reporter {
+  mut std::string_view seen;
+public:
+  Reporter(std::string_view seen) : seen(seen) {}
+  void set(std::string_view next) mut { this.seen = next; }
+  ~Reporter() { std::println(this.seen); }
+};
+mut Reporter reporter = Reporter("");
+std::string text = "a text that is long enough for the heap";
+
+int main() {
+  reporter.set(text.view());  //~ ERROR GTI-S2045
+  return 0;
+}

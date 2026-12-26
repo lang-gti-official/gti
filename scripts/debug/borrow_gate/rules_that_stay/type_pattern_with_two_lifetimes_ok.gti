@@ -1,0 +1,5 @@
+struct Callback<R&<environment>(R&<environment>), lifetime environment> { R&<environment> value; Callback(R&<environment> input) : value(input) {} };
+void take<lifetime a>(Callback<int&<a>(int&<a>), a> input) {}
+int main() {
+  return 0;
+}

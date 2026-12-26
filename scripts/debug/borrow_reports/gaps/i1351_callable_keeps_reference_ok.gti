@@ -1,0 +1,24 @@
+// #1351: The types name the lifetime, and the owner outlives what keeps the borrow.
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+struct View<lifetime a> { int&<a> r; View(int&<a> r) : r(r) {} };
+struct Owned<lifetime a> { mut std::move_only_function<void(int&<a>)> keep{}; Owned() = default; };
+void fill<lifetime a>(mut Owned<a>& owned, std::shared_ptr<std::ref_cell<std::vector<View<a>>>>& kept) {
+  owned.keep = std::move_only_function<void(int&<a>)>([target = kept.clone()](int&<a> x) -> void { target->borrow_mut()->push_back(View<a>(x)); });
+}
+int main() {
+  mut std::vector<int> o{}; o.push_back(41);
+  auto kept = std::make_shared<std::ref_cell<std::vector<View<_>>>>(std::vector<View<_>>());
+  mut Owned<_> owned{};
+  fill(owned, kept);
+  {
+    owned.keep(o[0u64]);
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  auto values = kept->borrow();
+  return values->at(0u64).r - 41;
+}

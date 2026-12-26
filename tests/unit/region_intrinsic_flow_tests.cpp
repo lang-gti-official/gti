@@ -1,6 +1,7 @@
 // RFC 0021: what the borrow flow of an intrinsic adds to its signature. Each
 // stated flow is applied to types written in a program.
 #include "gti/frontend.h"
+#include "gti/region_check.h"
 #include "gti/region_intrinsic_flow.h"
 #include "gti/semantic_analyzer.h"
 #include "unit_test.h"
@@ -569,5 +570,105 @@ GTI_UNIT_TEST(region_intrinsic_thread_spawn) {
         });
   if (declarations.size() != 2 || declarations[0] == declarations[1])
     ++failures;
+  return failures;
+}
+
+// Procedural services copy text into evaluation-owned storage. An input's
+// lifetime must never supply the text result or be retained by the service.
+GTI_UNIT_TEST(region_intrinsic_procedural_text) {
+  int failures = 0;
+  for (const IntrinsicKind kind :
+       {IntrinsicKind::SyntaxText, IntrinsicKind::SyntaxKind,
+        IntrinsicKind::SyntaxRawText, IntrinsicKind::SyntaxStringValue,
+        IntrinsicKind::MacroPackageName, IntrinsicKind::MacroFileContents,
+        IntrinsicKind::MacroFilePath}) {
+    failures += withFlow(
+        "import std.string_view;\n"
+        "std::string_view sample(std::string_view input) { return input; }\n",
+        kind, [](const IntrinsicFlow &flow, const IntrinsicUse &use) {
+          std::vector<SchemeRegion> results;
+          const std::function<void(const RegionType &)> visit =
+              [&](const RegionType &type) {
+                results.insert(results.end(), type.regions.begin(),
+                               type.regions.end());
+                for (const auto &argument : type.arguments)
+                  visit(argument);
+              };
+          visit(use.result);
+          return !flow.incomplete &&
+                 flow.basis == IntrinsicFlow::Basis::Operation &&
+                 !flow.declaration && !results.empty() &&
+                 std::ranges::all_of(
+                     results,
+                     [&](SchemeRegion region) {
+                       return std::ranges::any_of(
+                           flow.relations, [&](const SchemeOutlives &relation) {
+                             return relation.longer ==
+                                        SchemeOutlives::Term{
+                                            staticSchemeRegion} &&
+                                    relation.shorter == region;
+                           });
+                     }) &&
+                 flow.relations.size() == results.size();
+        });
+  }
+  failures +=
+      withFlow("int sample() { return 0; }\n", IntrinsicKind::SourceLine,
+               [](const IntrinsicFlow &flow, const IntrinsicUse &) {
+                 return !flow.incomplete &&
+                        flow.basis == IntrinsicFlow::Basis::Folded &&
+                        flow.relations.empty();
+               });
+  return failures;
+}
+
+// A copied result does not excuse reading an invalidated borrowed input.
+GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
+  int failures = 0;
+  for (const bool invalid : {false, true}) {
+    const std::string write = "  text = \"changed\";\n";
+    const std::string borrow = "  std::string_view& observed = text;\n";
+    const std::string source =
+        "import std.syntax;\nimport std.string_view;\n"
+        "consteval std::syntax::tokens to_tokens(std::string_view input, "
+        "std::syntax::span at) {\n"
+        "  mut std::string_view text = input;\n" +
+        (invalid ? borrow + write : write + borrow) +
+        "  return std::syntax::literal(observed, at);\n}\n"
+        "int main() { return 0; }\n";
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    bool checked = false;
+    FrontendOptions options;
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      const auto report = checkRegions(hir, mir, schemes);
+      for (const auto &body : report.bodies) {
+        if (body.name != "to_tokens")
+          continue;
+        checked = body.verdict ==
+                  (invalid ? RegionVerdict::Rejected : RegionVerdict::Accepted);
+        if (invalid)
+          checked = checked &&
+                    std::ranges::any_of(
+                        body.errors, [](const RegionCheckError &error) {
+                          return error.kind == "written-while-borrowed" &&
+                                 error.source && error.borrow &&
+                                 error.source->line == 6 &&
+                                 error.borrow->line == 5 &&
+                                 error.source->source == error.borrow->source;
+                        });
+      }
+    };
+    const auto result = Frontend(options).analyze(
+        "procedural_read.gti", source, {root / "prelude.gti"}, {}, {root});
+    if (!result.canGenerateCode() || !checked) {
+      std::cerr << "procedural input read " << invalid << " was not proved\n";
+      ++failures;
+    }
+  }
   return failures;
 }

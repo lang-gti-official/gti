@@ -1,0 +1,7 @@
+import std.async;
+import std.string;
+async int size(std::string_view text) { await std::async::yield_now(); return int(text.size()); }
+async int all() { mut std::async::task_group<int> group{}; { std::string owner{"abc"}; group.spawn(size(owner.view())); } await group; return 0; }
+int main() {
+  return 0;
+}

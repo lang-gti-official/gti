@@ -1,0 +1,13 @@
+// Valid.
+import std.functional;
+import std.string;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+V<a> same<lifetime a>(V<a> v) { return v; }
+int main() {
+  mut int k = 1;
+  std::function_ptr<V<_>(V<_>)> f{same};
+  V<_> kept = f(V<_>(k));
+  int seen = kept.n;
+  k = 2;
+  return seen;
+}

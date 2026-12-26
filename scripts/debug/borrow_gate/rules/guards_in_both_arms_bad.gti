@@ -1,0 +1,8 @@
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+class Reads<lifetime a> { public: int&<a> owner; Reads(int&<a> v) : owner(v) {} ~Reads() { int n = this.owner; } };
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<_>> list{}; list.push_back(View<_>(x)); return list; }
+std::vector<View<a>> both<lifetime a>(mut int&<a> x) { return yes() ? list_of(Guard<_>(x).owner) : list_of(Guard<_>(x).owner); }
+int main() { return 0; }

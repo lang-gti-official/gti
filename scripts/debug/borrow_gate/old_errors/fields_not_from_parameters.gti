@@ -1,0 +1,13 @@
+int zero = 0;
+
+class Pair {
+public:
+  int& a;
+  int& b;
+  Pair(int& unused) : a(zero), b(zero) {}
+};
+
+int main() {
+  int one = 1;
+  return Pair(one).a;
+}

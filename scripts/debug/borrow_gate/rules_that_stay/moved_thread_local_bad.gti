@@ -1,0 +1,8 @@
+import std.utility;
+class Res { int id; public: Res(int v) : id(v) {} Res(Res& o) = delete; Res(Res&& o) = default; ~Res() {} int read() { return this.id; } };
+int eat(Res r) { return r.read(); }
+thread_local mut Res kept{1};
+int take() { return eat(std::move(kept)); }
+int main() {
+  return take() - 1;
+}

@@ -1,0 +1,26 @@
+// #1511: A restored object gets a lifetime that nothing ties to the one it was made with.
+import std.functional;
+import std.memory;
+import std.string;
+class Writer<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Writer(std::string_view<a> text) : text(text) {}
+  void put(std::string_view<a> next) mut { this.text = next; }
+  std::string_view<a> text_of() { return this.text; }
+};
+mut Writer<a>&<e> restore<lifetime e, lifetime a>(mut std::erased_object&<e> object) {
+  unsafe { return std::restore_mut<Writer<a>>(object); }
+}
+std::string_view<static> widen(std::string_view text) {
+  mut Writer<static> writer{"none"};
+  mut std::erased_object& object = std::erase_mut(writer);
+  unsafe { restore(object).put(text); return restore(object).text_of(); }
+}
+int main() {
+  std::function_ptr<std::string_view<static>(std::string_view)> call{widen};
+  mut std::string_view<static> kept = "none";
+  { std::string text{"a text that is long enough to be on the heap"}; kept = call(text.view()); }
+  std::string other{"another text that takes over the same memory"};
+  return kept == "a text that is long enough to be on the heap" ? 0 : 1;
+}

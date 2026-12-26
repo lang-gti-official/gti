@@ -1,0 +1,8 @@
+// RFC 0021: The right side of `&&` keeps a view of a temporary.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+bool keep(mut std::string_view& into, std::string_view from) { into = from; return true; }
+int main() { std::string base = long_text(); mut std::string_view v = base.view(); bool b = yes() && keep(v, long_text().view()); return int(v.size()) - 36 + (b ? 0 : 1); }  //~ ERROR GTI-S2045

@@ -1,0 +1,30 @@
+// #1530: A result without a written lifetime, or with a wrong one, borrows an owner that stores a reference.
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut std::vector<int> own{};
+  mut std::string text;
+  Ref(int&<a> item) : item(item), text(std::string("own text")) { this.own.push_back(4); }
+};
+std::string_view get<T>(Ref& k, T& other) { return k.text.view(); }
+void take(Ref k) {}
+int main() {
+int z = 9;
+std::string zo{"zz"};
+std::string_view zt = zo.view();
+int n = 1;
+mut std::string owner{"a  name"};
+mut Ref<_> k = Ref<_>(n);
+std::string_view out = get(k, z);
+take(std::move(k));
+return int(out.size());
+}

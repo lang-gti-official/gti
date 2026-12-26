@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Only completed, failing region cases are evidence that a mutation was detected."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import region_check_breaks as checker
+import region_scheme_breaks as schemes
+
+
+class RegionBreakTest(unittest.TestCase):
+    def check_both(self, result, expected):
+        for module in (checker, schemes):
+            with self.subTest(module=module.__name__), \
+                    mock.patch.object(checker, "order", ["region_case"]), \
+                    mock.patch.object(subprocess, "run") as run:
+                if isinstance(result, Exception):
+                    run.side_effect = result
+                else:
+                    run.return_value = result
+                if expected is None:
+                    with self.assertRaisesRegex(RuntimeError, "region_case"):
+                        module.caught_by("unit", ["region_case"], 1)
+                else:
+                    self.assertEqual(module.caught_by("unit", ["region_case"], 1), expected)
+
+    def test_normal_return(self):
+        self.check_both(subprocess.CompletedProcess([], 0, b"PASS region_case\n"), [])
+        # A case can return a count of failures.
+        self.check_both(subprocess.CompletedProcess([], 3, b"detail\nFAIL region_case\n"),
+                        ["region_case"])
+
+    def test_incomplete_runs(self):
+        self.check_both(subprocess.TimeoutExpired("unit", 30), None)
+        for code, output in ((-11, b""), (127, b"missing library"), (1, b""),
+                             (2, b"unknown case"), (77, b"FAIL region_case"),
+                             (1, b"FAIL other_case"), (0, b"FAIL region_case"),
+                             (1, b"PASS region_case"), (0, b"")):
+            with self.subTest(status=code, output=output):
+                self.check_both(subprocess.CompletedProcess([], code, output), None)
+
+    def test_first_witness_after_complete_baseline(self):
+        cases = ["region_algebra_join", "region_scheme_fixed_point"]
+        with mock.patch.object(schemes, "fails", return_value=True) as run:
+            self.assertEqual(schemes.caught_by("unit", cases, 0), cases)
+            self.assertEqual(run.call_count, 2)
+        with mock.patch.object(schemes, "fails", side_effect=[True, AssertionError]) as run:
+            self.assertEqual(schemes.caught_by("unit", cases, 1), cases[:1])
+            run.assert_called_once_with("unit", cases[0], 1)
+        with mock.patch.object(schemes, "fails", side_effect=[False, True]):
+            self.assertEqual(schemes.caught_by("unit", cases, 1), cases[1:])
+
+    def test_qualification_needs_every_break(self):
+        for caught, strict, expected in (([], False, 1), (["case"], True, 0),
+                                         ([schemes.NOTHING_YET + "known"], False, 0),
+                                         ([schemes.NOTHING_YET + "known"], True, 1)):
+            args = ["breaks", "--build", ".", "--only", "1"]
+            if strict:
+                args.append("--strict")
+            with self.subTest(caught=caught, strict=strict), redirect_stdout(StringIO()), \
+                    mock.patch.object(sys, "argv", args), mock.patch.object(schemes, "build"), \
+                    mock.patch.object(schemes, "caught_by", side_effect=[[], caught]):
+                self.assertEqual(schemes.main(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,27 @@
+// #1422: The list is borrowed for as long as its own elements borrow, so it can never be destroyed.
+import std.vector;
+import std.string;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+interface Bin { int flush() mut; };
+class Sink<lifetime a> : public Bin {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+int main() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  mut std::vector<Guard<_>> out{};
+  {
+    mut Sink<_> b{out, xs[0u64]};
+    int d = b.flush();
+  }
+  return 0;
+}

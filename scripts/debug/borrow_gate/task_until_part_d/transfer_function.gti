@@ -1,0 +1,10 @@
+// Nothing is written for the task, which reads as `static` until part D.
+import std.async;
+import std.functional;
+import std.utility;
+
+void f() {
+  std::transfer_function<std::task<int>()> call = std::transfer_function<std::task<int>()>(async [n = 5]() -> int { await std::async::yield_now(); return n; });
+}
+
+int main() { f(); return 0; }

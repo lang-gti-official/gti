@@ -1,0 +1,4 @@
+void take(int& r) {}
+int main() {
+  return 0;
+}

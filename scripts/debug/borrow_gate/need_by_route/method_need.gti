@@ -1,0 +1,11 @@
+import std.string;
+import std.utility;
+import std.functional;
+import std.vector;
+import std.optional;
+import std.memory;
+class V<lifetime a> { public: std::string&<a> n; V(std::string&<a> n) : n(n) {} };
+void take<T>(T x) {}
+class M<lifetime a> { public: V<a> v; M(V<a> v) : v(v) {} void go() { take<V<static>>(this.v); } };
+void f<lifetime a, lifetime b>(V<a> x, V<b> y) { M m{y}; m.go(); }
+int main() { return 0; }

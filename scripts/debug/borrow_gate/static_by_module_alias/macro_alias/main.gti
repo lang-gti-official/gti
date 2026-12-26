@@ -1,0 +1,7 @@
+import "m.gti";
+import std.vector;
+import "mac.gti";
+using S = V<static>;
+int is<T>(T x) { return 0; }
+void f<lifetime b>(V<b> y) { int k = pass!({ is<S>(y) }); }
+int main() { return 0; }

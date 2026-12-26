@@ -1,0 +1,15 @@
+import std.functional;
+import std.string;
+import std.string_view;
+class Say {
+public:
+  std::string_view text;
+  Say(std::string_view text) : text(text) {}
+  std::string_view operator()() { return this.text; }
+};
+int main() {
+  std::string s = "a";
+  Say say{s.view()};
+  std::function_ref<std::string_view()> call{say};
+  return int(call().size()) - 1;
+}

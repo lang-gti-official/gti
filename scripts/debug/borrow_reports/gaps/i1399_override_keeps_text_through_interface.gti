@@ -1,0 +1,37 @@
+// #1399: The same, called through the interface.
+import std.string;
+import std.string_view;
+import std.vector;
+
+class View {
+public:
+  std::string_view text;
+  View(std::string_view text) : text(text) {}
+};
+
+interface Taker {
+  void take(View view) mut;
+  bool same();
+};
+
+class Holder : public Taker {
+  mut std::vector<View> kept{};
+public:
+  Holder() = default;
+  void take(View view) mut override {
+    this.kept.push_back(view);
+  }
+  bool same() override { return this.kept[0u64].text == "a text long enough for the heap, yes"; }
+};
+
+void feed(mut Taker& taker, View view) { taker.take(view); }
+
+int main() {
+  mut Holder holder{};
+  {
+    std::string owner = std::string("a text long enough for the heap, yes");
+    feed(holder, View(owner.view()));
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return holder.same() ? 0 : 1;
+}

@@ -1,0 +1,12 @@
+import "asset.gti";
+
+constexpr int chosen() { return number!({"index.txt"}); }
+
+int constant() {
+  mut int[2] items = {1, 2};
+  int& first = items[0];
+  items[chosen()] = 5;
+  return first;
+}
+
+int main() { return constant() - 1; }

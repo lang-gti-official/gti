@@ -1,0 +1,13 @@
+// #1304: The caller's own text is stored.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.vector;
+enum class V { none, r(std::string_view t) };
+void f(mut std::vector<V>& o, std::string_view s) { o.push_back(V::r(s)); }
+int main() {
+  std::string z = std::string("0123456789");
+  mut std::vector<V> o{};
+  f(o, z.view());
+  return int(o.size()) - 1;
+}

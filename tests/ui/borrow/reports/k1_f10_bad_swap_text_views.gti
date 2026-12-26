@@ -1,0 +1,9 @@
+// RFC 0021: A text view of an inner scope's local is swapped into one that outlives it.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int main() { std::string outer = long_text(); mut std::string_view keep = outer.view(); { std::string local = other_text(); mut std::string_view inner = local.view(); std::swap(keep, inner); } return int(keep.size()) - 68; }  //~ ERROR GTI-S2017

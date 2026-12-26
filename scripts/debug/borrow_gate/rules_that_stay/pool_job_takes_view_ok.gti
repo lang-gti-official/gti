@@ -1,0 +1,14 @@
+//@ execution-profile: concurrent
+import std.io;
+import std.string;
+import std.string_view;
+import std.thread;
+import std.async;
+import std.async.pool;
+
+int main() {
+  mut std::string local{"a text that is far too long to be kept inside the string itself"};
+  mut auto workers = std::async::pool::start(uint32_t(1)).value();
+  [[discard]] workers.spawn(async [](std::string text) -> void { std::println(text.view()); }, std::move(local));
+  return 0;
+}

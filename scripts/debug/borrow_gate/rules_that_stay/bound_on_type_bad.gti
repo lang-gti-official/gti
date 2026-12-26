@@ -1,0 +1,5 @@
+void need<T>() requires outlives<T, static> {}
+void relay<T>(T& input) { need<T>(); }
+int main() {
+  int a = 1; relay(a); return 0;
+}
