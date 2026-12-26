@@ -1,0 +1,59 @@
+// A function returns a reference to an object's own storage, and the caller makes and stores the view.
+// Changing or clearing the owner first is refused.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Pair<lifetime a> {
+public:
+  mut int count;
+  int&<a> other;
+  Pair(int count, int&<a> other) : count(count), other(other) {}
+};
+
+class Box<lifetime a> {
+public:
+  mut Pair<a> pair;
+  Box(Pair<a> pair) : pair(std::move(pair)) {}
+};
+
+int& own_ref(Pair& p) {
+  return p.count;
+}
+
+int local_owner() {
+  int far = 3;
+  mut Pair<_> owner{4, far};
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(own_ref(owner)));
+  owner.count = 9;  //~ ERROR GTI-S2017
+  return out[0u64].value - 4;
+}
+
+int list_element() {
+  int far = 3;
+  mut std::vector<Pair<_>> owner{};
+  owner.push_back(Pair<_>(4, far));
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(own_ref(owner[0u64])));
+  owner.clear();  //~ ERROR GTI-S2017
+  return out[0u64].value - 4;
+}
+
+int field_owner() {
+  int far = 3;
+  mut Box<_> owner{Pair<_>(4, far)};
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(own_ref(owner.pair)));
+  owner.pair.count = 9;  //~ ERROR GTI-S2017
+  return out[0u64].value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

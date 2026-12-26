@@ -1,0 +1,71 @@
+// A container made through a `mut` reference may be a local whose elements have destructors.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int set(mut int& value, int next) {
+  value = next;
+  return 0;
+}
+class Bag {
+  mut std::vector<Guard> items;
+public:
+  Bag(std::vector<Guard> items) : items(std::move(items)) {}
+  int count() { return int(this.items.size()); }
+};
+
+int from_a_parameter(mut int& n) {
+  std::vector<Guard> items = guards(n);
+  int count = int(items.size());
+  return count;
+}
+int then_written(mut int& n) {
+  mut int count = 0;
+  {
+    std::vector<Guard> items = guards(n);
+    count = int(items.size());
+  }
+  return count + set(n, 2);
+}
+int moved_on(mut int& n) {
+  std::vector<Guard> items = guards(n);
+  std::vector<Guard> later = std::move(items);
+  return int(later.size());
+}
+std::vector<Guard> pass(std::vector<Guard> items) { return items; }
+int relayed(mut int& n) {
+  std::vector<Guard> items = pass(guards(n));
+  return int(items.size()) + n - n;
+}
+int from_a_local() {
+  mut int n = 3;
+  mut int& again = n;
+  Bag bag = Bag(guards(again));
+  return bag.count();
+}
+
+int main() {
+  mut int n = 1;
+  int first = from_a_parameter(n);
+  int second = then_written(n);
+  int third = moved_on(n);
+  int fourth = relayed(n);
+  int fifth = from_a_local();
+  return first + second + third + fourth + fifth == 5 && n == 2 &&
+                 observed == 1 + 1 + 2 + 2 + 3
+             ? 0
+             : 1;
+}

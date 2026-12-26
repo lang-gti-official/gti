@@ -1,0 +1,48 @@
+// A generic result keeps the owners of what its type argument holds borrowed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+std::vector<T> passed<T>(std::vector<T> items, int& count)
+    requires std::vector_element<T> {
+  int read = count;
+  return items;
+}
+std::vector<T> either<T>(std::vector<T> left, std::vector<T> right, bool first)
+    requires std::vector_element<T> {
+  if (first) {
+    return left;
+  }
+  return right;
+}
+
+int one() {
+  mut int kept = 4;
+  std::vector<Guard> items = passed(guards(kept), 3);
+  kept = 5;  //~ ERROR GTI-S2017
+  return items[0u64].get();
+}
+int two() {
+  int left = 4;
+  mut int right = 5;
+  std::vector<Guard> items = either(guards(left), guards(right), true);
+  right = 6;  //~ ERROR GTI-S2017
+  return items[0u64].get();
+}
+
+int main() { return one() + two(); }

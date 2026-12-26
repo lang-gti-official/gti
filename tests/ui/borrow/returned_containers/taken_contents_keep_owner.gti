@@ -1,0 +1,105 @@
+// A container a callee takes out of caller storage by swap, exchange or clone keeps the element owners borrowed.
+import std.optional;
+import std.utility;
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> swap_out<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v) {
+  mut std::vector<Plain<a>> r{};
+  std::swap(r, v[0u64]);
+  return r;
+}
+
+std::vector<Plain<a>> exchange_back<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v) {
+  return std::exchange(v.back(), std::vector<Plain<a>>());
+}
+
+std::vector<Plain<a>> exchange_out<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v) {
+  return std::exchange(v[0u64], std::vector<Plain<a>>());
+}
+
+std::vector<Plain<a>> exchange_clone<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v) {
+  std::vector<Plain<a>> got = std::exchange(v[0u64], std::vector<Plain<a>>());
+  return got.clone();
+}
+
+std::vector<Plain<a>> swap_optional<lifetime a>(mut std::optional<std::vector<Plain<a>>>& o) {
+  mut std::vector<Plain<a>> r{};
+  std::swap(r, o.value());
+  return r;
+}
+
+int swapped() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain<_>> t{};
+  t.push_back(Plain<_>(owner[0u64]));
+  mut std::vector<std::vector<Plain<_>>> v{};
+  v.push_back(std::move(t));
+  auto r = swap_out(v);
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return r[0u64].get() - 41;
+}
+
+int exchanged_back() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain<_>> t{};
+  t.push_back(Plain<_>(owner[0u64]));
+  mut std::vector<std::vector<Plain<_>>> v{};
+  v.push_back(std::move(t));
+  auto r = exchange_back(v);
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return r[0u64].get() - 41;
+}
+
+int exchanged() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain<_>> t{};
+  t.push_back(Plain<_>(owner[0u64]));
+  mut std::vector<std::vector<Plain<_>>> v{};
+  v.push_back(std::move(t));
+  auto r = exchange_out(v);
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return r[0u64].get() - 41;
+}
+
+int cloned() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain<_>> t{};
+  t.push_back(Plain<_>(owner[0u64]));
+  mut std::vector<std::vector<Plain<_>>> v{};
+  v.push_back(std::move(t));
+  auto r = exchange_clone(v);
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return r[0u64].get() - 41;
+}
+
+int optional_swapped() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain<_>> t{};
+  t.push_back(Plain<_>(owner[0u64]));
+  mut std::optional<std::vector<Plain<_>>> o{std::move(t)};
+  auto r = swap_optional(o);
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return r[0u64].get() - 41;
+}
+
+int main() {
+  return swapped() + exchanged_back() + exchanged() + cloned() +
+         optional_swapped();
+}

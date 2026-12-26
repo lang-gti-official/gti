@@ -1,0 +1,148 @@
+// A result that holds containers for several regions keeps every owner they
+// reach borrowed while it lives: a field's container, a nested aggregate, a
+// relayed by-value parameter and each origin of a multi-origin container.
+// Rust rejects each write below with E0506; the guards' destructors would
+// read the changed owner.
+import std.format;
+import std.vector;
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() { std::println("guard reads {}", this.value); }
+  int get() { return this.value; }
+};
+class Index<lifetime a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Index() = default;
+  void add(int&<a> x) mut { this.items.push_back(Plain<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+class Outer<lifetime a> {
+public:
+  mut Index<a> inner;
+  Outer() = default;
+};
+struct Both<lifetime a, lifetime b> {
+  mut std::vector<Plain<a>> plain;
+  mut std::vector<Guard<b>> guards;
+  Both() = default;
+};
+struct Mixed<lifetime a, lifetime b> {
+  int&<a> r;
+  mut std::vector<Guard<b>> v;
+  Mixed(int&<a> r, std::vector<Guard<b>> v) : r(r), v(std::move(v)) {}
+};
+
+Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Both<a, b> m{};
+  m.plain.push_back(Plain<a>(x));
+  m.guards.push_back(Guard<b>(y));
+  return m;
+}
+Mixed<a, b> mixed<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut std::vector<Guard<b>> v{};
+  v.push_back(Guard<b>(y));
+  return Mixed<a, b>(x, std::move(v));
+}
+Index<a> relay_add<lifetime a>(Index<a> ix, int&<a> y) {
+  mut Index<a> m = std::move(ix);
+  m.add(y);
+  return m;
+}
+Outer<a> relay_nested<lifetime a>(Outer<a> w, int&<a> y) {
+  mut Outer<a> m = std::move(w);
+  m.inner.add(y);
+  return m;
+}
+std::vector<Guard<a>> guards<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Guard<a>> v{};
+  v.push_back(Guard<a>(x));
+  v.push_back(Guard<a>(y));
+  return v;
+}
+std::vector<Plain<a>> pick<lifetime a>(bool c, int&<a> x, int&<a> y) {
+  mut std::vector<Plain<a>> v{};
+  if (c) {
+    v.push_back(Plain<a>(x));
+  } else {
+    v.push_back(Plain<a>(y));
+  }
+  return v;
+}
+
+int field_guards_owner() {
+  int x = 1;
+  mut int y = 2;
+  Both<_, _> m = both(x, y);
+  y = 4;  //~ ERROR GTI-S2017
+  return m.plain[0].get();
+}
+int mixed_guards_owner() {
+  int x = 1;
+  mut int y = 2;
+  Mixed<_, _> m = mixed(x, y);
+  y = 4;  //~ ERROR GTI-S2017
+  return 0;
+}
+int relayed_parameter_owner() {
+  mut int x = 1;
+  int y = 2;
+  mut Index<_> start{};
+  start.add(x);
+  Index<_> ix = relay_add(std::move(start), y);
+  x = 4;  //~ ERROR GTI-S2017
+  return ix.first();
+}
+int relayed_argument_owner() {
+  int x = 1;
+  mut int y = 2;
+  mut Index<_> start{};
+  start.add(x);
+  Index<_> ix = relay_add(std::move(start), y);
+  y = 4;  //~ ERROR GTI-S2017
+  return ix.first();
+}
+int nested_relay_owner() {
+  int x = 1;
+  mut int y = 2;
+  mut Outer<_> start{};
+  start.inner.add(x);
+  Outer<_> w = relay_nested(std::move(start), y);
+  y = 4;  //~ ERROR GTI-S2017
+  return w.inner.first();
+}
+int first_origin_owner() {
+  mut int x = 1;
+  int y = 2;
+  std::vector<Guard<_>> v = guards(x, y);
+  x = 4;  //~ ERROR GTI-S2017
+  return 0;
+}
+int second_origin_owner() {
+  int x = 1;
+  mut int y = 2;
+  std::vector<Guard<_>> v = guards(x, y);
+  y = 4;  //~ ERROR GTI-S2017
+  return 0;
+}
+int branch_origin_owner() {
+  int x = 1;
+  mut int y = 2;
+  std::vector<Plain<_>> v = pick(false, x, y);
+  y = 4;  //~ ERROR GTI-S2017
+  return v[0].get();
+}
+int main() {
+  return field_guards_owner() + mixed_guards_owner() +
+         relayed_parameter_owner() + relayed_argument_owner() +
+         nested_relay_owner() + first_origin_owner() + second_origin_owner() +
+         branch_origin_owner();
+}

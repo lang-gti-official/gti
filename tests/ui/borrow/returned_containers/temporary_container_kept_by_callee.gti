@@ -1,0 +1,40 @@
+// A callee that stores an element of a temporary returned container keeps the element's owner.
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int& ref() { return this.value; }
+};
+class Owner {
+  mut std::vector<int> values;
+public:
+  Owner() : values(std::vector<int>()) { this.values.push_back(41); }
+  int& first() { return this.values[0u64]; }
+  int wipe() mut {
+    this.values.clear();
+    this.values.shrink_to_fit();
+    return 0;
+  }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+void keep(std::vector<Guard>& from, mut std::vector<Guard>& into) {
+  into.push_back(Guard(from[0u64].ref()));
+}
+
+int main() {
+  mut Owner owner{};
+  mut std::vector<Guard> kept{};
+  keep(guards(owner.first()), kept);
+  int written = owner.wipe();  //~ ERROR GTI-S2017
+  return int(kept.size()) + written;
+}

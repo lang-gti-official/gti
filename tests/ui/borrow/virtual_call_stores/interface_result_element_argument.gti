@@ -1,0 +1,30 @@
+// An interface method returns a reference its receiver holds. A vector
+// element passed beside the receiver is not part of the result.
+//@ run-pass
+import std.vector;
+
+interface Source {
+  int& pick(int& hint);
+};
+
+class Fixed<lifetime a> : public Source {
+  int&<a> own;
+
+public:
+  Fixed(int&<a> own) : own(own) {}
+  int& pick(int& hint) override { return this.own; }
+};
+
+int&<s> ask<lifetime s>(Source&<s> source, int& hint) {
+  return source.pick(hint);
+}
+
+int main() {
+  mut std::vector<int> hints{};
+  hints.push_back(7);
+  int value = 1;
+  Fixed<_> fixed{value};
+  int& hint = hints[0u64];
+  int& result = ask(fixed, hint);
+  return result - 1;
+}

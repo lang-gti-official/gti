@@ -172,6 +172,36 @@ def check_wrong_code_header(result: Result) -> None:
                  module.expected_status(without), None)
 
 
+def check_break_build(result: Result) -> None:
+    """Both mutation runners replay Ninja's compile line, launcher included."""
+    import shlex
+    import tempfile
+    from unittest.mock import patch
+
+    runner = load("region_scheme_breaks", "../region_scheme_breaks.py")
+    path = runner.PRODUCER
+    original = runner.ROOT / path
+    with tempfile.TemporaryDirectory(prefix="gti break ") as directory:
+        scratch = Path(directory)
+        for launcher in ([], ["ccache"], ["cmake", "-E", "env", "KEY=value", "ccache"]):
+            prefix = [*launcher, "g++-14"]
+            args = ["-O3", "-o", "a.o", "-MF", "a.d", "-c", str(original)]
+            lines = shlex.join(prefix + args) + "\n: && g++-14 a.o -o gti_unit_tests && :\n"
+            with (patch.object(runner, "broken_sources", return_value={path: ""}),
+                  patch.object(runner.subprocess, "run") as ninja,
+                  patch.object(runner, "in_window") as window):
+                ninja.return_value.stdout = lines
+                runner.build(scratch, 1, scratch)
+            script = window.call_args.args[0][-1]
+            command = shlex.split(script.splitlines()[1])
+            label = f"mutation build with {len(launcher)} launcher arguments"
+            result.check(label, command[:len(prefix)], prefix)
+            result.check("copied source keeps its local headers",
+                         f"-I{original.parent}" in command[len(prefix):], True)
+            result.check("rebuilds the copy", command[command.index("-c") + 1],
+                         str(scratch / original.name))
+
+
 def check_unittests(result: Result, tool: str, selftest: str) -> None:
     """Runs a tool's own checks, which use stand-in compilers."""
     import unittest
@@ -192,6 +222,7 @@ def main() -> int:
     check_explain_rejection(result)
     print("wrong-code/check.py:")
     check_wrong_code_header(result)
+    check_break_build(result)
     for tool, selftest in (("rust_borrow_comparison", "rust_borrow_selftest"),
                            ("borrow_checker_budget", "borrow_checker_budget_selftest"),
                            ("region_breaks", "region_breaks_selftest"),

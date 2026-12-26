@@ -1,0 +1,19 @@
+// The caller keeps the argument borrowed that the method's result comes from.
+//@ check-fail
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+interface Pick {
+  View<a> get<lifetime a, lifetime b>(int&<a> x, int&<b> y);
+};
+
+int changed(Pick& p) {
+  int n = 1;
+  mut int m = 1;
+  View<_> view = p.get(m, n);
+  m = 2;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int main() { return 0; }

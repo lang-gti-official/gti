@@ -7,8 +7,8 @@ public:
   View(std::vector<int>&<a> table) : table(table) {}
   int&<a> either<lifetime b>(int&<a> keep, int&<b> fallback) {
     if (this.table.size() > 0u64) { return this.table[0u64]; }
-    int& result = fallback;
-    return result;  //~ ERROR GTI-S2017
+    int& result = fallback;  //~ ERROR GTI-S2127
+    return result;
   }
 };
 int main() {
