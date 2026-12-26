@@ -9919,3 +9919,33 @@ int main() { mut Keeper<_> k{}; int n=1; k.put(n); return 0; }
 )",
                {{"Keeper::put", rejected, "the override needs"}});
 }
+
+// Repeating dependency doubt keeps each remaining error paired with its own
+// relation: the uncertain first relation cannot hide an independent second one.
+GTI_UNIT_TEST(region_check_repeated_doubt) {
+  return check("repeated dependency doubt", R"(
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+class Slot<lifetime a> { public: mut View<a> value; Slot(View<a> value) : value(value) {} };
+mut int global = 0;
+void unsure<B>(B from) { mut int& seen = global; seen = 1; }
+void two<lifetime a>(mut Slot<a>& to, View<_> first, View<_> second) {
+  unsure(first);
+  to.value = first;
+  to.value = second;
+}
+void independent<lifetime a>(mut Slot<a>& to, View<_> first, View<_> second) {
+  unsure(first);
+  to.value = second;
+}
+void onlyUncertain<lifetime a>(mut Slot<a>& to, View<_> first) {
+  unsure(first);
+  to.value = first;
+}
+int main() { return 0; }
+)",
+               {{"unsure", unsupported},
+                {"two", rejected, "lifetime #3 must outlive"},
+                {"independent", rejected, "lifetime #3 must outlive"},
+                {"onlyUncertain", unsupported}},
+               {}, {}, true);
+}

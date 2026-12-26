@@ -112,7 +112,7 @@ brk('a callee without a body needs nothing', BODY, '    unsupported(std::string(
 brk('a callee without a body hides every error', CHECK, '    if (lacksCallee && report.unsupported.size() == 1 &&', '    if (!BROKEN && lacksCallee && report.unsupported.size() == 1 &&')
 brk('a callee without a body can undo no error', BODY, '    output.missingNeeds.insert_or_assign(key, shape.everyNeed());', '    if (!BROKEN) output.missingNeeds.insert_or_assign(key, shape.everyNeed());')
 brk('an unjudged callee can undo no error', CHECK, '    const std::set<Relation> provable = mostProvable(key, needs);', '    const std::set<Relation> provable = BROKEN ? std::set<Relation>{} : mostProvable(key, needs);')
-brk('an unjudged callee hides every error', CHECK, '          !provable.contains(*known->second[i]))', '          (!BROKEN && !provable.contains(*known->second[i])))')
+brk('an unjudged callee hides every error', CHECK, '      if (!relation || !provable.contains(*relation)) {', '      if (!relation || (!BROKEN && !provable.contains(*relation))) {')
 brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
 brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
@@ -548,6 +548,10 @@ brk('fresh anonymous written lifetimes lose their provenance',
     'src/compiler/semantic_region_schemes.cpp',
     '    if (unnamed)\n      anonymous.insert(region);',
     '    if (!BROKEN && unnamed)\n      anonymous.insert(region);')
+
+brk('repeated dependency doubt loses diagnostic relation identities', CHECKED,
+    '    known->second = std::move(certainRelations);',
+    '    if (!BROKEN) known->second = std::move(certainRelations);')
 
 def broken_sources():
     texts = {}

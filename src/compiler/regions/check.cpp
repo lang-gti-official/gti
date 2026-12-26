@@ -429,11 +429,17 @@ private:
       return;
     const std::set<Relation> provable = mostProvable(key, needs);
     std::vector<RegionCheckError> certain;
-    for (std::size_t i = 0; i < report.errors.size(); ++i)
-      if (i >= known->second.size() || !known->second[i] ||
-          !provable.contains(*known->second[i]))
+    std::vector<std::optional<Relation>> certainRelations;
+    for (std::size_t i = 0; i < report.errors.size(); ++i) {
+      const std::optional<Relation> relation =
+          i < known->second.size() ? known->second[i] : std::nullopt;
+      if (!relation || !provable.contains(*relation)) {
         certain.push_back(std::move(report.errors[i]));
+        certainRelations.push_back(relation);
+      }
+    }
     report.errors = std::move(certain);
+    known->second = std::move(certainRelations);
     if (!report.errors.empty())
       return;
     report.verdict = RegionVerdict::Unsupported;
