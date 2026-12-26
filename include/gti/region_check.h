@@ -25,6 +25,12 @@ namespace lang {
 
 enum class RegionVerdict : std::uint8_t { Accepted, Rejected, Unsupported };
 
+struct RegionCheckStep {
+  std::string what;
+  MirInstructionId instruction = 0;
+  std::optional<SourceSpan> source;
+};
+
 struct RegionCheckError {
   // A stable name for tools; see formatRegionReport.
   std::string_view kind;
@@ -37,7 +43,7 @@ struct RegionCheckError {
   // the method that is overridden.
   std::optional<SourceSpan> borrow;
   // The steps that carry the borrow to where it is needed.
-  std::vector<std::string> path;
+  std::vector<RegionCheckStep> path;
 };
 
 inline constexpr std::size_t staticSlotPosition =
@@ -48,6 +54,9 @@ struct RegionBodyReport {
   std::string name;
   RegionVerdict verdict = RegionVerdict::Accepted;
   std::vector<RegionCheckError> errors;
+  // A constant may have no MIR address. Keep its declaration for the
+  // diagnostic without pretending that it has an executable proof.
+  std::optional<SourceSpan> missingConstant;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
   // Set when the independent verifier refuses the solver's answer.
@@ -88,6 +97,9 @@ struct RegionCheckReport {
   struct Name {
     std::string instance;
     std::string declaration; // Empty for what only the compiler wrote.
+    std::optional<SourceSpan> place;
+    bool evaluated = false;
+    bool omitted = false;
   };
   std::map<std::pair<MirBodyKind, std::size_t>, Name> names;
   // The bodies the program has, counted from its tables and not by the check:
@@ -108,6 +120,18 @@ struct RegionCheckReport {
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes,
                                              bool digests = false);
+
+// A declaration location shared by the diagnostic and comparison paths.
+[[nodiscard]] std::optional<SourceSpan>
+regionDeclaration(const HirProgram &hir, MirBodyAddress address);
+
+// Converts a judgment of this exact HIR/MIR snapshot to structured compiler
+// diagnostics. Missing or ambiguous coverage cannot count as success. Proof
+// annotations are for the side-by-side test harness only.
+[[nodiscard]] std::vector<Diagnostic>
+regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
+                       const MirProgram &mir, const SourceManager &sources,
+                       std::string_view compilation, bool proofHints = false);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
@@ -141,7 +165,16 @@ struct RegionCheckReport {
 // relation-missing.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                   const SourceManager *sources = nullptr);
+                   const SourceManager *sources = nullptr,
+                   std::string_view compilation = {});
+
+// Machine-readable identity shared by shadow reports and native diagnostics.
+// The compilation is the entry source path; its UTF-8 bytes are hex encoded.
+// An absent qualifier is printed as "-" and cannot qualify a default switch.
+[[nodiscard]] std::string regionProofFile(std::string_view name);
+
+[[nodiscard]] std::string
+formatRegionProofIdentity(MirBodyAddress address, std::string_view compilation);
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the
