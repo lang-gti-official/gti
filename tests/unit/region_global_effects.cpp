@@ -63,6 +63,28 @@ GTI_UNIT_TEST(region_global_effect_records) {
   callbacks.accesses.writes = {root};
   if (regionGlobalObligationsSatisfied(row, &callbacks, nullptr))
     return 9;
+  // A converted callable cannot expose a global acquisition contract to its
+  // callers. A family with such outputs cannot discharge a link condition,
+  // even when its definite accesses affect only unrelated storage.
+  for (const auto family : {RegionGlobalObligation::Family::NativeCallbacks,
+                            RegionGlobalObligation::Family::FunctionPointers}) {
+    auto condition = empty;
+    condition.obligations.push_back({family, field, false, "borrow", "call"});
+    auto targets = empty;
+    targets.accesses.writes = {other};
+    for (const auto kind : {RegionGlobalOutput::Kind::Result,
+                            RegionGlobalOutput::Kind::MutableInput}) {
+      targets.outputs = {{kind, 0, other, false}};
+      if (regionGlobalObligationsSatisfied(condition, &targets, &targets))
+        return 19;
+    }
+    targets.outputs.clear();
+    if (!regionGlobalObligationsSatisfied(condition, &targets, &targets))
+      return 20;
+    targets.obligations = condition.obligations;
+    if (regionGlobalObligationsSatisfied(condition, &targets, &targets))
+      return 21;
+  }
   auto legacyOutput = text;
   legacyOutput.replace(0, 3, "G1;");
   auto badWidening = text;

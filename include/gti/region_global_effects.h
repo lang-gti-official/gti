@@ -91,6 +91,8 @@ encodeRegionGlobalEffects(const RegionGlobalEffects &);
 // The supplied family summaries must already include every linked conversion
 // and its transitive effects, including library/runtime callbacks. Missing
 // summaries never discharge an obligation; this does not discover targets.
+// A converted callable cannot expose global acquisitions to its caller, so a
+// family with output acquisitions is incomplete for discharging a condition.
 [[nodiscard]] bool
 regionGlobalObligationsSatisfied(const RegionGlobalEffects &,
                                  const RegionGlobalEffects *nativeCallbacks,

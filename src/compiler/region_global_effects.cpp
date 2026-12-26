@@ -281,6 +281,7 @@ bool regionGlobalObligationsSatisfied(
             ? nativeCallbacks
             : functionPointers;
     if (!targets || !targets->known || !targets->obligations.empty() ||
+        !targets->outputs.empty() ||
         regionGlobalAccessConflicts(targets->accesses, o.place, o.exclusive))
       return false;
   }
