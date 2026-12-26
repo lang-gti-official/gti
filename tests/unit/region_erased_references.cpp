@@ -1521,6 +1521,39 @@ uint64_t bad_view_beside_a_reference() {
     unsafe { restore_named(object).text = text.view(); } }
   return named.text.size();
 }
+void closure_with_a_span(std::span<int> values, mut int& calls) {
+  mut auto count = [values, mut &calls]() -> int {
+    calls += values[0u64];
+    return calls;
+  };
+  mut std::function_ref<int() mut> view{count};
+  int first = view();
+}
+void build(mut std::erased_object &object, mut int &to) {
+  unsafe {
+    mut Writer &writer = restore_writer(object);
+    std::destroy_at(&writer);
+    std::initialize_owned_at(&writer, writer, Writer(to));
+  }
+}
+int bad_built_in_place() {
+  mut int count = 4;
+  mut Writer writer{count};
+  {
+    mut int inner = 1;
+    mut std::erased_object &object = std::erase_mut(writer);
+    build(object, inner);
+  }
+  return writer.at;
+}
+int main() { return 0; }
+)gti",
+               {{"bad_view_beside_a_reference", {unsupported}},
+                {"build", {unsupported}},
+                {"restore_named", {unsupported}},
+                {"restore_writer", {unsupported}}},
+               {"restore_mut"});
+}
 
 // `Named` shows no lifetime, but its field keeps a borrow.
 GTI_UNIT_TEST(region_erased_without_a_shown_lifetime) {
@@ -1553,37 +1586,64 @@ int main() { return 0; }
                 {"store_name", {unsupported}}},
                {"restore_mut"});
 }
-void closure_with_a_span(std::span<int> values, mut int &calls) {
-  mut auto count = [values, mut & calls]() -> int {
-    calls += values[0u64];
-    return calls;
-  };
-  mut std::function_ref<int() mut> view{count};
-  int first = view();
+
+// What is read out of a restored object and kept can be used only as long as
+// the reference that was erased.
+GTI_UNIT_TEST(region_erased_keeping_what_was_read) {
+  return check(R"gti(import std.memory;
+import std.string;
+import std.string_view;
+class Writer { public: mut std::string_view text; Writer(std::string_view text) : text(text) {} };
+int bad_owner_changed() {
+  mut std::string s{"a text long enough to be on the heap"}; Writer o{s.view()};
+  std::erased_object& e = std::erase_ref(o);
+  mut std::string_view t = ""; unsafe { t = std::restore_ref<Writer>(e).text; }
+  s.push_back('!');
+  return int(t.size());
 }
-void build(mut std::erased_object &object, mut int &to) {
-  unsafe {
-    mut Writer &writer = restore_writer(object);
-    std::destroy_at(&writer);
-    std::initialize_owned_at(&writer, writer, Writer(to));
-  }
+int good_owner_changed_after() {
+  mut std::string s{"a text long enough to be on the heap"}; Writer o{s.view()};
+  std::erased_object& e = std::erase_ref(o);
+  mut std::string_view t = ""; unsafe { t = std::restore_ref<Writer>(e).text; }
+  int size = int(t.size());
+  s.push_back('!');
+  return size;
 }
-int bad_built_in_place() {
-  mut int count = 4;
-  mut Writer writer{count};
-  {
-    mut int inner = 1;
-    mut std::erased_object &object = std::erase_mut(writer);
-    build(object, inner);
-  }
-  return writer.at;
+int bad_own_text() {
+  mut std::string o{"a text long enough to be on the heap"}; mut std::erased_object& e = std::erase_mut(o);
+  mut std::string_view t = ""; unsafe { t = std::restore_mut<std::string>(e).view(); }
+  o.push_back('!');
+  return int(t.size());
+}
+int good_own_text() {
+  mut std::string o{"a text long enough to be on the heap"}; mut std::erased_object& e = std::erase_mut(o);
+  mut std::string_view t = ""; unsafe { t = std::restore_mut<std::string>(e).view(); }
+  int size = int(t.size());
+  o.push_back('!');
+  return size;
+}
+int bad_object_ended() {
+  mut std::string_view t = "";
+  { std::string s{"a text long enough to be on the heap"}; Writer o{s.view()};
+    std::erased_object& e = std::erase_ref(o);
+    unsafe { t = std::restore_ref<Writer>(e).text; } }
+  return int(t.size());
+}
+int bad_changeable() {
+  mut std::string s{"a text long enough to be on the heap"}; mut Writer o{s.view()};
+  mut std::erased_object& e = std::erase_mut(o);
+  mut std::string_view t = ""; unsafe { t = std::restore_mut<Writer>(e).text; }
+  s.push_back('!');
+  return int(t.size());
 }
 int main() { return 0; }
 )gti",
-               {{"bad_view_beside_a_reference", {unsupported}},
-                {"build", {unsupported}},
-                {"restore_named", {unsupported}},
-                {"restore_writer", {unsupported}}},
+               {{"bad_owner_changed", {rejected}},
+                {"good_owner_changed_after", {accepted}},
+                {"bad_own_text", {rejected}},
+                {"good_own_text", {accepted}},
+                {"bad_object_ended", {rejected}},
+                {"bad_changeable", {unsupported}}},
                {"restore_mut"});
 }
 
