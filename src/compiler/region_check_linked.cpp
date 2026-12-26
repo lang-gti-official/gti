@@ -51,9 +51,8 @@ std::string numbered(const std::string &name, std::size_t index) {
 
 class BodyNames {
 public:
-  explicit BodyNames(const FrontendResult &result)
-      : hir(result.hir),
-        identities(persistentInstanceIdentities(result.semantics, hir)) {}
+  BodyNames(const HirProgram &hir, PersistentInstanceIdentities identities)
+      : hir(hir), identities(std::move(identities)) {}
 
   // What the body is written as; several bodies can share it.
   std::string declaration(MirBodyAddress address) const {
@@ -216,11 +215,16 @@ ConstantBodies::notIn(const HirProgram &program) const {
 }
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        const RegionSchemeProvider &schemes,
                         RegionCheckReport &report) {
+  const BodyNames names(hir, schemes.instanceIdentities(hir));
   std::set<std::pair<MirBodyKind, std::size_t>> judged;
   for (const RegionBodyReport &body : report.bodies)
     judged.emplace(body.address.kind, body.address.owner);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(mir)) {
+    report.names[{address.kind, address.owner}] = {
+        names.instance(address),
+        names.written(address) ? names.declaration(address) : ""};
     if (judged.contains({address.kind, address.owner}))
       continue;
     const MirBody *body = findMirBody(mir, address);
@@ -230,21 +234,23 @@ void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
   }
 }
 
-std::set<std::string> accountedRegionBodies(const FrontendResult &result,
-                                            const RegionCheckReport *report) {
+std::set<std::string> accountedRegionBodies(const RegionCheckReport *report) {
   std::set<std::string> found;
-  if (!report || !result.hirValid)
+  if (!report)
     return found;
-  const BodyNames names(result);
   // Bodies that share a name are accounted for only together.
   std::map<std::string, std::pair<std::size_t, bool>> shared;
   const auto add = [&](MirBodyAddress address, bool accounted) {
-    if (auto one = names.instance(address); !one.empty()) {
+    const auto name = report->names.find({address.kind, address.owner});
+    if (name == report->names.end())
+      return;
+    const auto &[instance, declaration] = name->second;
+    if (!instance.empty()) {
       if (accounted)
-        found.insert(std::move(one));
-    } else if (names.written(address)) {
+        found.insert(instance);
+    } else if (!declaration.empty()) {
       auto &[count, all] =
-          shared.try_emplace(names.declaration(address), 0, true).first->second;
+          shared.try_emplace(declaration, 0, true).first->second;
       ++count;
       all = all && accounted;
     }
@@ -263,7 +269,8 @@ std::set<std::string> accountedRegionBodies(const FrontendResult &result,
 
 std::string formatLinkedBodies(const FrontendResult &built,
                                const std::set<std::string> &accounted) {
-  const BodyNames names(built);
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
   std::size_t bodies = 0, byDeclaration = 0;
   std::vector<std::string> missing;
   std::map<std::string, std::size_t> shared;
@@ -297,23 +304,29 @@ std::optional<std::string> settleRegionCheckSetting() {
   if (!set)
     return std::nullopt;
   const std::string_view value = set;
-  static constexpr std::string_view on[] = {"1",
-                                            "all",
-                                            "beside-errors",
-                                            "all,beside-errors",
-                                            "past-refusals",
-                                            "all,past-refusals"};
-  if (std::ranges::find(on, value) != std::end(on))
+  static constexpr std::string_view words[] = {"all", "beside-errors",
+                                               "past-refusals", "second"};
+  const auto known = [&] {
+    std::string_view rest = value;
+    while (true) {
+      const std::size_t comma = rest.find(',');
+      if (std::ranges::find(words, rest.substr(0, comma)) == std::end(words))
+        return false;
+      if (comma == std::string_view::npos)
+        return true;
+      rest.remove_prefix(comma + 1);
+    }
+  };
+  if (value == "1" || known())
     return std::nullopt;
   if (value.empty() || value == "0" || value == "off") {
     ::unsetenv("GTI_REGION_CHECK");
     return std::nullopt;
   }
-  std::string message =
-      "unknown value '" + std::string(value) + "' of GTI_REGION_CHECK; use ";
-  for (const std::string_view one : on)
-    message += std::string(one) + ", ";
-  return message + "or 0 or off for no check";
+  return "unknown value '" + std::string(value) +
+         "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, "
+         "past-refusals and second with commas between them, or 0 or off for "
+         "no check";
 }
 
 void printUncompiledBuildScript(const std::filesystem::path &script) {

@@ -1,0 +1,76 @@
+// The library functions that assign to an existing element call the operator= of its class, once.
+//@ run-pass
+import std.algorithm;
+import std.array;
+import std.map;
+import std.unordered_map;
+import std.vector;
+
+class ByValue {
+public:
+  mut int value;
+  mut int calls = 0;
+  ByValue(int value) : value(value) {}
+  void operator=(ByValue other) mut {
+    this.value = other.value;
+    this.calls = this.calls + 1;
+  }
+};
+class ByReference {
+public:
+  mut int value;
+  mut int calls = 0;
+  ByReference(int value) : value(value) {}
+  void operator=(ByReference& other) mut {
+    this.value = other.value;
+    this.calls = this.calls + 1;
+  }
+};
+int by_value() {
+  ByValue two{2};
+  mut std::vector<ByValue> list{};
+  list.push_back(ByValue(1));
+  std::fill(list, two);
+  mut int right = list[0u64].value * list[0u64].calls;
+  mut std::vector<ByValue> target{};
+  target.push_back(ByValue(1));
+  std::transform(list, target, [](ByValue& item) -> ByValue { return ByValue(item.value); });
+  right = right + target[0u64].value * target[0u64].calls;
+  mut std::array<ByValue, 1> array = std::array<ByValue, 1>({ByValue(1)});
+  array.fill(ByValue(2));
+  right = right + array[0u64].value * array[0u64].calls;
+  mut std::map<int, ByValue> sorted{};
+  sorted.insert_or_assign(1, ByValue(1));
+  sorted.insert_or_assign(1, ByValue(2));
+  right = right + sorted.at(1).value * sorted.at(1).calls;
+  mut std::unordered_map<int, ByValue> hashed{};
+  hashed.insert_or_assign(1, ByValue(1));
+  hashed.insert_or_assign(1, ByValue(2));
+  return right + hashed.at(1).value * hashed.at(1).calls;
+}
+int by_reference() {
+  ByReference two{2};
+  mut std::vector<ByReference> list{};
+  list.push_back(ByReference(1));
+  std::fill(list, two);
+  mut int right = list[0u64].value * list[0u64].calls;
+  mut std::vector<ByReference> target{};
+  target.push_back(ByReference(1));
+  std::transform(list, target, [](ByReference& item) -> ByReference { return ByReference(item.value); });
+  right = right + target[0u64].value * target[0u64].calls;
+  mut std::array<ByReference, 1> array = std::array<ByReference, 1>({ByReference(1)});
+  array.fill(ByReference(2));
+  right = right + array[0u64].value * array[0u64].calls;
+  mut std::map<int, ByReference> sorted{};
+  sorted.insert_or_assign(1, ByReference(1));
+  sorted.insert_or_assign(1, ByReference(2));
+  right = right + sorted.at(1).value * sorted.at(1).calls;
+  mut std::unordered_map<int, ByReference> hashed{};
+  hashed.insert_or_assign(1, ByReference(1));
+  hashed.insert_or_assign(1, ByReference(2));
+  return right + hashed.at(1).value * hashed.at(1).calls;
+}
+int main() {
+  if (by_value() != 10) { return 1; }
+  return by_reference() == 10 ? 0 : 2;
+}
