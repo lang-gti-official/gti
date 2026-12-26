@@ -301,6 +301,36 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
        {"std::string_view<static> name()"},
        {},
        "Fixed::name"},
+      {"a disjoint cursor with an unrelated missing result lifetime",
+       R"(
+mut std::string_view kept = "";
+void keep(std::string_view text) { kept = text; }
+class Fixed {
+public:
+  Fixed() {}
+  std::string_view name() { return "fixed"; }
+};
+struct Box { mut int number = 0; Box() = default; };
+struct Pair { mut Box first{}; mut Box second{}; Pair() = default; };
+struct End { End() = default; };
+[[unsafe_disjoint]] class Cursor<lifetime a> {
+  mut Pair&<a> pair;
+  mut int position = 0;
+public:
+  Cursor(mut Pair&<a> pair) : pair(pair) {}
+  mut Box&<a> operator*() mut {
+    keep(Fixed().name());
+    if (this.position == 0) { return this.pair.first; }
+    return this.pair.second;
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(End end) { return this.position != 2; }
+};
+int main() { return 0; }
+)",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
       {"a caller of a method whose result is in an enum",
        "enum Word { text(std::string_view value), none };\n"
        "class Line {\n  Word word;\npublic:\n"
