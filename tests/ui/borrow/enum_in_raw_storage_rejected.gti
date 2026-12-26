@@ -1,0 +1,73 @@
+// An enum that can hold a reference does not go into raw bytes of an object whose
+// fields can hold none (rustc: E0597, the value would have to be 'static).
+//@ check-fail
+
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 9;
+    case Slot::some(auto& value): return value;
+  }
+}
+
+struct Words {
+  mut int64_t first = 0;
+  mut int64_t second = 0;
+  mut int64_t third = 0;
+  mut int64_t fourth = 0;
+  Words() = default;
+};
+
+// Raw bytes for one value of any type.
+class Bytes {
+  mut std::uninitialized<Words> bytes{};
+
+public:
+  Bytes() {}
+  void put<std::layout_queryable T>(T value) mut {
+    unsafe {
+      std::construct_owned_at(
+          std::typed_address<T>(std::erase_address(this.bytes.data())), this, value);
+    }
+  }
+  void move_in<std::layout_queryable T>(mut T value) mut
+      requires std::move_constructible<T> {
+    unsafe {
+      std::initialize_owned_at(
+          std::typed_address<T>(std::erase_address(this.bytes.data())), this,
+          std::move(value));
+    }
+  }
+  T& get<std::layout_queryable T>() {
+    unsafe {
+      return std::assume_ref(
+          std::typed_address<T>(std::erase_address(this.bytes.data())), this);
+    }
+  }
+};
+
+int copied() {
+  int number = 1;
+  mut Bytes bytes{};
+  bytes.put(Slot<_>::some(number));  //~ ERROR GTI-S2019
+  return read(bytes.get<Slot<_>>());
+}
+
+int moved_in_loop() {
+  int number = 1;
+  mut Bytes bytes{};
+  for (mut int i = 0; i < 2; ++i) {
+    bytes.move_in(Slot<_>::some(number));  //~ ERROR GTI-S2019
+  }
+  return read(bytes.get<Slot<_>>());
+}
+
+int main() {
+  return 0;
+}

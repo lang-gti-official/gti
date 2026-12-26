@@ -3230,15 +3230,72 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   return true;
 }
 
+auto SemanticVisitor::Impl::withoutTypeAliases(TypeRef type) const -> TypeRef {
+  std::vector<std::string> scope = currentNamespace;
+  for (std::size_t depth = 0; depth < 64; ++depth) {
+    const auto alias = resolveTypeAliasPath(type, scope);
+    if (!alias || alias->declaration == nullptr || alias->id == 0 ||
+        alias->id > typeAliases.size())
+      break;
+    const auto regions = alias->declaration->lifetimeParameters();
+    auto types = alias->declaration->genericParameters();
+    std::erase_if(types,
+                  [](const auto &binder) { return binder.lifetimeKeyword; });
+    // What the use supplies for a lifetime of the alias, or "_" where it names
+    // none.
+    const auto supplied = [&](Token &name) {
+      if (name.lexeme == "static")
+        return;
+      std::string region = "_";
+      for (std::size_t index = 0;
+           index < regions.size() && index < type.lifetimeArguments.size();
+           ++index)
+        if (regions[index].name.lexeme == name.lexeme &&
+            type.lifetimeArguments[index].name.segments.size() == 1)
+          region = type.lifetimeArguments[index].name.last().lexeme;
+      name.lexeme = region;
+    };
+    const auto substitute = [&](const auto &self,
+                                const TypeRef &target) -> TypeRef {
+      if (target.name.segments.size() == 1 && target.arguments.empty() &&
+          target.lifetimeArguments.empty() && !target.reference &&
+          target.pointers.empty())
+        for (std::size_t index = 0;
+             index < types.size() && index < type.arguments.size(); ++index)
+          if (!types[index].pack && !types[index].valueType &&
+              types[index].name.lexeme == target.name.last().lexeme)
+            return type.arguments[index];
+      TypeRef result = target;
+      if (result.referenceLifetime)
+        supplied(result.referenceLifetime->name);
+      for (auto &argument : result.lifetimeArguments)
+        if (argument.name.segments.size() == 1)
+          supplied(argument.name.segments.back());
+      for (auto &argument : result.arguments)
+        argument = self(self, argument);
+      return result;
+    };
+    TypeRef target = substitute(substitute, alias->declaration->target());
+    scope = typeAliases[alias->id - 1].namespaceScope;
+    type = std::move(target);
+  }
+  return type;
+}
+
 template <class Declaration>
 auto SemanticVisitor::Impl::validateConstructedFlow(
-    const Declaration &syntax, const Expr *value, const TypeRef &written,
+    const Declaration &syntax, const Expr *value, const TypeRef &declared,
     bool stored, std::vector<const Expr *> visited, bool bound) -> void {
-  if (!value || written.reference)
+  if (!value || declared.reference)
     return;
   if (std::vector<std::string> regions;
-      collectRegionNames(written, regions), regions.empty())
+      collectRegionNames(declared, regions), regions.empty())
     return;
+  const ExpressionInfo *valueInfo = semanticModel.findExpression(*value);
+  const bool returnsEnum =
+      valueInfo != nullptr && valueInfo->type.kind == SemanticType::Enum;
+  // An alias may give an enum its lifetimes in another order, or one twice.
+  const TypeRef written = returnsEnum ? withoutTypeAliases(declared) : declared;
   // Every source the value is taken from must satisfy the written type.
   if (const auto sources = regionFlowSources(value);
       sources.size() != 1 || sources.front() != value) {
@@ -3318,7 +3375,10 @@ auto SemanticVisitor::Impl::validateConstructedFlow(
     const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
     if (resolved == nullptr || resolved->declaration == nullptr)
       return;
-    const TypeRef &result = resolved->declaration->returnType();
+    // An enum's lifetimes are compared in its own order.
+    const TypeRef result =
+        returnsEnum ? withoutTypeAliases(resolved->declaration->returnType())
+                    : resolved->declaration->returnType();
     // A result of the callee's own type parameter `T`, or a reference to
     // one, holds what the callee receives as `T` or `T&`: `gid(View(x))`
     // carries the regions `View(x)` does. So does `T` in `pair<T, U>`.
@@ -3384,26 +3444,19 @@ auto SemanticVisitor::Impl::validateConstructedFlow(
   const ExprList *arguments = nullptr;
   if (alternative != nullptr) {
     const auto *call = exprAs<Call>(expression);
-    auto id = resolveEnumPath(written.name, currentNamespace);
+    auto id = resolveEnumPath(declared.name, currentNamespace);
     if (!id)
-      id = resolveEnumPathGlobally(written.name, currentNamespace);
+      id = resolveEnumPathGlobally(declared.name, currentNamespace);
+    // A member alias is named through its class.
+    if (!id)
+      if (const auto type = typeOf(declared, currentNamespace);
+          type.kind == SemanticType::Enum)
+        id = type.enumId;
     if (alternative->declaration == nullptr || !id ||
         *id != alternative->owner || *id == 0 || *id > enums.size() ||
         enums[*id - 1].declaration == nullptr)
       return;
     binders = enums[*id - 1].declaration->lifetimeParameters();
-    // Only an alias that renames the enum binds its lifetimes in this order.
-    if (const auto alias =
-            resolveTypeAliasPath(written.name, currentNamespace)) {
-      const auto own = alias->declaration->lifetimeParameters();
-      const auto &target = alias->declaration->target().lifetimeArguments;
-      if (!std::equal(own.begin(), own.end(), target.begin(), target.end(),
-                      [](const GenericParameter &left, const TypeRef &right) {
-                        return right.name.segments.size() == 1 &&
-                               right.name.last().lexeme == left.name.lexeme;
-                      }))
-        return;
-    }
     typeBinders = enums[*id - 1].declaration->genericParameters();
     parameters = alternative->declaration->payload;
     arguments = &call->arguments();
