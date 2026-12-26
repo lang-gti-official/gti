@@ -246,6 +246,11 @@ public:
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
 
+  // LC-7, LC-9: one call through a value of the callable type `signature`, as
+  // if nothing were written in it. Each lifetime has a number of its own, and
+  // `declared` is what the signature says about them.
+  [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
+
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
   [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
@@ -299,9 +304,13 @@ private:
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::map<std::pair<MirBodyKind, std::size_t>, std::optional<SignatureShape>>
       signatures;
+  ByType<std::optional<SignatureShape>> callables;
+  ByType<std::set<std::string>> callableFailures;
   // Why a cached signature or member list is not supported.
   std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
       signatureFailures;
+  [[nodiscard]] std::optional<SignatureShape>
+  makeCallable(const SemanticType &signature);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;

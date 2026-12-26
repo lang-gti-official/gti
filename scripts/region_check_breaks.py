@@ -385,6 +385,20 @@ brk('a body of a constant without MIR is not mentioned', CHECK,
 brk('generic code without an instance is not mentioned', CHECK,
     '    for (const GenericBody &body : schemes.genericBodies())',
     '    if (BROKEN)\n      return;\n    for (const GenericBody &body : schemes.genericBodies())')
+brk('a call through a pointer keeps no argument in its result', TYPES,
+    '  for (const SchemeOutlives &relation : required) {',
+    '  for (const SchemeOutlives &relation : required) {\n    if (BROKEN)\n      break;')
+brk('a pointer forgets what its function needs of the signature', OVERRIDE,
+    '  for (const MissingRelation &missing : solution.missing)\n    result.missing.push_back({name(',
+    '  for (const MissingRelation &missing : solution.missing)\n    if (!BROKEN)\n      result.missing.push_back({name(')
+brk('a pointer forgets what the body of its function needs', OVERRIDE,
+    '  if (needs)\n    for (const auto &[longer, shorter] : *needs)',
+    '  if (!BROKEN && needs)\n    for (const auto &[longer, shorter] : *needs)')
+brk("a pointer's signature relates nothing by its types", TYPES,
+    '      for (std::size_t j = 1; j < part.regions.size(); ++j)',
+    '      for (std::size_t j = 1; !BROKEN && j < part.regions.size(); ++j)')
+brk('a signature in a signature may bind its lifetimes anywhere', TYPES,
+    '        if (&part != &signature)\n', '        if (!BROKEN && &part != &signature)\n')
 brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,

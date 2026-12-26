@@ -2894,6 +2894,104 @@ int main() {
                {}, {}, true) != 0;
 }
 
+// A call through a function pointer gets and gives what its signature says, as
+// if nothing were written in it. What the function needs beyond that is lost at
+// such a call, so the pointer to it is not judged where it is made.
+GTI_UNIT_TEST(region_check_function_pointers) {
+  const std::string_view through = "a call of a body that is not covered";
+  return check("calls through function pointers", R"(
+import std.functional;
+import std.string;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int& same(int& x) { return x; }
+int&<a> first<lifetime a>(int&<a> x, int& y) { return x; }
+mut int& slot(mut int& x) { return x; }
+void push<lifetime a>(mut std::vector<V<a>>& list, V<a> v) { list.push_back(v); }
+int read(V<_> v) { return v.n; }
+int late(V<static> v) { return v.n; }
+int count(std::string_view text) { return int(text.size()); }
+int v_same() { int k = 1; std::function_ptr<int&(int&)> f{same}; int& r = f(k); return r; }
+int w_changed() { mut int k = 1; std::function_ptr<int&(int&)> f{same}; int& r = f(k); k = 2; return r; }
+int& w_escape() { int k = 1; std::function_ptr<int&(int&)> f{same}; return f(k); }
+int v_both() { int k = 1; int j = 2; std::function_ptr<int&(int&, int&)> f{first}; int& r = f(k, j); return r; }
+int w_first() { mut int k = 1; int j = 2; std::function_ptr<int&(int&, int&)> f{first}; int& r = f(k, j); k = 3; return r; }
+int w_second() { int k = 1; mut int j = 2; std::function_ptr<int&(int&, int&)> f{first}; int& r = f(k, j); j = 3; return r; }
+int n_push() { std::function_ptr<void(mut std::vector<V<_>>&, V<_>)> f{push}; int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; f(list, V(k)); } return list[0].n; }
+int v_slot() { mut int k = 1; std::function_ptr<mut int&(mut int&)> f{slot}; mut int& r = f(k); r = 2; return k; }
+int w_slot() { mut int k = 1; std::function_ptr<mut int&(mut int&)> f{slot}; mut int& r = f(k); k = 3; r = 2; return k; }
+int v_read() { int k = 1; std::function_ptr<int(V<_>)> f{read}; return f(V(k)); }
+int n_late() { int k = 1; std::function_ptr<int(V<_>)> f{late}; return f(V(k)); }
+int v_closure() { int k = 1; std::function_ptr<int(V<_>)> f{[](V<_> x) -> int { return x.n; }}; return f(V(k)); }
+int n_closure() { std::function_ptr<int(V<_>)> f{[](V<static> x) -> int { return x.n; }}; int k = 1; return f(V(k)); }
+int apply(std::function_ptr<int(std::string_view)> f) { std::string s{"abc"}; return f(s.view()); }
+int v_argument() { return apply(std::function_ptr<int(std::string_view)>(count)); }
+class Table { public: std::function_ptr<int&(int&)> f; Table() : f(std::function_ptr<int&(int&)>(same)) {} int&<a> run<lifetime a>(int&<a> x) { return this.f(x); } };
+int v_table() { int k = 1; Table t{}; int& r = t.run(k); return r; }
+int w_table() { mut int k = 1; Table t{}; int& r = t.run(k); k = 2; return r; }
+int main() { return 0; }
+)",
+               {{"v_same", accepted},
+                {"w_changed", rejected, "an assignment"},
+                {"w_escape", rejected, "the end of its storage"},
+                {"v_both", accepted},
+                {"w_first", rejected, "an assignment"},
+                {"w_second", rejected, "an assignment"},
+                {"n_push", unsupported, through},
+                {"v_slot", accepted},
+                {"w_slot", rejected, "an assignment"},
+                {"v_read", accepted},
+                {"n_late", unsupported, through},
+                {"v_closure", accepted},
+                {"n_closure", unsupported, through},
+                {"apply", accepted},
+                {"v_argument", accepted},
+                {"v_table", accepted},
+                {"w_table", rejected, "an assignment"},
+                {"Table::constructor", accepted},
+                {"Table::run", accepted},
+                {"function_ptr::__gti_operator_call", accepted}},
+               {}, {}, true) != 0;
+}
+
+// What is written in a signature is not kept anywhere yet, so it has to say
+// the same as one with nothing written, by whatever names.
+GTI_UNIT_TEST(region_check_function_pointer_signatures) {
+  const std::string_view outside = "names a lifetime from outside";
+  return check("signatures of function pointers", R"(
+import std.functional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+using Same = std::function_ptr<int&(int&)>;
+int& same(int& x) { return x; }
+int read(V<_> v) { return v.n; }
+int apply(Same f) { int k = 1; return f(k); }
+int nested(std::function_ptr<int(Same)> f) { return f(Same(same)); }
+int v_nested() { return nested(std::function_ptr<int(Same)>(apply)); }
+int&<a> deep<lifetime a>(V<a>& v) { return v.n; }
+int sink<lifetime a, lifetime r>(V<a>&<r> v) requires outlives<a, r> { return v.n; }
+int v_deep() { int k = 1; V<_> v = V<_>(k); std::function_ptr<int&(V<_>&)> f{deep}; return f(v); }
+int v_sink() { int k = 1; V<_> v = V<_>(k); std::function_ptr<int(V<_>&)> f{sink}; return f(v); }
+int v_named() { int k = 1; std::function_ptr<for<lifetime a> int&<a>(int&<a>)> f{same}; return f(k); }
+int u_static() { std::function_ptr<int(V<static>)> f{read}; int k = 1; return f(V(k)); }
+int u_related(std::function_ptr<for<lifetime a> void(mut std::vector<V<a>>&, V<a>)> f) { int j = 1; mut std::vector<V<_>> l{}; l.push_back(V(j)); f(l, V(j)); return l[0].n; }
+int u_outside<lifetime a>(std::function_ptr<int(V<a>)> f, V<a> v) { return f(v); }
+int u_inner(std::function_ptr<for<lifetime a> int(std::function_ptr<int&<a>(int&<a>)>)> f) { return f(Same(same)); }
+int main() { return 0; }
+)",
+               {{"apply", accepted},
+                {"nested", accepted},
+                {"v_nested", accepted},
+                {"v_deep", accepted},
+                {"v_sink", accepted},
+                {"v_named", accepted},
+                {"u_static", unsupported, outside},
+                {"u_related", unsupported, outside},
+                {"u_outside", unsupported, outside},
+                {"u_inner", unsupported, outside}},
+               {}, {}, true) != 0;
+}
+
 // Whoever calls through a callable sees only its signature. A function whose
 // body or signature asks for more is not accepted where it becomes one, also
 // if nothing in sight calls it. Each has a twin that asks for nothing.
@@ -2974,7 +3072,7 @@ int main() { return 0; }
              check("the needs of a body that is not judged", R"(
 import std.functional;
 import std.string;
-using Show = std::function_ptr<void(std::string_view)>;
+using Show = std::function<void(std::string_view)>;
 void unsure(Show& show, std::string_view text) { show(text); }
 void convert() { std::function_ptr<void(Show&, std::string_view)> p{unsure}; }
 int main() { return 0; }
@@ -3007,8 +3105,9 @@ int main() {
   return read(global, fn) ? 0 : 1;
 }
 )";
-  // What the pointer's own call operator asks of `fn` is not known yet.
-  const std::vector<Expected> same = {{"read", RegionVerdict::Unsupported},
+  // `read` borrows from its parameter. Whoever lends it the global answers for
+  // the call that may change it, which is not covered yet.
+  const std::vector<Expected> same = {{"read", accepted},
                                       {"main", RegionVerdict::Unsupported}};
   // A written signature promises the borrow whatever the body returns.
   const std::string written = R"(

@@ -1,4 +1,5 @@
 #include "body.h"
+#include "override.h"
 
 #include "gti/hir.h"
 #include "gti/mir_effects.h"
@@ -1088,6 +1089,16 @@ private:
                            : AccessMode::ReadOnly);
     if (definition->kind == MirInstructionKind::Call) {
       if (definition->intrinsic != IntrinsicKind::None) {
+        // The pointer's signature says it, as a function's own does.
+        if (definition->intrinsic == IntrinsicKind::FunctionPointerInvoke &&
+            !definition->operands.empty()) {
+          const SemanticType *pointer = &definition->operands.front().type;
+          for (int depth = 0; depth < 3 && !pointer->arguments.empty(); ++depth)
+            pointer = &pointer->arguments.front();
+          if (pointer->kind == Kind::Reference)
+            return {*pointer, true};
+          return {plain, false};
+        }
         if (const auto access = effectOf(definition->intrinsic).reference)
           return reference(*access);
         return {plain, false};
@@ -2971,18 +2982,35 @@ private:
   // the target needs beyond the types would be lost. This has to be decided
   // where the callable is made: no borrow passes there, and its calls can be
   // out of sight.
+  // `callable` is the signature it gets; a caller in C has none that says what
+  // it provides.
   void convert(const SignatureShape *signature,
-               std::pair<MirBodyKind, std::size_t> key) {
+               std::pair<MirBodyKind, std::size_t> key,
+               const SemanticType *callable) {
     if (!signature)
       return;
     const InferredRelations *const needs = needsOf(key);
-    if (!types.asksOfCallers(*signature) && (!needs || needs->empty()))
+    if (callable) {
+      const SignatureShape *const promised = types.callable(*callable);
+      if (!promised)
+        return unsupported("a conversion to a callable without its signature");
+      const OverrideResult found =
+          compareCallable(types, *signature, needs, *promised);
+      for (const std::string &reason : found.unsupported)
+        unsupported(reason);
+      if (found.verification)
+        unsupported(std::string(internalErrorReason) + *found.verification);
+      if (found.missing.empty())
+        return;
+    } else if (!types.asksOfCallers(*signature) && (!needs || needs->empty())) {
       return;
+    }
     unsupported("a conversion to a callable that cannot say what the function "
                 "needs");
   }
 
-  void convertFunction(const MirFunctionInstance *target) {
+  void convertFunction(const MirFunctionInstance *target,
+                       const SemanticType *callable = nullptr) {
     if (!target)
       return unsupported("a conversion without its function");
     const MirClassInstance *owner =
@@ -2995,17 +3023,18 @@ private:
     if (signature && target->linkage == LanguageLinkage::Gti)
       needBody(target->definitionKind == MirDefinitionKind::Source,
                target->body, *signature, {MirBodyKind::Function, target->id});
-    convert(signature, {MirBodyKind::Function, target->id});
+    convert(signature, {MirBodyKind::Function, target->id}, callable);
   }
 
-  void convertClosure(const MirLambdaInstance *target) {
+  void convertClosure(const MirLambdaInstance *target,
+                      const SemanticType *callable) {
     if (!target)
       return unsupported("a conversion without its closure");
     const SignatureShape *signature = types.signature(*target);
     if (signature)
       needBody(true, target->body, *signature,
                {MirBodyKind::Lambda, target->id});
-    convert(signature, {MirBodyKind::Lambda, target->id});
+    convert(signature, {MirBodyKind::Lambda, target->id}, callable);
   }
 
   void call(const MirInstruction &instruction, Point at) {
@@ -3046,7 +3075,10 @@ private:
         callee->typeArguments, callee->parameterTypes, &callee->returnType);
     if (!signature)
       return;
-    if (signature->callable) {
+    // An interface method takes the lifetimes of a callable's signature, and
+    // no body says what it needs of them.
+    if (signature->callable &&
+        (callee->virtualMethod || callee->overrideMethod)) {
       unsupported("a call through a callable");
       return;
     }
@@ -3430,14 +3462,22 @@ private:
     const IntrinsicKind kind = instruction.intrinsic;
     const IntrinsicEffect effect = effectOf(kind);
     if (kind == IntrinsicKind::FunctionPointerFromItem) {
+      const SemanticType pointer = instruction.result
+                                       ? valueType(*instruction.result).first
+                                       : SemanticType(Kind::Void);
+      const SemanticType none(Kind::Unknown);
+      const SemanticType *const callable =
+          pointer.arguments.empty() ? &none : &pointer.arguments.front();
       if (instruction.functionPointerLambdaTarget)
         convertClosure(
-            program.findLambda(*instruction.functionPointerLambdaTarget));
+            program.findLambda(*instruction.functionPointerLambdaTarget),
+            callable);
       else
         convertFunction(instruction.functionPointerFunctionTarget
                             ? program.findFunctionInstance(
                                   *instruction.functionPointerFunctionTarget)
-                            : nullptr);
+                            : nullptr,
+                        callable);
     }
     const std::vector<Typed> given = values;
     const auto operandOf = [&](std::size_t value) -> const MirOperand & {
@@ -3453,6 +3493,13 @@ private:
         kind, parameters,
         instruction.result ? valueType(*instruction.result).first
                            : SemanticType(Kind::Void));
+    if (kind == IntrinsicKind::FunctionPointerInvoke && shape.signature) {
+      if (!borrowsNothing(values, instruction))
+        (void)applyCall(instruction, values, *shape.signature,
+                        {MirBodyKind::Lambda, staticSlotPosition},
+                        shape.result.type, at);
+      return;
+    }
     // MIR passes some holders by value where a reference is declared. The
     // reference is to the place the holder was read from.
     if (shape.signature)
