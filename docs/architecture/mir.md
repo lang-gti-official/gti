@@ -6535,7 +6535,12 @@ works over the virtual CFG, where each suspension's `Suspend` or
   that starts or carries the loan, and the loan is live from its start to
   every reachable `EndBorrow`;
 - a class whose address escapes (an `Address` operand) is resident and never
-  shares storage;
+  shares storage. If a loan lacks a complete protected-place set, every
+  class in a suspending body is resident and shares no storage. Alias and
+  retention analyses assume every place may be protected. An escaping loan
+  then exposes every argument, the receiver and unknown memory. Transforms
+  that require precise owners decline the optimization. This conservative
+  analysis does not relax structural verification of loan identities;
 - otherwise a class is resident exactly when it may be live across a
   suspension: some use reaches the suspension block's exit and some use is
   still needed from the resume block's entry. A scope-end drop of a binding
