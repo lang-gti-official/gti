@@ -31,6 +31,24 @@ public:
   Derived(int&<a> link) : Keeper<a>(link) {}
 };
 
+// Holds the object with the list of views.
+class Outer<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut Keeper<a> in;
+  Outer(int&<a> link) : in(Keeper<_>(link)) { this.own.push_back(43); }
+};
+
+View outer_own(Outer& k) {
+  return View<_>(k.own[0u64]);
+}
+
+View inner_own(Outer& k) {
+  return View<_>(k.in.own[0u64]);
+}
+
+void take_outer(Outer k) {}
+
 View own(Keeper& k) {
   return View<_>(k.own[0u64]);
 }
@@ -124,6 +142,68 @@ int ended() {
     view = own(k);
   }
   return view.value;  //~ ERROR GTI-S2017
+}
+
+int second_owner_ended() {
+  int linked = 1;
+  mut Keeper<_> k{linked};
+  {
+    int viewed = 2;
+    k.hold(list_of(viewed));
+  }
+  View<_> view = own(k);  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int second_owner_grown() {
+  int linked = 1;
+  mut std::vector<int> viewed{};
+  viewed.push_back(2);
+  Keeper<_> k{linked, list_of(viewed[0u64])};
+  View<_> view = own(k);
+  viewed.push_back(3);  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int second_owner_moved() {
+  int linked = 1;
+  mut std::vector<int> viewed{};
+  viewed.push_back(2);
+  Keeper<_> k{linked, list_of(viewed[0u64])};
+  View<_> view = own(k);
+  std::vector<int> other = std::move(viewed);  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int nested_list_changed() {
+  int linked = 1;
+  mut int viewed = 2;
+  mut Outer<_> k{linked};
+  k.in.hold(list_of(viewed));
+  View<_> view = outer_own(k);
+  viewed = 7;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int nested_list_ended() {
+  int linked = 1;
+  mut Outer<_> k{linked};
+  {
+    int viewed = 2;
+    k.in.hold(list_of(viewed));
+  }
+  View<_> view = inner_own(k);  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int nested_moved() {
+  int linked = 1;
+  int viewed = 2;
+  mut Outer<_> k{linked};
+  k.in.hold(list_of(viewed));
+  View<_> view = inner_own(k);
+  take_outer(std::move(k));  //~ ERROR GTI-S2017
+  return view.value;
 }
 
 int main() {

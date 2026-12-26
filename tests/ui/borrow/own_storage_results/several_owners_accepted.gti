@@ -30,6 +30,24 @@ public:
   Derived(int&<a> link) : Keeper<a>(link) {}
 };
 
+// Holds the object with the list of views.
+class Outer<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut Keeper<a> in;
+  Outer(int&<a> link) : in(Keeper<_>(link)) { this.own.push_back(43); }
+};
+
+View outer_own(Outer& k) {
+  return View<_>(k.own[0u64]);
+}
+
+View inner_own(Outer& k) {
+  return View<_>(k.in.own[0u64]);
+}
+
+void take_outer(Outer k) {}
+
 View own(Keeper& k) {
   return View<_>(k.own[0u64]);
 }
@@ -87,9 +105,24 @@ int through_base() {
   return seen;
 }
 
+int nested() {
+  mut int linked = 1;
+  mut int viewed = 2;
+  mut Outer<_> k{linked};
+  k.in.hold(list_of(viewed));
+  View<_> outer = outer_own(k);
+  View<_> inner = inner_own(k);
+  int seen = outer.value - inner.value;
+  take_outer(std::move(k));
+  linked = 7;
+  viewed = 7;
+  return seen;
+}
+
 int main() {
   if (two_owners() != 41) { return 1; }
   if (stored_later() != 41) { return 2; }
   if (through_base() != 41) { return 3; }
+  if (nested() != 2) { return 4; }
   return 0;
 }
