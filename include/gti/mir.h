@@ -2711,11 +2711,15 @@ mirRangePublishedInstruction(const MirBody &body,
 [[nodiscard]] const MirRangeIteration *
 mirRangePublishedElementOwner(const MirBody &body, MirPlaceId place);
 
-// Complete protected-place set, preserving deterministic first-seen order.
-// Missing/malformed loan or dependency identities yield an empty set so
-// consumers cannot accidentally treat incomplete provenance as disjoint.
-[[nodiscard]] std::vector<MirPlaceId>
+// Exact protected places, in deterministic first-seen order. A missing
+// answer cannot support disjointness or justify removing a use.
+[[nodiscard]] std::optional<std::vector<MirPlaceId>>
 mirLoanProtectedSources(const MirBody &body, MirLoanId loan);
+
+// For may-alias and retention analyses only. When the set is unknown,
+// every place in this body may be protected.
+[[nodiscard]] std::vector<MirPlaceId>
+mirPossibleLoanSources(const MirBody &body, MirLoanId loan);
 
 // Conservative same-block lifecycle proof. A moved-from shell still needs
 // retirement, but cannot invoke its source destructor. Zero means block end.
