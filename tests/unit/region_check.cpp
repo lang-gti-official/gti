@@ -9388,3 +9388,116 @@ GTI_UNIT_TEST(region_check_callable_row_rank_identity) {
   }
   return 0;
 }
+
+// Rank contexts preserve pre-erasure identities and ordinary obligations. They
+// are separate proof inputs, not permission to change a normal call's verdict.
+GTI_UNIT_TEST(region_check_exact_rank_contexts) {
+  return askTypes(
+      R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Calls<X> {
+public:
+ std::function_ptr<int(X)> f;
+ Calls(std::function_ptr<int(X)> f) : f(f) {}
+};
+int read(V<_> v) { return v.n; }
+void mixed<X,Y>(mut Calls<X>& a, mut Calls<Y>& b, X x, Y y) {}
+void shared<X>(mut Calls<X>& a, mut Calls<X>& b) {}
+std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f, X x) { return f; }
+void named<lifetime a>(mut std::function_ptr<int(V<a>)>& f, V<a> v) {}
+void fixed(mut std::function_ptr<int(V<static>)>& f) {}
+void quantified(mut std::function_ptr<int(V<_>)>& f) {}
+int main() {
+ int n = 1;
+ mut std::function_ptr<int(V<_>)> f{read};
+ mut Calls<V<_>> a{f}; mut Calls<V<_>> b{f};
+ mixed(a,b,V(n),V(n)); shared(a,b);
+ auto result = specific(f,V(n));
+ quantified(f); named(f,V(n));
+ return 0;
+}
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        int failures = 0;
+        const auto normal = [&](const MirFunctionInstance &f) {
+          return types.signature({SchemeOwner::Kind::Function, f.declaration},
+                                 MirBodyKind::Function, f.id, nullptr,
+                                 f.typeArguments, f.parameterTypes,
+                                 &f.returnType);
+        };
+        const auto context = [&](const MirFunctionInstance &f,
+                                 const std::vector<bool> &pattern) {
+          return types.signatureInContext(
+              {SchemeOwner::Kind::Function, f.declaration},
+              MirBodyKind::Function, f.id, nullptr, f.typeArguments,
+              f.parameterTypes, &f.returnType, pattern);
+        };
+        for (const char *name : {"mixed", "shared"}) {
+          const auto &f = named(name);
+          const auto *ordinary = normal(f);
+          if (!ordinary || ordinary->rankInputs.size() != 2) {
+            std::cerr << name << ": missing input identities\n";
+            ++failures;
+            continue;
+          }
+          failures += context(f, {true}).has_value();
+          for (const std::vector<bool> &pattern :
+               {std::vector<bool>{false, false},
+                {true, false},
+                {false, true},
+                {true, true}}) {
+            const auto proof = context(f, pattern);
+            if (!proof ||
+                proof->ordinaryPositions.size() != ordinary->unwritten.size()) {
+              std::cerr << name << ": context lost ordinary positions\n";
+              ++failures;
+              continue;
+            }
+            for (std::size_t i = 0; i < 2; ++i) {
+              const auto &input = ordinary->rankInputs[i];
+              const auto region =
+                  proof->shape.parameters[input.input - 1].regions[input.slot];
+              failures += (region == regions::boundRegion) != pattern[i];
+            }
+            failures += normal(f) != ordinary;
+            for (const auto &[from, to] : ordinary->declared) {
+              const auto map = [&](regions::Region r) {
+                return r == regions::staticRegion || r == regions::boundRegion
+                           ? r
+                           : proof->ordinaryPositions[r - 1];
+              };
+              failures += std::ranges::find(proof->shape.declared,
+                                            std::pair{map(from), map(to)}) ==
+                          proof->shape.declared.end();
+            }
+          }
+          const bool same = ordinary->rankInputs[0].identity ==
+                            ordinary->rankInputs[1].identity;
+          failures += same != (std::string_view(name) == "shared");
+        }
+        const auto &specific = named("specific");
+        const auto *ordinary = normal(specific);
+        const auto proof = context(specific, {true});
+        if (!ordinary || !proof || !ordinary->result || !proof->shape.result) {
+          ++failures;
+        } else {
+          for (std::size_t i = 0; i < ordinary->result->regions.size(); ++i) {
+            const auto before = ordinary->result->regions[i];
+            if (before != regions::staticRegion &&
+                before != regions::boundRegion)
+              failures += proof->shape.result->regions[i] !=
+                          proof->ordinaryPositions[before - 1];
+          }
+        }
+        for (const char *name : {"named", "fixed", "quantified"}) {
+          const auto &f = named(name);
+          const auto *shape = normal(f);
+          failures += !shape || !shape->rankInputs.empty();
+          failures += context(f, {true}).has_value();
+        }
+        if (failures)
+          std::cerr << failures << " rank context contract failures\n";
+        return failures;
+      });
+}

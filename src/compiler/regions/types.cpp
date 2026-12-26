@@ -851,6 +851,49 @@ const SignatureShape *TypeTable::signature(
   });
 }
 
+std::optional<RankSignature> TypeTable::signatureInContext(
+    SchemeOwner owner, MirBodyKind kind, std::size_t instance,
+    const SemanticType *object, const std::vector<SemanticType> &typeArguments,
+    const std::vector<SemanticType> &parameters, const SemanticType *result,
+    const std::vector<bool> &pattern) {
+  const SignatureShape *ordinary = signature(owner, kind, instance, object,
+                                             typeArguments, parameters, result);
+  const RegionScheme *declared = scheme(owner.kind, owner.id);
+  if (!ordinary || !declared)
+    return std::nullopt;
+  auto shape = makeSignature(*declared, object, typeArguments, parameters,
+                             result, bindsCallables(kind, instance), &pattern);
+  if (!shape)
+    return std::nullopt;
+  if (shape->rankInputs != ordinary->rankInputs ||
+      shape->sourcePositions.size() != ordinary->sourcePositions.size()) {
+    defect("a rank context changed the identities of its signature");
+    return std::nullopt;
+  }
+  RankSignature context{.shape = std::move(*shape),
+                        .ordinaryPositions =
+                            std::vector<Region>(ordinary->unwritten.size())};
+  for (std::size_t i = 0; i < ordinary->sourcePositions.size(); ++i) {
+    const Region before = ordinary->sourcePositions[i];
+    if (before == staticRegion || before == boundRegion)
+      continue;
+    const Region after = context.shape.sourcePositions[i];
+    Region &mapped = context.ordinaryPositions[before - 1];
+    if (after == staticRegion || after == boundRegion ||
+        (mapped != staticRegion && mapped != after)) {
+      defect("a rank context lost an ordinary lifetime obligation");
+      return std::nullopt;
+    }
+    mapped = after;
+  }
+  if (std::ranges::find(context.ordinaryPositions, staticRegion) !=
+      context.ordinaryPositions.end()) {
+    defect("a rank context omitted an ordinary signature position");
+    return std::nullopt;
+  }
+  return context;
+}
+
 void TypeTable::bindCallables(MirBodyKind kind, std::size_t instance) {
   binding.emplace(kind, instance);
 }
@@ -892,7 +935,8 @@ std::optional<SignatureShape>
 TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
                          const std::vector<SemanticType> &typeArguments,
                          const std::vector<SemanticType> &parameters,
-                         const SemanticType *result, bool binds) {
+                         const SemanticType *result, bool binds,
+                         const std::vector<bool> *pattern) {
   const bool closure = object && object->kind == Kind::Lambda;
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
@@ -1226,6 +1270,39 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       if (kinds[i] == SlotKind::Value)
         ordinary.insert(value.regions[i]);
   });
+  // Keep identities before numbering. A generic occurrence can vary in rank;
+  // a lifetime spelled by the declaration or quantified within the actual
+  // argument cannot. Specialization binders stay conservative for now.
+  std::unordered_set<Region> eligible;
+  for (const auto &[id, type] : substitution.types) {
+    const auto local = boundRegions(type);
+    std::vector<Region> regions;
+    flatten(type, regions, true);
+    for (const Region region : regions)
+      if (region != staticRegion && region != boundRegion &&
+          positionOf[region] == staticRegion && !local.contains(region) &&
+          !perCall.contains(region))
+        eligible.insert(region);
+  }
+  const auto rankInputs = [&](const Typed &value, std::size_t input) {
+    const auto &kinds = layout(value.type).kinds;
+    for (std::size_t slot = 0; slot < kinds.size(); ++slot)
+      if (kinds[slot] != SlotKind::Value &&
+          eligible.contains(value.regions[slot]))
+        shape.rankInputs.push_back({input, slot, value.regions[slot]});
+  };
+  if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)
+    rankInputs(*shape.receiver, 0);
+  for (std::size_t i = 0; i < shape.parameters.size(); ++i)
+    rankInputs(shape.parameters[i], i + 1);
+  if (pattern) {
+    if (pattern->size() != shape.rankInputs.size()) {
+      fail("a rank context without an exact input pattern");
+      return std::nullopt;
+    }
+    for (const auto &input : shape.rankInputs)
+      ordinary.insert(input.identity);
+  }
   const bool constructor = scheme.owner.kind == SchemeOwner::Kind::Constructor;
   const auto isBound = [&](Region region) {
     return region != staticRegion && positionOf[region] == staticRegion &&
@@ -1304,6 +1381,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     finish(value);
   if (shape.result)
     finish(*shape.result);
+  if (pattern)
+    for (std::size_t i = 0; i < pattern->size(); ++i)
+      if ((*pattern)[i]) {
+        const auto &input = shape.rankInputs[i];
+        Typed &value = input.input == 0 ? *shape.receiver
+                                        : shape.parameters[input.input - 1];
+        value.regions[input.slot] = boundRegion;
+      }
   // What the body and its calls can write.
   const std::function<void(RegionType &)> renumber = [&](RegionType &type) {
     for (Region &region : type.regions)
@@ -1418,6 +1503,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
             !brought.contains(positionOf[from]))
           shape.hidden.push_back(positionOf[from]);
   }
+  shape.sourcePositions = std::move(positionOf);
   return shape;
 }
 

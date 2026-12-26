@@ -117,6 +117,19 @@ struct SignatureShape {
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
 
+  // Eligible callable input occurrences, before their generic identities are
+  // collapsed to boundRegion. Input 0 is the receiver; parameters start at 1.
+  struct RankInput {
+    std::size_t input = 0;
+    std::size_t slot = 0;
+    Region identity = 0;
+    friend bool operator==(const RankInput &, const RankInput &) = default;
+  };
+  std::vector<RankInput> rankInputs;
+  // Construction identities to final signature positions. Contexts use this
+  // map to retain ordinary obligations even when they introduce more slots.
+  std::vector<Region> sourcePositions;
+
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
 
@@ -173,6 +186,14 @@ struct SignatureShape {
     }
     return needs;
   }
+};
+
+// A contextual shape is not an admitted call contract. Its body and dependency
+// graph must be proved for this exact pattern before any caller may use it.
+struct RankSignature {
+  SignatureShape shape;
+  // Ordinary position n + 1 maps to ordinaryPositions[n] in this shape.
+  std::vector<Region> ordinaryPositions;
 };
 
 // What one compiler operation does with the borrows of its inputs, for one set
@@ -290,6 +311,18 @@ public:
             const std::vector<SemanticType> &typeArguments,
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
+
+  // Construct an isolated proof context. Each bit names one rankInputs
+  // occurrence: true binds it, false keeps it outside. Named/static and local
+  // quantified binders cannot be selected. No production caller uses this
+  // shape without a separate body proof.
+  [[nodiscard]] std::optional<RankSignature>
+  signatureInContext(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
+                     const SemanticType *object,
+                     const std::vector<SemanticType> &typeArguments,
+                     const std::vector<SemanticType> &parameters,
+                     const SemanticType *result,
+                     const std::vector<bool> &pattern);
 
   // From now on the signatures inside type arguments of this body are for any
   // lifetime: it calls one with what its caller can't name.
@@ -430,7 +463,8 @@ private:
   makeSignature(const RegionScheme &scheme, const SemanticType *object,
                 const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
-                const SemanticType *result, bool binds = false);
+                const SemanticType *result, bool binds = false,
+                const std::vector<bool> *pattern = nullptr);
   [[nodiscard]] IntrinsicShape
   makeIntrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
                 const SemanticType &result);
