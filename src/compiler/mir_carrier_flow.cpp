@@ -7,6 +7,7 @@
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
 #include "gti/source_graph.h"
+#include "gti/work_census.h"
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
@@ -8024,7 +8025,9 @@ void MirBodyWorkers::run(
   SharedCallEffects shared{.parent = parent ? &parent->implementation->context
                                             : nullptr};
   std::atomic<std::size_t> next = 0;
+  const bool uncounted = UncountedWork::active();
   const auto run = [&](unsigned i) {
+    const UncountedWork work(uncounted);
     auto &lane = lanes[i];
     try {
       std::optional<MirCarrierAnalysisScope> scope;

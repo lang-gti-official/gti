@@ -300,6 +300,9 @@ public:
   bool keepForLaterCarriers = true;
   mir_detail::VerificationSession *verificationSession = nullptr;
 
+  // Fill MirBody::scopeEnds.
+  void recordScopeEnds(bool wanted) { output.scopeEnds.recorded = wanted; }
+
   MirBodyLowerer(
       const HirProgram &program, const FailureMetadata &failureMetadata,
       const HirBody &source, MirBodyKind kind, SemanticType returnType,
@@ -1303,6 +1306,7 @@ private:
     std::vector<MirPlaceId> drops;
     std::vector<MirLoanId> loans;
     std::size_t sourceLocals = 0;
+    std::size_t scopeBindings = 0;
     // The local bindings declared in this scope.
     std::vector<HirBindingId> bindings;
   };
@@ -1313,6 +1317,13 @@ private:
   // Scope snapshots retain immutable indices into one flat transient list.
   std::vector<SourceScopeLocal> sourceScopeLocals;
 
+  struct ScopeBinding {
+    HirBindingId binding = 0;
+    std::size_t previous = 0;
+  };
+  // As sourceScopeLocals, for MirBody::scopeEnds.
+  std::vector<ScopeBinding> scopeBindings;
+
   void captureSourceDebug() {
     if (!isValidSourceDebugRecord(source.sourceDebug)) {
       valid = false;
@@ -1322,6 +1333,16 @@ private:
   }
 
   void registerSourceLocal(HirBindingId binding) {
+    if (output.scopeEnds.recorded && !scopes.empty()) {
+      auto &head = scopes.back().scopeBindings;
+      bool present = false;
+      for (auto index = head; index; index = scopeBindings[index - 1].previous)
+        present |= scopeBindings[index - 1].binding == binding;
+      if (!present) {
+        scopeBindings.push_back({binding, head});
+        head = scopeBindings.size();
+      }
+    }
     if (!output.sourceDebug.tables || scopes.empty())
       return;
     for (const auto &local : output.sourceDebug.tables->locals)
@@ -1339,7 +1360,8 @@ private:
   }
 
   void recordSourceLocalEnds(std::size_t keepScopes) {
-    if (!output.sourceDebug.tables || terminated())
+    if ((!output.sourceDebug.tables && !output.scopeEnds.recorded) ||
+        terminated())
       return;
     const auto *block = currentBlock();
     if (!block)
@@ -1350,6 +1372,14 @@ private:
             block->instructions.empty() ? 0 : block->instructions.back().id,
         .after = !block->instructions.empty(),
         .blockEntry = block->instructions.empty()};
+    if (output.scopeEnds.recorded)
+      for (auto depth = scopes.size(); depth > keepScopes; --depth)
+        for (auto index = scopes[depth - 1].scopeBindings; index;
+             index = scopeBindings[index - 1].previous)
+          output.scopeEnds.ends.push_back(
+              {scopeBindings[index - 1].binding, point});
+    if (!output.sourceDebug.tables)
+      return;
     auto &ends = output.sourceDebug.tables->localEnds;
     for (auto depth = scopes.size(); depth > keepScopes; --depth)
       for (auto index = scopes[depth - 1].sourceLocals; index;
@@ -26744,6 +26774,7 @@ MirBody MirLowerer::lowerBody(
         programInitialization, loweredProgramInitialization, constructorOwner,
         destructor);
     lowerer->shareFailureCleanupEnabled = shareFailureCleanup_;
+    lowerer->recordScopeEnds(recordScopeEnds);
     lowerer->retainingProgram = retainingProgram;
     lowerer->retainingAnalysis = retainingAnalysis;
     if (inputs)
@@ -26769,6 +26800,7 @@ MirBody MirLowerer::lowerBody(
           programInitialization, loweredProgramInitialization, constructorOwner,
           destructor);
       lowerer->shareFailureCleanupEnabled = shareFailureCleanup_;
+      lowerer->recordScopeEnds(recordScopeEnds);
       lowerer->retainingProgram = retainingProgram;
       lowerer->retainingAnalysis = retainingAnalysis;
       if (inputs)
