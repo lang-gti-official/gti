@@ -4965,6 +4965,16 @@ The program verifier checks each annotation against its own reconstruction. A lo
 alternatives; a loop forgets every local set, a `switch` keeps only sets no arm
 changed, and lending a local mutably forgets its set.
 
+When several whole-value stores attach different loan groups to the same
+binding, a read-only call borrowing that binding must use the group reaching
+the call. The verifier follows the exact typed producer and checks its group
+against executable store effects. Every incoming path must agree. A write,
+an expired loan or an unknown effect invalidates the proof. The full list of
+owners, permissions and guards must agree with the reconstructed value. A
+compact constructor loan can omit its sole field path only when the typed
+constructor proof recovers that path. A constructor retaining the call result
+must observe the same live group and preserve all its owners.
+
 A loan's carriers are MIR's own: a loan starts with the binding or formal
 that holds it, and lowering each later transfer records its recipient.
 Semantic carrier lists (the completed flow's later locals) are not read.
