@@ -72,8 +72,15 @@ force. Only the final lowering attempt contributes diagnostics. The editor
 uses this path for full verification. Partial editor queries provide no
 evidence that a program passed.
 
-Qualification forces a source check until imported and incremental records
-can prove the same judgment. Both modes below and qualification use
+Qualification rechecks source-backed records. For a detached library the
+bundle configuration identifies the required checker and rules version.
+A comparison build cannot supply that bundle, even when its exported
+functions have accepted rows. Every dependency needs the same producer
+check. A qualified library records the relations of each accepted concrete
+callable after the driver applies its final warning policy. Without the
+required row, a call across the boundary remains unproved.
+
+Both modes below and qualification use
 `needsFreshRegionAnalysis()` to rule out an old executable, object or build
 script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
 machine-readable hint to a region error without changing the verdict.

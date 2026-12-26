@@ -34,6 +34,7 @@
 
 namespace lang {
 
+struct RegionCheckReport;
 class RegionSchemeProvider;
 class SemanticVisitor;
 class VerifiedMacroUnit;
@@ -305,6 +306,9 @@ struct FrontendResult {
   // Without FrontendOptions::inspectionOnly: why `inspectMir` did not see the
   // constructors that nothing calls. Empty when it saw them or there are none.
   std::string inspectionGap;
+  // A library producer can publish rows only after the driver's final
+  // warning policy. Retain the successful judgment until then.
+  std::shared_ptr<const RegionCheckReport> qualifiedRegions;
   // The MIR borrow checker rejected the program. Its diagnostics are
   // source-language (Semantics-phase) errors, so semanticValid is false too;
   // this records that the rejection came from MIR rather than semantics.

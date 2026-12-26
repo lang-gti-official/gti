@@ -3482,6 +3482,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     bool restartWithSelectedBodies = false;
     const auto resetLowering = [&] {
       result.inspectionGap.clear();
+      result.qualifiedRegions.reset();
       result.semanticValid = true;
       result.mirBorrowRejected = false;
       result.hirValid = result.failureMetadataValid = result.mirValid = false;
@@ -4197,6 +4198,7 @@ void Frontend::verifyLowering(
   // until structural validation, the existing borrow checks and await checks
   // have succeeded. A retry gets a new judgment.
   std::optional<std::vector<Diagnostic>> regionErrors;
+  std::shared_ptr<const RegionCheckReport> qualifiedRegions;
   bool inspected = false;
   const auto inspect = [&](const HirProgram &source,
                            const MirLoweringResult &lowered) {
@@ -4212,6 +4214,9 @@ void Frontend::verifyLowering(
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
           proof && std::string_view(proof) == "1");
+      if (options.retainApplicationBodies && regionErrors->empty())
+        qualifiedRegions =
+            std::make_shared<RegionCheckReport>(std::move(report));
     }
     if (options.inspectMir)
       options.inspectMir(semantics, source, lowered.program);
@@ -4240,8 +4245,14 @@ void Frontend::verifyLowering(
   if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
+    // borrowChecked can omit additional declarations even when the
+    // inspection did not need to instantiate any extra bodies.
     const HirProgram &checked =
-        hir.borrowChecked ? *hir.borrowChecked : result.hir;
+        !options.requireRegions &&
+                !(options.inspectMir && options.inspectionOnly) &&
+                hir.borrowChecked
+            ? *hir.borrowChecked
+            : result.hir;
     FailureMetadataBuildResult completeMetadata =
         FailureMetadataBuilder().build(result.sourceGraph, result.sources,
                                        checked, entryPath);
@@ -4307,6 +4318,11 @@ void Frontend::verifyLowering(
         }
         checkedApplication.emplace(std::move(complete.program));
       }
+    } else if (options.needsRegionFacts() && result.inspectionGap.empty()) {
+      // A successful lowering of the executable prefix cannot supply the
+      // missing judgment for this diagnostic program.
+      result.inspectionGap =
+          "the diagnostic program has invalid failure metadata";
     }
   }
   if (hir.reachable && !options.retainApplicationBodies) {
@@ -4453,10 +4469,11 @@ void Frontend::verifyLowering(
   }
   if (!awaitsAudited && rejectedAwaitHolds(result.mir, result.hir))
     return;
-  if (options.requireRegions && (!regionErrors || !regionErrors->empty())) {
-    if (regionErrors)
+  if (options.requireRegions && (!result.inspectionGap.empty() ||
+                                 !regionErrors || !regionErrors->empty())) {
+    if (regionErrors && !regionErrors->empty())
       append(result.diagnostics, *regionErrors);
-    else
+    if (!regionErrors || !result.inspectionGap.empty())
       result.diagnostics.push_back(makeDiagnostic(
           DiagnosticId::RegionProofIncomplete,
           SourceSpan{entryPath.string(), 0, 0, 1}, {"the complete program"}));
@@ -4465,6 +4482,7 @@ void Frontend::verifyLowering(
     result.mirValid = false;
     return;
   }
+  result.qualifiedRegions = std::move(qualifiedRegions);
   if (capturePointers && !checksDiagnosticPrefix &&
       (partialApplication || hasPointerLambda(pointers(result.mir))))
     result.diagnosticPointers = captureDiagnosticPointers(

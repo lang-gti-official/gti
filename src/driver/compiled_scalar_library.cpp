@@ -14,6 +14,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/staged_dependency_cache.h"
 #include "sha256.h"
@@ -446,6 +447,13 @@ environment(const CompilationRequest &request,
   field(config, std::to_string(static_cast<unsigned>(request.optimization())));
   field(config, request.target().runtimeCapabilities.threads ? "threads"
                                                              : "no-threads");
+  // A per-function row says nothing about the producer's other bodies.
+  // Require the complete producer check for every bundle in the closure,
+  // including either macro engine and imports reached only for their effects.
+  if (regionCheckRequired()) {
+    field(config, "gti.required-regions");
+    field(config, regionRulesVersion);
+  }
   // A package object can call the toolchain's package, and so needs the same
   // one wherever it links.
   if (profile == LibraryProfile::Project)

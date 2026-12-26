@@ -257,6 +257,13 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   result = finish(std::move(result));
   if (judgesBuild || recordsPart)
     buildCheck.record(result, recordsPart);
+  if (result.qualifiedRegions) {
+    // These rows come from the same complete judgment that admitted the
+    // producer, even when no comparison has been requested.
+    const auto report = std::move(result.qualifiedRegions);
+    (void)recordRegionRows(result, *report, false, RegionRecordMode::Store,
+                           false);
+  }
   if (judged && artifact && result.canGenerateCode())
     std::cerr << formatLinkedBodies(result, *judged);
   return result;

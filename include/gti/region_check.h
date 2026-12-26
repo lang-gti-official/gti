@@ -242,7 +242,8 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // lists the bodies it lacks, with the row that came with each.
 [[nodiscard]] std::string recordRegionRows(FrontendResult &result,
                                            const RegionCheckReport &report,
-                                           bool part, RegionRecordMode mode);
+                                           bool part, RegionRecordMode mode,
+                                           bool trace = true);
 
 // Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
 // An empty value, `0` and `off` mean no check and remove the variable, so that

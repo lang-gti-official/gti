@@ -366,7 +366,7 @@ std::string formatLinkedBodies(const FrontendResult &built,
 
 std::string recordRegionRows(FrontendResult &result,
                              const RegionCheckReport &report, bool part,
-                             RegionRecordMode mode) {
+                             RegionRecordMode mode, bool trace) {
   if (mode == RegionRecordMode::Disabled)
     return {};
   // An inspection may have succeeded before a later step failed. Even then
@@ -429,6 +429,8 @@ std::string recordRegionRows(FrontendResult &result,
     if (part && address.kind == MirBodyKind::Module)
       continue;
     if (omitted(result.hir, address)) {
+      if (!trace)
+        continue;
       const RegionRelations *row = result.mir.regionRelations(address);
       out << "region-check reused: " << names.declaration(address)
           << " row=" << encodeRegionRelations(row ? *row : RegionRelations{})
@@ -445,6 +447,8 @@ std::string recordRegionRows(FrontendResult &result,
          address.kind == MirBodyKind::Constructor ||
          address.kind == MirBodyKind::Destructor))
       result.mir.recordRegionRelations(address, body.row);
+    if (!trace)
+      continue;
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
         << names.declaration(address)
