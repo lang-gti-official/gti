@@ -521,7 +521,7 @@ diagnostic emission.
 A native error's note must carry the same fields, followed by its verdict:
 
 ```text
-help: region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing
+help: region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0
 help: region-proof compilation=612e677469 body-kind=3 body-owner=18 verdict=unsupported
 ```
 
@@ -531,6 +531,13 @@ Strict replay first compiles without that setting and requires identical status
 and output after removing just the proof hint lines. A source excerpt or arbitrary
 line is not a proof. Each error must have exactly one proof note, and duplicate
 or unmatched errors fail.
+
+Strict replay recognizes `GTI-S2144` only for `rejected` and `GTI-S2145`
+only for `unsupported`; neither is added to exploratory legacy diagnostics.
+Every distinct origin site is retained. Rejected hints include `borrow-line=N`
+and `borrow-column=N`, matching the report's existing fields (both zero when
+missing). These fields distinguish multiple borrow origins at one error site.
+Ambiguous or duplicate full identities fail.
 
 For a rejection, the native diagnostic must also have the same file, line and column
 and stable rejection kind as that body's shadow rejection. Proof fields from

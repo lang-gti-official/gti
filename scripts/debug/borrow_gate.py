@@ -172,6 +172,10 @@ def source_reasons(folder: Path) -> dict[str, str]:
     return found
 
 
+# Native RFC diagnostics are accepted only by explicit strict replay.
+STRICT_NATIVE_CODES = {"rejected": "GTI-S2144", "unsupported": "GTI-S2145"}
+
+
 def as_default(found: Found, status: int, output: str, diagnostics: set[str] | None = None,
                strict: bool = False, cwd: Path | None = None) -> str:
     """Normal compilation must prove the same decision, not merely fail somewhere."""
@@ -186,7 +190,7 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
         return "accepted, and as the default it is refused" if status else ""
     if not status:
         return f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
-    allowed = diagnostics if diagnostics is not None else GTI_BORROW
+    allowed = set(STRICT_NATIVE_CODES.values()) if strict else diagnostics if diagnostics is not None else GTI_BORROW
     if not codes or not codes <= allowed or GTI_ICE in codes:
         return "the error is unrelated to this borrow proof: " + ", ".join(sorted(codes))
     if strict:
@@ -195,13 +199,13 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
         if report is None or report.proofs.keys() != report.bodies.keys() or "-" in report.proofs.values():
             return "no complete source-qualified body proof is available for the default rejection"
 
-        def matches(body: str, verdict: str, text: str, rejection_kind: str | None = None) -> bool:
+        def matches(body: str, verdict: str, text: str, rejection_kind: str | None = None, borrow_line: int = 0, borrow_column: int = 0) -> bool:
             if body not in report.proofs:
                 return False
             kind, owner = body.split()
             required = {"compilation": report.proofs[body], "body-kind": kind, "body-owner": owner, "verdict": verdict}
             if rejection_kind is not None:
-                required["kind"] = rejection_kind
+                required.update(kind=rejection_kind, **{"borrow-line": str(borrow_line), "borrow-column": str(borrow_column)})
             return any(all(proof.get(key) == value for key, value in required.items()) for proof in native_proofs(text))
 
 
@@ -214,10 +218,10 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
             used = set()
             for rejection in report.rejections:
                 matching = [n for n, (file, line, column, code, text) in enumerate(blocks)
-                            if line == rejection.line and column == rejection.column and code in allowed
+                            if line == rejection.line and column == rejection.column and code == STRICT_NATIVE_CODES["rejected"]
                             and absolute(file) == absolute(rejection.file)
                             and len(native_proofs(text)) == 1
-                            and matches(rejection.body, "rejected", text, rejection.kind)]
+                            and matches(rejection.body, "rejected", text, rejection.kind, rejection.borrow_line, rejection.borrow_column)]
                 if len(matching) != 1 or matching[0] in used:
                     return "native rejection identity/location is missing, duplicate or ambiguous"
                 used.add(matching[0])
@@ -228,7 +232,7 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
             if len(blocks) != report.counts["unsupported"] or any(len(native_proofs(text)) != 1 for *_, text in blocks):
                 return "native errors do not correspond one-to-one to unsupported bodies"
             for body, (_, verdict) in report.bodies.items():
-                if verdict == "unsupported" and not any(code in allowed and matches(body, verdict, text)
+                if verdict == "unsupported" and not any(code == STRICT_NATIVE_CODES["unsupported"] and matches(body, verdict, text)
                                                          for _, _, _, code, text in blocks):
                     return f"the default rejection lacks an unsupported-body proof for [{body}]"
         else:
@@ -379,7 +383,7 @@ class Gate:
                 status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
                                          *arguments, "--emit-mir", "-o", mir.name], source.parent)
                 found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None,
-                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])), self.strict)
+                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])) | (set(STRICT_NATIVE_CODES.values()) if self.strict else set()), self.strict)
             found.status, found.output = status, output
             found.beside = judge_beside(output, text) if found.kind == NOT_JUDGED else None
             return found

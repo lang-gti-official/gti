@@ -48,6 +48,8 @@ class Rejection:
     line: int | None
     body: str = ""
     column: int = 0
+    borrow_line: int = 0
+    borrow_column: int = 0
 
 
 @dataclass
@@ -148,7 +150,8 @@ def read(output: str) -> Report:
                 raise NotJudged(f"unreadable: {line}")
             report.rejections.append(Rejection(place["kind"], place["function"],
                                                (re.search(r" file=(.*)$", line)[1] if " file=" in line else ""),
-                                               _count(place, "line") or None, current_body, int(place.get("column", "0"))))
+                                               _count(place, "line") or None, current_body, int(place.get("column", "0")),
+                                               int(place.get("borrow-line", "0")), int(place.get("borrow-column", "0"))))
         if line.startswith("region-check proof:"):
             proof = _numbers(line)
             address = f"{_count(proof, 'body-kind')} {_count(proof, 'body-owner')}"
@@ -172,7 +175,7 @@ def read(output: str) -> Report:
         candidates = [address for address, (name, verdict) in report.bodies.items()
                       if name.replace(" ", "-") == rejection.function and verdict == "rejected"]
         body = rejection.body if rejection.body in candidates else candidates[0] if len(candidates) == 1 else ""
-        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body, rejection.column))
+        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body, rejection.column, rejection.borrow_line, rejection.borrow_column))
     report.rejections = rejections
     if report.proofs and report.proofs.keys() != report.bodies.keys():
         raise NotJudged("body proof identities do not cover the listed bodies")

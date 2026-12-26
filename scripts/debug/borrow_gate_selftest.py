@@ -443,7 +443,7 @@ class StrictQualification(unittest.TestCase):
     def test_native_proof_matches_body_line_and_constraint_in_one_diagnostic(self):
         found = gate.judge(1, report(("f", "rejected", 7)))
         found.report.proofs = {"3 0": "782e677469"}
-        right = "/x.gti:7:1: error[GTI-S2144]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        right = "/x.gti:7:1: error[GTI-S2144]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0\n"
         self.assertEqual(gate.as_default(found, 1, right, {"GTI-S2144"}, True), "")
         for text in (right.replace(":7:", ":8:"), right.replace("body-owner=0", "body-owner=1"), right.replace("body-owner=0", "body-owner=01"),
                      right.replace("compilation=782e677469", "compilation=792e677469"),
@@ -473,7 +473,7 @@ class StrictQualification(unittest.TestCase):
         mixed = "\n".join(expanded).replace("compilation=782e677469 body-kind=3 body-owner=1", "compilation=792e677469 body-kind=3 body-owner=1")
         self.assertEqual(gate.judge(1, mixed).kind, NOT_JUDGED)
         self.assertEqual([r.body for r in found.report.rejections], ["3 0", "3 1"])
-        first = "/x.gti:7:1: error[GTI-S2144]: borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        first = "/x.gti:7:1: error[GTI-S2144]: borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0\n"
         second = first.replace(":7:", ":9:").replace("body-owner=0", "body-owner=1")
         self.assertEqual(gate.as_default(found, 1, first + second, {"GTI-S2144"}, True), "")
         self.assertNotEqual(gate.as_default(found, 1, first + second.replace("body-owner=1", "body-owner=0"), {"GTI-S2144"}, True), "")
@@ -488,10 +488,10 @@ class StrictQualification(unittest.TestCase):
     def test_unsupported_body_requires_its_reason(self):
         found = gate.judge(0, report(("main", "unsupported", 0)))
         found.report.proofs = {"3 0": "782e677469"}
-        good = "x.gti:3:1: error[GTI-S2144]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=unsupported\n"
-        self.assertEqual(gate.as_default(found, 1, good, {"GTI-S2144"}, True), "")
-        self.assertNotEqual(gate.as_default(found, 1, good.replace("verdict=unsupported", "verdict=rejected"), {"GTI-S2144"}, True), "")
-        self.assertNotEqual(gate.as_default(Found(NOT_JUDGED), 1, good, {"GTI-S2144"}, True), "")
+        good = "x.gti:3:1: error[GTI-S2145]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=unsupported\n"
+        self.assertEqual(gate.as_default(found, 1, good, {"GTI-S2145"}, True), "")
+        self.assertNotEqual(gate.as_default(found, 1, good.replace("verdict=unsupported", "verdict=rejected"), {"GTI-S2145"}, True), "")
+        self.assertNotEqual(gate.as_default(Found(NOT_JUDGED), 1, good, {"GTI-S2145"}, True), "")
 
     def test_known_exceptions_and_unknown_results_never_qualify(self):
         for what in (UNSUPPORTED, NOT_JUDGED, FALSE, "new unknown verdict"):
@@ -570,12 +570,35 @@ class ReviewRegressions(unittest.TestCase):
     def test_native_proofs_are_exact_and_unique_not_quoted_source(self):
         found = gate.judge(1, report(("f", "rejected", 7)))
         found.report.proofs = {"3 0": "782e677469"}
-        note = "help: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        note = "help: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=0 borrow-column=0\n"
         good = "/x.gti:7:1: error[GTI-S2144]: borrow\n" + note
         self.assertEqual(gate.as_default(found, 65, good, {"GTI-S2144"}, True), "")
         for invalid in (good.replace(":7:1:", ":7:2:"), good + note, good + good,
                         good + "/x.gti:9:1: error[GTI-S2144]: other\n", good.replace("help:", "  7 | help:")):
             self.assertNotEqual(gate.as_default(found, 65, invalid, {"GTI-S2144"}, True), "")
+
+    def test_distinct_borrow_origins_at_same_error_site(self):
+        text = report(("f", "rejected", 7))
+        original = next(line for line in text.splitlines() if line.startswith("region-check reject:"))
+        first = original.replace(" file=", " borrow-line=2 borrow-column=4 file=")
+        second = original.replace(" file=", " borrow-line=3 borrow-column=5 file=")
+        found = gate.judge(1, text.replace(original, first + "\n" + second))
+        found.report.proofs = {"3 0": "782e677469"}
+        one = "/x.gti:7:1: error[GTI-S2144]: proof\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing borrow-line=2 borrow-column=4\n"
+        two = one.replace("borrow-line=2 borrow-column=4", "borrow-line=3 borrow-column=5")
+        self.assertEqual(gate.as_default(found, 65, one + two, strict=True), "")
+        self.assertTrue(gate.as_default(found, 65, one + one, strict=True))
+        self.assertTrue(gate.as_default(found, 65, one + two.replace("borrow-column=5", "borrow-column=6"), strict=True))
+
+    def test_native_code_must_match_verdict(self):
+        for verdict, code, other in (("rejected", "GTI-S2144", "GTI-S2145"),
+                                     ("unsupported", "GTI-S2145", "GTI-S2144")):
+            found = gate.judge(1, report(("f", verdict, 7)))
+            found.report.proofs = {"3 0": "782e677469"}
+            kind = " kind=relation-missing borrow-line=0 borrow-column=0" if verdict == "rejected" else ""
+            text = f"/x.gti:7:1: error[{code}]: proof\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict={verdict}{kind}\n"
+            self.assertEqual(gate.as_default(found, 65, text, strict=True), "")
+            self.assertTrue(gate.as_default(found, 65, text.replace(code, other), strict=True))
 
     def test_body_evidence_keeps_compilation_context_and_mode(self):
         with tempfile.TemporaryDirectory() as folder:
