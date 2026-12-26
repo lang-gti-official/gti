@@ -90,7 +90,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
-from debug import region_check
+from debug import borrow_replay, region_check
 from debug.rust_borrow_model import shapes
 from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
 from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, Case,
@@ -240,6 +240,7 @@ class Result:
     approximate: str = ""
     gti_sha256: str = ""
     rust_sha256: str = ""
+    executed_sha256: str = ""
     execution: dict[str, dict] = field(default_factory=dict)
 
     def blamed_as(self, how: str) -> list[str]:
@@ -472,18 +473,21 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
         return Verdict(OTHER, codes, foreign[0] if foreign else "no diagnostic")
     start = re.search(r"^(async fn main_task|fn main)\(\)", source, re.M)
     before_main = source.count("\n", 0, start.start() if start else 0)
-    blamed, functions = set(), set()
+    blamed, functions, sites = set(), set(), []
     starts = [((source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at)), name)
               for at, name in rust_functions(source)]
     # Only the place of the error itself, never that of a note.
     for text, line, column in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):(\d+)$",
                                  output, re.M):
+        sites.append({"file": {"source": "entry", "sha256": digest(source)},
+                      "line": int(line), "column": int(column)})
         # This message names a trait, not a variable.
         name = None if RUST_NOT_GENERAL.fullmatch(text) else re.search(r"`\*?(\w+)", text)
         blamed.add(FUNCTION if int(line) <= before_main else name[1] if name else "main")
         functions.update([MAIN.get(name, name) for start, name in starts if start <= (int(line), int(column))][-1:])
     return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed), functions=sorted(functions),
-                   relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION)
+                   relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION,
+                   rejection_sites=sites if len(sites) == len(errors) else None)
 
 
 def marked_lines(output: str, mark: str) -> list[str]:
@@ -660,8 +664,20 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
     """What today's checker says and, if there is one, the new one."""
     file, mir = tools.work / f"{name}.gti", tools.work / f"{name}.mir"
     file.write_text(source, encoding="utf-8")
-    gti = classify_gti(*invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *([f"GTI_STDLIB_PATH={tools.library}"] if tools.library else []), tools.compiler, file.name, "--emit-mir", "-o", os.devnull],
-                               tools.work))
+    status, output = invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK",
+                             *([f"GTI_STDLIB_PATH={tools.library}"] if tools.library else []),
+                             tools.compiler, file.name, "--emit-mir", "-o", os.devnull], tools.work)
+    gti = classify_gti(status, output)
+    if gti.kind == REJECT:
+        library = Path(tools.library) if tools.library else None
+        try:
+            gti.rejection_sites = [
+                {"file": region_check.source_identity(site, file, library), "line": int(line),
+                 "column": int(column), "code": code}
+                for site, line, column, code in re.findall(
+                    r"^([^\n]+?):(\d+):(\d+): error\[(GTI-\w+)\]:", output, re.M)]
+        except (OSError, ValueError):
+            gti.rejection_sites = None
     if not tools.new:
         return gti, None
     def ask(words: str) -> tuple[int, str]:
@@ -719,16 +735,21 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
         runs_file.write_text(whole, encoding="utf-8")
     result.approximate = shapes().get(shape_of(case), "")
     result.gti_sha256, result.rust_sha256 = digest(program.gti), digest(program.rust)
+    result.executed_sha256 = digest(whole)
     if tools.execute_accepted:
         for label, compiler, library, verdict in (("previous", tools.compiler, tools.library, gti), ("candidate", tools.new, tools.new_library, new)):
             if not compiler or not verdict or verdict.kind != ACCEPT:
                 continue
-            binary = work / f"{name}-{label}-O0"
-            status, output = invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *([f"GTI_STDLIB_PATH={library}"] if library else []), compiler,
-                                     runs_file.name, "-O0", "-o", str(binary)], work)
-            result.execution[label] = {"build_status": status, "run_status": invoke([str(binary)], work)[0] if status == 0 and binary.exists() else None,
-                                       "message": output[-1000:]}
-            binary.unlink(missing_ok=True)
+            result.execution[label] = {}
+            for level in borrow_replay.LEVELS:
+                binary = work / f"{name}-{label}-{level}"
+                binary.unlink(missing_ok=True)
+                status, output = invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK",
+                                         *([f"GTI_STDLIB_PATH={library}"] if library else []),
+                                         compiler, runs_file.name, "-" + level, "-o", str(binary)], work)
+                code = invoke([str(binary)], work)[0] if status == 0 and binary.is_file() else None
+                result.execution[label][level] = {"build_status": status, "run_status": code, "message": output[-1000:]}
+                binary.unlink(missing_ok=True)
     if result.outcome == UNSOUND and not tools.execute_accepted:
         for level in ("-O0", "-O3"):
             binary = work / f"{name}{level}"
@@ -1377,16 +1398,13 @@ def audit_classes(record: dict, reviewed: bool = False) -> list[str]:
     previous = record.get("gti", {}).get("kind")
     if previous in (ACCEPT, REJECT) and candidate in (ACCEPT, REJECT) and previous != candidate:
         tags.append("old_new_difference_requires_audit")
-    for label, side in (("previous", "gti"), ("candidate", "new")):
-        if (record.get(side) or {}).get("kind") != ACCEPT:
-            continue
-        execution = record.get("execution", {}).get(label, {})
-        if execution.get("build_status") != 0:
-            tags.append(f"{label}:execution_build_failed_or_missing")
-        elif execution.get("run_status") != 0:
-            # Generated main may intentionally return a value; a missing result
-            # oracle is unresolved, not proof that a nonzero return is a crash.
-            tags.append(f"{label}:execution_requires_result_oracle")
+    if record.get("gti", {}).get("kind") == REJECT and not record["gti"].get("rejection_sites"):
+        tags.append("previous:missing_rejection_sites")
+    if (record.get("new") or {}).get("kind") == REJECT and not record["new"].get("rejection_sites"):
+        tags.append("candidate:missing_rejection_sites")
+    if record.get("rust", {}).get("kind") == REJECT and not record["rust"].get("rejection_sites"):
+        tags.append("rust:missing_rejection_sites")
+    tags.extend(borrow_replay.execution_problems(record))
     return sorted(set(tags)) or ["completed_exact_comparison"]
 
 
@@ -1434,6 +1452,15 @@ def run(args: argparse.Namespace) -> int:
         print(f"{args.rustc} not found; this comparison needs rustc", file=sys.stderr)
         return 2
     compiler = str(Path(args.compiler).resolve())
+    execution = getattr(args, "execute_accepted", False)
+    reviews = borrow_replay.load_reviews(getattr(args, "replay_reviews", None))
+    def provenance() -> dict:
+        if execution and args.new and args.library and args.new_library and args.rust_verdicts:
+            return borrow_replay.inputs(compiler, args.new, args.library, args.new_library, args.rust_verdicts)
+        return {}
+    context = provenance()
+    if reviews and not context:
+        raise ValueError("replay reviews require both compilers, libraries, recorded Rust verdicts and execution")
     clang = find_clang(args) if args.memory != "none" else None
     if clang is None and args.memory != "none":
         print("no clang of the LLVM that built the compiler; give --clang, or --memory none",
@@ -1663,14 +1690,22 @@ def run(args: argparse.Namespace) -> int:
     kinds += [f"the Rust program lacks a relation: {r.key}" for r in results
               if r.rust.relation and not find_route(parse_key(r.key).route).unrelated
               and shape_of(parse_key(r.key)) not in LACKS_RELATION]
-    if getattr(args, "execute_accepted", False):
-        kinds += [f"audit unresolved {tag}: {result.key}" for result in results
-                  for tag in audit_classes(comparison_record(result), result.key in approved)
-                  if tag != "completed_exact_comparison"]
+    records = []
+    if context and context != provenance():
+        kinds.append("replay inputs changed while comparing")
+    for result in results:
+        record = comparison_record(result)
+        tags = audit_classes(record, result.key in approved)
+        record["audit_classes"] = tags
+        if execution:
+            audit = borrow_replay.assess(record, context, tags, reviews.get(result.key))
+            record["replay"] = audit
+            kinds += [f"audit unresolved {tag}: {result.key}" for tag in audit["unresolved"]]
+        records.append(record)
+    if reviews and complete and not args.sample:
+        kinds += [f"stale replay review: {key}" for key in sorted(reviews.keys() - {r.key for r in results})]
     if args.json:
-        Path(args.json).write_text(
-            json.dumps([comparison_record(r) | {"audit_classes": audit_classes(comparison_record(r), r.key in approved)}
-                        for r in results], indent=1) + "\n", encoding="utf-8")
+        Path(args.json).write_text(json.dumps(records, indent=1) + "\n", encoding="utf-8")
     if getattr(args, "problems", None):
         Path(args.problems).write_text(json.dumps(kinds) + "\n", encoding="utf-8")
     if kinds:
@@ -1703,7 +1738,8 @@ def main() -> int:
     runner.add_argument("--rustc", default="rustc")
     runner.add_argument("--rust-verdicts", metavar="FILE",
                         help="use the verdicts that `rustc FILE` wrote instead of rustc")
-    runner.add_argument("--execute-accepted", action="store_true", help="build and run every exactly accepted case on both compilers at O0")
+    runner.add_argument("--execute-accepted", action="store_true", help="build and run every exactly accepted case at O0 and O3")
+    runner.add_argument("--replay-reviews", type=Path, help="reviewed source-specific explanations and exit oracles")
     runner.add_argument("--library", help="previous compiler standard library")
     runner.add_argument("--new-library", help="candidate standard library")
     runner.add_argument("--new", help="a gti with RFC 0021's checker; it is reported separately")

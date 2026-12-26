@@ -356,22 +356,26 @@ def check_coverage(report: Report, source: str, mir: str | None) -> None:
         raise NotJudged(said)
 
 
+def source_identity(name: str, entry: Path, library: Path | None) -> dict:
+    if not name or name == "-":
+        return {"source": "-"}
+    path = Path(name)
+    path = (entry.parent / path).resolve() if not path.is_absolute() else path.resolve()
+    if path == entry.resolve():
+        label = "entry"
+    elif library and path.is_relative_to(library.resolve()):
+        label = "stdlib/" + str(path.relative_to(library.resolve()))
+    elif path.is_relative_to(entry.parent.resolve()):
+        label = "input/" + str(path.relative_to(entry.parent.resolve()))
+    else:
+        raise ValueError("rejection source is outside pinned inputs")
+    return {"source": label, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 def rejection_evidence(report: Report, entry: Path, library: Path | None = None) -> list[dict]:
     """Portable rejection identity with exact contents for entry and imported sources."""
     def source(name: str) -> dict:
-        if not name or name == "-":
-            return {"source": "-"}
-        path = Path(name)
-        path = (entry.parent / path).resolve() if not path.is_absolute() else path.resolve()
-        if path == entry.resolve():
-            label = "entry"
-        elif library and path.is_relative_to(library.resolve()):
-            label = "stdlib/" + str(path.relative_to(library.resolve()))
-        elif path.is_relative_to(entry.parent.resolve()):
-            label = "input/" + str(path.relative_to(entry.parent.resolve()))
-        else:
-            raise ValueError("rejection source is outside pinned inputs")
-        return {"source": label, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        return source_identity(name, entry, library)
     return [{"kind": r.kind, "function": r.function, "line": r.line, "column": r.column,
              "borrow_line": r.borrow_line, "borrow_column": r.borrow_column,
              "file": source(r.file), "borrow_file": source(bytes.fromhex(r.borrow_file).decode() if r.borrow_file not in ("", "-") else "-")}

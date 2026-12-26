@@ -96,19 +96,97 @@ class ModelTest(unittest.TestCase):
         self.assertNotEqual(quiet.rust, write.rust)
 
 
+
+class ReplayTest(unittest.TestCase):
+    def record(self, code=0):
+        return {"key": "case", "gti_sha256": "a" * 64, "rust_sha256": "b" * 64, "executed_sha256": "c" * 64,
+                "gti": {"kind": "accept"}, "new": {"kind": "accept"}, "rust": {"kind": "accept"},
+                "execution": {side: {opt: {"build_status": 0, "run_status": code} for opt in ("O0", "O3")}
+                              for side in ("previous", "candidate")}}
+
+    def check(self, r, review=None, inputs=None):
+        return comparison.borrow_replay.assess(r, inputs or {"compiler": 1}, comparison.audit_classes(r), review)
+
+    def approval(self, record, expected_exit=None):
+        assessment = self.check(record)
+        return {"key": record["key"], "evidence_sha256": assessment["evidence_sha256"],
+                "reasons": {tag: "The entry function returns the number of items." for tag in assessment["unresolved"]},
+                "review": "independent review 1", "expected_exit": expected_exit}
+
+    def test_requires_matching_execution_at_both_levels(self):
+        r = self.record(4)
+        review = self.approval(r, 4)
+        self.assertTrue(self.check(r)["unresolved"])
+        self.assertEqual(self.check(r, review)["review"], review)
+        self.assertIsNone(self.check(r, dict(review, expected_exit=3))["review"])
+        for bad in (None, -1, 126, 139, True, 2, 0):
+            r["execution"]["candidate"]["O3"]["run_status"] = bad
+            self.assertIsNone(self.check(r, review)["review"])
+            self.assertIsNone(self.check(r, self.approval(r, 4))["review"])
+        del r["execution"]["candidate"]["O3"]
+        self.assertIsNone(self.check(r, self.approval(r, 4))["review"])
+
+    def test_rustc_sites_must_be_recorded_for_each_rejection(self):
+        source = "fn main() { let p = 1; }"
+        output = "error[E0597]: `p` does not live long enough\n  --> pair.rs:1:21\n"
+        result = comparison.classify_rust(1, output, source)
+        self.assertEqual(result.rejection_sites, [{"line": 1, "column": 21,
+                         "file": {"source": "entry", "sha256": comparison.digest(source)}}])
+        self.assertIsNone(comparison.classify_rust(1, output + "error[E0597]: other", source).rejection_sites)
+
+    def test_exact_evidence_only(self):
+        r = self.record()
+        r["approximate"] = "a different representation"
+        review = self.approval(r)
+        self.assertEqual(self.check(r, review)["review"], review)
+        for key in ("key", "gti_sha256", "rust_sha256", "executed_sha256", "approximate"):
+            self.assertIsNone(self.check(dict(r, **{key: "changed"}), review)["review"])
+        self.assertIsNone(self.check(r, review, {"compiler": 2})["review"])
+        for verdict in ("unsupported", "ice", "not reached", "reject"):
+            changed = dict(r, new={"kind": verdict})
+            self.assertIsNone(self.check(changed, self.approval(changed))["review"])
+
+    def test_old_new_difference_needs_original_sites(self):
+        r = self.record()
+        del r["execution"]["previous"]
+        r["gti"] = {"kind": "reject", "codes": ["GTI-S2017"]}
+        self.assertIsNone(self.check(r, self.approval(r))["review"])
+        r["gti"]["rejection_sites"] = [{"line": 14, "column": 2}]
+        review = self.approval(r)
+        self.assertEqual(self.check(r, review)["review"], review)
+        r["gti"]["rejection_sites"][0]["column"] += 1
+        self.assertIsNone(self.check(r, review)["review"])
+
+    def test_replay_review_cannot_approve_language_disagreements_or_crashes(self):
+        r = self.record(1)
+        approval = self.approval(r, 1)
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "reviews.json"
+            file.write_text(json.dumps([approval]))
+            self.assertEqual(comparison.borrow_replay.load_reviews(file), {"case": approval})
+            for invalid in ([approval, approval], [dict(approval, reasons={"candidate_rust_disagreement_requires_review": "why"})],
+                            [dict(approval, review="")], [dict(approval, expected_exit=139)], [dict(approval, expected_exit=True)]):
+                file.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    comparison.borrow_replay.load_reviews(file)
+
+
 class VerdictTest(unittest.TestCase):
     def test_execution_audit_never_promotes_unknown_or_unreviewed_results(self):
         record = {"gti": {"kind": "accept"}, "new": {"kind": "accept"}, "rust": {"kind": "accept"},
                   "execution": {side: {"build_status": 0, "run_status": 0} for side in ("previous", "candidate")}}
+        self.assertIn("candidate:execution_build_failed_or_missing", comparison.audit_classes(record))
+        record["execution"] = {side: {level: run.copy() for level in ("O0", "O3")}
+                               for side, run in record["execution"].items()}
         self.assertEqual(comparison.audit_classes(record), ["completed_exact_comparison"])
         unknown = dict(record, new={"kind": "unsupported"})
         self.assertIn("new:unsupported", comparison.audit_classes(unknown, reviewed=True))
         disagreement = dict(record, rust={"kind": "reject"})
         self.assertIn("candidate_rust_disagreement_requires_review", comparison.audit_classes(disagreement))
         self.assertNotIn("candidate_rust_disagreement_requires_review", comparison.audit_classes(disagreement, reviewed=True))
-        record["execution"]["candidate"]["run_status"] = 4
+        record["execution"]["candidate"]["O0"]["run_status"] = 4
         self.assertIn("candidate:execution_requires_result_oracle", comparison.audit_classes(record))
-        record["execution"]["candidate"]["build_status"] = 65
+        record["execution"]["candidate"]["O3"]["build_status"] = 65
         self.assertIn("candidate:execution_build_failed_or_missing", comparison.audit_classes(record))
 
     def gti(self, status: int, *errors: str) -> str:

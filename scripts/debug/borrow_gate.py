@@ -43,6 +43,15 @@ is the environment that makes it so, or an empty text if nothing is needed. With
 compiles each program a second time as a user does: one that isn't accepted has to end with an
 error, and an accepted one has to compile. Without it the gate says that this is not tested.
 
+Generated comparisons retain the exit value of each accepted program at O0 and O3.
+Use --replay-reviews with an independent review for each exact observation that
+needs interpretation. Each JSON list entry supplies key, evidence_sha256 from
+the replay, review reference, reasons keyed by every unresolved tag and an
+expected_exit (null except for an expected nonzero program result). Changes to
+a compiler, library, Rust record, tool, program, diagnostic location or result
+require a new review. Rust differences also require --decisions. No review
+can replace a missing verdict, construction failure, crash or failed build.
+
 Beside its numbers the gate prints what no program covers (`rust_borrow_not_generated.json`).
 Set GTI_SWEEP_PAUSE to a file name to make it wait while that file exists.
 """
@@ -67,9 +76,10 @@ import tempfile
 import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from debug import borrow_library_bodies, borrow_old_errors, region_check
+from debug import borrow_library_bodies, borrow_old_errors, borrow_replay, region_check
 from debug.borrow_reports import profile
-from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, cases, invoke, load_rust,
+from debug.rust_borrow_model import find_route
+from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, audit_classes, cases, invoke, load_rust,
                                           opened, print_not_generated, render)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -353,6 +363,7 @@ class Gate:
         self.judged_instances: set[tuple[str, str, str]] = set()
         decisions = getattr(args, "decisions", None)
         self.decisions = load_decisions(decisions) if decisions else {}
+        self.reviews = borrow_replay.load_reviews(getattr(args, "replay_reviews", None))
         self.tool_commit = ""
         self.known: dict[str, dict[str, str]] = json.loads(KNOWN.read_text(encoding="utf-8")) if KNOWN.exists() else {}
         self.now: dict[str, dict[str, str]] = {}
@@ -836,6 +847,7 @@ class Gate:
         groups = json.loads((DATA / "pairs.json").read_text(encoding="utf-8"))
         all_cases = {case.key: case for case in cases()}
         inventory = set(all_cases)
+        self.problems += [f"reviews: no generated inventory member {key}" for key in sorted(self.reviews.keys() - inventory)]
         self.problems += [f"decisions: no generated inventory member {key}" for key in sorted(self.decisions.keys() - inventory)]
         if self.strict:
             groups.append({"name": "all generated", "match": "*", "pairs": len(inventory)})
@@ -853,6 +865,7 @@ class Gate:
                      "--new", self.compiler,
                      *(["--library", str(self.args.previous_library), "--new-library", str(self.args.library), "--execute-accepted"] if self.strict else []), "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
                      "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
+                     *(["--replay-reviews", self.args.replay_reviews] if self.reviews else []),
                      *(["--decisions", self.args.decisions] if getattr(self.args, "decisions", None) else []),
                      *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
                 results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
@@ -869,12 +882,24 @@ class Gate:
                 for r in results:
                     routes.setdefault(r["key"].split("/")[2], Counter())[r["new"]["kind"]] += 1
                 self.evidence[f"{name} route coverage"] = dict(sorted(routes.items()))
+                context = borrow_replay.inputs(self.args.previous_compiler, self.compiler, self.args.previous_library,
+                                               self.args.library, self.args.rust_verdicts)
+                self.evidence["replay inputs"] = context
                 for r in results:
-                    if r.get("approximate"):
-                        self.problems.append(f"{name}: {r['key']}: structurally approximate comparison requires separate audit")
-                    for label, verdict in (("previous", r["gti"]["kind"]), ("candidate", r["new"]["kind"])):
-                        if verdict == "accept" and r.get("execution", {}).get(label, {}).get("run_status") != 0:
-                            self.problems.append(f"{name}: {r['key']}: {label} acceptance lacks successful execution")
+                    key = r["key"]
+                    program = render(all_cases[key])
+                    linked = find_route(all_cases[key].route).linked
+                    executed = render(all_cases[key], route=linked).gti if linked else program.gti
+                    if r.get("executed_sha256") != hashlib.sha256(executed.encode()).hexdigest():
+                        self.problems.append(f"{name}: {key}: executed source identity changed")
+                    decision = self.decisions.get(key)
+                    approved = bool(decision and decision_matches(r, decision, program.gti, program.rust))
+                    tags = audit_classes(r, approved)
+                    audit = borrow_replay.assess(r, context, tags, self.reviews.get(key))
+                    if r.get("replay") != audit or r.get("audit_classes") != tags or audit["unresolved"]:
+                        self.problems.append(f"{name}: {key}: incomplete or inconsistent replay evidence")
+                    if r.get("rust_sha256") != hashlib.sha256(program.rust.encode()).hexdigest():
+                        self.problems.append(f"{name}: {key}: Rust source identity changed")
                     if r["new"]["kind"] not in ("accept", "reject") or r["rust"]["kind"] not in ("accept", "reject"):
                         self.problems.append(f"{name}: {r['key']}: no exact verdict from both checkers")
             if self.args.default_setting is not None:
@@ -885,6 +910,12 @@ class Gate:
             found = {r["key"]: (still_valid(r) if stays else pair_outcome(r, one.get("caller_blamed", False)),
                                 r["new"]["message"][:200] or " ".join(r["new"]["codes"])) for r in results}
             for result in results:
+                if self.strict and (audit := result.get("replay")) and audit.get("review") and not audit["unresolved"]:
+                    review = audit["review"]
+                    placement = review["reasons"].get("rejection_placement_requires_exact_review")
+                    if (placement and found[result["key"]][0] == ELSEWHERE
+                            and result["rust"]["kind"] == result["new"]["kind"] == "reject"):
+                        found[result["key"]] = (DECIDED, placement + " (" + review["review"] + ")")
                 if decision := self.decisions.get(result["key"]):
                     rendered = render(all_cases[result["key"]])
                     if decision_matches(result, decision, rendered.gti, rendered.rust) and (not stays or result["new"]["kind"] == "accept" or decision.get("compatibility_review", "").strip()):
@@ -1009,6 +1040,7 @@ class Gate:
                 "rust_verdicts_sha256": hashlib.sha256(self.args.rust_verdicts.read_bytes()).hexdigest() if self.args.rust_verdicts else None,
                 "rust_version": load_rust(self.args.rust_verdicts)[0] if self.args.rust_verdicts else None,
                 "build_records": {label: json.loads(path.read_text()) for label, path in (("candidate", self.args.build_record), ("previous", self.args.previous_build_record))} if self.strict else {},
+                "replay_reviews_sha256": hashlib.sha256(self.args.replay_reviews.read_bytes()).hexdigest() if self.reviews else None,
                 "decision_sha256": hashlib.sha256(self.args.decisions.read_bytes()).hexdigest() if getattr(self.args, "decisions", None) else None,
                 "evidence": self.evidence, "body_evidence": self.body_evidence, "body_refs": self.body_refs, "problems": self.problems}, indent=1) + "\n", encoding="utf-8")
         return 1 if self.problems else 0
@@ -1096,7 +1128,7 @@ def qualification_identity(args: argparse.Namespace, tool_commit: str) -> list[s
                 problems.append(f"provenance: {label} optimized build record does not match")
     except (ValueError, OSError, AttributeError) as error:
         problems.append(f"provenance: incomplete source/build record: {error}")
-    inherited = sorted(name for name in os.environ if name.startswith("GTI_REGION_"))
+    inherited = sorted(name for name in os.environ if name.startswith("GTI_REGION_") or name == "GTI_REQUIRE_REGIONS")
     if inherited:
         problems.append("provenance: inherited checker settings: " + ", ".join(inherited))
     head = subprocess.run(["git", "-C", str(args.source), "rev-parse", "HEAD"], capture_output=True, text=True)
@@ -1180,6 +1212,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--previous-compiler", type=Path)
     parser.add_argument("--previous-library", type=Path)
     parser.add_argument("--previous-sha256")
+    parser.add_argument("--replay-reviews", type=Path, help="pinned explanations of complete generated comparisons")
     parser.add_argument("--decisions", type=Path, help="exact reviewed language differences, separate from known gaps")
     parser.add_argument("--source-commit", help="full commit identity of the clean compiler source")
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
