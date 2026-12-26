@@ -3641,6 +3641,9 @@ Verifier errors carry a typed proof obligation through lowering. Structural
 checks cover identities, shapes and unclassified failures. Instruction errors
 identify the instruction kind and distinguish the first invalid reference
 (including the one-based operand number) from a later shape failure.
+A reference initializer distinguishes its runtime address, retained loan,
+carrier and access requirements. Call inputs distinguish staging metadata
+from type and transfer requirements.
 Publication checks protect the transfer of values and their cleanup. Owner
 evidence checks require a complete account of the storage behind a value.
 Borrow rules describe conflicts, escaping borrows and signature relations.
