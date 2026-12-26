@@ -862,6 +862,7 @@ private:
     case IntrinsicKind::RawBorrow:
     case IntrinsicKind::MetaFieldGet:
     case IntrinsicKind::ObjectBorrowOwned:
+    case IntrinsicKind::EraseReference:
     case IntrinsicKind::RestoreReference:
       return {.reference = AccessMode::ReadOnly};
     case IntrinsicKind::UniqueOwnerBorrowMut:
@@ -871,6 +872,7 @@ private:
     case IntrinsicKind::RawBorrowMut:
     case IntrinsicKind::MetaFieldGetMut:
     case IntrinsicKind::ObjectBorrowOwnedMut:
+    case IntrinsicKind::EraseReferenceMut:
     case IntrinsicKind::RestoreReferenceMut:
       return {.reference = AccessMode::Mutable};
     case IntrinsicKind::OptionalStorageReset:
@@ -935,8 +937,6 @@ private:
     case IntrinsicKind::StorageBoundsCheck:
     case IntrinsicKind::OptionalStorageHasValue:
     case IntrinsicKind::PolymorphicStorageHasValue:
-    case IntrinsicKind::EraseReference:
-    case IntrinsicKind::EraseReferenceMut:
     case IntrinsicKind::FunctionPointerFromItem:
     case IntrinsicKind::FunctionPointerInvoke:
     case IntrinsicKind::StringViewSize:
@@ -3582,6 +3582,19 @@ private:
     } else {
       for (std::size_t i = types.slots(result.type); i > 0; --i)
         result.regions.push_back(temporaryRegion());
+    }
+    // An erased reference does not show what its object holds. So nothing would
+    // tell the owner of a borrow that is stored through the restored one.
+    if (kind == IntrinsicKind::RestoreReference ||
+        kind == IntrinsicKind::RestoreReferenceMut) {
+      const auto &variances =
+          types.layout(types.referent(result).type).variance;
+      if (kind == IntrinsicKind::RestoreReferenceMut
+              ? !variances.empty()
+              : std::ranges::any_of(variances, [](RegionVariance variance) {
+                  return variance != RegionVariance::Covariant;
+                }))
+        unsupported("a restored object whose borrows a store could replace");
     }
     regions.insert(regions.end(), result.regions.begin(), result.regions.end());
     const auto region = [&](Region number) {
