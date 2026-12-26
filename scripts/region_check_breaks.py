@@ -138,7 +138,7 @@ brk('callers through a base are not in doubt', CHECK, '      if (key.first == Mi
 brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
 brk('inferred relations are not published', CHECK, '      inferred[key] = report.inferred;', '      if (!BROKEN) inferred[key] = report.inferred;')
 brk('one round of inference', CHECK, '        if (queued.insert(caller).second)', '        if (!(BROKEN && reports[caller].rounds != 0) && queued.insert(caller).second)')
-brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    for', '    if (!BROKEN) doubtCallers();\n    for')
+brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n', '    if (!BROKEN) doubtCallers();\n')
 brk('overrides are not compared', CHECK, '    checkOverrides(listed);', '    if (!BROKEN) checkOverrides(listed);')
 brk('override: only the first method counts', OVERRIDE, '              (!roots.contains(method.declaration) &&\n', '              (!roots.contains(method.declaration) && !BROKEN &&\n')
 brk('override: what it takes for granted is not asked', OVERRIDE, '      flow(mine[longer], mine[shorter]);', '      if (!BROKEN) flow(mine[longer], mine[shorter]);')
@@ -364,8 +364,8 @@ brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
     '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
 brk('a borrow of a thread_local may be static', BODY,
-    '      if (loaned && owner != threads.end()) {',
-    '      if (!BROKEN && loaned && owner != threads.end()) {')
+    '        if (!declaration || declaration->threadLocal) {',
+    '        if (!BROKEN && (!declaration || declaration->threadLocal)) {')
 brk('what only constants run is not judged', HIR,
     '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
     '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')
