@@ -4256,7 +4256,13 @@ an optimization, not the source of cleanup obligations.
 These are cleanup obligations only: they do not
 make a group active at the loop header or change a binding's borrow permission.
 Copies in inner scopes cannot retire a group still carried by an outer binding;
-normal and failure cleanup retain the existing child-before-parent rules. The verifier reconstructs replacement
+normal and failure cleanup retain the existing child-before-parent rules.
+A failure drain that ends ordinary loans before destroying its owners orders
+that complete endpoint set across all lexical scopes. A retained child can
+belong to an outer carrier while its transient parent remains in an inner
+scope; sorting each scope separately would retire the parent first. This
+ordering leaves cleanup-bound capabilities, rollback and owner-drop order
+unchanged. The verifier reconstructs replacement
 inputs and uses from MIR, rather than trusting `MirLoan::carriers`, and rejects
 represented unavailable replacement values at instruction or block-exit uses.
 Parentless read-only groups introduced by actual replacement stores may join

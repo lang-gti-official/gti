@@ -4797,31 +4797,34 @@ private:
                           std::vector<MirLoanId> &deferredConstructorLoans) {
     const auto retained = temporaryCarrierLoans(consumedDrops, true);
     auto allEnded = endedLoans;
+    std::vector<MirLoanId> cleanupLoans;
     for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
-      auto cleanupLoans = scopeCleanupLoans(*scope);
-      // Preserve reverse acquisition order for equal-depth loans. Later
-      // lowering can refine their parent relationships after this failure
-      // edge has already been scheduled.
-      std::reverse(cleanupLoans.begin(), cleanupLoans.end());
-      for (const auto loan : childFirstMirLoans(cleanupLoans)) {
-        const MirLoan *record = output.findLoan(loan);
-        // A later initializer can publish an entry reference into a field,
-        // changing its final loan record after this failure edge was built.
-        // Keep constructor entry capabilities through rollback on every edge,
-        // then retire them child-first with the published dependencies.
-        if (output.kind == MirBodyKind::Constructor && record &&
-            record->entry && !record->lifecycleBound &&
-            !containsLoan(allEnded, loan)) {
-          deferredConstructorLoans.push_back(loan);
-          continue;
-        }
-        if (!containsLoan(allEnded, loan) && !retained.contains(loan) &&
-            !containsLoan(constructorPublishedLoans, loan) &&
-            (record == nullptr || !record->lifecycleBound)) {
-          (void)appendInstruction(
-              {.kind = MirInstructionKind::EndBorrow, .loan = loan});
-          allEnded.push_back(loan);
-        }
+      const auto loans = scopeCleanupLoans(*scope);
+      cleanupLoans.insert(cleanupLoans.end(), loans.rbegin(), loans.rend());
+    }
+    // A store into an outer carrier can put a child and its parents in
+    // different lexical inventories. All these endpoints precede the drain,
+    // so order their complete set child-first, not each scope separately.
+    // Preserve reverse acquisition order for equal-depth loans: later
+    // lowering can refine their parent relationships after this edge is made.
+    for (const auto loan : childFirstMirLoans(cleanupLoans)) {
+      const MirLoan *record = output.findLoan(loan);
+      // A later initializer can publish an entry reference into a field,
+      // changing its final loan record after this failure edge was built.
+      // Keep constructor entry capabilities through rollback on every edge,
+      // then retire them child-first with the published dependencies.
+      if (output.kind == MirBodyKind::Constructor && record &&
+          record->entry && !record->lifecycleBound &&
+          !containsLoan(allEnded, loan)) {
+        deferredConstructorLoans.push_back(loan);
+        continue;
+      }
+      if (!containsLoan(allEnded, loan) && !retained.contains(loan) &&
+          !containsLoan(constructorPublishedLoans, loan) &&
+          (record == nullptr || !record->lifecycleBound)) {
+        (void)appendInstruction(
+            {.kind = MirInstructionKind::EndBorrow, .loan = loan});
+        allEnded.push_back(loan);
       }
     }
 
