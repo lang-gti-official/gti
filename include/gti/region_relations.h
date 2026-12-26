@@ -35,6 +35,11 @@ struct RegionRelations {
   // Digest of the signature that the pairs use the numbering of.
   std::string positions;
   RegionRelationPairs pairs;
+  // Whether what the body returns borrows from none of its receiver's own
+  // parts, only from what a `mut` reference in it refers to. A loop over an
+  // [[unsafe_disjoint]] cursor gives its elements that lifetime (LC-5). A row
+  // that is not determined counts as borrowing the cursor.
+  bool lends = false;
 
   friend bool operator==(const RegionRelations &,
                          const RegionRelations &) = default;
@@ -49,8 +54,8 @@ using PackageRelations = std::map<std::string, RegionRelations>;
 // come to mean another lifetime (as a class's own name did) under the same
 // numbers, and what the body was checked against is then another promise.
 [[nodiscard]] RegionRelations
-determinedRegionRelations(std::string_view positions,
-                          RegionRelationPairs pairs);
+determinedRegionRelations(std::string_view positions, RegionRelationPairs pairs,
+                          bool lends = false);
 
 // What a call must add for a callee whose signature has `count` positions,
 // numbered as `positions` says. Nothing if that is unknown: the row is absent

@@ -298,7 +298,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
   const bool current = bytes.starts_with(packageMagic);
-  const bool retentions = current ||
+  const bool relations = current || bytes.starts_with(relationPackageMagic);
+  const bool retentions = relations ||
                           bytes.starts_with(namedStoresPackageMagic) ||
                           bytes.starts_with(retentionPackageMagic);
   const bool effects = retentions || bytes.starts_with(effectPackageMagic);
@@ -422,7 +423,7 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         throw std::invalid_argument("invalid checked package retention");
     }
   }
-  if (current) {
+  if (relations) {
     for (;;) {
       std::string name(takeField(bytes, 128));
       if (name.empty())
@@ -618,6 +619,7 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
     result.nativeClosure.clear();
     result.storage.clear();
     result.retentions.clear();
+    result.relations.clear();
   }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");
