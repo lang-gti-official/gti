@@ -206,7 +206,7 @@ brk('written: a base that supplies a static member', 'src/compiler/semantic_regi
 brk('written: a static call that does not show its class', BODY, '          !namesOwner(instruction))', '          !namesOwner(instruction) && !BROKEN)')
 brk('written: a type argument of a call', BODY, 'equate(at, own(signature.arguments[i].regions), given[i]);', 'if (!BROKEN)\n          equate(at, own(signature.arguments[i].regions), given[i]);')
 brk('written: a lifetime argument of a call', BODY, 'equate(at, own(signature.lifetimes), lifetimes);', 'if (!BROKEN)\n        equate(at, own(signature.lifetimes), lifetimes);')
-brk('written: the type of a value', BODY, 'equate(at, made.regions, type->regions);', 'if (!BROKEN)\n      equate(at, made.regions, type->regions);')
+brk('written: the type of a value', BODY, 'relateBoth(at, made.regions,\n               ownRegions(type->regions,\n                          openWrittenCallables(type->type, type->regions)));', 'if (!BROKEN)\n      relateBoth(at, made.regions,\n               ownRegions(type->regions,\n                          openWrittenCallables(type->type, type->regions)));')
 brk('written: what no operation shows is overlooked', BODY, 'if (!written.inherits && !writtenExpressions.contains(expression) &&\n', 'if (!BROKEN && !written.inherits && !writtenExpressions.contains(expression) &&\n')
 brk('written: a default type argument that the call relies on', WRITTEN, 'if (i >= call.typeArguments().size() && !decided(parameters[i].name))', 'if (!BROKEN && i >= call.typeArguments().size() && !decided(parameters[i].name))')
 brk('written: a type that nobody describes counts as judged', WRITTEN, 'if (type.incomplete)\n      continue;', 'if (type.incomplete && !BROKEN)\n      continue;')
@@ -351,8 +351,8 @@ brk('a closed callee without a usable row is taken for an accepted one', BODY,
     '    if (source && !callee.blocks.empty())',
     '    if ((BROKEN && shape.unwritten.empty()) || (source && !callee.blocks.empty()))')
 brk('a body that was not accepted gets a row', CHECKED,
-    '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
-    '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
+    '      if (report.verdict == RegionVerdict::Accepted &&\n          (ordinaryAccepted.contains(key) || !rankDependent.contains(key))) {\n        const auto signature',
+    '      if (BROKEN || (report.verdict == RegionVerdict::Accepted &&\n          (ordinaryAccepted.contains(key) || !rankDependent.contains(key)))) {\n        const auto signature')
 brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
     '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
@@ -499,7 +499,7 @@ brk('a returned bound callable requires an ordinary supplier', TYPES,
     'return unmatched.contains(region) && (BROKEN || positionOf[region] != boundRegion);')
 
 
-# --- Exact callable-rank proof contexts (not production admission).
+# --- Exact callable-rank proof contexts.
 brk('rank context ignores a selected bound input', TYPES,
     '      if ((*pattern)[i]) {',
     '      if (!BROKEN && (*pattern)[i]) {')
@@ -513,6 +513,41 @@ brk('rank body is generated with the ordinary input pattern', BODY,
     '      shape = &context->shape;',
     '      if (!BROKEN) shape = &context->shape;')
 
+
+# Exact whole-pattern rank proofs and final caller stabilization.
+brk('mutable calls use only the ordinary rank', CHECKED,
+    '      if (hasRankCalls(key)) {',
+    '      if (!BROKEN && hasRankCalls(key)) {')
+brk('a contextual call needs no body certificate', CHECKED,
+    '        if (!proveRank({request.callee, request.used})) {',
+    '        if (!BROKEN && !proveRank({request.callee, request.used})) {')
+brk('a contextual call ignores its final argument ranks', CHECKED,
+    '        } else if (*request.actual != request.used) {',
+    '        } else if (!BROKEN && *request.actual != request.used) {')
+brk('a contextual call uses ordinary position numbers directly', BODY,
+    '          flow(at, region(rank->ordinaryPositions[longer]),',
+    '          flow(at, region(BROKEN ? longer + 1 : rank->ordinaryPositions[longer]),')
+brk('an unrelated written slot fixes an anonymous callable slot', BODY,
+    '    const auto inferredWritten = openWrittenCallables(type, written);',
+    '    const auto inferredWritten = BROKEN ? std::unordered_set<Region>{} : openWrittenCallables(type, written);')
+brk('an unsupported rank context is a certificate', CHECKED,
+    '    if (!generated.signature || !generated.unsupported.empty() ||',
+    '    if (!generated.signature || (!BROKEN && !generated.unsupported.empty()) ||')
+brk('a rank context may require extra lifetime relations', CHECKED,
+    '    return remember(solution.conflicts.empty() && solution.missing.empty() &&',
+    '    return remember(solution.conflicts.empty() && (BROKEN || solution.missing.empty()) &&')
+brk('a new contextual judgment becomes an ordinary persisted row', CHECKED,
+    '    if (ranked && !generated.rankCalls.empty())',
+    '    if (!BROKEN && ranked && !generated.rankCalls.empty())')
+
+brk('rank admission loses an override contract', CHECKED,
+    '    checkOverrides(listed, &ranked);',
+    '    if (!BROKEN) checkOverrides(listed, &ranked);')
+
+brk('fresh anonymous written lifetimes lose their provenance',
+    'src/compiler/semantic_region_schemes.cpp',
+    '    if (unnamed)\n      anonymous.insert(region);',
+    '    if (!BROKEN && unnamed)\n      anonymous.insert(region);')
 
 def broken_sources():
     texts = {}

@@ -53,10 +53,11 @@ public:
             const InferredTable &inferred, const std::set<CalleeKey> &lending,
             const HirBody *source, const BodyWrites &writes,
             const RankSignature *context = nullptr,
-            const InferredRelations *ordinaryNeeds = nullptr)
+            const InferredRelations *ordinaryNeeds = nullptr,
+            const RankCallPlan *rankCalls = nullptr)
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes),
-        context(context), ordinaryNeeds(ordinaryNeeds) {
+        context(context), ordinaryNeeds(ordinaryNeeds), rankCalls(rankCalls) {
     types.setReport([this](std::string reason) { unsupported(reason); });
     output.problem.regions.push_back({.universal = true});
   }
@@ -230,6 +231,15 @@ private:
   const BodyWrites &writes;
   const RankSignature *context;
   const InferredRelations *ordinaryNeeds;
+  const RankCallPlan *rankCalls;
+  struct RankCallState {
+    CalleeKey callee;
+    RankSignature signature;
+    std::vector<std::optional<Region>> sources;
+  };
+  std::map<MirInstructionId, RankCallState> rankStates;
+  RankCallState *passingRank = nullptr;
+  std::size_t passingInput = 0;
   GeneratedBody output;
   MirInstructionId current = 0;
 
@@ -674,6 +684,18 @@ private:
     for (Region region = 0; region < undecided.size(); ++region)
       if (outside[region])
         undecided[region] = false;
+    for (const auto &[instruction, state] : rankStates) {
+      RankCallRequest request{state.callee, state.signature.pattern,
+                              std::vector<bool>{}};
+      for (const auto source : state.sources) {
+        if (!source) {
+          request.actual.reset();
+          break;
+        }
+        request.actual->push_back(isCallable(*source));
+      }
+      output.rankCalls.emplace(instruction, std::move(request));
+    }
     const auto decided = [&](Region region) {
       return isUndecided(region) ? boundRegion : region;
     };
@@ -712,6 +734,7 @@ private:
     std::vector<Region> written;
     if (root == Root::Binding && !writes.locals.empty())
       written = writtenSlots(id, type);
+    const auto inferredWritten = openWrittenCallables(type, written);
     if (layout.count != 0 && root == Root::Symbol) {
       // Only unwritten signatures get here.
       for (const SlotKind kind : layout.kinds)
@@ -738,7 +761,8 @@ private:
           }
         }
         storage.typed.regions.push_back(region);
-        if (layout.kinds[i] != SlotKind::Value && i >= written.size())
+        if (layout.kinds[i] != SlotKind::Value &&
+            (i >= written.size() || inferredWritten.contains(written[i])))
           leaveUndecided(region);
         output.problem.regions.push_back(
             {.variable = storage.variable,
@@ -791,8 +815,29 @@ private:
     return written->regions;
   }
 
+  // Recording one named/static slot must not turn a different anonymous
+  // signature-only slot into an outside lifetime. Material occurrences, scope
+  // lifetimes and actual quantified binders keep their original meaning.
+  std::unordered_set<Region>
+  openWrittenCallables(const SemanticType &type,
+                       const std::vector<Region> &regions) {
+    std::unordered_set<Region> result;
+    const auto &kinds = types.layout(type).kinds;
+    for (std::size_t i = 0; i < std::min(kinds.size(), regions.size()); ++i)
+      if (kinds[i] != SlotKind::Value && regions[i] != boundRegion &&
+          regions[i] > positions.size() &&
+          writes.anonymous.contains(regions[i]))
+        result.insert(regions[i]);
+    for (std::size_t i = 0; i < std::min(kinds.size(), regions.size()); ++i)
+      if (kinds[i] == SlotKind::Value)
+        result.erase(regions[i]);
+    return result;
+  }
+
   // The lifetimes of this body that written ones stand for.
-  std::vector<Region> ownRegions(const std::vector<Region> &written) {
+  std::vector<Region>
+  ownRegions(const std::vector<Region> &written,
+             const std::unordered_set<Region> &callables = {}) {
     std::vector<Region> result;
     for (const Region region : written) {
       Region own;
@@ -801,8 +846,11 @@ private:
       else if (const auto known = openRegions.find(region);
                known != openRegions.end())
         own = known->second;
-      else
+      else {
         own = openRegions.emplace(region, temporaryRegion()).first->second;
+        if (callables.contains(region))
+          leaveUndecided(own);
+      }
       result.push_back(own);
     }
     return result;
@@ -880,7 +928,9 @@ private:
     if (!type || !sameShape(type->type, made.type) ||
         type->regions.size() != made.regions.size())
       return false;
-    equate(at, made.regions, type->regions);
+    relateBoth(at, made.regions,
+               ownRegions(type->regions,
+                          openWrittenCallables(type->type, type->regions)));
     writtenExpressions.insert(written->first);
     return true;
   }
@@ -1951,6 +2001,15 @@ private:
 
   void relate(Point at, const Typed &from, const Typed &to,
               std::string_view what) {
+    // Observe the semantic source after borrowing/reading and base conversion,
+    // before variance changes the direction of a constraint.
+    if (passingRank && from.regions.size() == to.regions.size())
+      for (std::size_t i = 0;
+           i < passingRank->signature.shape.rankInputs.size(); ++i) {
+        const auto &input = passingRank->signature.shape.rankInputs[i];
+        if (input.input == passingInput && input.slot < from.regions.size())
+          passingRank->sources[i] = from.regions[input.slot];
+      }
     if (!types.flows(
             from, to,
             [&](Region longer, Region shorter) {
@@ -3243,12 +3302,13 @@ private:
   // Fresh lifetimes for one call, with what the callee requires of them.
   std::vector<Region> applySignature(const SignatureShape &shape,
                                      std::pair<MirBodyKind, std::size_t> callee,
-                                     Point at) {
+                                     Point at,
+                                     const RankSignature *rank = nullptr) {
     std::vector<Region> positions;
     for (std::size_t i = 0; i < shape.unwritten.size(); ++i)
       positions.push_back(temporaryRegion());
     const InferredRelations *const needs = needsOf(callee);
-    for (const Region number : shape.generic)
+    for (const Region number : rank ? std::vector<Region>{} : shape.generic)
       if (!isNeeded(needs, number))
         leaveUndecided(positions[number - 1]);
     const auto region = [&](Region number) {
@@ -3264,10 +3324,25 @@ private:
         flow(at, region(longer), region(shorter),
              "a relation the callee declares");
     if (needs)
-      for (const auto &[longer, shorter] : *needs)
-        flow(at, positions[longer],
-             shorter == staticSlotPosition ? staticRegion : positions[shorter],
-             "a store in the callee");
+      for (const auto &[longer, shorter] : *needs) {
+        if (rank) {
+          if (longer >= rank->ordinaryPositions.size() ||
+              (shorter != staticSlotPosition &&
+               shorter >= rank->ordinaryPositions.size())) {
+            unsupported("a contextual call without all ordinary needs");
+            continue;
+          }
+          flow(at, region(rank->ordinaryPositions[longer]),
+               shorter == staticSlotPosition
+                   ? staticRegion
+                   : region(rank->ordinaryPositions[shorter]),
+               "a store in the callee");
+        } else
+          flow(at, positions[longer],
+               shorter == staticSlotPosition ? staticRegion
+                                             : positions[shorter],
+               "a store in the callee");
+      }
     return positions;
   }
 
@@ -3415,8 +3490,40 @@ private:
     if (instruction.receiver && !signature->receiver &&
         !values[0].regions.empty() && !callee->staticMember)
       unsupported("a receiver its scheme does not describe");
-    if (applyCall(instruction, values, *signature,
-                  {MirBodyKind::Function, callee->id}, callee->returnType, at))
+    const RankSignature *rank = nullptr;
+    const CalleeKey key{MirBodyKind::Function, callee->id};
+    if (rankCalls && rankCalls->eligible &&
+        rankCalls->eligible->contains(key) && !signature->rankInputs.empty() &&
+        !callee->virtualMethod && !callee->overrideMethod &&
+        !callee->pureVirtual && callee->linkage == LanguageLinkage::Gti &&
+        callee->definitionKind == MirDefinitionKind::Source &&
+        !callee->body.blocks.empty()) {
+      const auto selected = rankCalls->patterns.find(current);
+      if (selected == rankCalls->patterns.end() || selected->second) {
+        const std::vector<bool> pattern =
+            selected == rankCalls->patterns.end()
+                ? std::vector<bool>(signature->rankInputs.size(), true)
+                : *selected->second;
+        auto shape = types.signatureInContext(
+            {SchemeOwner::Kind::Function, callee->declaration},
+            MirBodyKind::Function, callee->id, owner ? &owner->type : nullptr,
+            callee->typeArguments, callee->parameterTypes, &callee->returnType,
+            pattern);
+        if (shape) {
+          auto &state =
+              rankStates
+                  .emplace(current,
+                           RankCallState{key, std::move(*shape),
+                                         std::vector<std::optional<Region>>(
+                                             pattern.size())})
+                  .first->second;
+          rank = &state.signature;
+          signature = &rank->shape;
+        }
+      }
+    }
+    if (applyCall(instruction, values, *signature, key, callee->returnType, at,
+                  rank))
       if (twoPhase && reservation && instruction.result)
         loanReservations.insert_or_assign(*instruction.loan, *reservation);
   }
@@ -3521,16 +3628,26 @@ private:
                  const std::vector<Typed> &values,
                  const SignatureShape &signature,
                  std::pair<MirBodyKind, std::size_t> callee,
-                 const SemanticType &returned, Point at) {
-    const std::vector<Region> positions = applySignature(signature, callee, at);
+                 const SemanticType &returned, Point at,
+                 const RankSignature *rank = nullptr) {
+    const std::vector<Region> positions =
+        applySignature(signature, callee, at, rank);
+    const auto passInput = [&](std::size_t input, const Typed &parameter,
+                               const Typed &argument,
+                               const MirOperand &operand) {
+      passingRank = rank ? &rankStates.at(current) : nullptr;
+      passingInput = input;
+      pass(at, parameter, argument, operand);
+      passingRank = nullptr;
+    };
     showNeeds(signature, callee.first == MirBodyKind::Function
                              ? writeCall(instruction, signature, positions, at)
                              : std::unordered_set<Region>{});
     std::size_t next = 0;
     if (instruction.receiver) {
       if (signature.receiver)
-        pass(at, renamed(*signature.receiver, positions), values[0],
-             *instruction.receiver);
+        passInput(0, renamed(*signature.receiver, positions), values[0],
+                  *instruction.receiver);
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
         consume(*instruction.receiver, renamed(*signature.receiver, positions),
@@ -3542,8 +3659,8 @@ private:
       return false;
     }
     for (std::size_t i = 0; i < signature.parameters.size(); ++i)
-      pass(at, renamed(signature.parameters[i], positions), values[next + i],
-           instruction.operands[i]);
+      passInput(i + 1, renamed(signature.parameters[i], positions),
+                values[next + i], instruction.operands[i]);
     if (!signature.result) {
       if (types.slots(returned) != 0)
         unsupported("a call whose result its scheme does not describe");
@@ -4611,7 +4728,8 @@ GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
                            TypeTable &types, MirBodyAddress address,
                            const InferredTable &inferred,
                            const std::set<CalleeKey> &lending,
-                           const HirBody *source, const BodyWrites &writes) {
+                           const HirBody *source, const BodyWrites &writes,
+                           const RankCallPlan *calls) {
   const MirBody *body = findMirBody(program, address);
   if (!body) {
     GeneratedBody missing;
@@ -4619,15 +4737,17 @@ GeneratedBody generateBody(const HirProgram &hir, const MirProgram &program,
     return missing;
   }
   return Generator(hir, program, types, address, *body, inferred, lending,
-                   source, writes)
+                   source, writes, nullptr, nullptr, calls)
       .run();
 }
 
-GeneratedBody generateBodyInContext(
-    const HirProgram &hir, const MirProgram &program, TypeTable &types,
-    const RankSignature &context, const InferredRelations &ordinaryNeeds,
-    const InferredTable &inferred, const std::set<CalleeKey> &lending,
-    const HirBody *source, const BodyWrites &writes) {
+GeneratedBody
+generateBodyInContext(const HirProgram &hir, const MirProgram &program,
+                      TypeTable &types, const RankSignature &context,
+                      const InferredRelations &ordinaryNeeds,
+                      const InferredTable &inferred,
+                      const std::set<CalleeKey> &lending, const HirBody *source,
+                      const BodyWrites &writes, const RankCallPlan *calls) {
   const MirBody *body = findMirBody(program, context.address);
   if (!body) {
     GeneratedBody missing;
@@ -4635,7 +4755,7 @@ GeneratedBody generateBodyInContext(
     return missing;
   }
   return Generator(hir, program, types, context.address, *body, inferred,
-                   lending, source, writes, &context, &ordinaryNeeds)
+                   lending, source, writes, &context, &ordinaryNeeds, calls)
       .run();
 }
 

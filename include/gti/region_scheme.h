@@ -316,6 +316,9 @@ pairRegions(const RegionType &left, const RegionType &right,
 struct RegionTypes {
   std::vector<RegionType> types;
   std::optional<std::string> incomplete;
+  // For writtenLocalType only: fresh anonymous identities introduced by this
+  // spelling. Neither named lifetimes nor signature-local binders are here.
+  std::unordered_set<SchemeRegion> anonymous;
 };
 
 // What an expression in a body writes about lifetimes.
@@ -329,6 +332,8 @@ struct WrittenRegions {
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
   std::optional<std::string> incomplete;
+  // Fresh anonymous identities of this expression's spelling.
+  std::unordered_set<SchemeRegion> anonymous;
 };
 
 // Supplies the next region of a use.

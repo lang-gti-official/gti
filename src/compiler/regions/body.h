@@ -31,6 +31,20 @@ inline constexpr std::string_view missingCalleeBody =
 // A function, constructor or closure by the number of its instance.
 using CalleeKey = std::pair<MirBodyKind, std::size_t>;
 
+// A discovery pass names a complete pattern for each direct call. An absent
+// entry starts with bound inputs; nullopt keeps the ordinary call contract.
+// Only already proved ordinary bodies may be considered.
+struct RankCallPlan {
+  const std::set<CalleeKey> *eligible = nullptr;
+  std::map<MirInstructionId, std::optional<std::vector<bool>>> patterns;
+};
+
+struct RankCallRequest {
+  CalleeKey callee;
+  std::vector<bool> used;
+  std::optional<std::vector<bool>> actual;
+};
+
 struct FlowOrigin {
   MirInstructionId instruction = 0;
   std::string_view what;
@@ -46,6 +60,7 @@ needsInstruction(const MirConstructorInitializer &initializer) {
 
 struct GeneratedBody {
   Problem problem;
+  std::map<MirInstructionId, RankCallRequest> rankCalls;
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;
@@ -80,7 +95,7 @@ successors(const MirTerminator &terminator);
 generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
              MirBodyAddress address, const InferredTable &inferred,
              const std::set<CalleeKey> &lending, const HirBody *source,
-             const BodyWrites &writes);
+             const BodyWrites &writes, const RankCallPlan *calls = nullptr);
 
 // Isolated proof generation. This does not judge or publish a contract. The
 // caller supplies the complete ordinary needs, keeps dependent judgments
@@ -89,6 +104,7 @@ generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
     const HirProgram &hir, const MirProgram &program, TypeTable &types,
     const RankSignature &context, const InferredRelations &ordinaryNeeds,
     const InferredTable &inferred, const std::set<CalleeKey> &lending,
-    const HirBody *source, const BodyWrites &writes);
+    const HirBody *source, const BodyWrites &writes,
+    const RankCallPlan *calls = nullptr);
 
 } // namespace lang::regions

@@ -9534,6 +9534,18 @@ GTI_UNIT_TEST(region_check_rank_context_bodies) {
         needs[{report.address.kind, report.address.owner}] = report.inferred;
     regions::TypeTable types(mir, schemes);
     failures = 0;
+    bool good = false, bad = false;
+    for (const auto &report : ordinary.bodies) {
+      if (report.name == "goodNeeds")
+        good = report.verdict == accepted;
+      if (report.name == "badNeeds")
+        bad = report.verdict == rejected;
+    }
+    if (!good || !bad) {
+      std::cerr << "contextual call ordinary-needs controls: " << good << " "
+                << bad << "\n";
+      ++failures;
+    }
     const auto find =
         [&](std::string_view name) -> const MirFunctionInstance & {
       for (const auto &f : hir.functionInstances())
@@ -9633,6 +9645,12 @@ public:
 int genericForward<F,X>(mut F& f,X x) { return f(x); }
 void requireStatic<Y>(Y y) requires outlives<Y,static> {}
 void needsStatic<X,Y>(Calls<X> f,Y y) { requireStatic(y); }
+void goodNeeds() {
+ std::function_ptr<int(V<_>)> f{read}; Calls<V<_>> c{f}; needsStatic(c,V(global));
+}
+void badNeeds() {
+ std::function_ptr<int(V<_>)> f{read}; Calls<V<_>> c{f}; int local=1; needsStatic(c,V(local));
+}
 int main() {
  int n=1;
  std::function_ptr<int(V<_>)> f{read};
@@ -9667,4 +9685,237 @@ int main() {
     for (const auto &d : result.diagnostics)
       std::cerr << d.message << '\n';
   return failures;
+}
+
+// Fresh invocation lifetimes survive mutable receivers, helpers and aliases.
+GTI_UNIT_TEST(region_check_mutable_rank_admission) {
+  return check("mutable callable rank", R"(
+import std.functional;
+import std.utility;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+int fixed(V<static> v) { return v.n; }
+std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f, X x) { return f; }
+class Calls<X> {
+public:
+ mut std::function_ptr<int(X)> target;
+ mut int count = 0;
+ Calls(std::function_ptr<int(X)> target) : target(target) {}
+ int run(X x) mut { this.count += 1; return this.target(x); }
+ int operator()(X x) mut { return this.run(x); }
+ int readonly(X x) { return this.target(x); }
+ void narrow(X x) mut { this.target = specific(this.target, x); }
+ mut std::function_ptr<int(X)>& access() mut { return this.target; }
+};
+int helper<X>(mut Calls<X>& f, X x) { return f.run(x); }
+int genericHelper<F,X>(mut F& f, X x) { return f(x); }
+int safeGeneric() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; { int n = 1; int a = genericHelper(f,V(n)); } int m = 2; return genericHelper(f,V(m)); }
+int safeReadonly() { std::function_ptr<int(V<_>)> initial{read}; Calls<V<_>> f{initial}; { int n = 1; int a = f.readonly(V(n)); } int m = 2; return f.readonly(V(m)); }
+int safeMutable() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; { int n = 1; int a = f.run(V(n)); } int m = 2; return f.run(V(m)); }
+int safeHelper() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; { int n = 1; int a = helper(f,V(n)); } int m = 2; return helper(f,V(m)); }
+int safeAlias() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; mut auto& other = f; { int n = 1; int a = other.run(V(n)); } int m = 2; return f.run(V(m)); }
+int fixedReject() { std::function_ptr<int(V<static>)> initial{fixed}; mut Calls<V<static>> f{initial}; int n = 1; return f.run(V(n)); }
+int narrowReject() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; int outer = 1; f.narrow(V(outer)); { int inner = 2; int a = f.run(V(inner)); } return f.run(V(outer)); }
+int aliasReject() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; int outer = 1; std::function_ptr<int(V<_>)> source{read}; f.access() = specific(source,V(outer)); { int inner = 2; int a = f.run(V(inner)); } return f.run(V(outer)); }
+int independentReject() { std::function_ptr<int(V<_>)> initial{read}; mut Calls<V<_>> f{initial}; mut int n = 1; V<_> held{n}; n = 2; int a = f.run(V(n)); return held.n; }
+int main() { return 0; }
+)",
+               {{"safeReadonly", accepted},
+                {"safeMutable", accepted},
+                {"safeHelper", accepted},
+                {"safeGeneric", accepted},
+                {"safeAlias", accepted},
+                {"fixedReject", rejected},
+                {"narrowReject", rejected},
+                {"aliasReject", unsupported},
+                {"independentReject", rejected}},
+               {}, {}, true);
+}
+
+// An unrelated static slot cannot fix an anonymous callable slot to the holder.
+GTI_UNIT_TEST(region_check_mutable_rank_mixed) {
+  return check("mixed callable ranks", R"(
+import std.functional;
+import std.meta;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+int fixed(V<static> v) { return v.n; }
+int global = 7;
+class Pair<X,Y> {
+public:
+ mut std::function_ptr<int(X)> first;
+ mut std::function_ptr<int(Y)> second;
+ Pair(std::function_ptr<int(X)> first, std::function_ptr<int(Y)> second) : first(first), second(second) {}
+ int callFirst(X x) mut { return this.first(x); }
+ int callSecond(Y y) mut { return this.second(y); }
+ void copySecond() mut { if constexpr (std::meta::is_same<X,Y>()) { this.first = this.second; } }
+};
+int allBound() {
+ std::function_ptr<int(V<_>)> f{read}; mut Pair<V<_>,V<_>> p{f,f}; p.copySecond();
+ { int n = 1; int a = p.callFirst(V(n)); }
+ int m = 2; return p.callFirst(V(m));
+}
+int mixedRead() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut Pair<V<_>,V<static>> p{f,s};
+ { int n = 1; int a = p.callFirst(V(n)); }
+ return p.callSecond(V(global));
+}
+int mixedReplace() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut Pair<V<_>,V<static>> p{f,s}; p.copySecond(); int n = 1; return p.callFirst(V(n));
+}
+int mixedAuto() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut auto p=Pair<V<_>,V<static>>(f,s);
+ { int n=1; int a=p.callFirst(V(n)); }
+ return p.callSecond(V(global));
+}
+int fixedFirst() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut Pair<V<static>,V<_>> p{s,f}; int n=1; return p.callFirst(V(n));
+}
+int namedPair<lifetime a>(V<a> outer) {
+ std::function_ptr<int(V<a>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut Pair<V<a>,V<static>> p{f,s}; int n=1; return p.callFirst(V(n));
+}
+class Material<X,Y> {
+public:
+ mut std::function_ptr<int(X)> f; X held; std::function_ptr<int(Y)> other;
+ Material(std::function_ptr<int(X)> f,X x,std::function_ptr<int(Y)> y) : f(f),held(x),other(y) {}
+ int run(X x) mut { return this.f(x); }
+};
+int material() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ int outer=1; mut Material<V<_>,V<static>> m{f,V(outer),s};
+ { int inner=2; int a=m.run(V(inner)); }
+ return m.run(V(outer));
+}
+int outsideReplace<lifetime a,lifetime b>(std::function_ptr<int(V<a>)> f,
+    std::function_ptr<int(V<b>)> g, V<a> x) {
+ mut Pair<V<a>,V<b>> p{f,g}; p.copySecond(); return p.callFirst(x);
+}
+using StaticTail<lifetime q> = Pair<V<q>,V<static>>;
+using StaticHead<lifetime q> = Pair<V<static>,V<q>>;
+using Shared<lifetime q> = Pair<V<q>,V<q>>;
+int aliasTail() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut StaticTail<_> p{f,s};
+ { int n=1; int a=p.callFirst(V(n)); }
+ return p.callSecond(V(global));
+}
+int aliasHead() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut StaticHead<_> p{s,f};
+ { int n=1; int a=p.callSecond(V(n)); }
+ return p.callFirst(V(global));
+}
+int aliasShared() {
+ std::function_ptr<int(V<_>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut Shared<_> p{f,s}; int n=1; return p.callFirst(V(n));
+}
+int aliasFixed<lifetime a>(V<a> outer) {
+ std::function_ptr<int(V<a>)> f{read}; std::function_ptr<int(V<static>)> s{fixed};
+ mut StaticTail<a> p{f,s}; int n=1; return p.callFirst(V(n));
+}
+int main() {
+ std::function_ptr<int(V<static>)> s{fixed};
+ return namedPair(V(global))+outsideReplace(s,s,V(global))+aliasFixed(V(global));
+}
+)",
+               {{"allBound", accepted},
+                {"mixedRead", accepted},
+                {"mixedReplace", unsupported},
+                {"mixedAuto", accepted},
+                {"fixedFirst", rejected},
+                {"namedPair", rejected},
+                {"material", rejected},
+                {"outsideReplace", unsupported},
+                {"aliasTail", accepted},
+                {"aliasHead", accepted},
+                {"aliasShared", rejected},
+                {"aliasFixed", rejected}},
+               {}, {}, true);
+}
+
+// A contextual body proof is not an ordinary persisted dependency contract.
+GTI_UNIT_TEST(region_check_rank_context_rows) {
+  int failures = 1;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    const auto report = checkRegions(hir, mir, schemes);
+    bool main = false, ordinary = false;
+    for (const auto &body : report.bodies) {
+      if (body.name == "main")
+        main = body.verdict == accepted && !body.row.determined;
+      if (body.name == "Calls::run")
+        ordinary = body.verdict == accepted && body.row.determined;
+    }
+    failures = !main || !ordinary;
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "rank-rows.gti", R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n): n(n) {} };
+int read(V<_> v) { return v.n; }
+class Calls<X> {
+ public:
+ mut std::function_ptr<int(X)> f;
+ Calls(std::function_ptr<int(X)> f): f(f) {}
+ int run(X x) mut { return this.f(x); }
+ ~Calls() { auto stored = this.f; }
+};
+int main() {
+ std::function_ptr<int(V<_>)> f{read}; mut Calls<V<_>> c{f};
+ { int n=1; int result=c.run(V(n)); }
+ int m=2; return c.run(V(m));
+}
+)",
+      {root / "prelude.gti"}, {}, {root});
+  for (const auto &d : result.diagnostics)
+    if (d.severity == DiagnosticSeverity::Error) {
+      ++failures;
+      std::cerr << d.code << ": " << d.message << '\n';
+    }
+  return failures;
+}
+
+// Rechecking a body with rank contracts preserves its override obligations.
+GTI_UNIT_TEST(region_check_rank_override_obligations) {
+  return check("ranked override", R"(
+import std.functional;
+import std.vector;
+class View<lifetime a> {
+ int&<a> value;
+public:
+ View(int&<a> value): value(value) {}
+ int get() { return this.value; }
+};
+int read(View<_> v) { return v.get(); }
+class Calls<X> {
+public:
+ mut std::function_ptr<int(X)> f;
+ Calls(std::function_ptr<int(X)> f): f(f) {}
+ int run(X x) mut { return this.f(x); }
+};
+interface Sink { void put(int& x) mut; }
+class Keeper<lifetime a> : public Sink {
+public:
+ mut std::vector<View<a>> items{};
+ Keeper() = default;
+ void put(int&<a> x) mut override {
+   std::function_ptr<int(View<_>)> f{read}; mut Calls<View<_>> c{f};
+   int seen=c.run(View(x));
+   this.items.push_back(View<_>(x));
+ }
+};
+int main() { mut Keeper<_> k{}; int n=1; k.put(n); return 0; }
+)",
+               {{"Keeper::put", rejected, "the override needs"}});
 }

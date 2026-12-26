@@ -495,6 +495,8 @@ private:
   void inBody(const SchemeOwner &body, const RegionSource &fresh,
               const std::function<void(Frame &)> &read);
   static const bool &namesBound(Frame &frame);
+  static void noteAnonymous(Frame &frame,
+                            std::unordered_set<SchemeRegion> &anonymous);
   static bool writesNothing(const std::vector<const RegionType *> &types,
                             const std::vector<SchemeRegion> &lifetimes,
                             const std::unordered_set<SchemeRegion> &fresh);
@@ -3711,6 +3713,23 @@ const bool &SemanticVisitor::Impl::RegionSchemes::namesBound(Frame &frame) {
   return *named;
 }
 
+// Preserve why an identity is fresh. A named local binder or alias cannot
+// become an inferred outside/bound choice merely because it has a new number.
+void SemanticVisitor::Impl::RegionSchemes::noteAnonymous(
+    Frame &frame, std::unordered_set<SchemeRegion> &anonymous) {
+  const auto record = [&anonymous](SchemeRegion region, bool unnamed) {
+    if (unnamed)
+      anonymous.insert(region);
+    return region;
+  };
+  frame.elide = [elide = frame.elide, record] { return record(elide(), true); };
+  frame.add = [add = frame.add, record](SchemeRegionInfo info) {
+    const bool unnamed =
+        info.kind == SchemeRegionKind::Elided && info.name.empty();
+    return record(add(std::move(info)), unnamed);
+  };
+}
+
 // Whether every slot has a fresh region of its own. An alias can also make two
 // slots one without a name in the body.
 bool SemanticVisitor::Impl::RegionSchemes::writesNothing(
@@ -3753,6 +3772,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
+          noteAnonymous(frame, result.anonymous);
           RegionType type = describe(local.type(), frame);
           if (binds || !writesNothing({&type}, {}, issued))
             result.types.push_back(std::move(type));
@@ -3807,6 +3827,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
+          noteAnonymous(frame, result.anonymous);
           const std::vector<std::string> &space = impl.currentNamespace;
           // Whether the type is one before `::`.
           bool behind = type && !exprAs<Conversion>(&expression);

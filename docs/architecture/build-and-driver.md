@@ -124,6 +124,26 @@ lifetimes fresh through a generic holder. Unused parameters and opaque uses do
 not establish that property. Named outside lifetimes retain covariance or
 contravariance; mutable paths retain invariance, and erased targets still have
 to satisfy their signature and override contracts.
+For direct source calls, the checker can prove a separate contract for an exact
+pattern of bound callable-input slots. It retains each occurrence's identity
+before numbering, maps every ordinary requirement into the contextual numbering,
+and checks the whole body and its dependent contexts. Ordinary inference settles
+first and remains unchanged. Named/static slots, material uses and genuine local
+signature binders are not rewritten. In a partially written holder type, an
+unrelated static slot does not fix a fresh anonymous signature-only slot.
+
+Call-pattern discovery observes arguments after reference and base conversions.
+It settles the complete caller rank graph before asking for exact callee proofs;
+changing a pattern or restoring an ordinary call regenerates that whole graph.
+Borrow verdicts do not select a pattern. An unsupported context or an extra
+required relation denies its certificate. Recursive contexts, virtual/opaque
+rank contracts and patterns with no established fixed point retain ordinary
+constraints; this is conservative coverage, not complete rank inference.
+Newly accepted bodies that depend on these local certificates do not publish an
+ordinary determined row. They must be checked from source until records describe
+contextual dependency identities. Bodies independently accepted under their
+ordinary contracts retain those ordinary rows.
+
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make
 the slot an outside lifetime retain the supplier requirement.

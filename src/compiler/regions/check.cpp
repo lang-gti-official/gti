@@ -155,8 +155,20 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    // Rank contracts are proved against the settled ordinary inference state.
+    // They never feed their substitutions or extra needs back into that state.
+    freezeOrdinaryProofs();
+    std::set<Key> ranked;
+    for (const Key &key : order)
+      if (hasRankCalls(key)) {
+        check(key, reports.at(key), true);
+        ranked.insert(key);
+      }
+    checkOverrides(listed, &ranked);
+    doubtCallers();
     for (auto &[key, report] : reports)
-      if (report.verdict == RegionVerdict::Accepted) {
+      if (report.verdict == RegionVerdict::Accepted &&
+          (ordinaryAccepted.contains(key) || !rankDependent.contains(key))) {
         const auto signature = signatures.find(key);
         report.row = determinedRegionRelations(
             signature == signatures.end() || !signature->second
@@ -197,6 +209,142 @@ private:
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
   std::map<Key, const SignatureShape *> signatures;
+  // Contextual contracts are local to this immutable program and inference
+  // state. Nothing from this table is exported as an ordinary callee row.
+  using RankKey = std::pair<Key, std::vector<bool>>;
+  std::set<Key> rankEligible;
+  std::set<Key> ordinaryAccepted;
+  // Until persisted contextual dependency identities exist, a newly accepted
+  // caller must be checked from source again. Its ordinary row is no rank
+  // proof.
+  std::set<Key> rankDependent;
+  InferredTable rankNeeds;
+  std::map<RankKey, bool> rankProofs;
+  std::set<RankKey> rankChecking;
+
+  void freezeOrdinaryProofs() {
+    rankNeeds = inferred;
+    for (const auto &[key, report] : reports)
+      if (report.verdict == RegionVerdict::Accepted) {
+        rankEligible.insert(key);
+        ordinaryAccepted.insert(key);
+        rankNeeds.insert_or_assign(key, report.inferred);
+      }
+    // A local certificate needs the complete ordinary dependency proof,
+    // including conversion targets. Cycles keep their ordinary judgment;
+    // contextual recursion is handled separately and conservatively below.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto it = rankEligible.begin(); it != rankEligible.end();) {
+        const auto found = callees.find(*it);
+        const bool missing =
+            found != callees.end() &&
+            std::ranges::any_of(found->second, [&](const Key &callee) {
+              return reports.contains(callee) && !rankEligible.contains(callee);
+            });
+        if (missing) {
+          it = rankEligible.erase(it);
+          changed = true;
+        } else
+          ++it;
+      }
+    }
+  }
+
+  bool hasRankCalls(const Key &key) const {
+    const auto found = callees.find(key);
+    return found != callees.end() &&
+           std::ranges::any_of(found->second, [&](const Key &callee) {
+             const auto signature = signatures.find(callee);
+             return rankEligible.contains(callee) &&
+                    signature != signatures.end() && signature->second &&
+                    !signature->second->rankInputs.empty();
+           });
+  }
+
+  GeneratedBody generateRanked(const Key &key,
+                               const RankSignature *context = nullptr) {
+    RankCallPlan plan{.eligible = &rankEligible};
+    std::set<decltype(plan.patterns)> seen;
+    const auto generate = [&](const RankCallPlan *calls) {
+      if (context)
+        return generateBodyInContext(hir, program, types, *context,
+                                     rankNeeds.at(key), rankNeeds, lending,
+                                     sourceBody(key), writesOf(key), calls);
+      return generateBody(hir, program, types,
+                          {.kind = key.first, .owner = key.second}, rankNeeds,
+                          lending, sourceBody(key), writesOf(key), calls);
+    };
+    while (seen.insert(plan.patterns).second) {
+      GeneratedBody generated = generate(&plan);
+      bool changed = false;
+      for (const auto &[instruction, request] : generated.rankCalls) {
+        if (!request.actual) {
+          plan.patterns.insert_or_assign(instruction, std::nullopt);
+          changed = true;
+        } else if (*request.actual != request.used) {
+          plan.patterns.insert_or_assign(instruction, *request.actual);
+          changed = true;
+        }
+      }
+      if (changed)
+        continue;
+      // No borrow verdict is inspected while discovering a pattern. Prove
+      // each complete tuple only after the entire body rank graph settles.
+      for (const auto &[instruction, request] : generated.rankCalls)
+        if (!proveRank({request.callee, request.used})) {
+          plan.patterns.insert_or_assign(instruction, std::nullopt);
+          changed = true;
+        }
+      if (!changed)
+        return generated;
+      // A fallback changes reverse writable edges and can change ranks at
+      // other calls, so regenerate and revalidate the whole body.
+    }
+    // No principal pattern was established. Retain the ordinary constraints;
+    // a failed provisional shape is never a reason to erase an ordinary error.
+    return generate(nullptr);
+  }
+
+  bool proveRank(const RankKey &key) {
+    if (const auto found = rankProofs.find(key); found != rankProofs.end())
+      return found->second;
+    if (!rankEligible.contains(key.first) ||
+        key.first.first != MirBodyKind::Function ||
+        !rankChecking.insert(key).second)
+      return false;
+    const auto remember = [&](bool proved) {
+      rankChecking.erase(key);
+      rankProofs.emplace(key, proved);
+      return proved;
+    };
+    const auto *function = program.findFunctionInstance(key.first.second);
+    if (!function || function->virtualMethod || function->overrideMethod ||
+        function->pureVirtual || function->async ||
+        function->definitionKind != MirDefinitionKind::Source ||
+        function->linkage != LanguageLinkage::Gti ||
+        function->body.blocks.empty() || incomplete.contains(&function->body) ||
+        written(key.first))
+      return remember(false);
+    const auto *owner =
+        function->owner ? program.findClassInstance(*function->owner) : nullptr;
+    auto context = types.signatureInContext(
+        {SchemeOwner::Kind::Function, function->declaration},
+        MirBodyKind::Function, function->id, owner ? &owner->type : nullptr,
+        function->typeArguments, function->parameterTypes,
+        &function->returnType, key.second);
+    if (!context)
+      return remember(false);
+    const GeneratedBody generated = generateRanked(key.first, &*context);
+    if (!generated.signature || !generated.unsupported.empty() ||
+        !generated.withoutNeeds.empty() || generated.problem.blocks.empty() ||
+        (lending.contains(key.first) && !generated.lends))
+      return remember(false);
+    const Solution solution = solve(generated.problem);
+    return remember(solution.conflicts.empty() && solution.missing.empty() &&
+                    !verifySolution(generated.problem, solution));
+  }
+
   // A generic body that calls a callable of its type argument with a borrow of
   // its own needs one for any lifetime. Such a body shows by its verdict.
   bool bindCallables(const Key &key, RegionBodyReport &report) {
@@ -293,9 +441,11 @@ private:
   }
 
   // An override's signature is judged whatever its body does.
-  void checkOverrides(std::vector<Key> &listed) {
+  void checkOverrides(std::vector<Key> &listed,
+                      const std::set<Key> *only = nullptr) {
     for (const MirFunctionInstance &function : program.functionInstances()) {
-      if (function.virtualRoots.empty())
+      if (function.virtualRoots.empty() ||
+          (only && !only->contains({MirBodyKind::Function, function.id})))
         continue;
       const auto start = Clock::now();
       OverrideResult found = compareOverride(program, types, function);
@@ -701,7 +851,7 @@ private:
     return steps;
   }
 
-  void check(const Key &key, RegionBodyReport &report) {
+  void check(const Key &key, RegionBodyReport &report, bool ranked = false) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     const MirBody &body = *findMirBody(program, address);
     if (report.rounds++ == 0) {
@@ -713,9 +863,12 @@ private:
 
     auto start = Clock::now();
     const GeneratedBody generated =
-        generateBody(hir, program, types, address, inferred, lending,
-                     sourceBody(key), writesOf(key));
+        ranked ? generateRanked(key)
+               : generateBody(hir, program, types, address, inferred, lending,
+                              sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
+    if (ranked && !generated.rankCalls.empty())
+      rankDependent.insert(key);
     const Problem &problem = generated.problem;
     if (digests)
       report.constraints = digest(problem);
@@ -789,8 +942,9 @@ private:
     std::vector<RegionCheckError> certain = report.errors;
     std::vector<std::optional<Relation>> about(report.errors.size());
     std::vector<std::optional<Relation>> certainAbout = about;
-    for (const MissingRelation &missing : solution.missing)
-      infer(key, generated, missing, report);
+    if (!ranked)
+      for (const MissingRelation &missing : solution.missing)
+        infer(key, generated, missing, report);
     // What the callers provide can also prove what only `return` needs, such
     // as a parameter kept in the receiver and returned with it.
     const std::set<std::pair<Region, Region>> proven =
@@ -852,13 +1006,15 @@ private:
       report.verdict = RegionVerdict::Unsupported;
       report.inferred.clear();
     }
-    if (!generated.lends || excused ||
-        report.verdict != RegionVerdict::Accepted)
-      keeping.insert(key);
-    if (keeping.contains(key))
-      lending.erase(key);
-    else
-      lending.insert(key);
+    if (!ranked) {
+      if (!generated.lends || excused ||
+          report.verdict != RegionVerdict::Accepted)
+        keeping.insert(key);
+      if (keeping.contains(key))
+        lending.erase(key);
+      else
+        lending.insert(key);
+    }
   }
 
   // LC-7: records a relation the callers must provide, if the signature

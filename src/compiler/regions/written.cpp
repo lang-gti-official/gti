@@ -649,8 +649,10 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         schemes.writtenLocalType(owner, *binding.variable, fresh);
     if (type.incomplete)
       continue;
-    if (!type.types.empty())
+    if (!type.types.empty()) {
+      found.anonymous.insert(type.anonymous.begin(), type.anonymous.end());
       found.locals.emplace(binding.variable, std::move(type.types.front()));
+    }
     addType(binding.variable->type(), found.judged);
   }
   // A `for` over a range states the type of its variable a second time.
@@ -690,8 +692,11 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       continue;
     }
     if (written.type || !written.arguments.empty() ||
-        !written.lifetimes.empty())
+        !written.lifetimes.empty()) {
+      found.anonymous.insert(written.anonymous.begin(),
+                             written.anonymous.end());
       found.expressions.emplace(value.source, std::move(written));
+    }
     if (cast)
       addType(cast->targetType(), found.judged);
     const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
