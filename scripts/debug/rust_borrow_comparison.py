@@ -911,8 +911,8 @@ def left_out(results: list[Result], checkers: list[str]) -> list[str]:
 
 def print_not_generated(listed: dict) -> None:
     print("  no pair contains, so nothing above speaks for:")
-    for entry in listed["not_generated"]:
-        print(f"    {entry['form']}" + (f". {entry['known']}" if entry.get("known") else ""))
+    for entry in sorted(listed["not_generated"], key=lambda entry: entry["part"]):
+        print(f"    {entry['part']}: {entry['form']}" + (f". {entry['known']}" if entry.get("known") else ""))
     print("  GTI refuses, so there is nothing to compare: " + "; ".join(e["form"] for e in listed["refused"]))
 
 

@@ -59,6 +59,14 @@
   "procedural-html": "not judged",
   "procedural-macros": "not judged"
  },
+ "forms_without_pairs": {
+  "async_generic_function_bad": "unsupported",
+  "async_generic_function_ok": "unsupported",
+  "await_in_loop_condition_bad": "unsupported",
+  "await_in_loop_condition_ok": "unsupported",
+  "static_async_method_bad": "unsupported",
+  "static_async_method_ok": "unsupported"
+ },
  "function_stores": {
   "base_changed_live": "not judged",
   "base_ended_live": "not judged",

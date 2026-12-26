@@ -900,5 +900,26 @@
    "copied_out_ok": {"expect": "accept"},
    "lent_to_call_ok": {"expect": "accept"},
    "read_here_ok": {"expect": "accept"}
+  }},
+ {"set": "forms_without_pairs", "mode": "all", "about": "Forms of the language that no generated pair contains, one pair for each. Every wrong program writes a number that something still borrows.",
+  "programs": {
+   "second_interface_bad": {"expect": "reject", "in": ["main"]},
+   "second_interface_ok": {"expect": "accept"},
+   "interface_of_interface_bad": {"expect": "reject", "in": ["main"]},
+   "interface_of_interface_ok": {"expect": "accept"},
+   "generic_alias_bad": {"expect": "reject", "in": ["main"]},
+   "generic_alias_ok": {"expect": "accept"},
+   "type_alias_bad": {"expect": "reject", "in": ["main"]},
+   "type_alias_ok": {"expect": "accept"},
+   "conformance_block_bad": {"expect": "reject", "in": ["main"]},
+   "conformance_block_ok": {"expect": "accept"},
+   "consuming_call_operator_bad": {"expect": "reject", "in": ["main"]},
+   "consuming_call_operator_ok": {"expect": "accept"},
+   "await_in_loop_condition_bad": {"expect": "reject", "in": ["main"]},
+   "await_in_loop_condition_ok": {"expect": "accept"},
+   "static_async_method_bad": {"expect": "reject", "in": ["main"]},
+   "static_async_method_ok": {"expect": "accept"},
+   "async_generic_function_bad": {"expect": "reject", "in": ["main"]},
+   "async_generic_function_ok": {"expect": "accept"}
   }}
 ]
