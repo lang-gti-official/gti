@@ -1,0 +1,1 @@
+Add canonical global-effect facts, conditional link obligations and output-origin slot remapping for RFC 0021 records. Missing facts remain distinct from checked empty effects; checker collection and enforcement are being integrated separately behind the existing opt-in mode.

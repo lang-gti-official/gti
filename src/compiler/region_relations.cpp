@@ -64,12 +64,23 @@ std::string encodeRegionRelations(const RegionRelations &row) {
   }
   if (row.lends)
     text += lendsElements;
+  if (row.globals.known)
+    text += " globals=" + encodeRegionGlobalEffects(row.globals);
+  else if (row.globals != RegionGlobalEffects{})
+    throw std::invalid_argument("unknown global effects carry facts");
   return text;
 }
 
 RegionRelations decodeRegionRelations(std::string_view text) {
   if (text == undetermined)
     return {};
+  const auto original = text;
+  const auto globalStart = text.find(" globals=");
+  std::optional<RegionGlobalEffects> globals;
+  if (globalStart != text.npos) {
+    globals = decodeRegionGlobalEffects(text.substr(globalStart + 9));
+    text = text.substr(0, globalStart);
+  }
   RegionRelations row{true, std::string(text.substr(0, digestSize)), {}, false};
   auto rest = text.substr(std::min(digestSize, text.size()));
   const auto invalid = [] {
@@ -101,7 +112,9 @@ RegionRelations decodeRegionRelations(std::string_view text) {
     row.pairs.emplace_back(longer, shorter);
   }
   row.lends = !rest.empty();
-  if (encodeRegionRelations(row) != text)
+  if (globals)
+    row.globals = std::move(*globals);
+  if (encodeRegionRelations(row) != original)
     invalid();
   return row;
 }

@@ -1,0 +1,38 @@
+// Stored lifetime rows preserve independent global effects and missing
+// information.
+#include "gti/region_relations.h"
+#include "unit_test.h"
+
+#include <stdexcept>
+
+GTI_UNIT_TEST(region_global_relation_roundtrip) {
+  using namespace lang;
+  auto row = determinedRegionRelations("closed signature", {});
+  const auto legacy = encodeRegionRelations(row);
+  if (decodeRegionRelations(legacy).globals.known)
+    return 1;
+  row.globals.known = true;
+  row.globals.accesses.readsAll = true;
+  row.globals.obligations.push_back(
+      {RegionGlobalObligation::Family::FunctionPointers,
+       {"module::root", {}},
+       true,
+       "borrow",
+       "call"});
+  row.globals.outputs.push_back(
+      {RegionGlobalOutput::Kind::Result, 0, {"module::root", {}}, false});
+  const auto text = encodeRegionRelations(row);
+  if (text == legacy || decodeRegionRelations(text) != row)
+    return 2;
+  try {
+    (void)decodeRegionRelations(legacy + " globals=?");
+    return 3;
+  } catch (const std::invalid_argument &) {
+  }
+  try {
+    (void)decodeRegionRelations(text + "trailing");
+    return 4;
+  } catch (const std::invalid_argument &) {
+  }
+  return 0;
+}

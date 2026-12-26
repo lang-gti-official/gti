@@ -104,6 +104,15 @@ An absent or incompatible row leaves the call unproven. A conflict that holds
 for every possible callee still counts as a rejection. Foreign calls use
 their declared contracts, and virtual calls use the checked interface contract.
 
+`RegionRelations` also has an independent global-effect row. Its canonical
+encoding distinguishes missing facts, a checked empty set, and conservative
+read-all/write-all effects. Stable storage projections, callback-family link
+obligations and global loan origins in result/mutable-input signature slots are
+preserved separately. Instantiating an origin requires an explicit slot mapping;
+a missing mapping cannot become an empty effect. The format and conflict queries
+exist; MIR effect collection and enforcement are still being integrated. An older
+relation row without global facts remains missing, even for a closed signature.
+
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 

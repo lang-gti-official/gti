@@ -1614,6 +1614,18 @@ owners = [
 consumers = []
 
 [[area]]
+area = "region-global-effects"
+risk = "shared"
+paths = [
+  "include/gti/region_global_effects.h",
+  "src/compiler/region_global_effects.cpp",
+  "include/gti/region_relations.h",
+  "src/compiler/region_relations.cpp",
+]
+owners = ["gti_unit_tests"]
+consumers = ["gti_test_ui"]
+
+[[area]]
 area = "unit-test-cases"
 paths = ["tests/unit/*.cpp", "tests/unit/*.h"]
 owners = ["gti_unit_tests"]
