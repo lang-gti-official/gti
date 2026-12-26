@@ -7037,6 +7037,179 @@ int main() {
                 {"Store::given", accepted}});
 }
 
+// The library's views that change their elements: their parts and entries
+// borrow the view, and today's rules for the callers stay.
+GTI_UNIT_TEST(region_check_library_mutable_views) {
+  return check(
+      "mutable views", R"(
+import std.map;
+import std.span;
+import std.unordered_map;
+import std.utility;
+import std.vector;
+std::vector<int> three() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  values.push_back(2);
+  values.push_back(3);
+  return std::move(values);
+}
+
+int twoChildren() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto left = all.first(2u64);
+  mut auto right = all.last(2u64);
+  left[1u64] = 5;
+  return right[0u64];
+}
+int parentUsed() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.subspan(0u64, 2u64);
+  all[0u64] = 7;
+  part[0u64] = 5;
+  return 0;
+}
+int elementKept() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut int& first = part[0u64];
+  all[0u64] = 7;
+  first = 5;
+  return 0;
+}
+int ownerGrown() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  values.push_back(4);
+  return part[0u64];
+}
+int parentMoved() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut auto other = std::move(all);
+  other[0u64] = 3;
+  return part[0u64];
+}
+int grandchild() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(2u64);
+  mut auto deep = part.first(1u64);
+  part[0u64] = 1;
+  return deep[0u64];
+}
+int oneAfterTheOther() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  { mut auto left = all.first(2u64); left[1u64] = 5; }
+  mut auto right = all.last(2u64);
+  return right[0u64];
+}
+int parts() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto middle = all.subspan(1u64, 1u64);
+  return middle[0u64];
+}
+int twoEntries() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at;
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int entryPastStep() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  values.insert_or_assign(2, 20);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at;
+  one.second() = 1;
+  return 0;
+}
+int changedMap() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30);
+  one.second() = 1;
+  return 0;
+}
+int unorderedTwo() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at;
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int unorderedStep() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at;
+  one.second() = 1;
+  return 0;
+}
+int unorderedChanged() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30);
+  one.second() = 1;
+  return 0;
+}
+int oneEntryAfterTheOther() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut std::unordered_map<int, int> others{};
+  others.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  { mut auto& one = *at; one.second() = 1; }
+  { mut auto& two = *at; two.second() = 2; }
+  mut auto there = others.begin_mut();
+  { mut auto& one = *there; one.second() = 1; }
+  { mut auto& two = *there; two.second() = 2; }
+  return 0;
+}
+int main() { return oneAfterTheOther() + parts() + oneEntryAfterTheOther(); }
+)",
+      {{"mutable_span::first", accepted},
+       {"mutable_span::last", accepted},
+       {"mutable_span::subspan", accepted},
+       {"map_mut_iterator::__gti_operator_dereference", accepted},
+       {"unordered_map_mut_iterator::__gti_operator_dereference", accepted},
+       {"oneAfterTheOther", accepted},
+       {"parts", accepted},
+       {"oneEntryAfterTheOther", accepted},
+       {"twoChildren", rejected},
+       {"parentUsed", rejected},
+       {"elementKept", rejected},
+       {"ownerGrown", rejected},
+       {"parentMoved", rejected},
+       {"grandchild", rejected},
+       {"twoEntries", rejected},
+       {"entryPastStep", rejected},
+       {"changedMap", rejected},
+       {"unorderedTwo", rejected},
+       {"unorderedStep", rejected},
+       {"unorderedChanged", rejected}});
+}
+
 // An error that is overlooked fails no instance of a generic function, either.
 GTI_UNIT_TEST(region_check_past_refusal_in_an_instance) {
   return check("a generic body that is refused today", R"(
