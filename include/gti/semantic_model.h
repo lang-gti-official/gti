@@ -1066,6 +1066,10 @@ struct FunctionInfo {
   // region is not declared to outlive, so only references the referent
   // stores can supply it, as in `int&<a> pick(Pair<a>& p)` (RFC 0004).
   std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;

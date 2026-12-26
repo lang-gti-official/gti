@@ -26220,9 +26220,32 @@ private:
               publicationSource = ancestor->source;
               ancestor = output.findLoan(ancestor->parent);
             }
-            const MirLoanId published = createLoan(
-                MirLoanKind::Return, publicationSource,
-                output.returnType.referenceAccess, source.producedBy);
+            // A reference carried by the selected object has its own
+            // runtime address. The local loan retains the object and proves
+            // the active variant, but its address names the whole payload.
+            const MirPlace *selected = output.findPlace(source.source);
+            const MirPlaceId projected =
+                nestedReference && selected &&
+                        selected->root == MirPlaceRootKind::Value &&
+                        source.storedDependency && returned
+                    ? probePlaceForValue(
+                          *statement.value,
+                          [&](const auto *place) {
+                            return place &&
+                                   place->root == MirPlaceRootKind::Binding &&
+                                   place->sourceValue == *statement.value &&
+                                   place->type == returned->info.type &&
+                                   std::ranges::find(source.carriers,
+                                                     place->binding) !=
+                                       source.carriers.end() &&
+                                   storedReferenceAccessFor(*place).has_value();
+                          })
+                    : 0;
+            const auto addressValue =
+                projected ? *statement.value : source.producedBy;
+            const MirLoanId published =
+                createLoan(MirLoanKind::Return, publicationSource,
+                           output.returnType.referenceAccess, addressValue);
             output.loans[published - 1].storedDependency =
                 source.storedDependency;
             output.loans[published - 1].additionalDependencies =
@@ -26231,9 +26254,10 @@ private:
                 source.designatedFields;
             output.loans[published - 1].escapes = true;
             (void)appendInstruction({.kind = MirInstructionKind::Borrow,
-                                     .hirValue = source.producedBy,
+                                     .hirValue = addressValue,
                                      .hirStatement = statement.id,
                                      .operands = {{.kind = MirOperandKind::Loan,
+                                                   .place = projected,
                                                    .loan = borrow.loan,
                                                    .type = borrow.type}},
                                      .loan = published,
@@ -26241,7 +26265,7 @@ private:
                                                  ? returned->info
                                                  : ExpressionInfo{}});
             (void)appendInstruction({.kind = MirInstructionKind::EndBorrow,
-                                     .hirValue = source.producedBy,
+                                     .hirValue = addressValue,
                                      .loan = borrow.loan});
             removeLoanFromState(borrow.loan, scopes, bindingLoans);
             borrow = {.kind = MirOperandKind::Loan,

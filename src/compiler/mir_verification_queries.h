@@ -327,6 +327,12 @@ byValueFormalStoredFieldAlias(const MirBody &body, const MirLoan &alias);
 referenceParameterReturnPublication(const MirBody &body, const MirBlock &block,
                                     const MirInstruction &instruction);
 
+// Prove the runtime address separately from the result lifetime authority.
+[[nodiscard]] bool storedMemberReturnAddress(const MirBody &body,
+                                             const MirBlock &block,
+                                             const MirInstruction &instruction,
+                                             const MirLoan &retained);
+
 // Recognize the exact, single-use signed-minimum literal schedule shared by
 // native emission and constant execution. Ordinary runtime negation is not
 // interchangeable with this failure-free literal formation.

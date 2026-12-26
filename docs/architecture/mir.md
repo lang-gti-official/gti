@@ -741,6 +741,21 @@ uses the guarded field path to select the external owner. The call still
 produces the runtime address. Copying an owned record of inline scalar data
 out of a fallible borrow carries its value independently of the access loan.
 
+When a function returns a reference through an enum pattern, a field
+owned by the enum can only lend the lifetime of the enum borrow. A stored
+reference can instead lend its own lifetime. Semantics resolves the lifetime
+arguments for each variant and records which parameter, payload lane and
+field path can supply the result under all declared bounds. HIR and MIR
+carry these rows with the function contract. The staged MIR format is 9.
+Older programs must be rebuilt because they lack these rows.
+
+For a projected stored reference, the return loan retains the owner while
+the operand names the selected field's address. Body verification checks
+the binding's unique dominating initialization and the projected access.
+Program verification matches the extraction and field path to a supplier
+for the active variant. Another field of the same type cannot substitute
+for one whose lifetime satisfies the contract.
+
 When a borrowing object moves into an enum payload, its stored loan
 passes to the enum. For a guard, the transfer must match the staged
 argument and cleanup handoff. The enum keeps the owner borrowed through

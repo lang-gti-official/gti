@@ -20361,8 +20361,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               instruction.info.type != source.type ||
               produced.kind != MirLoanKind::Return || produced.entry ||
               !produced.escapes || produced.parent != 0 ||
-              source.kind != MirOperandKind::Loan || source.place != 0 ||
-              source.value != 0 || instruction.hirValue == 0 ||
+              source.kind != MirOperandKind::Loan || source.value != 0 ||
+              instruction.hirValue == 0 ||
               instruction.hirValue != produced.producedBy)
             return false;
           const MirLoan *retained = body.findLoan(source.loan);
@@ -20414,7 +20414,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                !storedFieldAlias && !receiverChild) ||
               retained->entry || retained->escapes ||
               retained->producedBy == 0 ||
-              retained->producedBy != instruction.hirValue ||
+              (source.place == 0 &&
+               retained->producedBy != instruction.hirValue) ||
               (storedFieldAlias ? storedFieldAlias->referent
                                 : publicationSource) != produced.source ||
               retained->storedDependency != produced.storedDependency ||
@@ -20425,6 +20426,17 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               (retained->access != produced.access &&
                retained->access != AccessMode::Mutable))
             return false;
+          if (source.place != 0) {
+            if (!parameterChild || retained->referenceSelection ||
+                !mir_detail::storedMemberReturnAddress(body, block, instruction,
+                                                       *retained))
+              return false;
+          } else if (const auto *storage = body.findPlace(retained->source);
+                     storage && storage->root == MirPlaceRootKind::Value &&
+                     !retained->referenceSelection &&
+                     storage->type != source.type) {
+            return false;
+          }
           const auto current =
               std::find_if(block.instructions.begin(), block.instructions.end(),
                            [&](const MirInstruction &candidate) {
