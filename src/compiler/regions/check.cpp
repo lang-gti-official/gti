@@ -880,6 +880,22 @@ private:
     return std::nullopt;
   }
 
+  // Where something was borrowed, as a line and a place, and the operation that
+  // conflicts with it. The report shows such a pair as one error.
+  using WrongPairs = std::set<std::tuple<int, std::size_t, MirInstructionId>>;
+
+  WrongPairs wrongPairs(const MirBody &body, const GeneratedBody &generated,
+                        const Solution &solution) const {
+    WrongPairs wrong;
+    for (const Conflict &conflict : solution.conflicts) {
+      const MirInstructionId loan = generated.loans[conflict.loan];
+      const auto from = sourceOf(body, loan, true);
+      wrong.emplace(from ? from->line : 0, from ? from->start : loan,
+                    generated.accesses[conflict.access].instruction);
+    }
+    return wrong;
+  }
+
   // The functions without whose promise the body would have fewer errors, or
   // ask less of its callers.
   std::vector<Key> blamed(const Key &key, std::set<Key> &seen) {
@@ -911,11 +927,7 @@ private:
     const auto errors = [&](const std::set<Key> &changed) {
       const Solution other =
           solve(corrected(body, generated, resultsOf(changed)));
-      // An operation stays wrong as long as it conflicts with anything.
-      std::set<MirInstructionId> wrong;
-      for (const Conflict &conflict : other.conflicts)
-        wrong.insert(generated.accesses[conflict.access].instruction);
-      return wrong.size() + other.missing.size();
+      return wrongPairs(body, generated, other).size() + other.missing.size();
     };
     std::vector<Key> result;
     // Without those that change nothing, the rest are the reason.
@@ -975,9 +987,7 @@ private:
   };
 
   struct Judged {
-    // Where something was borrowed, as a line and a place, and the operation
-    // that conflicts with it. The report shows such a pair as one error.
-    std::set<std::tuple<int, std::size_t, MirInstructionId>> wrong;
+    WrongPairs wrong;
     // The relations that neither the signature nor a caller provides.
     std::size_t missing = 0;
     InferredRelations asks;
@@ -1011,13 +1021,8 @@ private:
         }
     const Solution solution = solve(generated.problem);
     Judged result;
-    const MirBody &body = *findMirBody(program, address);
-    for (const Conflict &conflict : solution.conflicts) {
-      const MirInstructionId loan = generated.loans[conflict.loan];
-      const auto from = sourceOf(body, loan, true);
-      result.wrong.emplace(from ? from->line : 0, from ? from->start : loan,
-                           generated.accesses[conflict.access].instruction);
-    }
+    result.wrong =
+        wrongPairs(*findMirBody(program, address), generated, solution);
     const auto same = trial.same.find(key);
     if (same != trial.same.end())
       result.asks = same->second;

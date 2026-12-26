@@ -400,6 +400,53 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
        {},
        {},
        true},
+      {"a true and a wrong borrow of an object that ends",
+       "import std.string;\nclass Token {\n  std::string own{\"own\"};\n"
+       "  std::string_view text;\npublic:\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view ref() { return this.text; }\n"
+       "  std::string_view mine() { return this.own.view(); }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  mut std::string_view other = \"\";\n"
+       "  { Token token = Token(\"a\"); kept = token.ref();\n"
+       "    other = token.mine(); }\n"
+       "  return int(kept.size() - other.size()); }\n",
+       {"class Token<lifetime a>", "std::string_view<a> text",
+        "Token(std::string_view<a> text)", "std::string_view<a> ref()"},
+       {},
+       "Token::ref",
+       {},
+       {},
+       {},
+       true},
+      {"a caller whose error a better signature does not take away",
+       "import std.vector;\n"
+       "class Point { public: int y; Point(int y) : y(y) {} };\n"
+       "class Holder { public: Point& p; Holder(Point& p) : p(p) {} };\n"
+       "Point& get(Holder& s) { return s.p; }\n"
+       "void put(mut Holder& h, Holder src) { h = Holder(get(src)); }\n"
+       "int main() { mut std::vector<Point> owners{};\n"
+       "  owners.push_back(Point(0)); Point other{1}; mut Holder v{other};\n"
+       "  put(v, Holder(owners[0u64])); owners.push_back(Point(7));\n"
+       "  return v.p.y; }\n",
+       {"class Holder<lifetime a>", "public: Point&<a> p",
+        "Holder(Point&<a> p)", "Point&<a> get<lifetime a>(Holder<a>& s)"},
+       {},
+       "get",
+       {},
+       {},
+       {},
+       true},
+      {"two wrong signatures of which one is enough",
+       "import std.string;\nclass Fixed {\npublic:\n  Fixed() {}\n"
+       "  std::string_view name() { return \"a\"; }\n};\n"
+       "std::string_view other(std::string_view x) { return \"b\"; }\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  { Fixed fixed{}; kept = other(fixed.name()); }\n"
+       "  return int(kept.size()) - 1; }\n",
+       {"std::string_view<static> other(std::string_view x)"},
+       {},
+       "other"},
       {"a caller of a function that has no body here",
        "import std.string;\n"
        "extern \"C\" { c_string relay(c_string input); }\n"

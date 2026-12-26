@@ -205,7 +205,7 @@ brk('suggestion: a callee that is not needed is named', CHECK, '      if (errors
 brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '    return body.constructor && body.constructor->name().generated;', '    return body.constructor && body.constructor->name().generated && !BROKEN;')
 brk('suggestion: a signature is printed that leaves the error', CHECK, '(result.text.declarations.empty() || !helps(caller, callees, result))', '(result.text.declarations.empty() || (!BROKEN && !helps(caller, callees, result)))')
 brk('suggestion: a function without a body is told what to write', CHECK, 'dispatched(key) || !body || !hasBody(*body)', 'dispatched(key) || (!BROKEN && (!body || !hasBody(*body)))')
-brk('suggestion: errors are not told apart by what they borrow', CHECK, 'result.wrong.emplace(from ? from->line : 0, from ? from->start : loan,', 'result.wrong.emplace(BROKEN ? 0 : from ? from->line : 0, BROKEN ? 0 : from ? from->start : loan,')
+brk('suggestion: errors are not told apart by what they borrow', CHECK, 'wrong.emplace(from ? from->line : 0, from ? from->start : loan,', 'wrong.emplace(BROKEN ? 0 : from ? from->line : 0, BROKEN ? 0 : from ? from->start : loan,')
 brk('suggestion: only one signature is changed at a time', CHECK, '      if (!all.empty())\n        choices', '      if (!all.empty() && !BROKEN)\n        choices')
 brk('suggestion: bodies ask for what the old result needed', CHECK, '    for (const Key &key : affected)\n      trial.needs.erase(key);', '    if (BROKEN)\n      return trial;\n    for (const Key &key : affected)\n      trial.needs.erase(key);')
 brk('suggestion: a result with two lifetimes gets one name', CHECK, '        completeResult(key,', '        if (!BROKEN) completeResult(key,')
