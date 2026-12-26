@@ -39,6 +39,61 @@
 namespace lang {
 namespace {
 
+// The storage type owns this fact even when no destructor is emitted for a
+// process-lifetime global. A missing cleanup recipe is not proof of passivity.
+[[nodiscard]] std::optional<bool>
+mirTypeRequiresActiveCleanup(const MirProgram &program,
+                             const SemanticType &type) {
+  switch (type.kind) {
+  case SemanticType::UniqueOwner:
+  case SemanticType::SharedPointer:
+    return true;
+  case SemanticType::Array:
+    return type.arguments.size() == 1
+               ? mirTypeRequiresActiveCleanup(program, type.arguments.front())
+               : std::nullopt;
+  case SemanticType::Enum: {
+    const MirPayloadEnum *enumeration = program.findPayloadEnum(type);
+    return enumeration == nullptr
+               ? std::optional<bool>{false}
+               : std::optional<bool>{enumeration->requiresActiveCleanup};
+  }
+  case SemanticType::Class: {
+    const auto instance = program.findClassByType(type);
+    return instance == program.classInstances().end()
+               ? std::nullopt
+               : std::optional<bool>{instance->requiresActiveCleanup};
+  }
+  case SemanticType::Lambda:
+    if (type.lambdaId == 0) {
+      return std::nullopt;
+    }
+    {
+      std::optional<bool> result;
+      for (const MirLambdaInstance &lambda : program.lambdaInstances()) {
+        if (lambda.type != type) {
+          continue;
+        }
+        if (lambda.captureTypes.size() !=
+            lambda.captureRequiresActiveCleanup.size()) {
+          return std::nullopt;
+        }
+        const bool active =
+            std::any_of(lambda.captureRequiresActiveCleanup.begin(),
+                        lambda.captureRequiresActiveCleanup.end(),
+                        [](bool capture) { return capture; });
+        if (result && *result != active) {
+          return std::nullopt;
+        }
+        result = active;
+      }
+      return result;
+    }
+  default:
+    return false;
+  }
+}
+
 // A base constructor's by-value parameter that a staged initializer may hand
 // an owned prepared argument: an owning class, payload enum or closure.
 [[nodiscard]] bool ownedBaseParameterKind(const SemanticType &type) {
@@ -15462,12 +15517,17 @@ verifyMirProgramInitialization(const MirProgram &program) {
     const PlaceKey expectedKey{.domain = module.placeDomain,
                                .root = step.symbol};
     const bool realSource = !plan.units.empty();
-    const auto requiredCleanup =
-        storage ? mirUniqueCleanupType(program, storage->type) : std::nullopt;
-    if (requiredCleanup && requiredCleanup->requiresActiveCleanup &&
-        !step.requiresActiveCleanup)
-      add("program-initialization step omits required cleanup", step.entryBlock,
-          step.storageInitialization);
+    const auto requiresActiveCleanup =
+        storage ? mirTypeRequiresActiveCleanup(program, storage->type)
+                : std::nullopt;
+    if (!requiresActiveCleanup)
+      add("program-initialization storage has no cleanup classification",
+          step.entryBlock, step.storageInitialization);
+    else if (*requiresActiveCleanup != step.requiresActiveCleanup)
+      add(*requiresActiveCleanup
+              ? "program-initialization step omits required cleanup"
+              : "program-initialization step claims unneeded cleanup",
+          step.entryBlock, step.storageInitialization);
     if (step.id != index + 1 ||
         (realSource ? !sourceUnits.contains(step.sourceUnit)
                     : step.sourceUnit != 0) ||
@@ -15478,16 +15538,6 @@ verifyMirProgramInitialization(const MirProgram &program) {
         (publishes
              ? !storageInitializations.insert(step.storageInitialization).second
              : step.storageInitialization != 0) ||
-        step.requiresActiveCleanup != (step.nativeRetirement.has_value() ||
-                                       step.sourceCleanup.has_value()) ||
-        (step.nativeRetirement && step.sourceCleanup) ||
-        (step.sourceCleanup &&
-         (!storage || step.sourceCleanup->type != storage->type ||
-          mirUniqueCleanupType(program, storage->type) != step.sourceCleanup ||
-          mirDropIsNativeRetirement(program, *step.sourceCleanup))) ||
-        (step.nativeRetirement &&
-         (!storage || step.nativeRetirement->type != storage->type ||
-          !mirDropIsNativeRetirement(program, *step.nativeRetirement))) ||
         storage == nullptr || storage->root != MirPlaceRootKind::Binding ||
         storage->binding != step.binding || storage->symbol != step.symbol ||
         storage->capture != 0 || storage->temporary != 0 ||
@@ -16992,22 +17042,6 @@ verifyMirHostedStartup(const MirProgram &program) {
         }
       };
   MirBlockId nextGeneratedBlock = 2;
-  const bool retiresProgramStorage = std::any_of(
-      program.programInitializationPlan().steps.begin(),
-      program.programInitializationPlan().steps.end(),
-      [](const auto &step) { return step.nativeRetirement.has_value(); });
-  const bool cleansProgramStorage = std::any_of(
-      program.programInitializationPlan().steps.begin(),
-      program.programInitializationPlan().steps.end(),
-      [](const auto &step) { return step.sourceCleanup.has_value(); });
-  const bool programCleanupMayRaise = std::any_of(
-      program.programInitializationPlan().steps.begin(),
-      program.programInitializationPlan().steps.end(), [&](const auto &step) {
-        return step.sourceCleanup &&
-               mirDropMayRaiseDefinedFailure(program, *step.sourceCleanup);
-      });
-  bool cThreadStarted = false;
-  std::function<void(MirBlockId)> takeNativeFailureTail;
   const auto destructorMayRaise = [&](MirDropObligationId obligation) {
     const MirDropObligation *drop = body->findDropObligation(obligation);
     return drop != nullptr &&
@@ -17102,8 +17136,6 @@ verifyMirHostedStartup(const MirProgram &program) {
                        {.kind = MirInstructionKind::Lifecycle,
                         .cleanupBoundaryEnd = end.expected.cleanupBoundary});
     }
-    if (retiresProgramStorage || cleansProgramStorage)
-      takeNativeFailureTail(cleanupBlock);
     const TakenOperation contain =
         take(MirHostedStartupOperationKind::ContainFailure,
              MirHostedStartupFailureBehavior::None, cleanupBlock, false, false,
@@ -17113,18 +17145,15 @@ verifyMirHostedStartup(const MirProgram &program) {
     return normalBlock;
   };
 
-  const auto takeThreadLocalDrain = [&](MirBlockId block, bool unwinding) {
+  const auto takeThreadLocalDrain = [&](MirBlockId block) {
     if (program.threadLocalStorage().empty())
-      return MirInstructionId{0};
-    const bool mayRaise = cleansProgramStorage && !unwinding;
+      return;
     const TakenOperation drain =
         take(MirHostedStartupOperationKind::DrainThreadLocals,
-             failureBehavior(mayRaise), block, true, false, false, false);
+             MirHostedStartupFailureBehavior::None, block, true, false, false,
+             false);
     exactInstruction(drain, {.kind = MirInstructionKind::DrainThreadLocals,
-                             .definedFailure = propagation(
-                                 FailurePropagationKind::Destructor, mayRaise),
                              .info = generatedInfo(SemanticType::Void)});
-    return drain.expected.instruction;
   };
   const auto takeCThreadBoundary = [&](MirBlockId block, bool begin) {
     const auto targetId = begin ? plan.cThreadBegin : plan.cThreadEnd;
@@ -17135,8 +17164,6 @@ verifyMirHostedStartup(const MirProgram &program) {
       }
       return;
     }
-    if (begin)
-      cThreadStarted = true;
     const MirFunctionInstance *target = program.findFunctionInstance(targetId);
     if (target == nullptr ||
         target->cThreadOperation != (begin ? CThreadRuntimeOperation::Begin
@@ -17153,39 +17180,6 @@ verifyMirHostedStartup(const MirProgram &program) {
                             .functionTarget = targetId,
                             .info = generatedInfo(SemanticType::Void)});
   };
-  const auto takeNativeRetirement = [&](MirBlockId block) {
-    if (!retiresProgramStorage)
-      return;
-    const auto retirement =
-        take(MirHostedStartupOperationKind::RetireProgramStorage,
-             MirHostedStartupFailureBehavior::None, block, true, false, false,
-             false);
-    exactInstruction(retirement,
-                     {.kind = MirInstructionKind::RetireProgramStorage,
-                      .info = generatedInfo(SemanticType::Void)});
-  };
-  const auto takeProgramCleanup = [&](MirBlockId block, bool unwinding) {
-    if (!cleansProgramStorage)
-      return MirInstructionId{0};
-    const bool mayRaise = !unwinding && programCleanupMayRaise;
-    const auto operation =
-        take(MirHostedStartupOperationKind::CleanupProgramStorage,
-             failureBehavior(mayRaise), block, true, false, false, false);
-    exactInstruction(operation,
-                     {.kind = MirInstructionKind::CleanupProgramStorage,
-                      .definedFailure = propagation(
-                          FailurePropagationKind::Destructor, mayRaise),
-                      .info = generatedInfo(SemanticType::Void)});
-    return operation.expected.instruction;
-  };
-  takeNativeFailureTail = [&](MirBlockId block) {
-    takeThreadLocalDrain(block, true);
-    if (cThreadStarted)
-      takeCThreadBoundary(block, false);
-    takeProgramCleanup(block, true);
-    takeNativeRetirement(block);
-  };
-
   if (!program.threadLocalStorage().empty()) {
     const TakenOperation begin = take(
         MirHostedStartupOperationKind::BeginThreadLocals,
@@ -17235,15 +17229,8 @@ verifyMirHostedStartup(const MirProgram &program) {
       currentBlock =
           takeFailureRoute(currentBlock, callEntry.expected.instruction, {});
     }
-    const auto tlsDrain = takeThreadLocalDrain(currentBlock, false);
-    if (tlsDrain && cleansProgramStorage)
-      currentBlock = takeFailureRoute(currentBlock, tlsDrain, {});
+    takeThreadLocalDrain(currentBlock);
     takeCThreadBoundary(currentBlock, false);
-    cThreadStarted = false;
-    const auto programCleanup = takeProgramCleanup(currentBlock, false);
-    if (programCleanup && programCleanupMayRaise)
-      currentBlock = takeFailureRoute(currentBlock, programCleanup, {});
-    takeNativeRetirement(currentBlock);
     const TakenOperation returnEntry =
         take(MirHostedStartupOperationKind::ReturnEntry,
              MirHostedStartupFailureBehavior::None, currentBlock, false, false,
@@ -17796,15 +17783,8 @@ verifyMirHostedStartup(const MirProgram &program) {
       finalBlock =
           takeFailureRoute(finalBlock, callEntry.expected.instruction, {});
     }
-    const auto tlsDrain = takeThreadLocalDrain(finalBlock, false);
-    if (tlsDrain && cleansProgramStorage)
-      finalBlock = takeFailureRoute(finalBlock, tlsDrain, {});
+    takeThreadLocalDrain(finalBlock);
     takeCThreadBoundary(finalBlock, false);
-    cThreadStarted = false;
-    const auto programCleanup = takeProgramCleanup(finalBlock, false);
-    if (programCleanup && programCleanupMayRaise)
-      finalBlock = takeFailureRoute(finalBlock, programCleanup, {});
-    takeNativeRetirement(finalBlock);
     const TakenOperation returnEntry =
         take(MirHostedStartupOperationKind::ReturnEntry,
              MirHostedStartupFailureBehavior::None, finalBlock, false, false,
@@ -26131,54 +26111,8 @@ verifyMirProgramContracts(const MirProgram &program,
   for (const auto &storage : program.threadLocalStorage())
     verifyBody(storage.initializer, storage.symbol);
   const auto typeRequiresActiveCleanup =
-      [&](const SemanticType &type, const auto &query) -> std::optional<bool> {
-    switch (type.kind) {
-    case SemanticType::UniqueOwner:
-    case SemanticType::SharedPointer:
-      return true;
-    case SemanticType::Array:
-      return type.arguments.size() == 1 ? query(type.arguments.front(), query)
-                                        : std::nullopt;
-    case SemanticType::Enum: {
-      const MirPayloadEnum *enumeration = program.findPayloadEnum(type);
-      return enumeration == nullptr
-                 ? std::optional<bool>{false}
-                 : std::optional<bool>{enumeration->requiresActiveCleanup};
-    }
-    case SemanticType::Class: {
-      const auto instance = program.findClassByType(type);
-      return instance == program.classInstances().end()
-                 ? std::nullopt
-                 : std::optional<bool>{instance->requiresActiveCleanup};
-    }
-    case SemanticType::Lambda:
-      if (type.lambdaId == 0) {
-        return std::nullopt;
-      }
-      {
-        std::optional<bool> result;
-        for (const MirLambdaInstance &lambda : program.lambdaInstances()) {
-          if (lambda.type != type) {
-            continue;
-          }
-          if (lambda.captureTypes.size() !=
-              lambda.captureRequiresActiveCleanup.size()) {
-            return std::nullopt;
-          }
-          const bool active =
-              std::any_of(lambda.captureRequiresActiveCleanup.begin(),
-                          lambda.captureRequiresActiveCleanup.end(),
-                          [](bool capture) { return capture; });
-          if (result && *result != active) {
-            return std::nullopt;
-          }
-          result = active;
-        }
-        return result;
-      }
-    default:
-      return false;
-    }
+      [&](const SemanticType &type, const auto &) -> std::optional<bool> {
+    return mirTypeRequiresActiveCleanup(program, type);
   };
   const auto lifecycleBoundDependency = [&](const SemanticType &type) {
     // Recompute dynamic dependency capacity from concrete MIR fields; do not

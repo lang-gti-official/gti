@@ -1294,10 +1294,8 @@ ownership transfer to nonthrowing generated adapters. It permanently pins
 native process storage: the worker may still use share-capable globals, and
 the manual C-thread registry does not track managed workers. The nonthrowing
 `gti_rt_thread_program_storage_retirement_ready_v1` query returns zero after
-quarantine, even if the worker subsequently finishes. Hosted failure preserves
-the original record while leaving native roots live until terminal process
-exit. A native module-unload hook rejects live pinned roots rather than
-destroying or unmapping them. An embedding context must consult the same query
+quarantine, even if the worker subsequently finishes. A program never destroys
+its globals, so it does not ask. An embedding context must consult the query
 and refuse shutdown/unload when pinned; normal foreign-caller quiescence remains
 a separate host obligation. There is no asynchronous cleanup or retry policy.
 
@@ -1346,10 +1344,13 @@ initialization/retirement, verify TLS still sees both live roots and inspect the
 original record at the real failure terminator. This is source-composition
 evidence, not a public mutex/worker profile or a C04 transport decision. Separate
 kernel cases check repeated teardown and unpublished-prefix handling. A real
-quarantined worker keeps locking a published native root through explicit
-hosted retirement; the original ordinary failure is preserved and both roots
-remain live. The unload endpoint rejects those pinned roots without retiring
-them. These are terminal, isolated processes, not leaked normal-shutdown tests.
+quarantined worker keeps locking a published native root while the original
+ordinary failure ends the process. These are terminal, isolated processes, not
+leaked normal-shutdown tests.
+
+The runtime's own tables and locks (standard streams, sockets, signals, C
+threads) are never destroyed either, because such a thread may use them after
+`main` returned.
 
 An additional source-composition fixture uses the actual fallible GTI payload
 destructor, rather than the kernel's explicit C destructor double. A source
