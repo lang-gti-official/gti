@@ -153,8 +153,11 @@ public:
       if (batch.callers)
         continue;
       for (const Holding &holding : batch.holdings) {
-        if (!body.positionOf.contains(holding.region) &&
-            holding.region != staticRegion)
+        // Result lifetimes have private universal copies that are absent
+        // from positionOf. Receiver/constructor lifetimes can be unnamed too.
+        // Any global origin reaching the caller needs an acquisition contract.
+        if (holding.region >= body.problem.regions.size() ||
+            !body.problem.regions[holding.region].universal)
           continue;
         for (std::size_t bit = 0; bit < batch.sources.size(); ++bit)
           if ((holding.loans & (std::uint64_t{1} << bit)) &&
@@ -220,6 +223,35 @@ void mergeAccesses(RegionGlobalAccesses &into,
   into.writes.insert(into.writes.end(), from.writes.begin(), from.writes.end());
 }
 
+// Read/write-all bounds what a call accesses, but does not say where a
+// borrowed result or a lifetime written through an input comes from.
+bool unknownGlobalAcquisition(const MirFunctionInstance *function,
+                              const MirProgram &program, TypeTable &types) {
+  if (!function)
+    return true;
+  bool incomplete = false;
+  types.setReport([&](std::string) { incomplete = true; });
+  bool borrowed = types.slots(function->returnType) != 0;
+  const auto writable = [&](const SemanticType &type) {
+    const auto &layout = types.layout(type);
+    return std::ranges::any_of(layout.variance, [](RegionVariance variance) {
+      return variance != RegionVariance::Covariant;
+    });
+  };
+  for (const auto &parameter : function->parameterTypes)
+    borrowed |= writable(parameter);
+  if (function->owner &&
+      function->receiverMutability != ReceiverMutability::ReadOnly) {
+    if (const auto *owner = program.findClassInstance(*function->owner))
+      borrowed |=
+          writable(SemanticType::referenceTo(owner->type, AccessMode::Mutable));
+    else
+      incomplete = true;
+  }
+  types.setReport({});
+  return borrowed || incomplete;
+}
+
 bool nativeCleanup(const MirDropType &type) {
   return type.type.kind == SemanticType::UniqueOwner ||
          type.type.kind == SemanticType::SharedPointer ||
@@ -229,6 +261,7 @@ bool nativeCleanup(const MirDropType &type) {
 
 GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
                                         const MirProgram &program,
+                                        TypeTable &types,
                                         const GlobalEffectsTable &local) {
   struct Node {
     RegionGlobalEffects direct;
@@ -274,6 +307,8 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
           if (instruction.dispatch != CallDispatch::Static) {
             all();
             boundary = false;
+            if (unknownGlobalAcquisition(callee, program, types))
+              node.direct.known = false;
           } else if (instruction.nativeCalleeType ||
                      instruction.nativeCallbackAdapter ||
                      (callee && callee->linkage == LanguageLinkage::C) ||

@@ -134,6 +134,7 @@ public:
     }
     finish();
     checkWrites();
+    observeOriginSources();
     return std::move(output);
   }
 
@@ -578,6 +579,38 @@ private:
     if ((root == Root::Temporary || root == Root::Value) && current != 0)
       temporaries.emplace_back(current, index);
     return index;
+  }
+
+  void observeOriginSources() {
+    std::vector<std::vector<Region>> from(output.problem.regions.size());
+    for (const Flow &flow : output.problem.flows)
+      from[flow.shorter].push_back(flow.longer);
+    std::vector<bool> seen(from.size());
+    std::vector<Region> pending;
+    const auto add = [&](Region region) {
+      if (region != staticRegion && region < seen.size() && !seen[region]) {
+        seen[region] = true;
+        pending.push_back(region);
+      }
+    };
+    for (const auto &access : output.globalAccesses)
+      for (const auto &[projection, region] : access.references) {
+        (void)projection;
+        add(region);
+      }
+    for (const auto &references : output.loanReferences)
+      for (const auto &[projection, region] : references) {
+        (void)projection;
+        add(region);
+      }
+    while (!pending.empty()) {
+      const Region region = pending.back();
+      pending.pop_back();
+      if (output.problem.regions[region].universal)
+        output.problem.regions[region].observe = true;
+      for (const Region source : from[region])
+        add(source);
+    }
   }
 
   // ---- Lifetimes that the source writes (LC-3) ----
@@ -2216,8 +2249,14 @@ private:
          types.writingParts(place.typed.type)) {
       Place part = place.place;
       part.projections.insert(part.projections.end(), path.begin(), path.end());
+      // Type-derived writer paths do not carry the location of overlapping
+      // union/payload storage. Widen their whole suffix, preserving the exact
+      // enclosing place rather than inventing disjoint selectors within it.
+      const auto widenAt =
+          std::min(place.widenAt.value_or(place.place.projections.size()),
+                   place.place.projections.size());
       output.globalAccesses.push_back(
-          {at, part, AccessKind::Exclusive, place.references, place.widenAt});
+          {at, part, AccessKind::Exclusive, place.references, widenAt});
       if (storages[place.storage].root == Root::Symbol)
         continue;
       output.problem.accesses.push_back(

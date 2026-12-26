@@ -22,8 +22,9 @@ int readLeaf() { return changed; }
 int readChain() { return readLeaf(); }
 void writeLeaf() { changed = 3; }
 void writeChain() { writeLeaf(); }
-class Writer { public: ~Writer() { changed = 9; } };
+class Writer { public: Writer() {} ~Writer() { changed = 9; } };
 void cleanupWrite() { Writer instance{}; }
+int&<static> returnedGlobal() { return fixed; }
 int throughReference() { int& ref = fixed; return ref; }
 int inputReference(int& input) { return input; }
 int onlyLocal() { int local = 4; return local; }
@@ -33,7 +34,7 @@ int recursiveB(int n);
 int recursiveA(int n) { if (n == 0) return changed; return recursiveB(n - 1); }
 int recursiveB(int n) { return recursiveA(n); }
 int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + callsEmpty() +
-  inputReference(fixed) + throughReference() + recursiveA(0); }
+  inputReference(fixed) + throughReference() + returnedGlobal() + recursiveA(0); }
 )");
   if (!result.canGenerateCode() || !result.mirValid || report.bodies.empty()) {
     for (const auto &diagnostic : result.diagnostics)
@@ -73,5 +74,9 @@ int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + ca
   if (alias.reads.size() != 1 || !alias.writes.empty() ||
       alias.reads[0].storage == read.reads[0].storage)
     return 6;
+  // Named result lifetimes are copied during generation; their global
+  // origins still require an output acquisition contract.
+  if (!rows.contains("returnedGlobal") || rows.at("returnedGlobal").known)
+    return 7;
   return 0;
 }

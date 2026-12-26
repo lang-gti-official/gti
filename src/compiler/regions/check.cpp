@@ -83,7 +83,7 @@ std::string digest(const Problem &problem) {
   }
   add(problem.regions.size());
   for (const RegionInfo &region : problem.regions)
-    add(region.variable, region.universal, region.writable);
+    add(region.variable, region.universal, region.writable, region.observe);
   add(problem.variables.size());
   for (const regions::Variable &variable : problem.variables) {
     list(variable.regions);
@@ -152,7 +152,8 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
-    const auto globalRows = programGlobalEffects(hir, program, localGlobals);
+    const auto globalRows =
+        programGlobalEffects(hir, program, types, localGlobals);
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
         const auto signature = signatures.find(key);

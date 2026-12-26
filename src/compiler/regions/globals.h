@@ -14,6 +14,6 @@ using GlobalEffectsTable = std::map<CalleeKey, RegionGlobalEffects>;
 // Least fixed point of the actual invocation graph, separate from conversions
 // used by lifetime inference. No old borrow/storage summary is proof here.
 [[nodiscard]] GlobalEffectsTable
-programGlobalEffects(const HirProgram &, const MirProgram &,
+programGlobalEffects(const HirProgram &, const MirProgram &, TypeTable &,
                      const GlobalEffectsTable &local);
 } // namespace lang::regions

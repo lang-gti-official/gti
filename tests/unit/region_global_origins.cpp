@@ -112,6 +112,12 @@ GTI_UNIT_TEST(region_global_origins) {
   effects = bodyGlobalEffects(body, solution, types, hir);
   if (!effects.known || effects.accesses.reads != std::vector{field})
     return 5;
+  // A copied result region has no numbered input position, but remains
+  // caller-visible. Missing acquisition facts cannot become a known row.
+  body.problem.regions[1].universal = true;
+  if (bodyGlobalEffects(body, solution, types, hir).known)
+    return 9;
+  body.problem.regions[1].universal = false;
   // Caller-origin holdings carry no ambient root.
   solution.batches[0].callers = true;
   effects = bodyGlobalEffects(body, solution, types, hir);

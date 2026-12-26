@@ -117,13 +117,20 @@ The opt-in check collects direct ambient accesses from its generated places and
 solved loan holdings. Declaration metadata supplies mutability and thread-local
 status; a body that only reads a declaration does not make it immutable. Dynamic
 indexes and overlapping union/payload selectors widen before persistence.
-Read-only global loans are propagated for origin observation even when no access
-can conflict, and the independent solution verifier requires their holdings.
+Read-only global loans and relevant caller lifetimes are propagated for origin
+observation even when no access can conflict, and the independent solution
+verifier requires their holdings, including a caller source with no flow edges.
+Type-derived destructor writer paths widen their synthesized suffix because it
+does not carry overlapping-storage provenance.
 A separate invocation graph reaches a fixed point over actual calls, construction,
 cleanup and reached initializers. Merely converting a function is not an invocation.
 Missing identities, omitted bodies, unresolved callback inventories and output
-acquisition mappings leave the global row unknown. Runtime and virtual effects
-retain conservative reads and writes. Call-point enforcement, linked callback
+acquisition mappings leave the global row unknown. This includes global origins
+reaching private result-lifetime copies or unnamed caller-owned regions, not only
+numbered input positions. Runtime and virtual effects
+retain conservative reads and writes. A virtual call with a borrowed result or
+writable lifetime input also needs an acquisition contract; read/write-all alone
+leaves its row unknown. Call-point enforcement, linked callback
 obligations and output acquisition are still being integrated; mutable process
 global borrows remain unsupported during this stage.
 
