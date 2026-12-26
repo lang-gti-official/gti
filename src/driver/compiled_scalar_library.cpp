@@ -1236,7 +1236,12 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
                                    std::move(inputs), nullptr);
     if (request.rawPointerAudit() == RawPointerAuditMode::Off &&
         frontend.canGenerateCode() && !closure.digest.empty() &&
-        frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics) {
+        // A warning about a global says nothing about the code that is reused.
+        std::ranges::all_of(frontend.diagnostics,
+                            [](const Diagnostic &diagnostic) {
+                              return diagnostic.group == "global-destructor";
+                            }) &&
+        !frontend.hadSuppressedDiagnostics) {
       archive.checkedClosure = std::move(closure.digest);
       if (closure.units.size() <= compiled_module::maxCheckedUnits)
         archive.checkedUnits = std::move(closure.units);

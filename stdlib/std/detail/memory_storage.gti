@@ -171,7 +171,7 @@ namespace std::detail {
 // No external owner borrow: this lease owns one process allocation outright.
 // Shared observation cannot release or mutate its bytes. Its exclusive methods
 // transfer the descriptor, and generated movement suppresses source cleanup.
-export [[unsafe_transfer, unsafe_share]]
+export [[unsafe_transfer, unsafe_share, releases_memory_only]]
 class process_lease {
   mut std::detail::raw_allocation allocation;
 public:
@@ -242,7 +242,7 @@ export concept movable_sparse_element<T> = sparse_element<T> && std::movable<T>;
 
 // Source-defined initialized-prefix policy. The enclosing owner supplies one
 // lease; these slots own object lifetimes, never the allocation itself.
-export [[unsafe_drop_unobserved]]
+export [[unsafe_drop_unobserved, releases_memory_only]]
 class prefix_drain<std::layout_queryable T> {
   T* objects = nullptr;
   uint64_t* live = nullptr;
@@ -264,7 +264,7 @@ public:
 
 // Erasure retires the removed slot before its destructor executes. If that
 // destructor fails, drain the detached suffix before the enclosing prefix.
-export [[unsafe_drop_unobserved]]
+export [[unsafe_drop_unobserved, releases_memory_only]]
 class prefix_suffix_drain<std::layout_queryable T> {
   T* objects = nullptr;
   uint64_t first;
@@ -366,7 +366,7 @@ public:
 };
 
 // Destruction only destroys the live prefix; it reads no element.
-export [[unsafe_drop_unobserved]]
+export [[unsafe_drop_unobserved, releases_memory_only]]
 class prefix_slots<std::layout_queryable T, byte_lease Lease> {
 public:
   mut raw_buffer<T, Lease> buffer;
@@ -554,7 +554,7 @@ public:
 
 // Ordinary GTI cleanup policy. A local guard resumes the remaining reverse
 // traversal if the first destructor fails; it never retries a retired slot.
-export [[unsafe_drop_unobserved]]
+export [[unsafe_drop_unobserved, releases_memory_only]]
 class sparse_drain<std::layout_queryable T> {
   T* objects = nullptr;
   uint8_t* live = nullptr;
@@ -582,7 +582,7 @@ public:
 // counts the elements as this class's own when it shortens their lifetimes, so
 // nothing may write one through a shared reference to it.
 // Destruction only destroys the live slots; it reads no element.
-export [[unsafe_transfer(T), unsafe_share(T), unsafe_drop_unobserved]]
+export [[unsafe_transfer(T), unsafe_share(T), unsafe_drop_unobserved, releases_memory_only]]
 class sparse_slots<gti_internal::sparse_element T> {
   mut T* objects = nullptr;
   mut uint8_t* live = nullptr;

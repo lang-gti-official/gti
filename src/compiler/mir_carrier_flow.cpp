@@ -4809,8 +4809,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           instruction.kind == MirInstructionKind::Modify ||
           instruction.kind == MirInstructionKind::EnsureThreadLocal ||
           instruction.kind == MirInstructionKind::DrainThreadLocals ||
-          instruction.kind == MirInstructionKind::BeginThreadLocals ||
-          instruction.kind == MirInstructionKind::RetireProgramStorage) {
+          instruction.kind == MirInstructionKind::BeginThreadLocals) {
         result.complete = false;
         if (!scalarMemoryAccess)
           incompleteEffects();

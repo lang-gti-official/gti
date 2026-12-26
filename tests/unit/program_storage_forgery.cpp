@@ -1,4 +1,4 @@
-// Forged MIR cannot erase a source global's required lifetime cleanup.
+// Forged MIR cannot hide that a global's type needs cleanup.
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -24,9 +24,8 @@ int main() { return 0; }
   auto forged = frontend.mir;
   auto &plan = const_cast<lang::MirProgramInitializationPlan &>(
       forged.programInitializationPlan());
-  if (plan.steps.size() != 1 || !plan.steps.front().sourceCleanup)
+  if (plan.steps.size() != 1 || !plan.steps.front().requiresActiveCleanup)
     return 2;
-  plan.steps.front().sourceCleanup.reset();
   plan.steps.front().requiresActiveCleanup = false;
   const auto result = lang::verifyMirProgram(forged);
   for (const auto &error : result.errors)

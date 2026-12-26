@@ -1349,8 +1349,6 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
         case MirInstructionKind::AsyncComplete:
         case MirInstructionKind::DrainThreadLocals:
         case MirInstructionKind::BeginThreadLocals:
-        case MirInstructionKind::CleanupProgramStorage:
-        case MirInstructionKind::RetireProgramStorage:
         case MirInstructionKind::Borrow:
         case MirInstructionKind::ActivateBorrow:
         case MirInstructionKind::Construct:
@@ -2232,8 +2230,6 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
       case MirInstructionKind::AsyncComplete:
       case MirInstructionKind::DrainThreadLocals:
       case MirInstructionKind::BeginThreadLocals:
-      case MirInstructionKind::CleanupProgramStorage:
-      case MirInstructionKind::RetireProgramStorage:
       case MirInstructionKind::Modify:
       case MirInstructionKind::Borrow:
       case MirInstructionKind::ActivateBorrow:

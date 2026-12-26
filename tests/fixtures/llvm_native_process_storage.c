@@ -50,8 +50,10 @@ void gti_rt_mutex_destroy_v1(gti_mutex_slot_v1 *slot) {
   ++destroyed;
 }
 
-static void after_hosted_retirement(void) {
-  assert(ready && tls_drained && live_count == 0 && initialized == destroyed);
+// Nothing destroys a global: both mutexes still work after main returned.
+static void after_main(void) {
+  assert(ready && tls_drained);
+  observe_live_globals(NULL);
 }
 
 void gti_test_program_tls_observe(void) {
@@ -62,7 +64,7 @@ void gti_test_program_tls_observe(void) {
 void gti_test_program_ready(void) {
   assert(!ready && live_count == 2 && initialized >= 2);
   ready = true;
-  assert(atexit(after_hosted_retirement) == 0);
+  assert(atexit(after_main) == 0);
 }
 
 int32_t gti_test_program_gate(int32_t stage) {
@@ -96,12 +98,15 @@ gti_rt_failure_terminate_v2(const gti_failure_record_v2 *record,
   const char *mode = getenv("GTI_O13_PROCESS_FAILURE");
   assert(mode);
   if (strcmp(mode, "quarantine") == 0) {
-    assert(live_count == 2 && initialized == destroyed + 2 &&
-           !gti_rt_thread_program_storage_retirement_ready_v1());
+    assert(!gti_rt_thread_program_storage_retirement_ready_v1());
     gti_test_quarantined_worker_progress();
-  } else {
-    assert(live_count == 0 && initialized == destroyed);
   }
+  // A constructor that fails destroys its own fields; completed globals stay.
+  const unsigned complete =
+      strcmp(mode, "before") == 0 || strcmp(mode, "partial-first") == 0 ? 0
+      : strcmp(mode, "partial-last") == 0                               ? 1
+                                                                        : 2;
+  assert(live_count == complete && initialized == destroyed + complete);
   assert(!ready || tls_drained);
   assert(record->abi_version == GTI_FAILURE_ABI_VERSION_V2 &&
          record->code == GTI_FAILURE_CODE_DIVISION_BY_ZERO_V1 &&
