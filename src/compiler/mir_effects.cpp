@@ -3223,7 +3223,14 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
         continue;
       }
       const auto origins = mirLoanProtectedSources(*node.body, loan.id);
-      for (const MirPlaceId origin : origins) {
+      if (!origins) {
+        // An escaping borrow with incomplete provenance can expose any
+        // input and can reach storage outside this function.
+        node.local.traits = merge(node.local.traits, unknownEffects());
+        node.unknownBoundary = true;
+        continue;
+      }
+      for (const MirPlaceId origin : *origins) {
         const MirPlace *sourcePlace = node.body->findPlace(origin);
         if (sourcePlace == nullptr) {
           continue;

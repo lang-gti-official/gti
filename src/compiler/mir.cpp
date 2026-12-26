@@ -202,41 +202,61 @@ bool isMirNativeIndirectCall(const MirProgram &program, const MirBody &body,
   return true;
 }
 
-std::vector<MirPlaceId> mirLoanProtectedSources(const MirBody &body,
-                                                MirLoanId id) {
+std::optional<std::vector<MirPlaceId>>
+mirLoanProtectedSources(const MirBody &body, MirLoanId id) {
   const MirLoan *loan = body.findLoan(id);
   if (loan == nullptr || loan->id != id)
-    return {};
+    return std::nullopt;
   std::vector<MirPlaceId> sources;
   const auto append = [&](MirPlaceId source) {
-    if (body.findPlace(source) == nullptr)
+    const auto *place = body.findPlace(source);
+    if (!place || place->id != source)
       return false;
     if (std::find(sources.begin(), sources.end(), source) == sources.end())
       sources.push_back(source);
     return true;
   };
   const auto appendLoan = [&](const MirLoan &record) {
-    return append(record.source) &&
+    const auto validParent = [&](MirLoanId parent) {
+      if (!parent)
+        return true;
+      const auto *row = body.findLoan(parent);
+      return parent != record.id && row && row->id == parent;
+    };
+    return validParent(record.parent) && append(record.source) &&
            std::all_of(record.additionalDependencies.begin(),
                        record.additionalDependencies.end(),
                        [&](const auto &dependency) {
-                         return dependency.source == 0 ||
-                                append(dependency.source);
+                         return validParent(dependency.parent) &&
+                                (dependency.source
+                                     ? append(dependency.source)
+                                     : !dependency.designatedFields.empty());
                        });
   };
   std::unordered_set<MirLoanId> visited;
   while (loan != nullptr) {
     if (!visited.insert(loan->id).second || !appendLoan(*loan))
-      return {};
+      return std::nullopt;
     const MirLoanId dependency = loan->storedDependency;
     if (dependency == 0)
       break;
     loan = body.findLoan(dependency);
     if (loan == nullptr || loan->id != dependency ||
         loan->kind != MirLoanKind::Stored)
-      return {};
+      return std::nullopt;
   }
   return sources;
+}
+
+std::vector<MirPlaceId> mirPossibleLoanSources(const MirBody &body,
+                                               MirLoanId id) {
+  if (auto sources = mirLoanProtectedSources(body, id))
+    return std::move(*sources);
+  std::vector<MirPlaceId> all;
+  all.reserve(body.places.size());
+  for (std::size_t index = 0; index < body.places.size(); ++index)
+    all.push_back(static_cast<MirPlaceId>(index + 1));
+  return all;
 }
 
 const std::vector<MirValueUse> &MirBody::usesOf(MirValueId id) const {
