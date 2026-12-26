@@ -23,8 +23,9 @@ right.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from itertools import product
+from itertools import combinations, product
 import re
+import zlib
 
 from debug.rust_borrow_model import INT, TEXT, Context, Pair, Route
 
@@ -6571,6 +6572,311 @@ FORMS = Group(
      Shape("each_field", each_field(), approximate="Rust has no loop over fields, so each step is written out")))
 
 
+# The form of the object that holds the borrows, against everything that is done with it. Each
+# checker error of this kind was found with a second field: a list beside a reference, several
+# owners, two fields with one lifetime.
+# Each field is its kind and its lifetime. "same" uses a class with two lifetimes as `H<a, a>`.
+HOLDER_FORMS = {
+    "one": (("ref", "a"),), "two": (("ref", "a"), ("ref", "b")), "two_one_lifetime": (("ref", "a"), ("ref", "a")),
+    "two_same": (("ref", "a"), ("ref", "b")), "three": (("ref", "a"), ("ref", "b"), ("ref", "c")),
+    "three_two_lifetimes": (("ref", "a"), ("ref", "a"), ("ref", "b")),
+    "mut_mut": (("mut", "a"), ("mut", "b")), "mut_mut_one_lifetime": (("mut", "a"), ("mut", "a")),
+    "mut_shared": (("mut", "a"), ("ref", "b")), "shared_mut": (("ref", "a"), ("mut", "b")),
+    "view_beside": (("view", "a"), ("ref", "b")), "view_behind": (("ref", "a"), ("view", "b")),
+    "views_beside": (("views", "a"), ("ref", "b")), "views_behind": (("ref", "a"), ("views", "b")),
+    "views_one_lifetime": (("ref", "a"), ("views", "a"))}
+HOLDER_WRAPS = ("plain", "nested", "base", "payload", "element")
+# How the program gets at the part, or what else it does with the object.
+HOLDER_WAYS = ("member", "method", "mut_method", "function", "elided_function", "temporary", "by_value",
+               "closure_reference", "closure_value", "holder_built", "holder_passed", "holder_moved")
+HOLDER_PARTS = ("own", "first", "last")
+HOLDER_KEEPS = ("local", "pushed", "assigned", "field")
+HOLDER_EVENTS = ("none", "ended", "moved", "own_changed", "first_owner", "last_owner")
+HOLDER_WHOLE = "holder_built", "holder_passed", "holder_moved"  # these keep the object itself
+HOLDER_CLOSURES = "closure_reference", "closure_value"
+
+
+class HolderProgram:
+    """One object of a form, one way to use it, and what happens while the result is in use."""
+
+    def __init__(self, form: str, wrap: str, way: str, part: str, keep: str):
+        self.form, self.wrap, self.way, self.part, self.keep = form, wrap, way, part, keep
+        self.fields = HOLDER_FORMS[form]
+        self.names = "first", "second", "third"
+        self.owners = "abc"[:len(self.fields)]
+        self.lifetimes = list(dict.fromkeys(lifetime for _, lifetime in self.fields))
+        self.at = 0 if part == "first" else len(self.fields) - 1
+        self.kind = "own" if part == "own" else self.fields[self.at][0]
+        self.text = self.kind in ("view", "views")
+
+    def possible(self) -> bool:
+        whole = self.way in HOLDER_WHOLE
+        if whole and self.part != "own" or whole and self.keep in ("assigned", "field") or self.way in HOLDER_CLOSURES and self.keep != "local":
+            return False
+        if self.wrap == "element" and self.way in ("temporary", "by_value", *HOLDER_WHOLE):
+            return False
+        if self.wrap == "payload" and self.way in ("member", "method", "mut_method"):
+            return False
+        if self.part == "last" and len(self.fields) == 1:
+            return False
+        if self.way == "mut_method" and self.kind not in ("own", "mut"):
+            return False
+        # Without a written lifetime the result belongs to the object.
+        return self.way != "elided_function" or self.kind in ("own", "mut")
+
+    def of_object(self) -> bool:
+        """The result borrows the object itself. A `mut` field can only be read through it."""
+        return self.way not in HOLDER_WHOLE + ("closure_value",) and (
+            self.kind == "own" or self.way == "closure_reference" or self.kind == "mut" and self.way != "by_value")
+
+    def happens(self, event: str) -> bool:
+        objects = self.way not in ("temporary", "by_value", "closure_value", *HOLDER_WHOLE)
+        if event == "none":  # the statement or the call alone ends the object
+            return self.way in ("temporary", "by_value") and self.of_object()
+        if self.way in ("temporary", "by_value") and self.of_object():
+            return False
+        if event == "ended":
+            return objects and self.keep != "local"
+        if event == "own_changed":
+            return objects and self.wrap != "payload"
+        return objects if event == "moved" else event != "last_owner" or len(self.fields) > 1
+
+    def wrong(self, event: str) -> bool:
+        # An element is reached by a call, which borrows the whole list.
+        place = self.way == "member" and self.wrap != "element"
+        if place and self.kind == "own":
+            return event in ("ended", "moved", "own_changed")
+        if place and self.kind == "mut":
+            # The place behind the reference outlives the object, but the only way to it moves.
+            if event in ("ended", "moved", "own_changed"):
+                return event == "moved"
+        elif self.of_object() or self.way in HOLDER_WHOLE + ("closure_value",):
+            return True
+        if event in ("none", "ended", "moved", "own_changed"):
+            return False
+        lifetimes = ["a" if self.form == "two_same" else lifetime for _, lifetime in self.fields]
+        return lifetimes[0 if event == "first_owner" else -1] == lifetimes[self.at]
+
+    def usual(self) -> str:
+        """An event that makes the program wrong."""
+        return next(e for e in ("none", "moved", "first_owner", "last_owner") if self.happens(e) and self.wrong(e))
+
+    def functions(self, at: int, inside_statement: bool) -> str:
+        def kind(name: str, lifetime: str, argument: bool = False) -> str:
+            if name == "views" and argument:
+                name = "view"
+            return {"ref": ("int&<$>", "&'$ i32"), "mut": ("mut int&<$>", "&'$ mut i32"), "view": ("std::string_view<$>", "&'$ str"),
+                    "views": ("mut std::vector<std::string_view<$>>", "Vec<&'$ str>")}[name][at].replace("$", lifetime)
+        binders = (f"<{', '.join('lifetime ' + one for one in self.lifetimes)}>", f"<{', '.join(chr(39) + one for one in self.lifetimes)}>")[at]
+        used = (f"<{', '.join(self.lifetimes)}>", binders)[at]
+        named = list(zip(self.names, self.fields))
+        inside = "In" if self.wrap in ("nested", "base", "payload") else "H"
+        into = {"nested": ("in.", "inner."), "base": ("", "inner.")}.get(self.wrap, ("", ""))[at]
+        field = self.names[self.at] if self.kind != "own" else "own"
+        path = (field + ("[0u64]", "[0]")[at] if self.kind == "views" else field)
+        # The accessor's type: a stored reference keeps its own lifetime.
+        stored = self.kind not in ("own", "mut")
+        lifetime = self.fields[self.at][1] if self.kind != "own" else ""
+        gives = kind("view" if self.text else "ref", lifetime) if stored else ("int&", "&i32")[at]
+
+        def value(of: str, owned: bool = False) -> str:
+            text = f"{of}.{path}"
+            return text if at == 0 or stored or owned and self.kind == "mut" else f"&*{text}" if self.kind == "mut" else f"&{text}"
+        if at == 0:
+            made = ", ".join(f"{name}({name})" for name, (k, _) in named if k != "views")
+            fills = " ".join(f"this.{name}.push_back({name});" for name, (k, _) in named if k == "views")
+            takes = ", ".join(f"{kind(k, one, True)} {name}" for name, (k, one) in named)
+            method = f"{gives} part() {{ return {value('this.' + into.rstrip('.') if into else 'this')}; }}" if self.way in ("method", "temporary", "closure_reference", "closure_value") and self.wrap != "payload" else ""
+            if self.way == "mut_method":
+                method = f"mut int& part() mut {{ return {value('this.' + into.rstrip('.') if into else 'this')}; }}"
+            own = method if inside == "H" else ""
+            text = (f"class {inside}{binders} {{ public: {' '.join(kind(k, one) + ' ' + name + ('{}' if k == 'views' else '') + ';' for name, (k, one) in named)} "
+                    f"mut int own = 4; {inside}({takes}) : {made} {{ {fills} }} {own} }};\n")
+            names = ", ".join(name for name, _ in named)
+            if self.wrap == "nested":
+                text += f"class H{binders} {{ public: mut In{used} in; H({takes}) : in(In{used}({names})) {{}} {method} }};\n"
+            elif self.wrap == "base":
+                text += f"class H{binders} : public In{used} {{ public: H({takes}) : In{used}({names}) {{}} {method} }};\n"
+            elif self.wrap == "payload":
+                text += f"enum class H{binders} {{ one(In{used} x), two(In{used} x) }};\n"
+        else:
+            takes = ", ".join(f"{name}: {kind(k, one, True)}" for name, (k, one) in named)
+            gives_all = ", ".join(f"{name}: vec![{name}]" if k == "views" else name for name, (k, _) in named) + ", own: 4"
+            text = f"struct {inside}{binders} {{ {' '.join(name + ': ' + kind(k, one) + ',' for name, (k, one) in named)} own: i32 }}\n"
+            made = f"{inside} {{ {gives_all} }}"
+            method = ""
+            if self.way in ("method", "temporary", "closure_reference", "closure_value") and self.wrap != "payload":
+                method = f"fn part(&self) -> {gives} {{ {value('self.' + into.rstrip('.') if into else 'self')} }}"
+            elif self.way == "mut_method":
+                method = f"fn part(&mut self) -> &mut i32 {{ &mut {'*' if self.kind == 'mut' else ''}self.{into}{path} }}"
+            if self.wrap in ("nested", "base"):
+                text += f"struct H{binders} {{ inner: In{used} }}\n"
+                made = f"H {{ inner: {made} }}"
+            elif self.wrap == "payload":
+                text += f"enum H{binders} {{ One(In{used}), Two(In{used}) }}\n"
+                made = f"H::One({made})"
+            text += f"impl{binders} H{used} {{ fn new({takes}) -> Self {{ {made} }} {method} }}\n"
+        # Functions beside the class.
+        same = self.form == "two_same"
+        shown = {one: "a" if same else one for one in self.lifetimes}
+        few = list(dict.fromkeys(shown.values()))
+        binder = ", ".join(("lifetime " + one, "'" + one)[at] for one in few)
+        types = f"H<{', '.join((one, chr(39) + one)[at] for one in shown.values())}>"
+        ordered = (" requires " + " && ".join(f"outlives<{one}, k>" for one in few), "")[at]
+        ordered = "" if at == 0 else ordered
+        if same or self.way in ("temporary", "holder_built"):
+            arguments = ", ".join((f"{kind(k, shown[one], True)} {name}", f"{name}: {kind(k, shown[one], True)}")[at] for name, (k, one) in named)
+            names = ", ".join(self.names[:len(self.fields)])
+            build = f"{types}::one(In{types[1:]}({names}))" if self.wrap == "payload" else f"{types}({names})"
+            text += (f"{types} build<{binder}>({arguments}) {{ return {build}; }}\n", f"fn build<{binder}>({arguments}) -> {types} {{ H::new({names}) }}\n")[at]
+
+        def body(of: str, owned: bool) -> str:
+            if self.wrap == "payload":
+                x = value("x", owned)
+                return (f"switch ({of}) {{ case H::one(auto& x): {{ return {x}; }} case H::two(auto& x): {{ return {x}; }} }}",
+                        f"match {of} {{ H::One(x) => {{ {x} }} H::Two(x) => {{ {x} }} }}")[at]
+            x = value(f"{of}.{into}".rstrip("."), owned)
+            return (f"return {x};", x)[at]
+        if self.way == "function" or self.wrap == "payload" and self.way in ("temporary", *HOLDER_CLOSURES):
+            result = gives.replace(lifetime, shown[lifetime]) if stored and lifetime in shown and same else gives
+            result = result if stored else ("int&<k>", "&'k i32")[at]
+            text += (f"{result} get<lifetime k, {binder}>({types}&<k> h) {{ {body('h', False)} }}\n",
+                     f"fn get<'k, {binder}>(h: &'k {types}) -> {result} {{ {body('h', False)} }}\n")[at]
+        elif self.way == "elided_function":
+            text += (f"int& get(H<{', '.join('_' for _ in self.lifetimes)}>& h) {{ {body('h', False)} }}\n",
+                     f"fn get<'k, {binder}>(h: &'k {types}) -> &'k i32 {{ {body('h', False)} }}\n")[at]
+        elif self.way == "by_value" and not inside_statement:
+            owned = kind("view" if self.text else "ref", shown[lifetime] if lifetime else few[0])
+            text += (f"{owned} get<{binder}>({types} h) {{ {body('h', True)} }}\n", f"fn get<{binder}>(h: {types}) -> {owned} {{ {body('h', True)} }}\n")[at]
+        elif self.way == "holder_passed":
+            text += (f"{types} pass<{binder}>({types} h) {{ return h; }}\n", f"fn pass<{binder}>(h: {types}) -> {types} {{ h }}\n")[at]
+        if self.keep != "local" and self.way not in HOLDER_WHOLE:
+            item = (("int&<a>", "std::string_view<a>"), ("&'a i32", "&'a str"))[at][self.text]
+            text += (f"class V<lifetime a> {{ public: {item} value; V({item} value) : value(value) {{}} }};\n", f"#[derive(Clone, Copy)]\nstruct V<'a> {{ value: {item} }}\n")[at]
+            if self.keep == "field":
+                text += ("class Box<lifetime a> { public: mut V<a> item; Box(V<a> item) : item(item) {} };\n", "struct Holder<'a> { item: V<'a> }\n")[at]
+        return text
+
+    def body(self, at: int, event: str, late: bool) -> str:
+        unnamed = f"H<{', '.join('_' for _ in self.lifetimes)}>"
+        kinds = [k for k, _ in self.fields]
+        texts = [k in ("view", "views") for k in kinds]
+        start = " ".join((f'mut std::string {name} = std::string("ab");' if text else f"mut int {name} = 1;",
+                          f'let mut {name} = String::from("ab");' if text else f"let mut {name} = 1;")[at] for name, text in zip(self.owners, texts))
+        lends = ", ".join((f"{name}.view()" if text else name, f"&{'mut ' if k == 'mut' else ''}{name}")[at]
+                          for name, text, k in zip(self.owners, texts, kinds))
+        built = self.form == "two_same" or self.way in ("temporary", "holder_built")
+        inner = f"{unnamed}::one(In{unnamed[1:]}({lends}))" if self.wrap == "payload" else f"{unnamed}({lends})"
+        made = f"build({lends})" if built else (inner, f"H::new({lends})")[at]
+        obj, h = (f"mut {unnamed} h = {made};", f"let mut h = {made};")[at], "h"
+        if self.wrap == "element":
+            obj = (f"mut std::vector<{unnamed}> h{{}}; h.push_back({made});", f"let mut h = vec![{made}];")[at]
+            h = ("h[0u64]", "h[0]")[at]
+        into = {"nested": ("in.", "inner."), "base": ("", "inner.")}.get(self.wrap, ("", ""))[at]
+        field = into + (self.names[self.at] if self.kind != "own" else "own") + (("[0u64]", "[0]")[at] if self.kind == "views" else "")
+        lend = {"own": "&", "mut": "&*"}.get(self.kind, "") if at else ""
+        reads = lambda x: (f"int({x}.size())" if self.text else x, f"{x}.len() as i32" if self.text else f"*{x}")[at]
+        got = {"member": f"{lend}{h}.{field}", "method": f"{h}.part()", "mut_method": f"{h}.part()",
+               "function": f"get({'&' if at else ''}{h})", "elided_function": f"get({'&' if at else ''}{h})",
+               "temporary": f"{made}.part()", "by_value": ("get(std::move(h))", "get(h)")[at]}.get(self.way, "")
+        if self.wrap == "payload" and self.way == "temporary":
+            got = f"get({'&' if at else ''}{made})"
+        if self.way in ("temporary", "holder_built"):
+            obj = ""
+        before = ""
+        if self.way in HOLDER_CLOSURES:
+            call = f"get({'&' if at else ''}h)" if self.wrap == "payload" else f"{h}.part()"
+            capture = "&h" if self.way == "closure_reference" else "h = std::move(h)"
+            keep = (f"auto act = [{capture}]() -> int {{ return {reads(call)}; }};", f"let act = {'move ' if self.way == 'closure_value' else ''}|| -> i32 {{ {reads(call)} }};")[at]
+            read = "act()"
+        elif self.way in HOLDER_WHOLE:
+            got = {"holder_built": made, "holder_passed": ("pass(std::move(h))", "pass(h)")[at], "holder_moved": ("std::move(h)", "h")[at]}[self.way]
+            if self.wrap == "payload":
+                read = lambda g: (f"seen({g})", f"seen(&{g})")[at]
+            else:
+                read = lambda g: f"{g}.{into}own"
+            if self.keep == "pushed":
+                before, keep = (f"mut std::vector<{unnamed}> all{{}};", "let mut all = Vec::new();")[at], (f"all.push_back({got});", f"all.push({got});")[at]
+                read = read(("all[0u64]", "all[0]")[at])
+            else:
+                keep, read = (f"{unnamed} g = {got};", f"let g = {got};")[at], read("g")
+        else:
+            made_v = (f"V<_>({got})", f"V {{ value: {got} }}")[at]
+            near = ('V<_>("zz")', 'V { value: "zz" }')[at] if self.text else ("V<_>(q)", "V { value: &q }")[at]
+            before, keep, read = {
+                "local": ("", (f"{'std::string_view<_>' if self.text else 'int&'} r = {got};", f"let r = {got};")[at], reads("r")),
+                "pushed": (("mut std::vector<V<_>> out{};", "let mut out = Vec::new();")[at], (f"out.push_back({made_v});", f"out.push({made_v});")[at], reads(("out[0u64].value", "out[0].value")[at])),
+                "assigned": ((f"mut V<_> v = {near};", f"let mut v = {near};")[at], f"v = {made_v};", reads("v.value")),
+                "field": ((f"mut Box<_> box = Box<_>({near});", f"let mut held = Holder {{ item: {near} }};")[at], f"{('box', 'held')[at]}.item = {made_v};", reads(f"{('box', 'held')[at]}.item.value"))}[self.keep]
+        if event == "none" and late:  # the result is used before the object is gone
+            if self.way == "by_value":
+                got = got.replace(("get(std::move(h))", "get(h)")[at], (f"h.{field}", f"&{'*' if self.kind == 'mut' else ''}h.{field}")[at])
+                if self.wrap == "payload":
+                    return ""
+            return f"{start} {obj} " + (f"int m = {reads(got)}; return m;", f"let m = {reads(got)}; m")[at]
+        first, last = 0, len(self.fields) - 1
+        change = lambda i: f"{self.owners[i]} = " + (('std::string("zz")', 'String::from("zz")')[at] if texts[i] else "7") + ";"
+        happens = {"none": "", "ended": "", "moved": ("auto moved = std::move(h);", "let moved = h;")[at], "own_changed": f"{h}.{into}own = 5;",
+                   "first_owner": change(first), "last_owner": change(last)}[event]
+        opens, closes = ("{ ", " }") if event == "ended" else ("", "")
+        use = (f"m = m + {read};", f"m += {read};")[at]
+        end = ("return m;", "m")[at]
+        parts = (f"{obj} {keep} {use} {happens}" if late else f"{obj} {keep} {happens}")
+        return f"{start} {('int q = 1; mut int m = 0;', 'let q = 1; let mut m = 0;')[at]} {before} {opens}{parts}{closes} {'' if late else use} {end}"
+
+    def route(self, event: str, late: bool) -> Route:
+        texts = []
+        for at in (0, 1):
+            functions = self.functions(at, late and event == "none")
+            if self.way in HOLDER_WHOLE and self.wrap == "payload":
+                names, first = f"H<{', '.join('_' for _ in self.lifetimes)}>", "x.own"
+                functions += (f"int seen({names}& h) {{ switch (h) {{ case H::one(auto& x): {{ return x.own; }} case H::two(auto& x): {{ return x.own; }} }} }}\n",
+                              "fn seen(h: &H) -> i32 { match h { H::One(x) => x.own, H::Two(x) => x.own } }\n")[at]
+            body = self.body(at, event, late)
+            texts.append(functions + (f"int run() {{ {body} }}\n", f"fn run() -> i32 {{ {body} }}\n")[at])
+        base = f"{self.form}_{self.wrap}_{self.way}_{self.part}_{self.keep}"
+        route = declared(f"{base}_{event}_{'after' if late else 'before'}", tuple(texts), ("int n = run();", "let n = run();"), ("", ""),
+                         not late and self.wrong(event), f"{base}_{self.usual()}_after", "holder_form")
+        return replace(route, imports=("std.string", "std.string_view", "std.utility", "std.vector"))
+
+
+def holder_combinations() -> list[tuple[str, ...]]:
+    """Every pair of choices, every triple of form, way and part, and every triple of way, part and event."""
+    dimensions = (tuple(HOLDER_FORMS), HOLDER_WRAPS, HOLDER_WAYS, HOLDER_PARTS, HOLDER_KEEPS, HOLDER_EVENTS)
+    groups = [*combinations(range(6), 2), (0, 2, 3), (2, 3, 5)]
+    possible = []
+    for chosen in product(*dimensions):
+        program = HolderProgram(*chosen[:5])
+        if program.possible() and program.happens(chosen[5]) and not (chosen[5] == "none" and chosen[1:3] == ("payload", "by_value")):
+            possible.append((chosen, frozenset((group, tuple(chosen[i] for i in group)) for group in groups)))
+    # A fixed order that is not the order of the lists, so that the later dimensions vary too.
+    possible.sort(key=lambda entry: zlib.crc32("/".join(entry[0]).encode()))
+    left, taken = set().union(*(covers for _, covers in possible)), []
+    for least in (12, 8, 5, 3, 2, 1):
+        for chosen, covers in possible:
+            if len(covers & left) >= least:
+                taken.append(chosen)
+                left -= covers
+    return sorted(taken)
+
+
+def holder_forms() -> tuple[Route, ...]:
+    routes = {}
+    for *chosen, event in holder_combinations():
+        program = HolderProgram(*chosen)
+        for one in dict.fromkeys((event, program.usual())):
+            for late in (False, True):
+                route = program.route(one, late)
+                routes[route.name] = route
+    return tuple(routes.values())
+
+
+HOLDER = Group(
+    "What a class, an enum or a list holds, against each way to use it: two and three references, one or two "
+    "lifetimes, `mut` and shared mixed, a view or a list of views beside a reference.",
+    (Shape("holder_form", holder_forms()),))
+
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
@@ -6588,6 +6894,7 @@ GROUPS: dict[str, Group] = {
     "constructor lifetime": CONSTRUCTOR_LIFETIMES,
     "static storage": STATIC_STORAGE, "global writers": GLOBAL_WRITERS,
     "written forms": FORMS,
+    "form of the holder": HOLDER,
     "kept task": Group(
         "A task that is kept borrows what its call borrowed until `await`. A Rust future does the same, although it starts later and a "
         "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",
