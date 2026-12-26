@@ -104,6 +104,14 @@ struct RegionCheckReport {
     // available for the audit without attributing a judgment to them.
     enum class Coverage { Judged, Empty, Startup, External, Omitted, Unjudged };
     Coverage coverage = Coverage::Unjudged;
+    // Opt-in coverage evidence about actual function and enclosing-class type
+    // arguments. This is independent of whether the body has a judgment.
+    struct GenericArguments {
+      std::size_t count = 0;
+      std::size_t withLifetimes = 0;
+      bool complete = true;
+    };
+    std::optional<GenericArguments> genericArguments;
   };
   std::map<std::pair<MirBodyKind, std::size_t>, Name> names;
   // The bodies the program has, counted from its tables and not by the check:
@@ -202,8 +210,9 @@ formatPastRefusal(const std::vector<Diagnostic> &overlooked,
 // Fills in the bodies without a verdict, `settled` and `unjudged`, and the
 // names of all.
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
-                        const RegionSchemeProvider &schemes,
-                        RegionCheckReport &report);
+                        RegionSchemeProvider &schemes,
+                        RegionCheckReport &report,
+                        bool collectGenericArguments = false);
 
 // The bodies of one analysed program that `report` accounts for, named so that
 // another analysis of the same sources finds them again: judged, or without

@@ -5,6 +5,7 @@
 #include "gti/instance_identities.h"
 #include "gti/region_check.h"
 #include "gti/semantic_model.h"
+#include "regions/types.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
@@ -255,13 +256,80 @@ private:
       bySource;
 };
 
+// Count only actual substitutions, never a function's parameter types or its
+// name. Methods and special members also instantiate their enclosing class.
+RegionCheckReport::Name::GenericArguments
+argumentCoverage(const HirProgram &hir, MirBodyAddress address,
+                 regions::TypeTable &types) {
+  RegionCheckReport::Name::GenericArguments result;
+  std::optional<HirClassInstanceId> owner;
+  const std::vector<SemanticType> *arguments = nullptr;
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    if (const auto *row = hir.findFunctionInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Constructor:
+    if (const auto *row = hir.findConstructorInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Destructor:
+    if (const auto *row = hir.findDestructorInstance(address.owner))
+      owner = row->owner;
+    else
+      result.complete = false;
+    break;
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    owner = address.owner;
+    break;
+  case MirBodyKind::Lambda:
+    // Captures and signature types are not generic argument substitutions.
+    result.complete = false;
+    break;
+  default:
+    break;
+  }
+  const auto count = [&](const std::vector<SemanticType> &arguments) {
+    for (const auto &argument : arguments) {
+      ++result.count;
+      bool complete = true;
+      types.setReport([&](std::string) { complete = false; });
+      const auto slots = types.slots(argument);
+      types.setReport({});
+      result.complete = result.complete && complete;
+      if (complete && slots != 0)
+        ++result.withLifetimes;
+    }
+  };
+  if (arguments)
+    count(*arguments);
+  if (owner) {
+    if (const auto *row = hir.findClassInstance(*owner))
+      count(row->typeArguments);
+    else
+      result.complete = false;
+  }
+  return result;
+}
+
 } // namespace
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
-                        const RegionSchemeProvider &schemes,
-                        RegionCheckReport &report) {
+                        RegionSchemeProvider &schemes,
+                        RegionCheckReport &report,
+                        bool collectGenericArguments) {
   const BodyNames names(hir, schemes.instanceIdentities(hir));
   const Evaluated evaluated(hir, schemes.constantInstances());
+  std::optional<regions::TypeTable> argumentTypes;
+  if (collectGenericArguments)
+    argumentTypes.emplace(mir, schemes);
   std::set<std::pair<MirBodyKind, std::size_t>> judged;
   for (const RegionBodyReport &body : report.bodies)
     judged.emplace(body.address.kind, body.address.owner);
@@ -272,6 +340,8 @@ void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
              names.written(address) ? names.declaration(address) : "",
              regionDeclaration(hir, address), evaluated.contains(address),
              omitted(hir, address)};
+    if (argumentTypes)
+      entry.genericArguments = argumentCoverage(hir, address, *argumentTypes);
     if (judged.contains({address.kind, address.owner})) {
       entry.coverage = Coverage::Judged;
       continue;

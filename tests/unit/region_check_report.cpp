@@ -1314,3 +1314,63 @@ GTI_UNIT_TEST(region_check_source_identity) {
   std::cerr << text;
   return 1;
 }
+
+// Generic coverage comes from actual substitutions, including a method's owner.
+// Merely having a borrowed parameter is not evidence about a generic argument.
+GTI_UNIT_TEST(region_check_generic_arguments) {
+  const std::string source = R"GTI(
+struct View<lifetime a> { int&<a> value; };
+class Box<T> { public: int use() { return 0; } };
+int generic<T>(int value) { return value; }
+int ordinary(int& value) { return value; }
+int main() {
+  int value = 0;
+  Box<int> plain{};
+  Box<View<_>> borrowed{};
+  return generic<int>(0) + generic<View<_>>(0) +
+         generic<Box<View<_>>>(0) + plain.use() + borrowed.use() + ordinary(value);
+}
+)GTI";
+  std::optional<RegionCheckReport> report;
+  bool optInOnly = true;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    auto without = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, without);
+    for (const auto &[key, name] : without.names)
+      optInOnly = optInOnly && !name.genericArguments;
+    report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, *report, true);
+  };
+  const auto result = Frontend(options).analyze("main.gti", source);
+  if (!result.canGenerateCode() || !report || !optInOnly)
+    return 1;
+  int freePlain = 0, freeBorrowed = 0, memberPlain = 0, memberBorrowed = 0;
+  bool ordinary = false;
+  for (const auto &[key, name] : report->names) {
+    if (key.first != MirBodyKind::Function || !name.place)
+      continue;
+    if (!name.genericArguments || !name.genericArguments->complete)
+      return 1;
+    const auto &arguments = *name.genericArguments;
+    if (name.place->start == source.find("generic")) {
+      if (arguments.count != 1)
+        return 1;
+      ++(arguments.withLifetimes ? freeBorrowed : freePlain);
+    } else if (name.place->start == source.find("use")) {
+      if (arguments.count != 1)
+        return 1;
+      ++(arguments.withLifetimes ? memberBorrowed : memberPlain);
+    } else if (name.place->start == source.find("ordinary")) {
+      ordinary = arguments.count == 0 && arguments.withLifetimes == 0;
+    }
+  }
+  const auto text = formatRegionReport(*report, true, nullptr, "main.gti");
+  return !(
+      freePlain == 1 && freeBorrowed == 2 && memberPlain == 1 &&
+      memberBorrowed == 1 && ordinary &&
+      contains(
+          text,
+          "generic-arguments=1 lifetime-arguments=1 arguments-complete=yes"));
+}

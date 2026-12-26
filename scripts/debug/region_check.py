@@ -189,6 +189,7 @@ def read(output: str) -> Report:
                 raise NotJudged("instance coverage marker contradicts record kind")
             if (facts["omitted"] == "yes") != (coverage == "omitted"):
                 raise NotJudged("omitted instance flag contradicts coverage")
+            generic_arguments(facts)  # Optional in older reports; malformed is never unknown.
             (report.instances if judged else report.other_instances)[address] = facts
         if line.startswith("region-check missing-constant:"):
             facts = _numbers(line)
@@ -283,6 +284,20 @@ def of_the_library(file: str) -> bool:
 def functions(source: str) -> set[str]:
     """The functions of a source that have a body whatever the program calls."""
     return set(FUNCTION.findall(source))
+
+
+def generic_arguments(facts: dict[str, str]) -> bool | None:
+    """Whether actual generic type arguments carry slots; independent of judgment."""
+    keys = {"generic-arguments", "lifetime-arguments", "arguments-complete"}
+    if not keys & facts.keys():
+        return None
+    if not keys <= facts.keys() or facts["arguments-complete"] not in ("yes", "no"):
+        raise NotJudged("incomplete generic argument metadata")
+    total = _count(facts, "generic-arguments")
+    borrowed = _count(facts, "lifetime-arguments")
+    if borrowed > total:
+        raise NotJudged("lifetime arguments exceed generic arguments")
+    return bool(borrowed) if facts["arguments-complete"] == "yes" else None
 
 
 def audit_instances(report: Report, complete: bool = True) -> None:

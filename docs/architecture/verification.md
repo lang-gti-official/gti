@@ -573,11 +573,11 @@ Previous source/stdlib build provenance, source import identity and exact
 reviewed-decision propagation through the comparison layer still require
 completion before a final qualification claim.
 
-Declaration evidence is separate from proof hints. The planned compiler record
+Declaration evidence is separate from proof hints. The compiler record
 is parsed without inferring identity from a function's display name:
 
 ```text
-region-check instance: body-kind=3 body-owner=17 file=612e677469 offset=0 instance=616263 constant=no omitted=no coverage=judged
+region-check instance: body-kind=3 body-owner=17 file=612e677469 offset=0 instance=616263 constant=no omitted=no coverage=judged generic-arguments=2 lifetime-arguments=1 arguments-complete=yes
 ```
 
 `file` and `instance` are lowercase hex byte strings, or `-` when unknown;
@@ -598,6 +598,31 @@ instance supplies its own judgment and needs no nonconstant twin. Missing
 source/instance facts still cannot establish declaration identity. Uninstantiated
 generics are counted separately; a fixture's filename cannot prove
 lifetime-bearing instantiation.
+
+With `GTI_REGION_CHECK`'s `records` option, each instance also reports the
+number of actual generic type arguments and how many have at least one
+lifetime slot. This counts the HIR function or constructor substitutions and
+the enclosing class's substitutions for methods and special members. Nested
+argument types use the checker's ordinary type-slot layout. Parameter types,
+borrowed values in a body, declaration names and fixture names do not supply
+this evidence. Lifetime-only parameters are not type substitutions; the library
+scanner treats those declarations separately from type-generic declarations.
+This is structural type-argument coverage, not evidence that a particular call
+bound a slot to a nonstatic lifetime or exercised a borrowing operation.
+
+`arguments-complete=yes` means every counted argument had a complete slot
+layout. A missing record, `arguments-complete=no`, or an incomplete layout is
+unknown, including when the reported counts are zero. Collection is opt-in:
+ordinary builds and reports without `records` do not inspect generic argument
+layouts. These facts never change a body verdict or qualify an unjudged body.
+
+The library audit matches actual instances by source file and UTF-8 byte offset
+within each declaration, keeping same-named overloads separate. It counts
+uninstantiated declarations separately from reached instances without a qualified
+judgment and from unresolved argument metadata. An exported generic declaration
+gets positive lifetime-argument coverage only from actual compiler facts; all
+reached instances still need their independent judgments or explicit empty-body
+accounting. Unknown argument metadata cannot be recorded as a known exception.
 
 Strict source provenance also requires `--previous-source`,
 `--previous-source-commit`, `--build-record` and `--previous-build-record`.

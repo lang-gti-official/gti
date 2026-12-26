@@ -1238,6 +1238,13 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
           << " constant=" << (name.evaluated ? "yes" : "no")
           << " omitted=" << (name.omitted ? "yes" : "no")
           << " coverage=" << coverage[static_cast<std::size_t>(name.coverage)]
+          << " generic-arguments="
+          << (name.genericArguments ? name.genericArguments->count : 0)
+          << " lifetime-arguments="
+          << (name.genericArguments ? name.genericArguments->withLifetimes : 0)
+          << " arguments-complete="
+          << (name.genericArguments && name.genericArguments->complete ? "yes"
+                                                                       : "no")
           << '\n';
     }
   std::map<std::string, std::size_t> reasons;
@@ -1537,7 +1544,7 @@ struct BuildRegionCheck::State {
       const PhaseTimeScope timeScope("region-check");
       const UncountedWork uncounted;
       report = checkRegions(hir, mir, schemes, asks("records"));
-      settleRegionBodies(hir, mir, schemes, *report);
+      settleRegionBodies(hir, mir, schemes, *report, asks("records"));
     };
   }
 

@@ -13,8 +13,9 @@ a scanner of its own, and compares them with the verdicts:
   name: a file with three functions `at` with code needs verdicts on three declarations.
 - A generic function has a body only where something uses it. The programs of
   `borrow_gate/library/` do, and those that the list names under `tests`. They are compiled
-  with the word `records`, which prints the place of the declaration beside each verdict. In a file whose name ends with `_borrowed`, what the
-  library is used with has a lifetime.
+  with `records`, which reports exact source locations and actual instantiated generic
+  type arguments. Lifetime coverage comes from the compiler's slot counts for those
+  arguments, including an enclosing class's arguments; filenames carry no evidence.
 
 `borrow_gate/library.json` lists by name what has no proof, what only the compiler runs, and
 what nothing uses. Anything else without a verdict fails the run, and so does an entry that is
@@ -195,8 +196,6 @@ class Run:
     missing: dict[str, list[int]] = field(default_factory=dict)
     # Body without a proof: why.
     open: dict[str, str] = field(default_factory=dict)
-    # Places of the declarations with a verdict, as `file:position`.
-    places: set[str] = field(default_factory=set)
     wanted: int = 0
     report: region_check.Report | None = None
     status: int = 0
@@ -278,10 +277,7 @@ def judge_program(compiler: Path, library: Path, program: Path) -> Run:
     except region_check.NotJudged as reason:
         run.problem = str(reason)
         return run
-    run.places = set(re.findall(rf"^region-check record: \w+ .*? \({re.escape(str(library))}/([^()]+:\d+)\) row=", output, re.M))
     run.open = _open(output)
-    if not run.places:
-        run.problem = "the compiler prints no places of declarations"
     return run
 
 
@@ -296,9 +292,78 @@ class Result:
     unjudged: Counter[str] = field(default_factory=Counter)   # plain functions with code and no verdict
     unused: Counter[str] = field(default_factory=Counter)     # generic functions without an instance
     unborrowed: Counter[str] = field(default_factory=Counter)  # exported ones, never used with a lifetime
+    generic_unjudged: Counter[str] = field(default_factory=Counter)
+    unknown_arguments: Counter[str] = field(default_factory=Counter)
     problems: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
     evidence: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GenericUse:
+    file: str
+    offset: int
+    instance: str
+    borrowed: bool | None
+    judged: bool
+    empty: bool = False
+
+
+def generic_uses(run: Run, library: Path) -> list[GenericUse]:
+    """Keep argument facts and judgments separate, joined only by exact body identity."""
+    if not run.report:
+        return []
+    report = run.report
+    uses = []
+    for address, facts in (report.instances | report.other_instances).items():
+        if address.split()[0] not in region_check.INSTANCE_KINDS or facts["file"] == "-":
+            continue
+        file = Path(os.fsdecode(bytes.fromhex(facts["file"])))
+        # Never attribute an imported same-named or suffix-matching file to this library.
+        if not file.is_absolute():
+            continue
+        try:
+            relative = str(file.relative_to(library))
+        except ValueError:
+            continue
+        verdict = report.bodies.get(address, ("", ""))[1]
+        judged = (not run.problem and verdict in ("accepted", "rejected") and facts["instance"] != "-"
+                  and bool(run.compilation) and report.proofs.get(address) == run.compilation)
+        empty = not run.problem and facts["coverage"] == "empty" and facts["instance"] != "-"
+        uses.append(GenericUse(relative, int(facts["offset"]), facts["instance"],
+                               region_check.generic_arguments(facts), judged, empty))
+    return uses
+
+
+def count_generics(result: Result, library: Path, files: list[str], runs: list[Run]) -> tuple[int, int]:
+    uses = [use for run in runs for use in generic_uses(run, library)]
+    generic = exported = 0
+    for file in files:
+        source = (library / file).read_text(encoding="utf-8")
+        found = scan(source)
+        result.problems += [f"{file}:{line}: the scanner can't read: {text}" for line, text in found.unread]
+        for function in found.functions:
+            if not function.generic:
+                continue
+            generic += 1
+            exported += function.exported
+            # Compiler locations are UTF-8 bytes; scanner positions are characters.
+            start = len(source[:function.start].encode("utf-8"))
+            end = len(source[:function.end].encode("utf-8"))
+            reached = [use for use in uses if use.file == file and start <= use.offset <= end]
+            name = f"{file}: {function.key}"
+            if not reached:
+                result.unused[name] += 1
+                continue
+            if any(not use.judged and not use.empty for use in reached):
+                result.generic_unjudged[name] += 1
+                result.problems.append(f"{name}: reached generic instances lack a qualified judgment")
+            if any(use.borrowed is None for use in reached):
+                result.unknown_arguments[name] += 1
+                result.problems.append(f"{name}: actual generic argument lifetime coverage is unresolved")
+            elif function.exported and not any(use.borrowed for use in reached):
+                result.unborrowed[name] += 1
+    return generic, exported
 
 
 def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
@@ -317,28 +382,13 @@ def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
     for run in plain + used:
         for name, why in run.open.items():
             result.open.setdefault(name, why)
-    places = {(file, int(position)): False for run in used for file, position in (p.rsplit(":", 1) for p in run.places)}
-    # A fixture name is not semantic evidence that an instantiated type carries
-    # a lifetime. Keep these uses unverified until the report supplies slot facts.
-    generic = exported = 0
-    for file in files:
-        found = scan((library / file).read_text(encoding="utf-8"))
-        result.problems += [f"{file}:{line}: the scanner can't read: {text}" for line, text in found.unread]
-        for f in found.functions:
-            if not f.generic:
-                continue
-            generic += 1
-            exported += f.exported
-            uses = [borrowed for (of, place), borrowed in places.items() if of == file and f.start <= place <= f.end]
-            if not uses:
-                result.unused[f"{file}: {f.key}"] += 1
-            elif f.exported and not any(uses):
-                result.unborrowed[f"{file}: {f.key}"] += 1
+    generic, exported = count_generics(result, library, files, used)
     total = sum(run.wanted for run in plain)
     result.lines = [
         f"{len(files)} files: {total - result.unjudged.total()} of {total} plain functions with code have a verdict",
-        f"{len(programs)} programs: {generic - result.unused.total()} of {generic} generic functions with code have a verdict "
-        f"({exported} are exported), {result.unborrowed.total()} exported ones only without a lifetime in the type",
+        f"{len(programs)} programs: {generic - result.unused.total() - result.generic_unjudged.total()} of {generic} generic functions have judgments or explicit empty bodies "
+        f"({exported} are exported), {result.unborrowed.total()} exported ones only without lifetime-bearing type arguments",
+        f"generic argument evidence unresolved: {result.unknown_arguments.total()} declarations",
         f"without a proof: {len(result.open)} functions"]
     return result
 
