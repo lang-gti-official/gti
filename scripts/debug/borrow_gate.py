@@ -105,7 +105,7 @@ class Found:
 
 
 def judge(status: int, output: str, source: str = "", mir: str | None = None,
-          diagnostics: set[str] | None = None) -> Found:
+          diagnostics: set[str] | None = None, strict: bool = False) -> Found:
     """What the new checker says about one program.
 
     Its own count of the bodies is no proof that it saw all. They are counted again in `mir`, what the
@@ -116,6 +116,8 @@ def judge(status: int, output: str, source: str = "", mir: str | None = None,
     if status not in (0, 1, 65):
         return Found(CRASH, why=f"exit {status}")
     lines = output.splitlines()
+    if strict and (region_check.refusal(output) or any(line.startswith((PAST, BESIDE)) for line in lines)):
+        return Found(NOT_JUDGED, why="inspection gap or diagnostic-only analysis")
     if any(line.startswith(PAST + "summary") for line in lines):
         # The report without the borrow errors of today's checker takes the place of the first one.
         lines = ["region-check " + line.removeprefix(PAST) if line.startswith(PAST) else line
@@ -137,6 +139,8 @@ def judge(status: int, output: str, source: str = "", mir: str | None = None,
         return Found(NOT_JUDGED, why=f"unaccounted bodies: {' '.join(unaccounted)}")
     try:
         region_check.check_coverage(report, source, mir)
+        if strict and (left := region_check.left_out(report)):
+            raise region_check.NotJudged(left)
     except region_check.NotJudged as reason:
         return Found(NOT_JUDGED, why=str(reason), report=report)
     kind = ("reject" if report.counts["rejected"] else "unsupported" if report.counts["unsupported"] else "accept")
@@ -169,7 +173,7 @@ def source_reasons(folder: Path) -> dict[str, str]:
 
 
 def as_default(found: Found, status: int, output: str, diagnostics: set[str] | None = None,
-               strict: bool = False) -> str:
+               strict: bool = False, cwd: Path | None = None) -> str:
     """Normal compilation must prove the same decision, not merely fail somewhere."""
     if status not in (0, 1, 65):
         return f"the compiler stops with {status}"
@@ -201,20 +205,31 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
             return any(all(proof.get(key) == value for key, value in required.items()) for proof in native_proofs(text))
 
 
+        def absolute(file: str) -> Path:
+            return (Path(file) if Path(file).is_absolute() else (cwd or Path.cwd()) / file).resolve()
+
         if report.rejections:
+            if len(blocks) != len(report.rejections):
+                return "native errors do not correspond one-to-one to shadow rejections"
+            used = set()
             for rejection in report.rejections:
-                if rejection.line is None or not any(
-                        line == rejection.line and code in allowed
-                        and Path(file).resolve() == Path(rejection.file).resolve()
-                        and matches(rejection.body, "rejected", text, rejection.kind)
-                        for file, line, code, text in blocks):
-                    return f"the default rejection lacks the same body, source line and kind: {rejection.function}:{rejection.line} {rejection.kind}"
+                matching = [n for n, (file, line, column, code, text) in enumerate(blocks)
+                            if line == rejection.line and column == rejection.column and code in allowed
+                            and absolute(file) == absolute(rejection.file)
+                            and len(native_proofs(text)) == 1
+                            and matches(rejection.body, "rejected", text, rejection.kind)]
+                if len(matching) != 1 or matching[0] in used:
+                    return "native rejection identity/location is missing, duplicate or ambiguous"
+                used.add(matching[0])
+
         elif found.kind == "reject" or found.places:
             return "no body-specific checker rejection is available for the default proof"
         elif report.counts["unsupported"]:
+            if len(blocks) != report.counts["unsupported"] or any(len(native_proofs(text)) != 1 for *_, text in blocks):
+                return "native errors do not correspond one-to-one to unsupported bodies"
             for body, (_, verdict) in report.bodies.items():
                 if verdict == "unsupported" and not any(code in allowed and matches(body, verdict, text)
-                                                         for _, _, code, text in blocks):
+                                                         for _, _, _, code, text in blocks):
                     return f"the default rejection lacks an unsupported-body proof for [{body}]"
         else:
             return "no body-specific checker proof is available for the default rejection"
@@ -224,17 +239,17 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
 
 def native_proofs(text: str) -> list[dict[str, str]]:
     proofs = []
-    for line in re.findall(r"(?:^|[ \t])region-proof[ \t]+([^\n]*)", text, re.M):
+    for line in re.findall(r"^help: region-proof[ \t]+([^\n]*)$", text, re.M):
         pairs = re.findall(r"(\S+)=(\S+)", line)
         if len({key for key, _ in pairs}) == len(pairs):
             proofs.append(dict(pairs))
     return proofs
 
 
-def diagnostic_blocks(output: str) -> list[tuple[str, int, str, str]]:
+def diagnostic_blocks(output: str) -> list[tuple[str, int, int, str, str]]:
     """Keep a native diagnostic and its notes together; another error cannot lend its proof."""
-    matches = list(re.finditer(r"^(.*?):(\d+):\d+: error\[(GTI-\w+)\]:.*$", output, re.M))
-    return [(match[1], int(match[2]), match[3], output[match.start():matches[n + 1].start() if n + 1 < len(matches) else len(output)])
+    matches = list(re.finditer(r"^([^\n]+?):(\d+):(\d+): error\[(GTI-\w+)\]:.*$", output, re.M))
+    return [(match[1], int(match[2]), int(match[3]), match[4], output[match.start():matches[n + 1].start() if n + 1 < len(matches) else len(output)])
             for n, match in enumerate(matches)]
 
 
@@ -279,6 +294,8 @@ def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]],
                beside: str = "") -> list[str]:
     """What is wrong with a rule that has to stay. Another error beside it would hide that it is gone, unless it is listed."""
     wrong = []
+    if bad[0] not in (0, 1, 65) or good[0] not in (0, 1, 65):
+        wrong.append("invalid process status; no error proof")
     if bad[0] == 0:
         wrong.append(f"compiles, so {code} is gone")
     elif bad[1] != ({code, beside} if beside else {code}):
@@ -352,7 +369,7 @@ class Gate:
     def wanted(self, name: str) -> bool:
         return any(fnmatchcase(name, pattern) for pattern in self.args.only)
 
-    def check(self, source: Path, mode: str) -> Found:
+    def check(self, source: Path, mode: str, negative_probe: bool = False) -> Found:
         # A program that needs the concurrent profile says so itself, or the compiler does.
         chosen = profile(source.read_text(encoding="utf-8"))
         text = source.read_text(encoding="utf-8")
@@ -362,7 +379,7 @@ class Gate:
                 status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
                                          *arguments, "--emit-mir", "-o", mir.name], source.parent)
                 found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None,
-                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])))
+                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])), self.strict)
             found.status, found.output = status, output
             found.beside = judge_beside(output, text) if found.kind == NOT_JUDGED else None
             return found
@@ -372,21 +389,23 @@ class Gate:
             if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", found.output):
                 break
         # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
-        if mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
+        if not self.strict and mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
             found = ask("all," + mode.removeprefix("all,") + ",beside-errors")
             found.second = True
-        if found.kind == NOT_JUDGED and found.beside is None and found.status:
+        if not self.strict and found.kind == NOT_JUDGED and found.beside is None and found.status:
             # The set does not ask for a verdict here, but an acceptance of a wrong program must not stay unseen.
             other = ask("all,past-refusals,beside-errors")
             found.beside = other.beside if other.kind == NOT_JUDGED else other
         self.note(found.report)
         if self.args.default_setting is not None:
-            found.default = self.default_proof(found, *self.compile(source, arguments, self.args.default_setting))
+            answer = self.compile(source, arguments, self.args.default_setting)
+            found.default = ("" if negative_probe and found.kind == NOT_JUDGED and answer[0] in (1, 65) and re.search(r"^.+:\d+:\d+: error\[GTI-", answer[1], re.M) else self.default_proof(found, *answer, cwd=source.parent))
             if found.default:
                 self.problems.append(f"as the default: {source.parent.name}/{source.name}: {found.default}")
         if self.strict:
-            key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            key = body_evidence_key(source, mode)
             self.body_evidence[key] = {"kind": found.kind, "mode": mode, "status": found.status,
+                "input_sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "compilation": str(source.resolve()).encode("utf-8").hex(),
                 "independent_mir": found.counted, "normal_proof": found.default,
                 "bodies": found.report.bodies if found.report else {},
                 "proofs": found.report.proofs if found.report else {},
@@ -396,12 +415,12 @@ class Gate:
                 self.problems.append(f"coverage: {source.name}: incomplete or wrong source-qualified body inventory")
             if found.kind == "accept" and not found.counted:
                 self.problems.append(f"coverage: {source.name}: accepted without an independent MIR inventory")
-            if found.report and found.report.counts["unsupported"]:
+            if not negative_probe and found.report and found.report.counts["unsupported"]:
                 self.problems.append(f"coverage: {source.name}: unsupported bodies remain")
         return found
 
-    def default_proof(self, found: Found, status: int, output: str) -> str:
-        return as_default(found, status, output, set(getattr(self.args, "default_diagnostic", []) or GTI_BORROW), self.strict)
+    def default_proof(self, found: Found, status: int, output: str, cwd: Path | None = None) -> str:
+        return as_default(found, status, output, set(getattr(self.args, "default_diagnostic", []) or GTI_BORROW), self.strict, cwd)
 
     def note(self, report: region_check.Report | None) -> None:
         if report:
@@ -416,14 +435,22 @@ class Gate:
         if not self.constants or self.args.only != ["*"]:
             return
         self.report("library constants", {f"{file}: {name}": "accept" for file, name in self.constants}, {
-            f"{file}: {name}": (RIGHT, "") if name.split()[-1] in {one.split("::")[-1] for one in self.judged}
+            f"{file}: {name}": (RIGHT, "") if not self.strict and name.split()[-1] in {one.split("::")[-1] for one in self.judged}
             else (NOT_JUDGED, f"in {programs} programs, and no other judges a body of this name")
             for (file, name), programs in sorted(self.constants.items())})
 
     def compile(self, source: Path, arguments: list[str], setting: str) -> tuple[int, str]:
         """As a user compiles it: without a report, and through the backend."""
-        return invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *setting.split(), self.compiler, source.name,
-                       *arguments, "--emit-llvm", "-o", os.devnull], source.parent)
+        command = ["/usr/bin/env", "-u", "GTI_REGION_CHECK", "-u", "GTI_REGION_PROOF", *setting.split(), self.compiler, source.name,
+                   *arguments, "--emit-llvm", "-o", os.devnull]
+        normal = invoke(command, source.parent)
+        if not self.strict:
+            return normal
+        annotated = invoke([*command[:5], "GTI_REGION_PROOF=1", *command[5:]], source.parent)
+        without_proof = re.sub(r"^help: region-proof[^\n]*\n?", "", annotated[1], flags=re.M)
+        if normal != (annotated[0], without_proof):
+            return -2, "proof annotation changed normal compilation status or diagnostics"
+        return annotated
 
     def unproven(self) -> None:
         """Each reason for no verdict. Once the checker is the default, each has to be an error."""
@@ -431,7 +458,7 @@ class Gate:
             return
         listed = json.loads(UNPROVEN.read_text(encoding="utf-8"))
         known = {case.key: case for case in cases()}
-        reached, gone, setting = 0, [], self.args.default_setting
+        reached, gone, resolved, setting = 0, [], [], self.args.default_setting
         with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
             for number, one in enumerate(listed["reasons"]):
                 texts = [render(known[key]).gti for key in one.get("pairs", [])]
@@ -439,12 +466,14 @@ class Gate:
                 for nth, text in enumerate(texts):
                     file = Path(folder) / f"unproven-{number}-{nth}.gti"
                     file.write_text(text, encoding="utf-8")
-                    found = self.check(file, "all")
+                    found = self.check(file, "all", negative_probe=True)
                     if found.kind == one["kind"] and (found.kind == NOT_JUDGED or one["reason"] in found.why):
                         reached += 1
                         break
                 else:
                     gone.append(one["reason"])
+                    if texts and found.kind in ("accept", "reject") and not found.default:
+                        resolved.append(one["reason"])
         print(f"without a verdict: {reached} of {len(listed['reasons'])} reasons have a program that reaches them"
               + (f", not: {'; '.join(gone)}" if gone else ""))
         # Every reason needs a program or a unit test: each one has to stop the compiler later.
@@ -461,17 +490,18 @@ class Gate:
             print(f"    {len(open_.keys() & set(group['reasons']))}: {group['why']}")
         if source and (stale := sorted(explained - open_.keys())):
             print(f"    explained, but gone from the source or tested: {'; '.join(stale)}")
+        explained_open = explained & open_.keys()
         open_ = {text: file for text, file in open_.items() if text not in explained}
         if not source:
             self.problems.append("unproven: no source of the checker here, so its reasons were not looked at")
         for file, texts in sorted(Counter(open_.values()).items()):
             print(f"    {file}: {texts}: " + "; ".join(text for text, where in open_.items() if where == file))
-        if not reached:
-            self.problems.append("unproven: no program is without a verdict, so nothing shows that this is an error")
+        self.evidence["negative probes"] = {"active": reached, "not_reproduced": gone, "resolved_with_replay": resolved}
+        # A resolved reason is not required to remain unsupported.
         if self.strict:
-            self.problems += [f"unproven: reason not exercised: {reason}" for reason in gone]
+            self.problems += [f"unproven: active reason not exercised: {reason}" for reason in gone if reason in source or reason not in resolved]
             self.problems += [f"unproven: no executable evidence for {reason}" for reason in sorted(open_)]
-            self.problems += [f"unproven: explanation is not executable evidence: {reason}" for reason in sorted(explained)]
+            self.problems += [f"unproven: explanation is not executable evidence: {reason}" for reason in sorted(explained_open)]
         if setting is None:
             print("  NOT TESTED: that each of them ends with an error once this checker is the default (--default-setting)")
         print("  before the switch:" + "".join(f"\n    {need}" for need in listed["before_the_switch"]), flush=True)
@@ -629,13 +659,19 @@ class Gate:
         problems += [f"old_errors/{file.name} is not listed" for file in sorted(folder.glob("*.gti")) if file.stem not in named]
         for one in messages:
             if "program" in one:
-                output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")[1]
+                status, output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")
+                if status not in (1, 65):
+                    problems.append(f"old_errors/{one['program']}: no normal compiler rejection")
+                if self.strict and not one.get("lines"):
+                    problems.append(f"old_errors/{one['program']}: no pinned diagnostic source site")
                 parts = [part for part in one["text"].split("|") if len(part) > 3]
                 if not any(part in output for part in parts):
                     problems.append(f"old_errors/{one['program']}: today's compiler doesn't say {one['text']!r}")
             if "wrong" in one:
-                output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors", self.compiler, f"{one['wrong']}.gti",
-                                 "--emit-mir", "-o", os.devnull], folder)[1]
+                status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT + ",past-refusals,beside-errors", self.compiler, f"{one['wrong']}.gti",
+                                 "--emit-mir", "-o", os.devnull], folder)
+                if status not in (0, 1, 65) or (self.strict and judge(status, output, strict=True).kind != "reject"):
+                    problems.append(f"old_errors/{one['wrong']}: no complete ordinary rejection evidence")
                 if not re.search(r"^(region-check|past-refusal|beside-error) reject: ", output, re.M):
                     problems.append(f"old_errors/{one['wrong']}: the new checker doesn't reject it")
         read = json.loads((DATA / "old_errors_read.json").read_text(encoding="utf-8"))
@@ -744,7 +780,7 @@ class Gate:
                     report = region_check.read(part)
                 except region_check.NotJudged as reason:
                     return NOT_JUDGED, f"{directory.name} {' '.join(arguments)}: {reason}"
-                if self.strict and (report.proofs.keys() != report.bodies.keys() or "-" in report.proofs.values()):
+                if self.strict and (not report.reached or not report.bodies or region_check.left_out(report) or report.proofs.keys() != report.bodies.keys() or "-" in report.proofs.values()):
                     return NOT_JUDGED, f"{directory.name}: incomplete source-qualified body evidence"
                 self.evidence.setdefault("project bodies " + one["project"], {"reports": []})["reports"].append(
                     {"bodies": report.bodies, "proofs": report.proofs})
@@ -791,8 +827,9 @@ class Gate:
             with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
                 file, failed = Path(folder) / "results.json", Path(folder) / "problems.json"
                 run = subprocess.run(
-                    [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", self.compiler,
-                     "--new", self.compiler, "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
+                    [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", str(getattr(self.args, "previous_compiler", None) or self.compiler),
+                     "--new", self.compiler,
+                     *(["--library", str(self.args.previous_library), "--new-library", str(self.args.library), "--execute-accepted"] if self.strict else []), "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
                      "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
                      *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
                 results = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
@@ -810,6 +847,11 @@ class Gate:
                     routes.setdefault(r["key"].split("/")[2], Counter())[r["new"]["kind"]] += 1
                 self.evidence[f"{name} route coverage"] = dict(sorted(routes.items()))
                 for r in results:
+                    if r.get("approximate"):
+                        self.problems.append(f"{name}: {r['key']}: structurally approximate comparison requires separate audit")
+                    for label, verdict in (("previous", r["gti"]["kind"]), ("candidate", r["new"]["kind"])):
+                        if verdict == "accept" and r.get("execution", {}).get(label, {}).get("run_status") != 0:
+                            self.problems.append(f"{name}: {r['key']}: {label} acceptance lacks successful execution")
                     if r["new"]["kind"] not in ("accept", "reject") or r["rust"]["kind"] not in ("accept", "reject"):
                         self.problems.append(f"{name}: {r['key']}: no exact verdict from both checkers")
             if self.args.default_setting is not None:
@@ -844,7 +886,11 @@ class Gate:
                 file.write_text(render(known[result["key"]]).gti, encoding="utf-8")
                 if self.strict:
                     found = self.check(file, "all")
-                    self.body_refs[result["key"]] = hashlib.sha256(file.read_bytes()).hexdigest()
+                    if found.kind != result["new"]["kind"]:
+                        return "fresh replay disagrees with the recorded generated verdict"
+                    if result.get("gti_sha256") != hashlib.sha256(file.read_bytes()).hexdigest():
+                        return "fresh replay source differs from recorded generated source"
+                    self.body_refs[name + ":" + result["key"]] = body_evidence_key(file, "all")
                     return found.default
                 answer = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting)
             return self.default_proof(Found(result["new"]["kind"], why=result["new"]["message"]), *answer)
@@ -877,7 +923,9 @@ class Gate:
                     entries = borrow_reports.load()
                     self.problems += inventory_problems("past bugs", {entry.name for entry in entries}, data["inventory"])
                     for entry in entries:
-                        self.check(entry.program, "all")
+                        replay = self.check(entry.program, "all")
+                        if replay.kind != data["results"].get(entry.name, {}).get("got"):
+                            self.problems.append(f"past bugs: {entry.name}: fresh replay differs from original result")
         if self.args.output:
             (self.args.output / "past_bugs.txt").write_text(text, encoding="utf-8")
         print("past bugs: " + "\n".join(re.findall(r"^\d+ programs\b.*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
@@ -928,6 +976,9 @@ class Gate:
                 "schema": 1, "strict": self.strict, "gate_qualified": self.strict and not self.problems,
                 "source_commit": getattr(self.args, "source_commit", None), "tool_commit": self.tool_commit,
                 "compiler_sha256": hashlib.sha256(Path(self.compiler).read_bytes()).hexdigest(),
+                "rust_verdicts_sha256": hashlib.sha256(self.args.rust_verdicts.read_bytes()).hexdigest() if self.args.rust_verdicts else None,
+                "rust_version": load_rust(self.args.rust_verdicts)[0] if self.args.rust_verdicts else None,
+                "decision_sha256": hashlib.sha256(self.args.decisions.read_bytes()).hexdigest() if getattr(self.args, "decisions", None) else None,
                 "evidence": self.evidence, "body_evidence": self.body_evidence, "body_refs": self.body_refs, "problems": self.problems}, indent=1) + "\n", encoding="utf-8")
         return 1 if self.problems else 0
 
@@ -961,6 +1012,10 @@ def decision_matches(result: dict, decision: dict, gti: str, rust: str | None) -
             and hashlib.sha256(rust.encode("utf-8")).hexdigest() == decision["rust_sha256"])
 
 
+def body_evidence_key(source: Path, mode: str) -> str:
+    return hashlib.sha256(str(source.resolve()).encode("utf-8") + b"\0" + mode.encode("utf-8") + b"\0" + source.read_bytes()).hexdigest()
+
+
 def inventory_problems(name: str, expected: set[str], observed: list[str]) -> list[str]:
     counts = Counter(observed)
     return ([f"{name}: missing inventory member {key}" for key in sorted(expected - counts.keys())]
@@ -971,6 +1026,8 @@ def inventory_problems(name: str, expected: set[str], observed: list[str]) -> li
 def qualification_identity(args: argparse.Namespace, tool_commit: str) -> list[str]:
     """Pin the measured binary and its owning clean source; paths alone are not provenance."""
     problems = []
+    if not args.previous_compiler.exists() or hashlib.sha256(args.previous_compiler.read_bytes()).hexdigest() != args.previous_sha256:
+        problems.append("provenance: previous compiler does not match its pinned hash")
     inherited = sorted(name for name in os.environ if name.startswith("GTI_REGION_"))
     if inherited:
         problems.append("provenance: inherited checker settings: " + ", ".join(inherited))
@@ -1048,11 +1105,16 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--record", action="store_true", help="write known.json from this run")
     parser.add_argument("--strict", action="store_true", help="qualification: all inventory, exact proof, no known-gap exemptions")
     parser.add_argument("--default-diagnostic", action="append", default=[], metavar="CODE", help="native checker diagnostic allowed for the matching rejection")
+    parser.add_argument("--previous-compiler", type=Path)
+    parser.add_argument("--previous-library", type=Path)
+    parser.add_argument("--previous-sha256")
     parser.add_argument("--decisions", type=Path, help="exact reviewed language differences, separate from known gaps")
     parser.add_argument("--source-commit", help="full commit identity of the clean compiler source")
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
     args = parser.parse_args(arguments)
     if args.strict:
+        if not args.previous_compiler or not args.previous_library or not args.previous_sha256:
+            parser.error("--strict needs a pinned --previous-compiler, --previous-library and --previous-sha256")
         if args.default_setting:
             parser.error("--strict requires the native default: use --default-setting with an empty value")
         if args.record or args.only:

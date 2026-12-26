@@ -521,17 +521,39 @@ diagnostic emission.
 A native error's note must carry the same fields, followed by its verdict:
 
 ```text
-region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing
-region-proof compilation=612e677469 body-kind=3 body-owner=18 verdict=unsupported
+help: region-proof compilation=612e677469 body-kind=3 body-owner=17 verdict=rejected kind=relation-missing
+help: region-proof compilation=612e677469 body-kind=3 body-owner=18 verdict=unsupported
 ```
 
-For a rejection, the native diagnostic must also have the same source location
+The native diagnostic contract requires this line from a `Diagnostic.hints` entry
+only with `GTI_REGION_PROOF=1`; native emission is a prerequisite for qualification.
+Strict replay first compiles without that setting and requires identical status
+and output after removing just the proof hint lines. A source excerpt or arbitrary
+line is not a proof. Each error must have exactly one proof note, and duplicate
+or unmatched errors fail.
+
+For a rejection, the native diagnostic must also have the same file, line and column
 and stable rejection kind as that body's shadow rejection. Proof fields from
 another diagnostic cannot satisfy it. Unsupported bodies use their identity
 and the stable `unsupported` verdict: no English reason or reason ID is needed
 to prove refusal. They still fail strict qualification; proving refusal never
 turns unknown semantic behavior into a pass. Missing, contradictory or repeated
 proof identities fail, and the inventory must account for every listed body.
+
+The comparison runner can pin separate previous and candidate binaries and
+libraries with `--compiler`, `--library`, `--new` and `--new-library`.
+`--execute-accepted` retains separate LLVM O0 build and execution results for
+each accepted side. Generated results also retain both program hashes and the
+model's structural approximation label. Approximate comparisons require a
+separate audit and never silently count as exact agreement. Negative probes of
+unsupported handling are separate from qualifying corpus judgments.
+
+Strict tooling is not itself evidence that a switch qualifies. Missing native
+proofs, incomplete library declaration/instance/lifetime facts, unreviewed
+language differences, failed execution and unknown results remain blockers.
+Previous source/stdlib build provenance, source import identity and exact
+reviewed-decision propagation through the comparison layer still require
+completion before a final qualification claim.
 
 ## Breaking the checker on purpose
 

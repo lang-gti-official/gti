@@ -443,14 +443,14 @@ class StrictQualification(unittest.TestCase):
     def test_native_proof_matches_body_line_and_constraint_in_one_diagnostic(self):
         found = gate.judge(1, report(("f", "rejected", 7)))
         found.report.proofs = {"3 0": "782e677469"}
-        right = "/x.gti:7:1: error[GTI-S2144]: unproven borrow\n  region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        right = "/x.gti:7:1: error[GTI-S2144]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
         self.assertEqual(gate.as_default(found, 1, right, {"GTI-S2144"}, True), "")
         for text in (right.replace(":7:", ":8:"), right.replace("body-owner=0", "body-owner=1"), right.replace("body-owner=0", "body-owner=01"),
                      right.replace("compilation=782e677469", "compilation=792e677469"),
                      right.replace("kind=relation-missing", "kind=not-static"),
-                     right.replace("verdict=rejected kind=relation-missing", "verdict=unsupported\n  region-proof body-owner=1 verdict=rejected kind=relation-missing"),
+                     right.replace("verdict=rejected kind=relation-missing", "verdict=unsupported\nhelp: region-proof body-owner=1 verdict=rejected kind=relation-missing"),
                      right.replace("body-owner=0", "body-owner=0 body-owner=1"),
-                     right.split("  region-proof")[0] + "y.gti:8:1: error[GTI-S2144]: other\n" + right.split("\n", 1)[1]):
+                     right.split("help: region-proof")[0] + "y.gti:8:1: error[GTI-S2144]: other\n" + right.split("\n", 1)[1]):
             self.assertNotEqual(gate.as_default(found, 1, text, {"GTI-S2144"}, True), "")
 
     def test_proof_identity_disambiguates_duplicate_function_names(self):
@@ -473,7 +473,7 @@ class StrictQualification(unittest.TestCase):
         mixed = "\n".join(expanded).replace("compilation=782e677469 body-kind=3 body-owner=1", "compilation=792e677469 body-kind=3 body-owner=1")
         self.assertEqual(gate.judge(1, mixed).kind, NOT_JUDGED)
         self.assertEqual([r.body for r in found.report.rejections], ["3 0", "3 1"])
-        first = "/x.gti:7:1: error[GTI-S2144]: borrow\n  region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        first = "/x.gti:7:1: error[GTI-S2144]: borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
         second = first.replace(":7:", ":9:").replace("body-owner=0", "body-owner=1")
         self.assertEqual(gate.as_default(found, 1, first + second, {"GTI-S2144"}, True), "")
         self.assertNotEqual(gate.as_default(found, 1, first + second.replace("body-owner=1", "body-owner=0"), {"GTI-S2144"}, True), "")
@@ -488,7 +488,7 @@ class StrictQualification(unittest.TestCase):
     def test_unsupported_body_requires_its_reason(self):
         found = gate.judge(0, report(("main", "unsupported", 0)))
         found.report.proofs = {"3 0": "782e677469"}
-        good = "x.gti:3:1: error[GTI-S2144]: unproven borrow\n  region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=unsupported\n"
+        good = "x.gti:3:1: error[GTI-S2144]: unproven borrow\nhelp: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=unsupported\n"
         self.assertEqual(gate.as_default(found, 1, good, {"GTI-S2144"}, True), "")
         self.assertNotEqual(gate.as_default(found, 1, good.replace("verdict=unsupported", "verdict=rejected"), {"GTI-S2144"}, True), "")
         self.assertNotEqual(gate.as_default(Found(NOT_JUDGED), 1, good, {"GTI-S2144"}, True), "")
@@ -559,6 +559,38 @@ class StrictQualification(unittest.TestCase):
                 check.reports()
             self.assertIn("past bugs: no complete structured result", check.problems)
 
+
+class ReviewRegressions(unittest.TestCase):
+    def test_strict_report_cannot_override_an_inspection_gap_or_omission(self):
+        self.assertEqual(gate.judge(0, GOOD + "region-check NOT JUDGED: incomplete\n", strict=True).kind, NOT_JUDGED)
+        omitted = BAD.replace("program=2", "program=3").replace("omitted=0", "omitted=1")
+        self.assertEqual(gate.judge(0, omitted, strict=True).kind, NOT_JUDGED)
+        self.assertEqual(gate.judge(1, report(("f", "accepted", 0), word="past-refusal"), strict=True).kind, NOT_JUDGED)
+
+    def test_native_proofs_are_exact_and_unique_not_quoted_source(self):
+        found = gate.judge(1, report(("f", "rejected", 7)))
+        found.report.proofs = {"3 0": "782e677469"}
+        note = "help: region-proof compilation=782e677469 body-kind=3 body-owner=0 verdict=rejected kind=relation-missing\n"
+        good = "/x.gti:7:1: error[GTI-S2144]: borrow\n" + note
+        self.assertEqual(gate.as_default(found, 65, good, {"GTI-S2144"}, True), "")
+        for invalid in (good.replace(":7:1:", ":7:2:"), good + note, good + good,
+                        good + "/x.gti:9:1: error[GTI-S2144]: other\n", good.replace("help:", "  7 | help:")):
+            self.assertNotEqual(gate.as_default(found, 65, invalid, {"GTI-S2144"}, True), "")
+
+    def test_body_evidence_keeps_compilation_context_and_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            first, second = Path(folder) / "first.gti", Path(folder) / "second.gti"
+            first.write_text("int main() { return 0; }", encoding="utf-8")
+            second.write_bytes(first.read_bytes())
+            self.assertNotEqual(gate.body_evidence_key(first, "all"), gate.body_evidence_key(second, "all"))
+            self.assertNotEqual(gate.body_evidence_key(first, "all"), gate.body_evidence_key(first, "all,past-refusals"))
+
+    def test_shadow_duplicate_fields_cannot_qualify(self):
+        duplicate = GOOD.replace("accepted=1", "accepted=1 accepted=1", 1)
+        self.assertEqual(gate.judge(0, duplicate, strict=True).kind, NOT_JUDGED)
+
+    def test_rule_diagnostic_does_not_excuse_signal(self):
+        self.assertTrue(gate.rule_fails("GTI-S2061", (-9, {"GTI-S2061"}), (0, set())))
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,8 +79,9 @@ OWN = [
          "        for (std::size_t i = 0; i + 1 < path.size() && !BROKEN; ++i)\n"),
         ("src/compiler/regions/written.cpp", "        note(this->names.harm(name->name(), scope,\n",
          "        if (!BROKEN) note(this->names.harm(name->name(), scope,\n"),
-        (BODY, "      unsupported(\"a static call through a class with lifetimes\");",
-         "      if (!BROKEN) unsupported(\"a static call through a class with lifetimes\");")]),
+        # The former unsupported fallback is gone; the two scope edits above
+        # still remove the class lifetime facts on the current checker.
+        ]),
     ("what is destroyed below many levels is taken for nothing", [
         ("src/compiler/regions/types.cpp", "    if (into.tooDeep || into.depth >= depthLimit) {\n",
          "    if (into.tooDeep || into.depth >= depthLimit) {\n      if (BROKEN) return;\n")]),
@@ -194,25 +195,31 @@ def broken(tree: Path, breaks: list[Break], strict: bool = False) -> tuple[dict[
     texts: dict[str, str] = {}
     missing = set()
 
+    multiplicities = {
+        ("a callee without a body stores nothing", "        shape.input[region - 1] = true;"): 2,
+        ("written: `static` is an ordinary lifetime", "return number == staticRegion ? staticRegion : positions[number - 1];"): 3,
+    }
+
     def text(path: str) -> str:
         return texts.get(path) or (tree / path).read_text(encoding="utf-8")
 
     # Those of `OWN` keep their anchors, which the others may need as well.
     for number, item in sorted(enumerate(breaks, 1), key=lambda entry: entry[0] <= len(breaks) - len(OWN)):
-        if any((text(path).count(anchor) != 1 if strict else anchor not in text(path)) for path, anchor, _ in item.edits):
+        if any((text(path).count(anchor) != multiplicities.get((item.name, anchor), 1) if strict else anchor not in text(path)) for path, anchor, _ in item.edits):
             missing.add(number)
             continue
         for path, anchor, replacement in item.edits:
             texts[path] = text(path).replace(
-                anchor, replacement.replace("BROKEN", f"regionBroken({number})"), 1)
-    if RUN_ONCE not in text(CHECK):
+                anchor, replacement.replace("BROKEN", f"regionBroken({number})"), multiplicities.get((item.name, anchor), 1))
+    anchor = re.search(r"^([ \t]+)report = checkRegions\(hir, mir, schemes(?:, asks\(\"records\"\))?\);\n", text(CHECK), re.M)
+    if not anchor:
         raise SystemExit(f"error: {CHECK} no longer runs the check where this script expects it")
-    changed = text(CHECK).replace(
-        RUN_ONCE, "    tryRegionBreaks(hir, mir, schemes);\n" + RUN_ONCE, 1)
-    # The function that runs the check. What it returns differs between versions.
-    start = re.search(r"^(?:static )?[\w:<>, ]+ printRegionCheck\(", changed, re.M).start()
-    texts[CHECK] = (changed[:start] + "} // namespace lang\n" + RUN_ALL + "namespace lang {\n"
-                    + changed[start:])
+    changed = text(CHECK)[:anchor.start()] + anchor[1] + "tryRegionBreaks(hir, mir, schemes);\n" + text(CHECK)[anchor.start():]
+    # Declare/define the harness before every caller, including BuildRegionCheck::State.
+    start = changed.find("namespace lang {")
+    if start < 0:  # minimal standalone fixtures
+        start = 0
+    texts[CHECK] = changed[:start] + RUN_ALL + changed[start:]
     return {path: PRELUDE + changed for path, changed in texts.items()}, missing
 
 
@@ -324,6 +331,8 @@ class Harness:
             return kind != program.expect
         rust = judge_rust(re.sub(r"\W", "-", program.name), program.case and
                           model.render(program.case).rust, self.tools)
+        if self.strict and rust.kind not in (ACCEPT, REJECT):
+            return True  # unknown Rust evidence cannot establish a correct baseline
         return outcome(Verdict(kind), rust) in (UNSOUND, STRICT, RELATION)
 
     def accepts_wrong(self, program: Program, before: region_check.Report, now: region_check.Report) -> str:

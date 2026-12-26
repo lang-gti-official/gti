@@ -47,6 +47,7 @@ class Rejection:
     file: str
     line: int | None
     body: str = ""
+    column: int = 0
 
 
 @dataclass
@@ -89,7 +90,10 @@ def refusal(output: str) -> str:
 
 
 def _numbers(line: str) -> dict[str, str]:
-    return dict(re.findall(r"(\S+)=(\S+)", line))
+    pairs = re.findall(r"(\S+)=(\S+)", line)
+    if len(dict(pairs)) != len(pairs):
+        raise NotJudged("repeated report field")
+    return dict(pairs)
 
 
 def _count(numbers: dict[str, str], name: str) -> int:
@@ -143,8 +147,8 @@ def read(output: str) -> Report:
             if not place.get("kind") or not place.get("function"):
                 raise NotJudged(f"unreadable: {line}")
             report.rejections.append(Rejection(place["kind"], place["function"],
-                                               place.get("file", ""),
-                                               _count(place, "line") or None, current_body))
+                                               (re.search(r" file=(.*)$", line)[1] if " file=" in line else ""),
+                                               _count(place, "line") or None, current_body, int(place.get("column", "0"))))
         if line.startswith("region-check proof:"):
             proof = _numbers(line)
             address = f"{_count(proof, 'body-kind')} {_count(proof, 'body-owner')}"
@@ -168,7 +172,7 @@ def read(output: str) -> Report:
         candidates = [address for address, (name, verdict) in report.bodies.items()
                       if name.replace(" ", "-") == rejection.function and verdict == "rejected"]
         body = rejection.body if rejection.body in candidates else candidates[0] if len(candidates) == 1 else ""
-        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body))
+        rejections.append(Rejection(rejection.kind, rejection.function, rejection.file, rejection.line, body, rejection.column))
     report.rejections = rejections
     if report.proofs and report.proofs.keys() != report.bodies.keys():
         raise NotJudged("body proof identities do not cover the listed bodies")

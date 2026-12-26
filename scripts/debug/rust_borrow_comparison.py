@@ -91,6 +91,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
 from debug import region_check
+from debug.rust_borrow_model import shapes
 from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
 from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, Case,
                                      beside_unsafe, cases, find_route, group_of, parse_key,
@@ -234,6 +235,10 @@ class Result:
     new_beside: Verdict | None = None
     # Why the Rust program seems to have more than one fault.
     second_fault: str = ""
+    approximate: str = ""
+    gti_sha256: str = ""
+    rust_sha256: str = ""
+    execution: dict[str, dict] = field(default_factory=dict)
 
     def blamed_as(self, how: str) -> list[str]:
         """The functions with rustc's errors that `blame` finds to be `how` in a program that is not judged.
@@ -594,6 +599,9 @@ class Tools:
     recorded: dict[str, Verdict] | None = None
     # Where to keep them, if this machine is that other one.
     asked: dict[str, Verdict] | None = None
+    execute_accepted: bool = False
+    library: str = ""
+    new_library: str = ""
 
 
 # The variables whose end the memory check has to be told about.
@@ -650,12 +658,12 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
     """What today's checker says and, if there is one, the new one."""
     file, mir = tools.work / f"{name}.gti", tools.work / f"{name}.mir"
     file.write_text(source, encoding="utf-8")
-    gti = classify_gti(*invoke([tools.compiler, file.name, "--emit-mir", "-o", os.devnull],
+    gti = classify_gti(*invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *([f"GTI_STDLIB_PATH={tools.library}"] if tools.library else []), tools.compiler, file.name, "--emit-mir", "-o", os.devnull],
                                tools.work))
     if not tools.new:
         return gti, None
     def ask(words: str) -> tuple[int, str]:
-        return invoke(["/usr/bin/env", region_check.ENVIRONMENT + words, tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
+        return invoke(["/usr/bin/env", region_check.ENVIRONMENT + words, *([f"GTI_STDLIB_PATH={tools.new_library}"] if tools.new_library else []), tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
 
     # `past-refusals` makes the check an analysis of its own. The verdict is that of the build's.
     status, output = ask(",beside-errors")
@@ -702,7 +710,19 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
     if linked := find_route(case.route).linked:
         whole, runs_file = render(case, route=linked).gti, work / f"{name}-linked.gti"
         runs_file.write_text(whole, encoding="utf-8")
-    if result.outcome == UNSOUND:
+    result.approximate = shapes().get(shape_of(case), "")
+    result.gti_sha256, result.rust_sha256 = digest(program.gti), digest(program.rust)
+    if tools.execute_accepted:
+        for label, compiler, library, verdict in (("previous", tools.compiler, tools.library, gti), ("candidate", tools.new, tools.new_library, new)):
+            if not compiler or not verdict or verdict.kind != ACCEPT:
+                continue
+            binary = work / f"{name}-{label}-O0"
+            status, output = invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK", *([f"GTI_STDLIB_PATH={library}"] if library else []), compiler,
+                                     runs_file.name, "-O0", "-o", str(binary)], work)
+            result.execution[label] = {"build_status": status, "run_status": invoke([str(binary)], work)[0] if status == 0 and binary.exists() else None,
+                                       "message": output[-1000:]}
+            binary.unlink(missing_ok=True)
+    if result.outcome == UNSOUND and not tools.execute_accepted:
         for level in ("-O0", "-O3"):
             binary = work / f"{name}{level}"
             status, output = invoke([tools.compiler, runs_file.name, level, "-o", str(binary)],
@@ -1404,6 +1424,8 @@ def run(args: argparse.Namespace) -> int:
         work = keep or Path(temporary)
         tools = Tools(compiler, rustc, work, str(Path(args.new).resolve()) if args.new else "",
                       MemoryCheck(compiler, clang, work, invoke) if clang else None, recorded)
+        tools.execute_accepted = getattr(args, "execute_accepted", False)
+        tools.library, tools.new_library = getattr(args, "library", "") or "", getattr(args, "new_library", "") or ""
         checked = set(selected) if args.memory == "all" else sample(selected)
         listed = load_reviewed(REVIEWED) if REVIEWED.exists() else []
         over = expired(listed, tools)
@@ -1618,6 +1640,9 @@ def main() -> int:
     runner.add_argument("--rustc", default="rustc")
     runner.add_argument("--rust-verdicts", metavar="FILE",
                         help="use the verdicts that `rustc FILE` wrote instead of rustc")
+    runner.add_argument("--execute-accepted", action="store_true", help="build and run every exactly accepted case on both compilers at O0")
+    runner.add_argument("--library", help="previous compiler standard library")
+    runner.add_argument("--new-library", help="candidate standard library")
     runner.add_argument("--new", help="a gti with RFC 0021's checker; it is reported separately")
     runner.add_argument("--memory", choices=("sample", "all", "none"), default="sample",
                         help="which accepted programs run under AddressSanitizer")

@@ -219,7 +219,7 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         shutil.copytree(library, copy)
         source = (copy / file).read_text(encoding="utf-8")
         (copy / file).write_text(source + "\nint main() { return 0; }\n", encoding="utf-8")
-        status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},second", f"GTI_STDLIB_PATH={copy}", str(compiler),
+        status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},second,records", f"GTI_STDLIB_PATH={copy}", str(compiler),
                                  str(copy / file), "--execution-profile", "concurrent", "--emit-mir", "-o", str(mir)], copy, 120)
         text = mir.read_text(encoding="utf-8") if status == 0 else ""
     run.status = status
@@ -235,16 +235,15 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
     except region_check.NotJudged as reason:
         run.problem = str(reason)
         return run
-    declared = {}
-    for kind, number in (("function", 3), ("constructor", 4), ("destructor", 5)):
-        for instance, declaration in re.findall(rf"^{kind} @(\d+) (?:.*? )?declaration=(\d+) ", text, re.M):
-            declared[f"{number} {instance}"] = declaration
-    judged: dict[str, set[str]] = {}
-    for address, (name, _) in report.bodies.items():
-        judged.setdefault(of_report(name), set()).add(declared.get(address, address))
-    wanted = Counter(f.key for f in scan(source).functions if not f.generic)
-    run.wanted = sum(wanted.values())
-    run.missing = {name: [number, len(judged.get(name, ()))] for name, number in wanted.items() if len(judged.get(name, ())) < number}
+    # Match actual declaration sites from this source, not a same-named
+    # imported helper or another overload. Positions are source byte offsets.
+    locations = {int(position) for position in re.findall(
+        rf"^region-check record: (?:accepted|rejected|unsupported) .*? \({re.escape(str(copy / file))}:(\d+)\) row=", output, re.M)}
+    functions = [function for function in scan(source).functions if not function.generic]
+    run.wanted = len(functions)
+    wanted = Counter(function.key for function in functions)
+    judged = Counter(function.key for function in functions if any(function.start <= position <= function.end for position in locations))
+    run.missing = {name: [count, judged[name]] for name, count in wanted.items() if judged[name] < count}
     run.open = _open(output)
     return run
 
@@ -309,9 +308,8 @@ def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
         for name, why in run.open.items():
             result.open.setdefault(name, why)
     places = {(file, int(position)): False for run in used for file, position in (p.rsplit(":", 1) for p in run.places)}
-    for run in used:
-        if run.name.endswith("_borrowed.gti"):
-            places.update({(p.rsplit(":", 1)[0], int(p.rsplit(":", 1)[1])): True for p in run.places})
+    # A fixture name is not semantic evidence that an instantiated type carries
+    # a lifetime. Keep these uses unverified until the report supplies slot facts.
     generic = exported = 0
     for file in files:
         found = scan((library / file).read_text(encoding="utf-8"))
