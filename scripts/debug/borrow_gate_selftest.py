@@ -90,6 +90,98 @@ class Library(unittest.TestCase):
         self.assertEqual([(f.key, f.generic, f.exported) for f in found.functions],
                          [("one", False, True), ("two", True, False), ("Box::get", True, False), ("Box::operator", True, False), ("Box::destructor", True, False)])
 
+    def argument_run(self, file, offset, *, borrowed="1", complete="yes", verdict="accepted",
+                     fixture="ordinary.gti", qualifier="aa", instance="33", extra=None):
+        run = borrow_library_bodies.Run(fixture, compilation="aa")
+        run.report = gate.region_check.Report(True, {"accepted": 0, "rejected": 0, "unsupported": 0})
+        run.report.bodies["3 1"] = ("same", verdict)
+        run.report.proofs["3 1"] = qualifier
+        facts = {"file": str(file).encode().hex(), "offset": str(offset), "instance": instance,
+                 "constant": "no", "omitted": "no", "coverage": "judged",
+                 "generic-arguments": "1", "lifetime-arguments": borrowed, "arguments-complete": complete}
+        if extra:
+            facts.update(extra)
+        run.report.instances["3 1"] = facts
+        return run
+
+    def test_actual_generic_arguments_ignore_fixture_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library = Path(folder)
+            source = "export int same<T>(T value) { return 0; }"
+            (library / "a.gti").write_text(source)
+            for borrowed, fixture, expected in (("1", "plain.gti", 0), ("0", "named_borrowed.gti", 1)):
+                run = self.argument_run(library / "a.gti", source.index("same"), borrowed=borrowed, fixture=fixture)
+                result = borrow_library_bodies.Result({})
+                self.assertEqual(borrow_library_bodies.count_generics(result, library, ["a.gti"], [run]), (1, 1))
+                self.assertEqual(result.unborrowed.total(), expected)
+                self.assertFalse(result.unused or result.problems)
+
+    def test_argument_evidence_does_not_manufacture_a_judgment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library = Path(folder)
+            source = "export int same<T>(T value) { return 0; }"
+            (library / "a.gti").write_text(source)
+            for options in ({"verdict": "unsupported"}, {"qualifier": "bb"}, {"instance": "-"}):
+                run = self.argument_run(library / "a.gti", source.index("same"), **options)
+                result = borrow_library_bodies.Result({})
+                borrow_library_bodies.count_generics(result, library, ["a.gti"], [run])
+                self.assertEqual(result.generic_unjudged.total(), 1)
+                self.assertEqual(result.unused.total(), 0)
+                self.assertTrue(result.problems)
+
+    def test_argument_coverage_requires_the_complete_qualified_proof_inventory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library = Path(folder)
+            source = "export int same<T>(T value) { return 0; }"
+            (library / "a.gti").write_text(source)
+            run = self.argument_run(library / "a.gti", source.index("same"))
+            run.report.bodies["3 2"] = ("other", "accepted")
+            result = borrow_library_bodies.Result({})
+            borrow_library_bodies.count_generics(result, library, ["a.gti"], [run])
+            self.assertEqual(result.generic_unjudged.total(), 1)
+            self.assertFalse(result.unused)
+            self.assertTrue(result.problems)
+
+    def test_missing_argument_facts_remain_unknown_even_beside_positive_instance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library = Path(folder)
+            source = "export int same<T>(T value) { return 0; }"
+            (library / "a.gti").write_text(source)
+            positive = self.argument_run(library / "a.gti", source.index("same"))
+            for missing in (True, False):
+                unknown = self.argument_run(library / "a.gti", source.index("same"), complete="no")
+                if missing:
+                    for key in ("generic-arguments", "lifetime-arguments", "arguments-complete"):
+                        unknown.report.instances["3 1"].pop(key)
+                result = borrow_library_bodies.Result({})
+                borrow_library_bodies.count_generics(result, library, ["a.gti"], [positive, unknown])
+                self.assertEqual(result.unknown_arguments.total(), 1)
+                self.assertFalse(result.unborrowed or result.unused)
+                self.assertTrue(result.problems)
+
+    def test_argument_locations_are_exact_utf8_bytes_and_overload_specific(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library = Path(folder)
+            source = "// ééé\nexport int same<T>(T value) { return 0; }\nexport int same<T>(T value, int n) { return n; }"
+            (library / "a.gti").write_text(source)
+            offset = len(source[:source.rindex("same")].encode())
+            run = self.argument_run(library / "a.gti", offset)
+            unrelated = self.argument_run(library.parent / "other" / "a.gti", 20)
+            result = borrow_library_bodies.Result({})
+            self.assertEqual(borrow_library_bodies.count_generics(result, library, ["a.gti"], [run, unrelated]), (2, 2))
+            self.assertEqual(result.unused.total(), 1)
+            self.assertFalse(result.unborrowed or result.unknown_arguments)
+
+    def test_generic_argument_metadata_is_fail_closed(self):
+        parse = gate.region_check.generic_arguments
+        self.assertIsNone(parse({}))
+        for facts in ({"generic-arguments": "1"},
+                      {"generic-arguments": "1", "lifetime-arguments": "2", "arguments-complete": "yes"},
+                      {"generic-arguments": "-1", "lifetime-arguments": "0", "arguments-complete": "yes"},
+                      {"generic-arguments": "1", "lifetime-arguments": "0", "arguments-complete": "maybe"}):
+            with self.assertRaises(gate.region_check.NotJudged):
+                parse(facts)
+
     def test_what_is_missing_or_no_longer_true_is_a_problem(self):
         listed = {"open": [{"why": "unsupported: x", "functions": ["a", "b"]}], "unjudged": [{"why": "a macro", "functions": {"f: m": 1}}],
                   "unused": [], "unborrowed": [{"why": borrow_library_bodies.NO_REASON, "functions": {"f: n": 1}}]}

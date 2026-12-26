@@ -5,6 +5,7 @@
 #include "gti/instance_identities.h"
 #include "gti/region_check.h"
 #include "gti/semantic_model.h"
+#include "regions/types.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 
 namespace lang {
 namespace {
@@ -73,8 +75,11 @@ std::string complaints(const RegionBodyReport &body) {
     add(error.message);
     place(error.source);
     place(error.borrow);
-    for (const std::string &step : error.path)
-      add(step);
+    for (const RegionCheckStep &step : error.path) {
+      add(step.what);
+      add(std::to_string(step.instruction));
+      place(step.source);
+    }
   }
   for (const auto &[reason, count] : body.unsupported)
     add(reason + " x" + std::to_string(count));
@@ -177,25 +182,191 @@ private:
   }
 };
 
+// Identity in a constant evaluation is local to the same semantic model.
+// A name or a declaration alone conflates generic instances. Match every
+// component that HirConstantInstances::Instance::sameBody compares.
+class Evaluated {
+public:
+  Evaluated(const HirProgram &hir, const HirConstantInstances *constants)
+      : hir(hir) {
+    if (constants)
+      for (const auto &one : constants->all())
+        std::visit([&](const auto *source) { bySource.emplace(source, &one); },
+                   one.source);
+  }
+
+  bool contains(MirBodyAddress address) const {
+    if (bySource.empty())
+      return false;
+    const auto ownerOf = [&](std::size_t id) {
+      return id && id <= hir.classInstances().size()
+                 ? hir.classInstances()[id - 1].type
+                 : SemanticType(SemanticType::Unknown);
+    };
+    const auto known = [&](const auto *row, SemanticType owner) {
+      if (!row || !row->source)
+        return false;
+      const auto [first, last] = bySource.equal_range(row->source);
+      if (first == last)
+        return false;
+      HirConstantInstances::Instance wanted{.source = row->source,
+                                            .owner = owner};
+      if constexpr (requires {
+                      row->bodyOmitted;
+                      row->typeArguments;
+                      row->valueArguments;
+                    }) {
+        wanted.types = row->typeArguments;
+        wanted.values = row->valueArguments;
+      }
+      return std::any_of(first, last, [&](const auto &pair) {
+        return pair.second->sameBody(wanted);
+      });
+    };
+    switch (address.kind) {
+    case MirBodyKind::FieldInitializers:
+      return address.owner && address.owner <= hir.classInstances().size() &&
+             known(&hir.classInstances()[address.owner - 1],
+                   ownerOf(address.owner));
+    case MirBodyKind::Function: {
+      const auto *row = hir.findFunctionInstance(address.owner);
+      return row && known(row, ownerOf(row->owner.value_or(0)));
+    }
+    case MirBodyKind::Constructor: {
+      const auto *row = hir.findConstructorInstance(address.owner);
+      return row && known(row, ownerOf(row->owner));
+    }
+    case MirBodyKind::Destructor: {
+      const auto *row = hir.findDestructorInstance(address.owner);
+      return row && known(row, ownerOf(row->owner));
+    }
+    case MirBodyKind::Lambda:
+    case MirBodyKind::StaticFieldInitializers:
+    case MirBodyKind::ThreadLocalInitializer:
+    case MirBodyKind::Module:
+    case MirBodyKind::HostedStartup:
+      return false;
+    }
+    return false;
+  }
+
+private:
+  const HirProgram &hir;
+  std::unordered_multimap<const void *, const HirConstantInstances::Instance *>
+      bySource;
+};
+
+// Count only actual substitutions, never a function's parameter types or its
+// name. Methods and special members also instantiate their enclosing class.
+RegionCheckReport::Name::GenericArguments
+argumentCoverage(const HirProgram &hir, MirBodyAddress address,
+                 regions::TypeTable &types) {
+  RegionCheckReport::Name::GenericArguments result;
+  std::optional<HirClassInstanceId> owner;
+  const std::vector<SemanticType> *arguments = nullptr;
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    if (const auto *row = hir.findFunctionInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Constructor:
+    if (const auto *row = hir.findConstructorInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Destructor:
+    if (const auto *row = hir.findDestructorInstance(address.owner))
+      owner = row->owner;
+    else
+      result.complete = false;
+    break;
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    owner = address.owner;
+    break;
+  case MirBodyKind::Lambda:
+    // Captures and signature types are not generic argument substitutions.
+    result.complete = false;
+    break;
+  default:
+    break;
+  }
+  const auto count = [&](const std::vector<SemanticType> &arguments) {
+    for (const auto &argument : arguments) {
+      ++result.count;
+      bool complete = true;
+      types.setReport([&](std::string) { complete = false; });
+      const auto slots = types.slots(argument);
+      types.setReport({});
+      result.complete = result.complete && complete;
+      if (complete && slots != 0)
+        ++result.withLifetimes;
+    }
+  };
+  if (arguments)
+    count(*arguments);
+  if (owner) {
+    const auto &classes = hir.classInstances();
+    if (*owner != 0 && *owner <= classes.size() &&
+        classes[*owner - 1].id == *owner)
+      count(classes[*owner - 1].typeArguments);
+    else
+      result.complete = false;
+  }
+  return result;
+}
+
 } // namespace
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
-                        const RegionSchemeProvider &schemes,
-                        RegionCheckReport &report) {
+                        RegionSchemeProvider &schemes,
+                        RegionCheckReport &report,
+                        bool collectGenericArguments) {
   const BodyNames names(hir, schemes.instanceIdentities(hir));
+  const Evaluated evaluated(hir, schemes.constantInstances());
+  std::optional<regions::TypeTable> argumentTypes;
+  if (collectGenericArguments)
+    argumentTypes.emplace(mir, schemes);
   std::set<std::pair<MirBodyKind, std::size_t>> judged;
   for (const RegionBodyReport &body : report.bodies)
     judged.emplace(body.address.kind, body.address.owner);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(mir)) {
-    report.names[{address.kind, address.owner}] = {
-        names.instance(address),
-        names.written(address) ? names.declaration(address) : ""};
-    if (judged.contains({address.kind, address.owner}))
+    using Coverage = RegionCheckReport::Name::Coverage;
+    auto &entry = report.names[{address.kind, address.owner}];
+    entry = {names.instance(address),
+             names.written(address) ? names.declaration(address) : "",
+             regionDeclaration(hir, address), evaluated.contains(address),
+             omitted(hir, address)};
+    if (argumentTypes)
+      entry.genericArguments = argumentCoverage(hir, address, *argumentTypes);
+    if (judged.contains({address.kind, address.owner})) {
+      entry.coverage = Coverage::Judged;
       continue;
+    }
     const MirBody *body = findMirBody(mir, address);
-    (body && !hasCode(*body) && !omitted(hir, address) ? report.settled
-                                                       : report.unjudged)
-        .push_back(address);
+    const bool empty = body && !hasCode(*body) && !entry.omitted;
+    (empty ? report.settled : report.unjudged).push_back(address);
+    const auto external = [](const auto *instance) {
+      return instance && instance->definitionKind != MirDefinitionKind::Source;
+    };
+    if (entry.omitted)
+      entry.coverage = Coverage::Omitted;
+    else if (address.kind == MirBodyKind::HostedStartup)
+      entry.coverage = Coverage::Startup;
+    else if ((address.kind == MirBodyKind::Function &&
+              external(mir.findFunctionInstance(address.owner))) ||
+             (address.kind == MirBodyKind::Constructor &&
+              external(mir.findConstructorInstance(address.owner))) ||
+             (address.kind == MirBodyKind::Destructor &&
+              external(mir.findDestructorInstance(address.owner))))
+      entry.coverage = Coverage::External;
+    else if (empty)
+      entry.coverage = Coverage::Empty;
   }
 }
 
@@ -209,7 +380,8 @@ std::set<std::string> accountedRegionBodies(const RegionCheckReport *report) {
     const auto name = report->names.find({address.kind, address.owner});
     if (name == report->names.end())
       return;
-    const auto &[instance, declaration] = name->second;
+    const auto &instance = name->second.instance;
+    const auto &declaration = name->second.declaration;
     if (!instance.empty()) {
       if (accounted)
         found.insert(instance);
