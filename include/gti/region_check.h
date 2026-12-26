@@ -186,6 +186,10 @@ accountedRegionBodies(const RegionCheckReport *report);
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Only a successful build's own analysis can publish reusable rows. A
+// diagnostic or second analysis can still report the exact same evidence.
+enum class RegionRecordMode { Disabled, CompareOnly, Store };
+
 // Enters the rows of `report` in the program of `result`, which may number its
 // instances differently, and lists them, one line for each body that has a name
 // of its own:
@@ -201,7 +205,7 @@ formatLinkedBodies(const FrontendResult &built,
 // lists the bodies it lacks, with the row that came with each.
 [[nodiscard]] std::string recordRegionRows(FrontendResult &result,
                                            const RegionCheckReport &report,
-                                           bool part);
+                                           bool part, RegionRecordMode mode);
 
 // Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
 // An empty value, `0` and `off` mean no check and remove the variable, so that
@@ -219,9 +223,9 @@ formatLinkedBodies(const FrontendResult &built,
 // and prints both, so that they can be compared with a check of everything.
 // Its cache has keys of its own. The verdicts of a build still come from a
 // check of the whole program.
-[[nodiscard]] bool regionRecordsRequested();
+[[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "1";
+inline constexpr std::string_view regionRulesVersion = "6-returned-signatures";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

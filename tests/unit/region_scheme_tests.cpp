@@ -420,6 +420,23 @@ int main() { return 0; }
   return failures;
 }
 
+// Test the operation itself before using it in a fixed point. An operation
+// that forgets an earlier constraint could otherwise run forever.
+GTI_UNIT_TEST(region_algebra_variance_join) {
+  using V = lang::RegionVariance;
+  constexpr V values[]{V::Unused, V::Covariant, V::Contravariant, V::Invariant};
+  // Each direction is an independent constraint, so a join retains both.
+  for (unsigned left = 0; left != 4; ++left)
+    for (unsigned right = 0; right != 4; ++right)
+      if (lang::joinRegionVariance(values[left], values[right]) !=
+          values[left | right]) {
+        std::cerr << "incorrect variance join of " << left << " and " << right
+                  << '\n';
+        return 1;
+      }
+  return 0;
+}
+
 // A parameter that fields use in opposite directions allows no change, in
 // whatever order the fields come and however deep the uses are.
 GTI_UNIT_TEST(region_scheme_joined_variance) {
@@ -2652,6 +2669,59 @@ int main() {
       ++failures;
       std::cerr << what << ": " << (at == found.end() ? "missing" : at->second)
                 << ", expected " << expected << '\n';
+    }
+  }
+  return failures;
+}
+
+// Signature-only parameter occurrences propagate through aliases, bases and
+// nested holders; an opaque polymorphic parameter is not positive evidence.
+GTI_UNIT_TEST(region_scheme_signature_occurrences) {
+  std::map<std::string, std::pair<bool, bool>> found;
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.functional;
+import std.memory;
+struct Call<T> { std::function_ptr<int(T)> target; };
+struct Alias<T> { using Callback = std::function_ptr<int(T)>; Callback target; };
+struct Nested<T> { Call<T> target; };
+struct Derived<T> : public Call<T> {};
+struct Mixed<T> { Call<T> target; T value; };
+struct Pattern<int(T)> { T value; };
+struct Unused<T> { int value = 0; };
+interface Opaque<T> { void take(T value); };
+struct Indirect<T> { std::unique_ptr<Opaque<T>> target; };
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        for (const SchemeOwner &owner :
+             semantics.regionSchemeOwners(program.sourceGraph.entryUnit())) {
+          if (owner.kind != SchemeOwner::Kind::Class)
+            continue;
+          const auto *type = semantics.model().findClassType(owner.id);
+          if (!type)
+            continue;
+          const auto &parameters = semantics.regionScheme(owner).typeParameters;
+          if (parameters.size() == 1)
+            found[type->qualifiedName] = {parameters.front().signature,
+                                          parameters.front().held};
+        }
+      });
+  for (const auto &[name, expected] :
+       std::map<std::string, std::pair<bool, bool>>{
+           {"Call", {true, false}},
+           {"Alias", {true, false}},
+           {"Nested", {true, false}},
+           {"Derived", {true, false}},
+           {"Mixed", {true, true}},
+           {"Pattern", {true, true}},
+           {"Unused", {false, false}},
+           {"Opaque", {false, false}},
+           {"Indirect", {false, false}}}) {
+    if (!found.contains(name) || found.at(name) != expected) {
+      ++failures;
+      std::cerr << "wrong signature occurrence: " << name << '\n';
     }
   }
   return failures;

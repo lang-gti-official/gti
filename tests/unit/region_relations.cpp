@@ -214,9 +214,19 @@ GTI_UNIT_TEST(region_relations_rows) {
          "a row with another numbering was used");
   expect(!regionRelationsForCall(&row, numbering, 2),
          "a row that names a missing position was used");
-  // Without a lifetime there is nothing that a body could relate.
-  expect(regionRelationsForCall(nullptr, "", 0) == RegionRelationPairs{},
-         "a signature without lifetimes needs a row");
+  // No positions and a checked empty set differ from a missing judgment.
+  const auto closed = determinedRegionRelations("no positions", {});
+  expect(regionRelationsForCall(&closed, "no positions", 0) ==
+             RegionRelationPairs{},
+         "a checked body without lifetimes lost its row");
+  expect(!regionRelationsForCall(nullptr, "no positions", 0),
+         "a missing body with no positions was trusted");
+  expect(!regionRelationsForCall(&unknown, "no positions", 0),
+         "an undetermined body with no positions was trusted");
+  expect(!regionRelationsForCall(&closed, "another signature", 0),
+         "a body with no positions used a different signature");
+  expect(!regionRelationsForCall(&row, numbering, 0),
+         "a body with no positions used a row that refers to one");
   return failures;
 }
 
@@ -432,6 +442,61 @@ int main() {
   changed.positions = determinedRegionRelations(numbering, {}).positions;
   check("numbered another way", changed, Unsupported, Unsupported);
   check("undetermined", {}, Unsupported, Unsupported);
+  return failures;
+}
+
+// LC-10 also applies to a bound package function that takes and returns int.
+GTI_UNIT_TEST(region_check_closed_callee) {
+  const auto root = gti_test::temporaryDirectory();
+  const Producer producer(root);
+  int failures = 0;
+  const auto run = [&](const char *what, const PackageRelations *rows,
+                       RegionVerdict expected) {
+    std::shared_ptr<CheckedPackageEntries> entries;
+    if (rows) {
+      entries = std::make_shared<CheckedPackageEntries>(*producer.entries);
+      entries->symbols = {producer.tagged};
+      entries->relations = *rows;
+    }
+    RegionRelations checked;
+    bool judged = false;
+    (void)analyze(
+        root, entries,
+        [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+            const MirProgram &mir) {
+          const auto *tagged = function(hir, "tagged");
+          if (!tagged ||
+              bool(mir.checkedPackageDefinition(tagged->id)) != bool(entries)) {
+            std::cerr << what << ": unexpected package binding\n";
+            ++failures;
+            return;
+          }
+          for (const auto &body : checkRegions(hir, mir, schemes).bodies) {
+            if (body.name == "tagged")
+              checked = body.row;
+            if (body.name == "main" && body.verdict == expected)
+              judged = true;
+          }
+        },
+        application, false);
+    if (!judged) {
+      std::cerr << what << ": unexpected verdict for the caller\n";
+      ++failures;
+    }
+    return checked;
+  };
+  using enum RegionVerdict;
+  const auto row = run("source", nullptr, Accepted);
+  if (!row.determined || !row.pairs.empty())
+    return failures + 1;
+  PackageRelations rows;
+  run("missing", &rows, Unsupported);
+  rows[producer.tagged] = {};
+  run("undetermined", &rows, Unsupported);
+  rows[producer.tagged] = determinedRegionRelations(numbering, {});
+  run("other signature", &rows, Unsupported);
+  rows[producer.tagged] = row;
+  run("checked", &rows, Accepted);
   return failures;
 }
 
