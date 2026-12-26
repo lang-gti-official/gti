@@ -1,0 +1,30 @@
+// An instance reports a target that may hold no object for its operator=, once.
+//@ check-fail
+import std.memory;
+import std.utility;
+
+mut int calls = 0;
+mut int destroyed = 0;
+class ByReference {
+public:
+  mut int value;
+  ByReference(int value) : value(value) {}
+  ~ByReference() { destroyed = destroyed + this.value; }
+  void operator=(int other) mut { this.value = other; }
+  void operator=(ByReference& other) mut {
+    calls = calls + 1;
+    this.value = other.value;
+  }
+};
+void sink<std::movable T>(T value) {}
+
+T one_branch_generic<std::movable T>(T first, T second, bool gone) {
+  mut T held = std::move(first);
+  if (gone) { sink(std::move(held)); }
+  held = std::move(second);  //~ ERROR GTI-S2018
+  return held;
+}
+int main() {
+  ByReference made = one_branch_generic(ByReference(1), ByReference(2), true);
+  return made.value;
+}

@@ -1,0 +1,50 @@
+// A getter returns a stored string_view that holds literal text, and the call
+// that uses the text takes it by reference, as `std::println` does (#1531).
+//@ run-pass
+import std.format;
+import std.string;
+import std.string_view;
+
+int size(std::string_view& text) { return int(text.size()); }
+
+class Keep {
+public:
+  mut std::string_view text;
+  Keep(std::string_view text) : text(text) {}
+  std::string_view get() { return this.text; }
+  std::string_view start() { return this.text.substr(0, 2); }
+  void set(std::string_view text) mut { this.text = text; }
+};
+
+// The text of `get` is the literal, the text of `mine` is the object's own.
+class Both {
+  std::string own;
+  std::string_view text;
+
+public:
+  Both(std::string_view text) : own(std::string("own text")), text(text) {}
+  std::string_view get() { return this.text; }
+  std::string_view mine() { return this.own.view(); }
+};
+
+class Outer {
+public:
+  Keep keep;
+  Outer(Keep keep) : keep(keep) {}
+};
+
+int main() {
+  mut Keep keep{"abcd"};
+  std::string start = std::string(keep.start());
+  if (size(keep.get()) != 4 || size(Keep("abc").get()) != 3) { return 1; }
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; ++i) { sum += size(keep.get()); }
+  if (sum != 12) { return 2; }
+  Both both{"abc"};
+  if (size(both.get()) != 3 || size(both.mine()) != 8) { return 3; }
+  if (size(Outer(Keep("abcde")).keep.get()) != 5) { return 4; }
+  std::string_view before = keep.get();
+  keep.set("xy");
+  std::println("{} {} {}", before, start, keep.get());
+  return 0;
+}

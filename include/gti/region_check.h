@@ -207,11 +207,11 @@ void printUncompiledBuildScript(const std::filesystem::path &script);
 
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the
-// report to standard error. `all` lists accepted bodies too; `beside-errors`
-// and `all,beside-errors` also show what formatRegionCheck adds for them.
-// `past-refusals` and `all,past-refusals` overlook the lifetime errors that
-// this check replaces, GTI-S2017, GTI-S2045 and GTI-S2127, and print what
-// formatPastRefusal says when there was one.
+// report to standard error. The value is a list of words with commas. `all`
+// lists accepted bodies too, and `beside-errors` also shows what
+// formatRegionCheck adds for them. `past-refusals` overlooks the lifetime
+// errors that this check replaces, GTI-S2017, GTI-S2045 and GTI-S2127, and
+// prints what formatPastRefusal says when there was one.
 // Nothing is shared with the caller's analysis, so its result cannot change.
 // Returns the bodies it accounts for. Without the variable this does nothing.
 std::optional<std::set<std::string>> printRegionCheck(
@@ -220,7 +220,10 @@ std::optional<std::set<std::string>> printRegionCheck(
 
 // The text of the last program `printRegionCheck` checked, printed by
 // `MirPrinter` without the check. `--emit-mir` writes it when today's checker
-// rejects the program. Empty without the variable, and without MIR.
+// rejects the program. Empty without the variable, without MIR, and unless
+// `keepCheckedMir` was called before: the text of a large program needs
+// gigabytes.
+void keepCheckedMir();
 [[nodiscard]] std::string checkedMirText();
 
 } // namespace lang

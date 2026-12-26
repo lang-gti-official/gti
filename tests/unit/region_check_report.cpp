@@ -4,9 +4,12 @@
 #include "unit_test.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,6 +98,37 @@ GTI_UNIT_TEST(region_check_past_refusals) {
     return 0;
   std::cerr << text;
   return 1;
+}
+
+// The analysis of an instance finds some of these errors. With one overlooked
+// the instances still count as lowered, and otherwise it stays an error.
+GTI_UNIT_TEST(region_check_overlooked_in_instance) {
+  const std::string source =
+      "class Field<T> { public: T item; Field(T item) : item(item) {} };\n"
+      "int first<lifetime a>(int&<a> x) { Field<int&<a>> f{x}; return 1; }\n"
+      "int main() { int n = 1; return first(n); }\n";
+  int failures = 0;
+  for (const bool overlooking : {false, true}) {
+    std::size_t overlooked = 0;
+    FrontendOptions options;
+    if (overlooking)
+      options.overlook = [&](const Diagnostic &error) {
+        overlooked += error.code == "GTI-S2017";
+        return error.code == "GTI-S2017";
+      };
+    const FrontendResult result = Frontend(options).analyze("main.gti", source);
+    const bool reported =
+        std::ranges::any_of(result.diagnostics, [](const Diagnostic &error) {
+          return error.code == "GTI-S2017";
+        });
+    if (result.hirValid != overlooking || reported == overlooking ||
+        (overlooked != 0) != overlooking) {
+      std::cerr << "overlooking=" << overlooking << " hir=" << result.hirValid
+                << " reported=" << reported << '\n';
+      ++failures;
+    }
+  }
+  return failures;
 }
 
 // An analysis that runs twice over the same syntax reports an error once. That
@@ -414,4 +448,150 @@ GTI_UNIT_TEST(region_check_shared_names) {
   report->bodies.erase(one);
   expect(" by-declaration=2 unaccounted=2\n", "one without a verdict");
   return failures;
+}
+
+// Only `--emit-mir` needs the text of the checked program, and that of a large
+// one takes gigabytes.
+GTI_UNIT_TEST(region_check_keeps_no_text) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  setenv("GTI_REGION_CHECK", "1", 1);
+  const auto run = [] {
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    printRegionCheck({}, [&](const FrontendOptions &options) {
+      return Frontend(options).analyze(
+          std::filesystem::current_path() / "text.gti",
+          "int main() { return 0; }", {root / "prelude.gti"}, {}, {root});
+    });
+    return checkedMirText().contains("main");
+  };
+  const bool kept = run();
+  keepCheckedMir();
+  const bool wanted = run();
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  if (kept)
+    std::cerr << "the text is kept for nobody\n";
+  if (!wanted)
+    std::cerr << "the text that was asked for is missing\n";
+  return int(kept) + int(!wanted);
+}
+
+// The analysis for the check looks at no more of the library's bodies than the
+// analysis of the build does. A plain check looks at all of them.
+GTI_UNIT_TEST(region_check_analyses_what_is_reached) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  setenv("GTI_REGION_CHECK", "1", 1);
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto run = [&](FrontendOptions options) {
+    FrontendWorkMetrics work;
+    options.workMetrics = &work;
+    const FrontendResult result = Frontend(options).analyze(
+        std::filesystem::current_path() / "reached.gti", R"(
+import std.vector;
+class Box<T> {
+public:
+  mut T value;
+  Box(T value) : value(value) {}
+  int uncalled() { return 1; }
+};
+int alone() { return Box<int>(1).value; }
+int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
+)",
+        {root / "prelude.gti"}, {}, {root});
+    if (!result.canGenerateCode())
+      throw std::runtime_error(result.diagnostics.empty()
+                                   ? "the program is not valid"
+                                   : result.diagnostics.front().message);
+    return std::pair{work.semanticDeferredBodies,
+                     work.semanticAnalyzedDeferredBodies};
+  };
+  int failures = 0;
+  for (const bool artifact : {true, false}) {
+    FrontendOptions options;
+    options.lowerLibraryReachableOnly = artifact;
+    std::pair<std::size_t, std::size_t> judged;
+    const auto bodies =
+        printRegionCheck(options, [&](const FrontendOptions &checked) {
+          judged = run(checked);
+          FrontendOptions own = checked;
+          own.workMetrics = nullptr;
+          return Frontend(own).analyze(
+              std::filesystem::current_path() / "text.gti",
+              "int main() { return 0; }", {root / "prelude.gti"}, {}, {root});
+        });
+    if (artifact)
+      options.trustedBodies = TrustedBodyAnalysis::Reachable;
+    const auto built = run(options);
+    std::cerr << (artifact ? "artifact" : "check") << ": deferred "
+              << judged.first << " analysed " << judged.second
+              << ", in the build " << built.first << " and " << built.second
+              << '\n';
+    // A plain check defers nothing, so that every body is judged.
+    if (!bodies || judged.first != built.first ||
+        judged.second > built.second || (judged.first == 0) == artifact)
+      ++failures;
+  }
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  return failures;
+}
+
+// Behind an error that is overlooked, the MIR can still be refused. What the
+// check says of such MIR is shown, marked, when both are asked for.
+GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
+  const char *before = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = before ? before : "";
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto run = [&](const char *asked) {
+    setenv("GTI_REGION_CHECK", asked, 1);
+    std::ostringstream text;
+    auto *const errors = std::cerr.rdbuf(text.rdbuf());
+    printRegionCheck({}, [&](const FrontendOptions &options) {
+      return Frontend(options).analyze(
+          std::filesystem::current_path() / "twice.gti",
+          "class Item { public: mut int n = 1; Item() = default;\n"
+          "  void operator+=(Item& other) mut { this.n += other.n; } };\n"
+          "void twice(mut Item& x) { x += x; }\n"
+          "int main() { return 0; }\n",
+          {root / "prelude.gti"}, {}, {root});
+    });
+    std::cerr.rdbuf(errors);
+    return text.str();
+  };
+  const std::string shown = run("all,past-refusals,beside-errors");
+  const std::string hidden = run("all,past-refusals");
+  if (before)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
+  const bool ok =
+      contains(shown, "region-check NOT JUDGED: refused today: ") &&
+      contains(shown, "past-refusal overlooked GTI-S2017 at line 3") &&
+      contains(shown, "past-refusal NOT JUDGED: internal error: ") &&
+      contains(shown, "beside-error body twice") &&
+      contains(shown, "beside-error reject: "
+                      "kind=mutably-borrowed-while-borrowed function=twice") &&
+      !contains(shown, "region-check body") &&
+      !contains(hidden, "beside-error") && !contains(hidden, "body twice");
+  if (!ok)
+    std::cerr << shown << hidden;
+  return ok ? 0 : 1;
 }

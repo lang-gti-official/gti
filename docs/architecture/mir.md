@@ -1082,7 +1082,10 @@ be consumed once those loans end; loan flow still rejects an earlier move. A
 text call result without a retained group can supply a read-only temporary
 argument when its exact static GTI target declares a by-value text supplier
 contract and every selected staged input independently has known-empty live
-and expired carrier facts. Missing facts, expression traits and absence of a
+and expired carrier facts. The supplier may be a receiver if the contract names
+the one field the text comes from, or if the receiver is itself the view; a
+contract without a field may mean text of the receiver's own storage. Missing
+facts, expression traits and absence of a
 result loan do not establish ownerlessness. The ordinary materialization,
 consumer result, argument loan and full-expression cleanup checks still apply.
 The same argument may take text that a call copies out of the one field its
