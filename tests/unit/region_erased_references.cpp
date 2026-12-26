@@ -1501,6 +1501,92 @@ int main() { return 0; }
                {});
 }
 
+// An object that holds a reference can be neither assigned nor moved to another
+// place. A borrow beside the reference can still be replaced, and unsafe code
+// can build another object in the storage of the first.
+GTI_UNIT_TEST(region_erased_beside_a_reference) {
+  return check(R"gti(import std.functional;
+import std.memory;
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+class Named { int& of; public: mut std::string_view text; Named(int& of, std::string_view text) : of(of), text(text) {} };
+class Writer { public: mut int& at; Writer(mut int& at) : at(at) {} };
+unsafe mut Named& restore_named(mut std::erased_object& object) { unsafe { return std::restore_mut<Named>(object); } }
+unsafe mut Writer& restore_writer(mut std::erased_object& object) { unsafe { return std::restore_mut<Writer>(object); } }
+uint64_t bad_view_beside_a_reference() {
+  int count = 0; mut Named named{count, "none"};
+  { std::string text{"text"}; mut std::erased_object& object = std::erase_mut(named);
+    unsafe { restore_named(object).text = text.view(); } }
+  return named.text.size();
+}
+
+// `Named` shows no lifetime, but its field keeps a borrow.
+GTI_UNIT_TEST(region_erased_without_a_shown_lifetime) {
+  return check(R"gti(import std.memory;
+import std.string;
+import std.string_view;
+struct Named { mut std::string_view name = ""; public: Named() = default; };
+struct Outer { mut Named inner{}; mut int n = 0; public: Outer() = default; };
+void store_name(mut std::erased_object& object, std::string_view text) {
+  unsafe { std::restore_mut<Named>(object).name = text; }
+}
+void store_inner(mut std::erased_object& object, std::string_view text) {
+  unsafe { std::restore_mut<Outer>(object).inner.name = text; }
+}
+uint64_t bad_nested() {
+  mut Outer named{};
+  { std::string text{"a longer text than fits inside"}; mut std::erased_object& object = std::erase_mut(named); store_inner(object, text.view()); }
+  return named.inner.name.size();
+}
+uint64_t bad_field() {
+  mut Named named{};
+  { std::string text{"a longer text than fits inside"}; mut std::erased_object& object = std::erase_mut(named); store_name(object, text.view()); }
+  return named.name.size();
+}
+int main() { return 0; }
+)gti",
+               {{"bad_field", {unsupported}},
+                {"bad_nested", {unsupported}},
+                {"store_inner", {unsupported}},
+                {"store_name", {unsupported}}},
+               {"restore_mut"});
+}
+void closure_with_a_span(std::span<int> values, mut int &calls) {
+  mut auto count = [values, mut & calls]() -> int {
+    calls += values[0u64];
+    return calls;
+  };
+  mut std::function_ref<int() mut> view{count};
+  int first = view();
+}
+void build(mut std::erased_object &object, mut int &to) {
+  unsafe {
+    mut Writer &writer = restore_writer(object);
+    std::destroy_at(&writer);
+    std::initialize_owned_at(&writer, writer, Writer(to));
+  }
+}
+int bad_built_in_place() {
+  mut int count = 4;
+  mut Writer writer{count};
+  {
+    mut int inner = 1;
+    mut std::erased_object &object = std::erase_mut(writer);
+    build(object, inner);
+  }
+  return writer.at;
+}
+int main() { return 0; }
+)gti",
+               {{"bad_view_beside_a_reference", {unsupported}},
+                {"build", {unsupported}},
+                {"restore_named", {unsupported}},
+                {"restore_writer", {unsupported}}},
+               {"restore_mut"});
+}
+
 // The rule has to hold for each instance, also in a generic body that both
 // restores and stores. `bad_texts` has to be stopped, the others need not be.
 GTI_UNIT_TEST(region_erased_waits_for_generic_store) {
