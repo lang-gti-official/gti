@@ -85,7 +85,8 @@ using Inspect = std::function<void(RegionSchemeProvider &, const HirProgram &,
 FrontendResult analyze(const std::filesystem::path &root,
                        std::shared_ptr<const CheckedPackageEntries> entries,
                        Inspect inspect = {},
-                       const std::string &text = application) {
+                       const std::string &text = application,
+                       SourceDebugProfile debug = SourceDebugProfile::None) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
   auto graph = loader.load(root / "main.gti", text, {},
@@ -101,7 +102,7 @@ FrontendResult analyze(const std::filesystem::path &root,
                                std::move(entries));
   FrontendOptions options;
   options.lowerReachableOnly = true;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  options.sourceDebugProfile = debug;
   options.inspectMir = std::move(inspect);
   return Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
                                          loader.sources());
@@ -317,7 +318,8 @@ GTI_UNIT_TEST(region_relations_bindings) {
 GTI_UNIT_TEST(region_relations_source_facts) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
-  const FrontendResult result = analyze(root, producer.entries);
+  const FrontendResult result = analyze(root, producer.entries, {}, application,
+                                        SourceDebugProfile::LexicalV1);
   int failures = 0;
   const auto expect = [&](bool value, std::string_view what) {
     if (!value) {

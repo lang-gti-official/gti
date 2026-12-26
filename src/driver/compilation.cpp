@@ -24,6 +24,7 @@
 #include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
+#include "procedural_worker.h"
 #include "verified_units.h"
 
 #include <algorithm>
@@ -123,6 +124,9 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     // report the same advice without one.
     FrontendOptions suggestionOptions = options;
     suggestionOptions.preambleCache.reset();
+    suggestionOptions.inspectMir = {};
+    suggestionOptions.inspectionOnly = true;
+    suggestionOptions.onConstantProgram = {};
     addIncludeSuggestions(result, suggestionOptions, request.entry(),
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},
@@ -136,12 +140,31 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
-  const auto judged =
-      printRegionCheck(options, [&](const FrontendOptions &checked) {
-        return Frontend(checked).analyzeLoaded(
-            request.entry(), inputs.sourceGraph, inputs.sources,
-            inputs.diagnostics, inputs.sourceValid);
-      });
+  // A body that a package or an earlier build defines is not lowered here, and
+  // the check does not apply the relations that their records could hold yet.
+  // Those programs, and a plain check, get an analysis of their own.
+  const bool wholeSource =
+      artifact && !application &&
+      options.rawPointerAudit == RawPointerAuditMode::Off &&
+      std::ranges::none_of(
+          inputs.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
+            return unit.recordedBodies || unit.verifiedPackageBodies ||
+                   !unit.packageEntries.empty();
+          });
+  BuildRegionCheck buildCheck;
+  const bool judgesBuild = wholeSource && buildCheck.attach(options);
+  std::optional<std::set<std::string>> judged;
+  if (!judgesBuild)
+    judged = printRegionCheck(options, [&](const FrontendOptions &checked) {
+      // What this analysis asks of a macro leaves no record for later builds.
+      struct Unsaved {
+        bool before = worker::allowSaving(false);
+        ~Unsaved() { worker::allowSaving(before); }
+      } unsaved;
+      return Frontend(checked).analyzeLoaded(
+          request.entry(), inputs.sourceGraph, inputs.sources,
+          inputs.diagnostics, inputs.sourceValid);
+    });
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -218,6 +241,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     if (!clean() || result.cancelled)
       queries.sourceOutline.clear();
   }
+  if (judgesBuild)
+    judged = buildCheck.print(result);
   if (judged && artifact && result.canGenerateCode())
     std::cerr << formatLinkedBodies(result, *judged);
   if (auditDiagnostics && result.canGenerateCode())

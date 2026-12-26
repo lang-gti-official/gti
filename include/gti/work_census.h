@@ -59,11 +59,31 @@ namespace work_census_detail {
 inline std::array<std::atomic<std::size_t>,
                   static_cast<std::size_t>(WorkKind::Count)>
     counters{};
+inline thread_local bool uncounted = false;
 } // namespace work_census_detail
+
+// While alive, nothing that this thread does is counted: work for a check that
+// must leave the statistics of a build as they are. Workers take it over.
+class UncountedWork {
+public:
+  explicit UncountedWork(bool uncounted = true)
+      : before(work_census_detail::uncounted) {
+    work_census_detail::uncounted = uncounted;
+  }
+  ~UncountedWork() { work_census_detail::uncounted = before; }
+  UncountedWork(const UncountedWork &) = delete;
+  UncountedWork &operator=(const UncountedWork &) = delete;
+  [[nodiscard]] static bool active() { return work_census_detail::uncounted; }
+
+private:
+  bool before;
+};
 
 // Safe from any worker thread. Readers take their snapshot after the work
 // they report has joined.
 inline void countWork(WorkKind kind) noexcept {
+  if (work_census_detail::uncounted)
+    return;
   work_census_detail::counters[static_cast<std::size_t>(kind)].fetch_add(
       1, std::memory_order_relaxed);
 }
