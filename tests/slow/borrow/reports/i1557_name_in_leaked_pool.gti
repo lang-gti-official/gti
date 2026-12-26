@@ -1,5 +1,6 @@
 // #1557: A task of a pool that nobody ends names a global when `main` returns.
 //@ run-pass
+//@ slow
 //@ execution-profile: concurrent
 import std.async;
 import std.async.pool;

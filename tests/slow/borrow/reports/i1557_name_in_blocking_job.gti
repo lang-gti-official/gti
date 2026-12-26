@@ -1,12 +1,16 @@
-// #1557: A thread that nobody joins holds a view of a global when `main` returns. Globals are never destroyed.
+// #1557: A blocking job that nobody waits for names a global when `main` returns.
 //@ run-pass
+//@ slow
 //@ execution-profile: concurrent
+import std.async;
+import std.async.blocking;
+import std.async.pool;
 import std.atomic;
 import std.memory;
 import std.ref_cell;
 import std.string;
 import std.string_view;
-import std.thread;
+import std.utility;
 import std.vector;
 
 // A panic would only end the thread.
@@ -26,10 +30,9 @@ std::string name{"a text that is far too long to be kept inside the string itsel
 std::atomic<bool> started{false};
 
 void watch() {
-  std::string_view text = name.view();
   started.store(true);
   for (mut int i = 0; i < 200000000; ++i) {
-    if (text[0] != 'a') {
+    if (name.size() != uint64_t(63)) {
       abort();
     }
   }
@@ -38,16 +41,17 @@ void watch() {
 class Node {
 public:
   mut std::vector<std::shared_ptr<std::ref_cell<Node>>> next{};
-  mut std::vector<std::unique_ptr<std::thread>> runs{};
+  mut std::vector<std::unique_ptr<std::async::pool>> runs{};
   Node() {}
 };
 
 int main() {
-  // The node owns itself, so its thread is never joined.
+  // The node owns itself, so the pool never waits for its tasks.
   auto node = std::make_shared<std::ref_cell<Node>>(Node());
+  mut auto pool = std::async::pool::start(uint32_t(2)).value();
+  [[discard]] pool.spawn(async []() -> void { [[discard]] await std::async::blocking([]() -> int { watch(); return 0; }); });
   mut auto at = node->borrow_mut();
-  at->runs.push_back(std::make_unique<std::thread>(
-      std::thread::start([]() -> void { watch(); }).value()));
+  at->runs.push_back(std::make_unique<std::async::pool>(std::move(pool)));
   at->next.push_back(node.clone());
   while (!started.load()) {}
   return 0;

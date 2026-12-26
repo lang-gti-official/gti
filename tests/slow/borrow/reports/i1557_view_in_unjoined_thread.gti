@@ -1,5 +1,6 @@
-// #1557: A thread that nobody joins names a global when `main` returns.
+// #1557: A thread that nobody joins holds a view of a global when `main` returns. Globals are never destroyed.
 //@ run-pass
+//@ slow
 //@ execution-profile: concurrent
 import std.atomic;
 import std.memory;
@@ -26,9 +27,10 @@ std::string name{"a text that is far too long to be kept inside the string itsel
 std::atomic<bool> started{false};
 
 void watch() {
+  std::string_view text = name.view();
   started.store(true);
   for (mut int i = 0; i < 200000000; ++i) {
-    if (name.size() != uint64_t(63)) {
+    if (text[0] != 'a') {
       abort();
     }
   }
