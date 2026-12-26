@@ -1,0 +1,4 @@
+// RFC 0021: A list is moved while a reference to its element is in use.
+//@ check-fail
+import std.vector;
+int main() { mut std::vector<int> a{}; a.push_back(1); int& r = a[0u64]; std::vector<int> b = std::move(a); a = std::vector<int>(); return r - 1 + int(b.size()) - 1; }  //~ ERROR GTI-S2017

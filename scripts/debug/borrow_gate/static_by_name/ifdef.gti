@@ -1,0 +1,12 @@
+import std.string;
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: std::string&<a> n; V(std::string&<a> n) : n(n) {} };
+void take<T>(T x) {}
+#if defined(NOPE)
+using S = int;
+#else
+using S = V<static>;
+#endif
+void f<lifetime a, lifetime b>(V<a> x, V<b> y) { take<S>(y); }
+int main() { return 0; }

@@ -1,0 +1,16 @@
+// #1537: C runs the callback that it keeps, and the callback changes the global that is viewed.
+import std.io;
+import std.string;
+import std.string_view;
+using Hook = () -> void;
+extern "C" { void keep_callback(Hook f); void trigger(); }
+mut std::string text = std::string("a name long enough to live on the heap");
+mut int count = 0;
+void change() { text = std::string("another name long enough to live on the heap"); }
+int main() {
+  unsafe { keep_callback(change); }
+  std::string_view v = text.view();
+  trigger();
+  std::println(v);
+  return 0;
+}

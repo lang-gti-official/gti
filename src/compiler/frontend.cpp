@@ -3210,7 +3210,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                       options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
-    semantic.setConstantProgramObserver(options.onConstantProgram);
+    semantic.setConstantInstanceRecording(
+        static_cast<bool>(options.inspectMir));
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);
@@ -3746,9 +3747,9 @@ HirLoweringResult Frontend::lowerHir(
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
-    // The RFC 0021 check judges constructors that nothing calls (gti#1187).
-    scope.uncalledConstructors = options.inspectMir && options.inspectionOnly;
-    scope.inspectsApart = options.inspectMir && !options.inspectionOnly;
+    // The RFC 0021 check judges what nothing calls (gti#1187) and what only
+    // constants run.
+    scope.inspectsApart = static_cast<bool>(options.inspectMir);
     scope.beforeInspected = [&] {
       ownDiagnostics = semantic.errors().size();
       hirEnd = std::chrono::steady_clock::now();

@@ -1,0 +1,18 @@
+// #1508: The function gives out the reference that the owner was given.
+import std.utility;
+import std.vector;
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut std::vector<int> numbers{};
+  Own(int&<a> link) : link(link) { this.numbers.push_back(3); }
+};
+int&<a> make<lifetime a>(Own<a>& own) { return own.link; }
+void take(Own own) {}
+int main() {
+  int n = 3;
+  mut Own<_> own{n};  //~ WARN GTI-S2096
+  int& result = make(own);
+  take(std::move(own));
+  return result - 3;
+}

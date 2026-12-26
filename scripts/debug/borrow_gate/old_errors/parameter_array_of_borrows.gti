@@ -1,0 +1,15 @@
+import std.vector;
+
+class Ref {
+public:
+  int& v;
+  Ref(int& v) : v(v) {}
+};
+
+int first(Ref[2] pair) { return pair[0].v; }
+
+int main() {
+  int a = 1;
+  Ref pair[2] = {Ref(a), Ref(a)};
+  return first(pair) - 1;
+}

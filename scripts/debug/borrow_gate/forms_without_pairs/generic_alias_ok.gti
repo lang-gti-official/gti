@@ -1,0 +1,7 @@
+class Held<lifetime a, T> { public: T&<a> at; Held(T&<a> at) : at(at) {} };
+using Number<lifetime a> = Held<a, int>;
+int main() {
+  mut int n = 1;
+  Number<_> held{n};
+  return held.at - 1;
+}

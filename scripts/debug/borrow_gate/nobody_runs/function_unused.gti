@@ -1,0 +1,2 @@
+int f(int x) { mut int y = x; int& r = y; y = 5; return r; }
+int main() { return 0; }

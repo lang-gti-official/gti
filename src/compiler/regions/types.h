@@ -81,6 +81,9 @@ struct SignatureShape {
   // The scheme's own come first, with the names they are written with.
   std::vector<std::string> names;
   std::vector<std::pair<Region, Region>> declared;
+  // The slots of type arguments that something in `declared` is about and that
+  // no input has. Only what the call writes says what they are.
+  std::vector<Region> hidden;
   // The parameters that come from a pack: the first, and how many.
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
@@ -110,16 +113,10 @@ struct SignatureShape {
            unwritten.end();
   }
 
-  // LC-7: whether a body could need a relation that this does not write. An
-  // input whose lifetime is not written can be stored in another one's object
-  // or in a global, and then it has to be `static`.
-  [[nodiscard]] bool canInfer() const {
-    if (unwritten.size() > names.size())
-      return true;
-    for (std::size_t i = 0; i < input.size(); ++i)
-      if (input[i] && unwritten[i])
-        return true;
-    return false;
+  // Whether an unresolved relation inside a present body can affect the
+  // caller's own verdict. The linked program still needs both judgments.
+  [[nodiscard]] bool mayBeDoubted() const {
+    return mayRelate() || (result && !result->regions.empty());
   }
 
   // Whether the callers can have to provide that a position is `static`, or
@@ -217,9 +214,6 @@ public:
     return true;
   }
 
-  // Whether a signature asks more of a call than its types alone do: an input
-  // that is `static`, a lifetime that two inputs share, or a written relation.
-  [[nodiscard]] bool asksOfCallers(const SignatureShape &signature);
   // What a class's own clauses say about the slots of an object.
   [[nodiscard]] std::vector<std::pair<Region, Region>>
   bounds(const Typed &object);
@@ -239,6 +233,11 @@ public:
   [[nodiscard]] const IntrinsicShape &
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
+
+  // LC-7, LC-9: one call through a value of the callable type `signature`, as
+  // if nothing were written in it. Each lifetime has a number of its own, and
+  // `declared` is what the signature says about them.
+  [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
 
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
@@ -293,9 +292,13 @@ private:
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::map<std::pair<MirBodyKind, std::size_t>, std::optional<SignatureShape>>
       signatures;
+  ByType<std::optional<SignatureShape>> callables;
+  ByType<std::set<std::string>> callableFailures;
   // Why a cached signature or member list is not supported.
   std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
       signatureFailures;
+  [[nodiscard]] std::optional<SignatureShape>
+  makeCallable(const SemanticType &signature);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;
@@ -371,6 +374,9 @@ private:
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
 };
+
+// All of a signature that relations between its positions depend on, as text.
+[[nodiscard]] std::string numbering(const SignatureShape &signature);
 
 [[nodiscard]] bool sameShape(const SemanticType &a, const SemanticType &b);
 [[nodiscard]] Typed renamed(const Typed &shape,

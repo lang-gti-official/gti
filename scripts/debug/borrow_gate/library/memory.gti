@@ -1,0 +1,148 @@
+// Uses of `memory`: every function calls another part of the library.
+import std.memory;
+import std.polymorphic;
+import std.ref_cell;
+import std.utility;
+import std.optional;
+import std.experimental.optional;
+
+interface Shape { int sides(); void grow() mut; };
+class Square : public Shape { mut int n = 4; public: Square() {} int sides() override { return this.n; } void grow() mut override { this.n += 1; } };
+
+int use_1() {
+  mut int n = 0;
+  { mut auto p = std::make_unique<int>(3); n += *p; *p = 4; if (p) { n += 1; } p.reset(); };
+  return n;
+}
+
+int use_2() {
+  mut int n = 0;
+  { mut auto p = std::make_unique<int>(3); mut auto q = std::make_unique<int>(4); p.swap(q); n += *p; };
+  return n;
+}
+
+int use_3() {
+  mut int n = 0;
+  { mut auto p = std::make_unique<int>(3); if (p == nullptr) { n += 1; } };
+  return n;
+}
+
+int use_4() {
+  mut int n = 0;
+  { mut auto p = std::make_unique<int>(3); if (p != nullptr) { n += 1; } p = nullptr; };
+  return n;
+}
+
+int use_6() {
+  mut int n = 0;
+  { mut auto p = std::make_unique<Square>(); p->grow(); n += p->sides(); };
+  return n;
+}
+
+int use_8() {
+  mut int n = 0;
+  { mut auto p = std::make_shared<int>(3); auto q = p.clone(); n += *p + int(p.use_count()); if (p) { n += 1; } if (p == nullptr) { n += 1; } if (p != nullptr) { n += 1; } };
+  return n;
+}
+
+int use_9() {
+  mut int n = 0;
+  { mut auto p = std::make_shared<int>(3); mut auto q = std::make_shared<int>(4); p.swap(q); p.reset(); q = nullptr; };
+  return n;
+}
+
+int use_14() {
+  mut int n = 0;
+  { std::shared_ptr<int> p = nullptr; };
+  return n;
+}
+
+int use_16() {
+  mut int n = 0;
+  { mut std::inline_polymorphic<Shape, 32, 8> o{}; o.replace(Square()); n += o.get().sides(); o.get().grow(); if (o.has_value() && o.is_inline()) { n += 1; } o.reset(); };
+  return n;
+}
+
+int use_18() {
+  mut int n = 0;
+  { mut std::ref_cell<int> c{3}; mut std::ref_cell<int> d{4}; c.swap(d); n += c.take() + c.replace(4); c.get_mut() = 4; n += std::move(c).into_inner(); };
+  return n;
+}
+
+int use_19() {
+  mut int n = 0;
+  { std::ref_cell<int> c{3}; auto a = c.try_borrow(); n += *a; };
+  return n;
+}
+
+int use_20() {
+  mut int n = 0;
+  { std::ref_cell<int> c{3}; mut auto a = c.try_borrow_mut(); *a = 4; n += *a; };
+  return n;
+}
+
+int use_24() {
+  mut int n = 0;
+  n += std::clone(3);
+  return n;
+}
+
+int use_25() {
+  mut int n = 0;
+  { mut int a = 1; mut int b = 2; std::swap(a, b); n += std::exchange(a, 3); };
+  return n;
+}
+
+int use_26() {
+  mut int n = 0;
+  if (std::pair<int, int>(1, 2) == std::pair<int, int>(1, 2)) { n += 1; };
+  return n;
+}
+
+int use_27() {
+  mut int n = 0;
+  if (std::pair<int, int>(1, 2) != std::pair<int, int>(1, 2)) { n += 1; };
+  return n;
+}
+
+int use_28() {
+  mut int n = 0;
+  { mut std::optional<int> o = 3; if (o.has_value()) { n += 1; } if (o) { n += 1; } n += o.value() + *o + o.value_or(4); o.value() = 4; *o = 5; auto p = o.clone(); o.reset(); };
+  return n;
+}
+
+int use_29() {
+  mut int n = 0;
+  { mut std::optional<int> o = 3; n += std::move(o).value(); };
+  return n;
+}
+
+int use_30() {
+  mut int n = 0;
+  { mut std::optional<Square> o = Square(); o->grow(); n += o->sides(); [[discard]] o.emplace(); };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_6();
+  sum += use_8();
+  sum += use_9();
+  sum += use_14();
+  sum += use_16();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_24();
+  sum += use_25();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  return sum >= 0 ? 0 : 1;
+}

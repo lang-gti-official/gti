@@ -1,0 +1,17 @@
+// #1456: The list is a local declared before the object.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+using Texts = std::vector<std::string_view>;
+class Spans<lifetime a> { public: mut std::vector<std::span<std::string_view, a>> kept{}; Spans() {}
+};
+void keep_in<lifetime a>(mut Spans<a>& spans, std::span<std::string_view, a> texts) { spans.kept.push_back(texts); }
+Texts texts_of(std::string_view text) { mut Texts made{}; made.push_back(text); return made; }
+int main() {
+  std::string owner{"a text that is long enough to need the heap"};
+  Texts texts = texts_of(owner.view());
+  mut Spans<_> s{};
+  keep_in(s, texts.as_span());
+  return int(s.kept[0u64][0u64].size()) - 43;
+}

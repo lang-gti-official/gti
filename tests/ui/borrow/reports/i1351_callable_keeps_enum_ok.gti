@@ -1,0 +1,28 @@
+// #1351: The types name the lifetime, and the owner outlives what keeps the borrow.
+//@ check-pass
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Item<lifetime a> { none, some(std::string_view<a> text) };
+struct Owned<lifetime a> { mut std::move_only_function<void(Item<a>)> keep{}; Owned() = default; };
+void fill<lifetime a>(mut Owned<a>& owned, std::shared_ptr<std::ref_cell<std::vector<Item<a>>>>& kept) {
+  owned.keep = std::move_only_function<void(Item<a>)>([target = kept.clone()](Item<a> x) -> void { target->borrow_mut()->push_back(x); });
+}
+int main() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  auto kept = std::make_shared<std::ref_cell<std::vector<Item<_>>>>(std::vector<Item<_>>());
+  mut Owned<_> owned{};
+  fill(owned, kept);
+  {
+    owned.keep(Item<_>::some(owner.view()));
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  auto values = kept->borrow();
+  switch (values->at(0u64)) {
+    case Item::some(text): return text == "a text long enough for the heap, yes" ? 0 : 1;
+    case Item::none: return 2;
+  }
+}

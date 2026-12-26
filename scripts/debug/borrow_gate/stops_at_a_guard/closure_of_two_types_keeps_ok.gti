@@ -1,0 +1,10 @@
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int main() {
+  int n = 1;
+  mut std::vector<V<_>> kept{};
+  mut auto add = [mut &kept](V x, y) { kept.push_back(x); };
+  add(V<_>(n), 1);
+  add(V<_>(n), true);
+  return kept[0u64].n - 1;
+}

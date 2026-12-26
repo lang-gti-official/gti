@@ -1,0 +1,3 @@
+import std.utility;
+class Own { int n; public: Own() : n(1) {} int& take() && { return this.n; } };
+int main() { int& r = Own().take(); return r; }

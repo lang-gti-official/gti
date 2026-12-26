@@ -1,0 +1,17 @@
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Cell<T> {
+  T item;
+public:
+  Cell(T item) : item(item) {}
+  T get() { return this.item; }
+};
+int main() {
+  int n = 4;
+  mut View<_> v = View<_>(n);
+  {
+    int inner = 4;
+    Cell<View<_>> c = Cell<View<_>>(View<_>(inner));
+    v = c.get();
+  }
+  return v.value - 4;
+}

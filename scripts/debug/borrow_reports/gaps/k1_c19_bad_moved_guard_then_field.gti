@@ -1,0 +1,4 @@
+// RFC 0021: A guard is moved, and its reference is returned from the new owner.
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+mut int&<a> f<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Guard<a> v = Guard<a>(s); mut Guard<a> w = std::move(v); return w.owner; }
+int main() { mut int x = 1; mut int y = 2; mut int& r = f(x, y); r = 5; return 0; }

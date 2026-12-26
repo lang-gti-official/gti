@@ -1,0 +1,21 @@
+import std.vector;
+
+class View {
+public:
+  int& at;
+  View(int& at) : at(at) {}
+};
+
+std::vector<int> numbers() {
+  mut std::vector<int> all{};
+  all.push_back(41);
+  return all;
+}
+
+mut std::vector<int> name = numbers();
+View held{name[0]};
+
+int main() {
+  name.clear();
+  return held.at - 41;
+}

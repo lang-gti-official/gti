@@ -1,0 +1,19 @@
+import std.vector;
+
+class Two<lifetime a, lifetime b> {
+public:
+  int&<a> x;
+  int&<b> y;
+  Two(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+
+Two<a, b> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y, int turns) {
+  if (turns == 0) { return Two<a, b>(x, y); }
+  return pick<a, b>(x, y, turns - 1);
+}
+
+int main() {
+  int a = 1;
+  int b = 2;
+  return pick(a, b, 3).x - 1;
+}

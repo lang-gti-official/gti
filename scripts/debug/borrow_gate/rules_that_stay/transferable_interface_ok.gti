@@ -1,0 +1,16 @@
+[[transfer]] interface Gets {
+  int get();
+};
+
+class Holds : public Gets {
+  int at;
+public:
+  Holds(int at) : at(at) {}
+  int get() override { return this.at; }
+};
+
+int main() {
+  int one = 1;
+  Holds held{one};
+  return held.get() - 1;
+}

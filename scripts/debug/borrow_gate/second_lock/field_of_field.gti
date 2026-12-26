@@ -1,0 +1,35 @@
+//@ execution-profile: concurrent
+import std.cstdio;
+import std.format;
+import std.mutex;
+
+void say(std::string_view text) {
+  std::println("{}", text);
+  [[discard]] std::try_flush_stdout();
+}
+
+class Holder {
+public:
+  std::mutex<int32_t>& owner;
+  Holder(std::mutex<int32_t>& owner) : owner(owner) {}
+};
+class User {
+  Holder& holder;
+public:
+  User(Holder& holder) : holder(holder) {}
+  void use() {
+    auto first = this.holder.owner.lock();
+    say("before");
+    auto second = this.holder.owner.lock();
+    say("after");
+  }
+};
+
+int main() {
+  std::mutex<int32_t> number{7};
+  std::mutex<int32_t> other{8};
+  Holder holder{number};
+  User user{holder};
+  user.use();
+  return 0;
+}

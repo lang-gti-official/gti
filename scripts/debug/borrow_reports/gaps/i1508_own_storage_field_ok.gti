@@ -1,0 +1,24 @@
+// #1508: The function gives out the reference that the owner was given.
+import std.utility;
+import std.vector;
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 0;
+    case Slot::some(auto& value): return value;
+  }
+}
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count = 3;
+  Own(int&<a> link) : link(link) {}
+};
+Slot<a> make<lifetime a>(Own<a>& own) { return Slot<_>::some(own.link); }
+int main() {
+  int n = 3;
+  mut Own<_> own{n};
+  Slot<_> slot = make(own);
+  own.count = 4;
+  return read(slot) - 3;
+}

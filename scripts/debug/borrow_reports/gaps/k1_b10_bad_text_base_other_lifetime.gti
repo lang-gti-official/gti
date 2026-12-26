@@ -1,0 +1,6 @@
+// RFC 0021: A constructor gives its base text with the other lifetime.
+import std.string;
+import std.string_view;
+class Named<lifetime a> { public: std::string_view<a> text; Named(std::string_view<a> text) : text(text) {} };
+class T2<lifetime a, lifetime b> : public Named<a> { public: T2(std::string_view<a> x, std::string_view<b> y) : Named<a>(y) {} };
+int main() { std::string s = std::string("ab"); std::string u = std::string("cd"); T2<_, _> t{s.view(), u.view()}; return int(t.text.size()) - 2; }

@@ -1,0 +1,33 @@
+// #1315: The enums borrow the argument.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+int read(Wrap& c) { switch (c) {
+    case Wrap::none: return 9;
+    case Wrap::some(auto& view): return view.value;
+  } }
+void keep(mut std::vector<std::vector<Wrap>>& out, int& x) {
+  int local = 1;
+  mut std::vector<Wrap<_>> part{};
+  part.push_back(Wrap<_>::some(View<_>(x)));
+  out.push_back(std::move(part));
+}
+
+int main() {
+  mut int p = 1;  //~ WARN GTI-S2096
+  mut int o = 1;
+  mut std::vector<std::vector<Wrap<_>>> out{};
+  keep(out, o);
+  int seen = (out.size() > 0u64 ? 1 : 2);
+  o = 2;
+  return seen - 1;
+}
