@@ -113,22 +113,10 @@ struct SignatureShape {
            unwritten.end();
   }
 
-  // Whether a caller has to know that the body was accepted. A pointer in the
-  // result can hide what a body does with it, too.
+  // Whether an unresolved relation inside a present body can affect the
+  // caller's own verdict. The linked program still needs both judgments.
   [[nodiscard]] bool mayBeDoubted() const {
     return mayRelate() || (result && !result->regions.empty());
-  }
-
-  // LC-7: whether a body could need a relation that this does not write. An
-  // input whose lifetime is not written can be stored in another one's object
-  // or in a global, and then it has to be `static`.
-  [[nodiscard]] bool canInfer() const {
-    if (unwritten.size() > names.size())
-      return true;
-    for (std::size_t i = 0; i < input.size(); ++i)
-      if (input[i] && unwritten[i])
-        return true;
-    return false;
   }
 
   // Whether the callers can have to provide that a position is `static`, or
