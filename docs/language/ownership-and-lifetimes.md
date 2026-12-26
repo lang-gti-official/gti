@@ -1431,6 +1431,14 @@ through its parent only when no other active child
 remains, so the whole parent may be used again after the final child's proven
 endpoint. Nested children end from the inside out.
 
+A shared view constructed from a carrier's mutable reference field reborrows
+that field. For example, when `Holder` stores `mut std::vector<int>& items`
+and `Keep` stores a shared reference, `Keep keep{holder.items}` supports shared
+reads and element references through `keep.items`. The mutable authority stays
+borrowed until those uses end, so `holder.grow()` may follow the final read but
+is rejected while the view or an element reference still has a later use. A
+local shared reference bound directly to `holder.items` has the same rule.
+
 A reference reached through a carrier's stored reference is a reborrow of that
 reference. With `mut Outer o{view}`, where `Outer` holds `mut View& v`,
 `auto& e = o.v.get().items[0];` stays usable while `o` keeps `view` borrowed.

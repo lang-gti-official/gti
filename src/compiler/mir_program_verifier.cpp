@@ -5956,7 +5956,10 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
       const auto currentFieldSource =
           [&](const MirOperand &operand, MirCallInputRole role,
               std::optional<std::size_t> index) -> std::optional<MirPlaceId> {
-        if (instruction.kind != MirInstructionKind::Call ||
+        const bool construction =
+            instruction.kind == MirInstructionKind::Construct;
+        if ((instruction.kind != MirInstructionKind::Call &&
+             (!construction || role != MirCallInputRole::Argument)) ||
             !instruction.borrowFields.empty() ||
             operand.kind != MirOperandKind::Value)
           return std::nullopt;
@@ -6063,6 +6066,10 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
             if (!referent ||
                 referent->second != path->reference.referenceAccess)
               break;
+            // A constructor that stores a shared reborrow of this field must
+            // preserve the originating mutable authority with the result.
+            if (construction && exclusive && loan->parent != held->id)
+              return std::nullopt;
             source = referent->first;
             referentType = path->reference.arguments.front();
             resolved = true;

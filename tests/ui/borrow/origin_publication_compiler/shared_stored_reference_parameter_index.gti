@@ -1,0 +1,22 @@
+// A view of a stored reference can index a mutable parameter and end before it is grown.
+//@ check-pass
+import std.vector;
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+
+int f(mut std::vector<int>& data) {
+  Keep k{data};
+  Keep b{k.v};
+  int result = b.v[0u64];
+  data.push_back(2);
+  return result;
+}
+
+int main() {
+  mut std::vector<int> data{};
+  data.push_back(1);
+  return f(data) == 1 ? 0 : 1;
+}

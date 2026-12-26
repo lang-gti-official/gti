@@ -10974,6 +10974,7 @@ private:
     if (!namesReferent)
       return result;
     // A reference to what a reference field names keeps that field's address.
+    MirLoanId aliasLender = 0;
     if (const auto *alias = output.findPlace(current);
         alias && alias->root == MirPlaceRootKind::Binding &&
         !alias->projections.empty() &&
@@ -11000,6 +11001,8 @@ private:
         if (part->kind == MirProjectionKind::Field)
           fields.push_back(part->field);
       }
+      if (alias->projections.size() == 1 && loan->parent != 0)
+        aliasLender = loan->id;
       const MirPlaceId owner = loan->source;
       current = fields.empty() ? owner : projectBorrowFields(owner, fields);
     }
@@ -11063,8 +11066,17 @@ private:
       const auto *referent = source ? output.findPlace(source->first) : nullptr;
       if (!referent || referent->type != path->second)
         break;
-      const MirLoanId lender =
-          source->second == AccessMode::Mutable ? held->id : MirLoanId{0};
+      // A stored shared reborrow still depends on the authority it was
+      // made through. A result read through that field reborrows the held
+      // loan, and through a named shared alias reborrows the alias itself.
+      const bool sharedChild = held->parent != 0 &&
+                               source->first == held->source &&
+                               held->additionalDependencies.empty();
+      MirLoanId lender = source->second == AccessMode::Mutable || sharedChild
+                             ? held->id
+                             : MirLoanId{0};
+      if (aliasLender != 0 && output.loans[aliasLender - 1].parent == lender)
+        lender = aliasLender;
       const MirPlaceId owner = canonicalBorrowSource(source->first);
       const MirPlaceId next =
           suffix.empty() ? owner : projectBorrowFields(owner, suffix);
@@ -11096,8 +11108,11 @@ private:
         argument ? output.findLoan(loanForValue(argument->id)) : nullptr;
     const auto *place =
         argument ? output.findPlace(placeForValue(argument->id)) : nullptr;
+    // A projected reference field lends its checked authority to the new
+    // borrow. The shell of an owning container is a separate case.
     return held && held->kind == MirLoanKind::Stored && place &&
            place->root == MirPlaceRootKind::Binding &&
+           !storedReferenceAccessFor(*place) &&
            place->type.kind == SemanticType::Class &&
            argument->info.type.kind == SemanticType::Class &&
            !argument->info.traits.containsBorrowedState;
@@ -13778,6 +13793,13 @@ private:
           resultOrigin->type.kind != SemanticType::Reference;
       if (ownedShellWithExternalContents)
         parent = 0;
+      // An in-place receiver still names the exact field or reference
+      // projection that the invocation read. Use that place for the result
+      // identity and keep the checked loan that lends its referent as parent.
+      if (kind == MirLoanKind::CallResult && lent.lender != 0 &&
+          parent == lent.lender && origin == lent.place && call.receiver &&
+          call.receiver->kind == MirOperandKind::BorrowRead)
+        origin = call.receiver->place;
       const MirLoanId loan = createLoan(kind, origin, value.borrowAccess,
                                         value.id, 0, 0, parent, twoPhase);
       if (shellContract) {
@@ -14396,6 +14418,18 @@ private:
                         dependency) == published.additionalDependencies.end())
             published.additionalDependencies.push_back(dependency);
         }
+      }
+      // A constructor storing the selected referent in its sole reference
+      // field preserves that path even when its contract names only a region.
+      if (construction && lentOrigin && kind == MirLoanKind::Stored &&
+          value.borrowFields.empty() && value.borrowArguments.empty()) {
+        auto &published = output.loans[loan - 1];
+        const auto *source = output.findPlace(published.source);
+        const auto path = soleStoredReferencePath(value.info.type);
+        if (source && path && path->second == source->type &&
+            published.designatedFields.empty() &&
+            published.additionalDependencies.empty())
+          published.designatedFields = path->first;
       }
       // A direct read-only reference publishes shared access to each possible
       // referent, even when the call borrowed a supplier exclusively.
