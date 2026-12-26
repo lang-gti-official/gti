@@ -1146,11 +1146,19 @@ int main() {
   }
   const lang::MirVerificationResult forgedEmptyResult =
       lang::verifyMirProgram(forgedEmptySchedule);
-  expect(forgedEmptyConstruct != nullptr && !forgedEmptyResult.valid() &&
-             hasVerificationMessage(forgedEmptyResult,
-                                    "invalid shape or reference"),
-         "MIR verification should reject an ordered marker on zero-argument "
-         "construction");
+  expect(
+      forgedEmptyConstruct != nullptr && !forgedEmptyResult.valid() &&
+          std::any_of(forgedEmptyResult.errors.begin(),
+                      forgedEmptyResult.errors.end(),
+                      [&](const auto &error) {
+                        return error.instruction == forgedEmptyConstruct->id &&
+                               error.obligation() ==
+                                   lang::MirVerificationObligation::Structure;
+                      }) &&
+          hasVerificationMessage(forgedEmptyResult,
+                                 "invalid shape or reference"),
+      "MIR verification should reject an ordered marker on zero-argument "
+      "construction");
 
   lang::MirProgram bypassed = frontend.mir;
   lang::MirFunctionInstance *bypassedMain = mutableMain(bypassed);

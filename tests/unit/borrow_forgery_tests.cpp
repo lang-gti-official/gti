@@ -1559,12 +1559,15 @@ int main() { return 0; }
           std::rotate(end, end + 1, block.instructions.end());
       }
       const auto checked = lang::verifyMirProgram(rooted);
-      expect(std::any_of(checked.errors.begin(), checked.errors.end(),
-                         [&](const auto &error) {
-                           return error.borrow.loan == loan.id &&
-                                  error.borrow.kind ==
-                                      lang::MirBorrowRejectionKind::Conflict;
-                         }),
+      expect(std::any_of(
+                 checked.errors.begin(), checked.errors.end(),
+                 [&](const auto &error) {
+                   return error.borrow.loan == loan.id &&
+                          error.obligation() ==
+                              lang::MirVerificationObligation::BorrowRule &&
+                          error.borrow.kind ==
+                              lang::MirBorrowRejectionKind::Conflict;
+                 }),
              "a shared stored accessor protects its owner without its "
              "suspended-owner chain");
       ++checkedSharedAccessors;
@@ -5915,6 +5918,8 @@ int main() {
               [&](const auto &error) {
                 return error.bodyKind == MirBodyKind::Function &&
                        error.owner == helper->id &&
+                       error.obligation() ==
+                           MirVerificationObligation::BorrowRule &&
                        error.message.find(
                            "argument-dependent return does not originate") !=
                            std::string::npos;

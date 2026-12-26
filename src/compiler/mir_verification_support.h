@@ -75,7 +75,9 @@ struct CanonicalPlace {
 
 [[nodiscard]] MirVerificationResult
 verificationFailure(const MirBody &body, std::size_t owner, std::string message,
-                    MirBlockId block = 0, MirInstructionId instruction = 0);
+                    MirBlockId block = 0, MirInstructionId instruction = 0,
+                    MirVerificationObligation obligation =
+                        MirVerificationObligation::Structure);
 void appendVerification(MirVerificationResult &destination,
                         MirVerificationResult source);
 

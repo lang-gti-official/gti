@@ -3638,6 +3638,15 @@ IDs are body-local and start at one.
 
 ## Lowering And Verification
 
+MIR failures carry a typed proof obligation through lowering. Structural
+checks cover identities, shapes and unclassified failures. Publication checks
+protect the transfer of values and their cleanup. Owner evidence checks
+require a complete account of the storage behind a value. Borrow rules
+describe conflicts, escaping borrows and signature relations. This
+classification is independent of the wording or availability of a source
+diagnostic. Every failed proof still blocks code generation. The first
+failure in a body cannot certify its remaining instructions.
+
 The compiler builds one signature table before lowering any implementation.
 It registers the native callback types and thread-local data initializers
 at this point so the failure analysis can distinguish creating a callback

@@ -1766,13 +1766,16 @@ namespace {
 
 [[nodiscard]] MirVerificationResult
 failure(const MirBody &body, std::size_t owner, std::string message,
-        MirBlockId block = 0, MirInstructionId instruction = 0) {
+        MirBlockId block = 0, MirInstructionId instruction = 0,
+        MirVerificationObligation obligation =
+            MirVerificationObligation::Structure) {
   MirVerificationResult result;
   result.errors.push_back({.bodyKind = body.kind,
                            .owner = owner,
                            .block = block,
                            .instruction = instruction,
-                           .message = std::move(message)});
+                           .message = std::move(message),
+                           .invariant = obligation});
   return result;
 }
 
@@ -5809,7 +5812,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         return failure(body, owner,
                        "loan " + std::to_string(loan) +
                            " is used after its borrow has ended in " + context,
-                       block.id, instruction);
+                       block.id, instruction,
+                       MirVerificationObligation::BorrowRule);
       }
       if (active[loan - 1] == MirLoanFlowState::Reserved) {
         return failure(
@@ -5817,7 +5821,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             "loan " + std::to_string(loan) +
                 " is used before its two-phase borrow is activated in " +
                 context,
-            block.id, instruction);
+            block.id, instruction, MirVerificationObligation::BorrowRule);
       }
       if (isParkedLoan(active[loan - 1])) {
         return failure(body, owner,
@@ -7002,7 +7006,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 body, owner,
                 "overlapping call-duration reference operands include a "
                 "mutable borrow",
-                block.id, instruction.id);
+                block.id, instruction.id,
+                MirVerificationObligation::BorrowRule);
           }
         }
       }
@@ -8021,7 +8026,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return failure(body, owner,
                          "child loan " + std::to_string(loan) +
                              " cannot exclusively reborrow a read-only parent",
-                         block.id, instruction.id);
+                         block.id, instruction.id,
+                         MirVerificationObligation::BorrowRule);
         }
         for (const auto id : liveLoanIds()) {
           const auto &other = body.loans[id - 1];
@@ -9488,7 +9494,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             return failure(body, owner,
                            "derived loan " + std::to_string(loan) +
                                " cannot mutably reborrow a read-only parent",
-                           block.id, instruction.id);
+                           block.id, instruction.id,
+                           MirVerificationObligation::BorrowRule);
           }
           // A composed parent protects each of its sources; a child derived
           // through any one of them is contained, as a direct reborrow is.
@@ -9860,7 +9867,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return failure(body, owner,
                          "conditional constructor field publication is not "
                          "active at normal exit",
-                         block.id);
+                         block.id, 0, MirVerificationObligation::Publication);
         // A successful constructor publishes every cleanup-bound field along
         // with its dependency. An inactive loan is not harmless here: it
         // would let the constructed guard outlive the resource its destructor
@@ -9873,7 +9880,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return failure(body, owner,
                          "cleanup-bound constructor field dependency is not "
                          "active at successful publication",
-                         block.id);
+                         block.id, 0, MirVerificationObligation::Publication);
         }
         if (active[loan.id - 1] == MirLoanFlowState::Inactive) {
           continue;
@@ -10269,7 +10276,8 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
           return failure(body, owner,
                          "temporary borrow requires its exact owner to be live "
                          "on every incoming path",
-                         block.id, instruction.id);
+                         block.id, instruction.id,
+                         MirVerificationObligation::Publication);
       }
       if (validate && instruction.kind == MirInstructionKind::EndBorrow &&
           instruction.loan) {
@@ -14416,11 +14424,12 @@ resolveMirConstantAddress(const MirProgram &program,
 
 namespace mir_detail {
 
-MirVerificationResult verificationFailure(const MirBody &body,
-                                          std::size_t owner,
-                                          std::string message, MirBlockId block,
-                                          MirInstructionId instruction) {
-  return failure(body, owner, std::move(message), block, instruction);
+MirVerificationResult
+verificationFailure(const MirBody &body, std::size_t owner, std::string message,
+                    MirBlockId block, MirInstructionId instruction,
+                    MirVerificationObligation obligation) {
+  return failure(body, owner, std::move(message), block, instruction,
+                 obligation);
 }
 
 void appendVerification(MirVerificationResult &destination,
@@ -18643,12 +18652,21 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           std::any_of(instruction.operands.begin(), instruction.operands.end(),
                       [&](const MirOperand &operand) {
                         return !validOperand(operand);
-                      }) ||
-          invalidLoanValueEvidence || !validInstructionShape(instruction)) {
+                      })) {
         return failure(body, owner,
                        "instruction has an invalid shape or reference",
                        block.id, instruction.id);
       }
+      if (invalidLoanValueEvidence)
+        return failure(body, owner,
+                       "instruction has an invalid shape or reference: "
+                       "loan publication lacks its value evidence",
+                       block.id, instruction.id,
+                       MirVerificationObligation::Publication);
+      if (!validInstructionShape(instruction))
+        return failure(body, owner,
+                       "instruction has an invalid shape or reference",
+                       block.id, instruction.id);
       if (instruction.fullExpressionEnd != 0) {
         if (instruction.fullExpressionEnd > body.fullExpressions.size()) {
           return failure(body, owner,
@@ -18955,7 +18973,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           return failure(body, owner,
                          "return publication does not preserve the source "
                          "shell's stored dependency",
-                         block.id, instruction.id);
+                         block.id, instruction.id,
+                         MirVerificationObligation::Publication);
         }
         const bool storedCarrierReturnTransfer = [&] {
           const bool fieldPublication =
