@@ -9923,11 +9923,10 @@ int main() { mut Keeper<_> k{}; int n=1; k.put(n); return 0; }
 // Repeating dependency doubt keeps each remaining error paired with its own
 // relation: the uncertain first relation cannot hide an independent second one.
 GTI_UNIT_TEST(region_check_repeated_doubt) {
-  return check("repeated dependency doubt", R"(
+  const std::string source = R"(
 class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
 class Slot<lifetime a> { public: mut View<a> value; Slot(View<a> value) : value(value) {} };
-mut int global = 0;
-void unsure<B>(B from) { mut int& seen = global; seen = 1; }
+void unsure<B>(B from) { int seen = 1; }
 void two<lifetime a>(mut Slot<a>& to, View<_> first, View<_> second) {
   unsure(first);
   to.value = first;
@@ -9942,10 +9941,29 @@ void onlyUncertain<lifetime a>(mut Slot<a>& to, View<_> first) {
   to.value = first;
 }
 int main() { return 0; }
-)",
-               {{"unsure", unsupported},
+)";
+  const Edit partial = [](const HirProgram &hir, MirProgram &mir) {
+    bool found = false;
+    auto &incomplete =
+        const_cast<std::vector<MirBodyAddress> &>(mir.incompleteBodies());
+    for (const HirFunctionInstance &function : hir.functionInstances())
+      if (function.source && function.source->name().lexeme == "unsure") {
+        incomplete.push_back({MirBodyKind::Function, function.id});
+        found = true;
+      }
+    if (!found)
+      throw std::runtime_error("no unsure instance to mark incomplete");
+  };
+  return check("complete dependency", source,
+               {{"unsure", accepted},
+                {"two", rejected},
+                {"independent", rejected},
+                {"onlyUncertain", rejected}},
+               {}, {}, true) +
+         check("repeated dependency doubt", source,
+               {{"unsure", unsupported, "not lowered completely"},
                 {"two", rejected, "lifetime #3 must outlive"},
                 {"independent", rejected, "lifetime #3 must outlive"},
                 {"onlyUncertain", unsupported}},
-               {}, {}, true);
+               partial, {}, true);
 }
