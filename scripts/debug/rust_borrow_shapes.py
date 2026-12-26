@@ -6574,6 +6574,219 @@ def small_forms() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# Types of the library that hold a view: its import, how it gets one, and how the view is read. Then the same in Rust.
+VIEW_HOLDERS = {
+    "vector": ("std.vector", "mut std::vector<std::string_view> c{}; c.push_back(text.view());", "c[0u64]",
+               "let mut c: Vec<&str> = Vec::new(); c.push(&text);", "c[0]"),
+    "array": ("std.array", "mut std::array<std::string_view, 2> c{}; c.at(0u64) = text.view();", "c[0u64]",
+              "let mut c: [&str; 2] = [\"\"; 2]; c[0] = &text;", "c[0]"),
+    "optional": ("std.optional", "std::optional<std::string_view> c{text.view()};", "c.value()",
+                 "let c: Option<&str> = Some(&text);", "c.unwrap()"),
+    "arena": ("std.memory", "mut auto made = std::try_make_arena<std::string_view>(4u64); mut auto c = std::move(made).value(); [[discard]] c.try_insert(text.view());",
+              "c.get(0u64)", "let mut c: Vec<&str> = Vec::with_capacity(4); c.push(&text);", "c[0]"),
+    "pool": ("std.memory", "mut auto made = std::try_make_pool<std::string_view>(4u64); mut auto c = std::move(made).value(); [[discard]] c.try_insert(text.view());",
+             "c.get(0u64)", "let mut c: Vec<&str> = Vec::with_capacity(4); c.push(&text);", "c[0]"),
+    "resource_vector": ("std.resource_vector", "std::process_resource heap{}; auto bound = unsafe { std::bind_resource(heap) }; "
+                        "mut std::resource_vector<std::string_view, std::process_resource> c{bound}; c.push_back(text.view());", "c[0u64]",
+                        "let mut c: Vec<&str> = Vec::new(); c.push(&text);", "c[0]"),
+    "shared_ptr": ("std.memory", "auto c = std::make_shared<std::string_view>(text.view());", "(*c)", "let c: Rc<&str> = Rc::new(&text);", "(*c)"),
+    "shared_clone": ("std.memory", "auto first = std::make_shared<std::string_view>(text.view()); auto c = first.clone();", "(*c)",
+                     "let first: Rc<&str> = Rc::new(&text); let c = first.clone();", "(*c)"),
+    "weak_ptr": ("std.memory", "auto first = std::make_shared<std::string_view>(text.view()); std::weak_ptr<std::string_view> weak = first.downgrade(); auto c = weak.lock();",
+                 "(*c)", "let first: Rc<&str> = Rc::new(&text); let weak = Rc::downgrade(&first); let c = weak.upgrade().unwrap();", "(*c)"),
+    "unordered_set": ("std.unordered_set", "mut std::unordered_set<std::string_view, Count> c{}; [[discard]] c.insert(text.view());", "(*c.begin())",
+                      "let mut c: HashSet<&str> = HashSet::new(); c.insert(&text);", "(*c.iter().next().unwrap())"),
+    "unordered_map": ("std.unordered_map", "mut std::unordered_map<int, std::string_view> c{}; c.insert(1, text.view());", "c.at(1)",
+                      "let mut c: HashMap<i32, &str> = HashMap::new(); c.insert(1, &text);", "c[&1]"),
+    "map": ("std.map", "mut std::map<int, std::string_view> c{}; c.insert(1, text.view());", "c.at(1)",
+            "let mut c: BTreeMap<i32, &str> = BTreeMap::new(); c.insert(1, &text);", "c[&1]"),
+}
+
+
+def view_holders() -> tuple[Route, ...]:
+    """A type of the library holds a view of a string, and the string changes. A view that was read out outlives the holder."""
+    routes = []
+    functions = ("struct Count { Count() = default; uint64_t operator()(std::string_view& v) { return v.size(); } };",
+                 "use std::collections::{BTreeMap, HashMap, HashSet};\nuse std::rc::Rc;")
+    text = 'mut std::string text = std::string("ab");', 'let mut text = String::from("ab");'
+    change = 'text = std::string("cd");', 'text = String::from("cd");'
+    for name, (needs, gti, get, rust, rust_get) in VIEW_HOLDERS.items():
+        imports = tuple(sorted({"std.string", "std.string_view", "std.utility", needs, *(["std.resource"] if name == "resource_vector" else [])}))
+        routes += scene("view_holders", f"{name}_read", functions, (f"{text[0]}\n  {gti}", f"{text[1]}\n  {rust}"),
+                        (f"int n = int({get}.size()) - 1;", f"let n = {rust_get}.len() as i32 - 1;"), change, imports)
+        routes += scene("view_holders", f"{name}_read_out", functions, (
+            f"{text[0]}\n  mut std::string_view kept = \"x\";\n  {{ {gti} kept = {get}; }}",
+            f"{text[1]}\n  let mut kept: &str = \"x\";\n  if kept.len() == 1 {{ {rust} kept = {rust_get}; }}"),
+            ("int n = int(kept.size()) - 1;", "let n = kept.len() as i32 - 1;"), change, imports)
+    return tuple(routes)
+
+
+# What a closure gives back, and from where: the owner's declaration, its change and its move, the types of the parameter and of the
+# result, how an owner `$` becomes a result, how the result `r` is read, and how it leaves a block. GTI first, then Rust.
+CLOSURE_RESULTS = {
+    "reference": (("mut int $ = 2;", "$ = 3;", "", "int&", "int&", "$", "r", "View<_>(r)"),
+                  ("let mut $ = 2i32;", "$ = 3;", "", "&'a i32", "&'a i32", "&$", "*r", "View { value: r }")),
+    "holder": (("mut int $ = 2;", "$ = 3;", "", "int&", "View<_>", "View<_>($)", "r.value", "r"),
+               ("let mut $ = 2i32;", "$ = 3;", "", "&'a i32", "View<'a>", "View { value: &$ }", "*r.value", "r")),
+    "view": (('mut std::string $ = std::string("ab");', '$ = std::string("cd");', "std::string taken = std::move($);", "std::string&",
+              "std::string_view", "$.view()", "int(r.size())", "r"),
+             ('let mut $ = String::from("ab");', '$ = String::from("cd");', "let taken = $;", "&'a String", "&'a str", "$.as_str()",
+              "r.len() as i32", "r")),
+}
+# How the closure `l` is called with `g`, giving `r`: more functions, then the statements. `RESULT` is the type of the closure's result
+# and `PARAMETER` that of its parameter. A way that GTI refuses for every closure with such a result says so in `rust_borrow_judged.json`.
+CLOSURE_WAYS = {
+    "direct": (("", "RESULT r = l(g);"), ("", "let r = l(&g);")),
+    "twice": (("", "RESULT first = l(g); RESULT r = l(g); int both = FIRST;"), ("", "let first = l(&g); let r = l(&g); let both = FIRST;")),
+    "nested": (("", "auto outer = [&l](PARAMETER x) -> RESULT { return l(x); }; RESULT r = outer(g);"),
+               ("", "let outer = pass(|x| l(x)); let r = outer(&g);")),
+    "move_only_function": (("", "std::move_only_function<RESULT(PARAMETER)> f{l}; RESULT r = f(g);"),
+                           ("", "let f: Box<dyn for<'a> Fn(PARAMETER) -> RESULT + '_> = Box::new(&l); let r = f(&g);")),
+    "function_ref": (("", "std::function_ref<RESULT(PARAMETER)> f{l}; RESULT r = f(g);"),
+                     ("", "let f: &dyn for<'a> Fn(PARAMETER) -> RESULT = &l; let r = f(&g);")),
+}
+
+
+OWN_CLOSURE = ("class Own {\n  mut int n;\npublic:\n  Own(int n) : n(n) {}\n  int go(int& g) mut { auto l = [&this](int& x) -> int& { return this.n; }; int& r = l(g); @ }\n};",
+               "struct Own { n: i32 }\nimpl Own { fn go(&mut self, g: &i32) -> i32 { let l = |_x: &i32| &self.n; let r = l(g); @ } }")
+GO = ("mut int g = 2; mut Own own{2}; int n = own.go(g);", "let mut g = 2i32; let mut own = Own { n: 2 }; let n = own.go(&g);")
+# Name: the functions, or the two pairs of functions, and the bodies that are right and wrong.
+OTHER_CLOSURE_RESULTS = {
+    "field_of_captured": (("class Own { public: mut int n; Own(int n) : n(n) {} };", "struct Own { n: i32 }"), tuple(
+        (f"mut int g = 2; mut Own own{{2}}; auto l = [&own](int& x) -> int& {{ return own.n; }}; int& r = l(g); {gti}",
+         f"let mut g = 2i32; let mut own = Own {{ n: 2 }}; let l = |_x: &i32| &own.n; let r = l(&g); {rust}")
+        for gti, rust in (("int n = r - 1; own.n = 3;", "let n = *r - 1; own.n = 3;"), ("own.n = 3; int n = r - 1;", "own.n = 3; let n = *r - 1;")))),
+    "field_of_this": (tuple((OWN_CLOSURE[0].replace("@", gti), OWN_CLOSURE[1].replace("@", rust)) for gti, rust in (
+        ("int n = r - 1; this.n = 3; return n;", "let n = *r - 1; self.n = 3; n"), ("this.n = 3; return r - 1;", "self.n = 3; *r - 1"))), (GO, GO)),
+    "kept_in_loop": (("", ""), tuple(
+        (f"mut int g = 2; mut int k = 2; mut int n = 1; mut View<_> keep{{g}}; mut int i = 0;\n  while (i < 2) {{ {gti} auto l = [&k](int& x) -> int& {{ return k; }}; "
+         "keep = View<_>(l(g)); n = keep.value - 1; i += 1; }",
+         f"let mut g = 2i32; let mut k = 2i32; let mut n = 1; let mut keep = View {{ value: &g }}; let mut i = 0;\n  while i < 2 {{ {rust} let l = |_x: &i32| &k; "
+         "keep = View { value: l(&g) }; n = *keep.value - 1; i += 1; }")
+        for gti, rust in (("k = 2;", "k = 2;"), ("k = 2; n = keep.value - 1;", "k = 2; n = *keep.value - 1;")))),
+}
+LEND = "struct Lend<'a> { k: &'a mut i32 }\nimpl<'a> Lend<'a> { fn call<'s>(&'s mut self, _x: &mut i32) -> &'s mut i32 { self.k } }"
+LENT = ("mut int g = 2; mut int k = 2; mut auto l = [mut &k](mut int& x) -> mut int& { return k; };",
+        "let mut g = 2i32; let mut k = 2i32; let mut l = Lend { k: &mut k };")
+COPIED = "struct Copied { k: i32 }\nimpl Copied { fn call<'s>(&'s self, _x: &i32) -> &'s i32 { &self.k } }"
+CLOSURE_STORAGE_RESULTS = {
+    "mut_owner_changed": (("", LEND), tuple((f"{LENT[0]} mut int& r = l(g); {gti} int n = k - 1;", f"{LENT[1]} let r = l.call(&mut g); {rust} let n = k - 1;")
+                                            for gti, rust in (("r = 4; k = 2;", "*r = 4; k = 2;"), ("k = 2; r = 4;", "k = 2; *r = 4;")))),
+    "mut_two_results": (("", LEND), (
+        (f"{LENT[0]} mut int& r = l(g); r = 4; mut int& s = l(g); s = 2; int n = k - 1;", f"{LENT[1]} let r = l.call(&mut g); *r = 4; let s = l.call(&mut g); *s = 2; let n = k - 1;"),
+        (f"{LENT[0]} mut int& r = l(g); mut int& s = l(g); s = 2; r = 2; int n = k - 1;",
+         f"{LENT[1]} let r = l.call(&mut g); let s = l.call(&mut g); *s = 2; *r = 2; let n = k - 1;"))),
+    "copy_outlived": (("", COPIED), (
+        ("mut int g = 2; mut int k = 2; auto l = [k](int& x) -> int& { return k; }; mut View<_> keep{g}; { int j = 2; keep = View<_>(l(j)); } int n = keep.value - 1;",
+         "let mut g = 2i32; let mut k = 2i32; let l = Copied { k }; let mut keep = View { value: &g }; { let j = 2; keep = View { value: l.call(&j) }; } let n = *keep.value - 1;"),
+        ("mut int g = 2; mut int k = 2; mut View<_> keep{g}; { auto l = [k](int& x) -> int& { return k; }; keep = View<_>(l(g)); } int n = keep.value - 1;",
+         "let mut g = 2i32; let mut k = 2i32; let mut keep = View { value: &g }; { let l = Copied { k }; keep = View { value: l.call(&g) }; } let n = *keep.value - 1;"))),
+}
+
+
+def two_ends(shape: str, name: str, functions, bodies, imports) -> list[Route]:
+    """A right program and a wrong one that differ in little. `functions` may be one pair for both or one for each."""
+    each = functions if isinstance(functions[0], tuple) else (functions, functions)
+    return [variant(name + ("_wrong" if wrong else ""), T(*each[wrong]), NONE, T(*bodies[wrong]), Pair("n", "n"), None, repeatable=False,
+                    inner=True, never=wrong, owners=("int",), holders=ONE, imports=imports, twin=f"{shape}.{name}" if wrong else "")
+            for wrong in (False, True)]
+
+
+def closure_results() -> tuple[Route, ...]:
+    """A closure gives back what it captured by reference, what a view that it copied points to, or its argument.
+
+    Its type shows neither. Each wrong program has a twin in which the other owner changes or ends.
+    """
+    routes, typed = [], {}
+
+    def add(name: str, functions: tuple[str, str], bodies: tuple[tuple[str, str], tuple[str, str]], imports) -> None:
+        routes.extend(two_ends("closure_results", name, functions, bodies, imports))
+
+    for kind, texts in CLOSURE_RESULTS.items():
+        pass_ = f"fn pass<F: for<'a> Fn({texts[1][3]}) -> {texts[1][4]}>(f: F) -> F {{ f }}\n"
+        for source in ("captured", "copied_view", "argument", "no_parameter"):
+            if source == "copied_view" and kind != "view":
+                continue
+            own, other = ("g", "k") if source == "argument" else ("k", "g")
+            for way, forms in CLOSURE_WAYS.items():
+                if source == "no_parameter" and way != "direct" or source == "copied_view" and way not in ("direct", "nested"):
+                    continue
+                closures = (
+                    {"captured": f"auto l = [&k]({texts[0][3]} x) -> {texts[0][4]} {{ return {texts[0][5].replace('$', 'k')}; }};",
+                     "copied_view": "std::string_view seen_ = k.view(); auto l = [seen_](std::string& x) -> std::string_view { return seen_; };",
+                     "argument": f"auto l = [&k]({texts[0][3]} x) -> {texts[0][4]} {{ return {texts[0][5].replace('$', 'x')}; }};",
+                     "no_parameter": f"auto l = [&k]() -> {texts[0][4]} {{ return {texts[0][5].replace('$', 'k')}; }};"}[source],
+                    {"captured": f"let l = |_x: {texts[1][3].replace(chr(39) + 'a ', '')}| {texts[1][5].replace('$', 'k')};",
+                     "copied_view": "let seen_: &str = &k; let l = move |_x: &String| seen_;",
+                     "argument": f"let kept = &k; let l = pass(|x| {{ let _ = kept; {texts[1][5].replace('&$', 'x').replace('$', 'x')} }});",
+                     "no_parameter": f"let l = || {texts[1][5].replace('$', 'k')};"}[source])
+                calls = []
+                for at in (0, 1):
+                    call = forms[at][1].replace("RESULT", texts[at][4]).replace("PARAMETER", texts[at][3])
+                    call = call.replace("FIRST", re.sub(r"\br\b", "first", texts[at][6]))
+                    calls.append(call.replace("l(g)", "l()").replace("l(&g)", "l()") if source == "no_parameter" else call)
+                # Only the nested closure of the Rust side has to say that its result is its argument's.
+                if way == "nested" and source != "argument":
+                    calls[1] = f"let outer = |x: {texts[1][3].replace(chr(39) + 'a ', '')}| l(x); let r = outer(&g);"
+                imports = ("std.functional", "std.string", "std.string_view", "std.utility")
+                if way in ("move_only_function", "function_ref"):
+                    typed.setdefault((kind, way), {})[source] = closures, calls
+                    if source != "argument":
+                        continue
+                functions = "", pass_
+                owners = [" ".join(texts[at][0].replace("$", name) for name in ("k", "g")) for at in (0, 1)]
+                use = [("int", "let")[at] + f" n = {texts[at][6]} - 1;" for at in (0, 1)]
+
+                def flat(steps) -> tuple[tuple[str, str], tuple[str, str]]:
+                    return tuple(tuple("\n  ".join((owners[at], closures[at], calls[at], *order(at))) for at in (0, 1)) for order in steps)
+                change = {name: [texts[at][1].replace("$", name) for at in (0, 1)] for name in (own, other)}
+                add(f"{kind}_{source}_{way}_changed", functions,
+                    flat((lambda at: (use[at], change[own][at]), lambda at: (change[own][at], use[at]))), imports)
+                if source != "no_parameter":
+                    add(f"{kind}_{source}_{way}_which", functions,
+                        flat((lambda at: (change[other][at], use[at]), lambda at: (change[own][at], use[at]))), imports)
+                if texts[0][2]:
+                    move = [texts[at][2].replace("$", own) for at in (0, 1)]
+                    add(f"{kind}_{source}_{way}_moved", functions,
+                        flat((lambda at: (use[at], move[at]), lambda at: (move[at], use[at]))), imports)
+                # The result leaves the block of one owner: of the one that it does not point to, or of its own.
+                bodies = []
+                for inside in (other, own):
+                    outside = other if inside == own else own
+                    parts = []
+                    for at in (0, 1):
+                        first = texts[at][0].replace("$", outside)
+                        empty = texts[at][5].replace("$", outside)
+                        start = ("mut View<_> keep{" + outside + "};" if kind != "view" else f"mut std::string_view keep = {empty};") if at == 0 else (
+                            f"let mut keep = View {{ value: &{outside} }};" if kind != "view" else f"let mut keep = {empty};")
+                        read = {"reference": ("keep.value", "*keep.value"), "holder": ("keep.value", "*keep.value"),
+                                "view": ("int(keep.size())", "keep.len() as i32")}[kind][at]
+                        # Without a parameter, `r` would be refused as a reference to a temporary, so the call is written in place.
+                        result = re.sub(r"\br\b", "l()", texts[at][7]) if source == "no_parameter" else texts[at][7]
+                        parts.append("\n  ".join((
+                            first, start, "{", "  " + texts[at][0].replace("$", inside), "  " + closures[at],
+                            *(["  " + calls[at]] if source != "no_parameter" else []), f"  keep = {result};", "}", ("int", "let")[at] + f" n = {read} - 1;")))
+                    bodies.append(tuple(parts))
+                add(f"{kind}_{source}_{way}_ended", functions, tuple(bodies), imports)
+    # A function type ties the result to the argument, so a closure that gives back its capture does not fit.
+    for (kind, way), sources in typed.items():
+        texts = CLOSURE_RESULTS[kind]
+        owners = [" ".join(texts[at][0].replace("$", name) for name in ("k", "g")) for at in (0, 1)]
+        add(f"{kind}_{way}_type", ("", f"fn pass<F: for<'a> Fn({texts[1][3]}) -> {texts[1][4]}>(f: F) -> F {{ f }}\n"),
+            tuple(tuple("\n  ".join((owners[at], sources[source][0][at], sources["argument"][1][at], ("int", "let")[at] + f" n = {texts[at][6]} - 1;"))
+                        for at in (0, 1)) for source in ("argument", "captured")),
+            ("std.functional", "std.string", "std.string_view", "std.utility"))
+    for name, (functions, bodies) in OTHER_CLOSURE_RESULTS.items():
+        add(name, functions, bodies, ("std.functional", "std.utility"))
+    return tuple(routes)
+
+
+def closure_storage_results() -> tuple[Route, ...]:
+    """A closure gives back a part of itself, or what it borrows with `mut`. Rust allows neither, so its side is a struct with a method."""
+    return tuple(route for name, (functions, bodies) in CLOSURE_STORAGE_RESULTS.items()
+                 for route in two_ends("closure_storage_results", name, functions, bodies, ("std.utility",)))
+
+
 FORMS = Group(
     "Forms that were only written by hand before. A closure that the library calls is `FnMut` over the same parameters; the Rust function "
     "with the library's name does less, but has the same signature. A GTI closure has no written lifetimes, so the checker infers that one may keep an element; Rust's needs a "
@@ -6581,7 +6794,9 @@ FORMS = Group(
     (Shape("library_calls_closure", library_calls_closure()), Shape("closure_over_storage", closure_over_storage()),
      Shape("two_interfaces", interfaces("two")), Shape("chain_interfaces", interfaces("chain")), Shape("interface_sinks", interface_sinks()),
      Shape("conformance", conformance()), Shape("disjoint_halves", disjoint_halves()), Shape("small_forms", small_forms()),
-     Shape("each_field", each_field(), approximate="Rust has no loop over fields, so each step is written out")))
+     Shape("each_field", each_field(), approximate="Rust has no loop over fields, so each step is written out"),
+     Shape("view_holders", view_holders()), Shape("closure_results", closure_results()),
+     Shape("closure_storage_results", closure_storage_results(), approximate="a closure that lends what it owns, or a `mut` capture, is a struct with a method in Rust")))
 
 
 # The form of the object that holds the borrows, against everything that is done with it. Each

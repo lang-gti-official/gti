@@ -622,8 +622,8 @@ def second_fault(case: Case, rust: Verdict, tools: Tools) -> str:
     Two faults may be about one variable, so the names that rustc gives do not tell. Two
     kinds of error do, and so does an error that is there without the event.
     """
-    if rust.kind != REJECT:
-        return ""
+    if rust.kind != REJECT or fnmatchcase(case.route, "closure_results.*_type_wrong"):
+        return ""  # In these, one closure does not fit a type, and rustc says it of the closure and of what it borrows.
     if len(rust.blamed) > 1:
         return f"rustc blames {', '.join(rust.blamed)}"
     if len(rust.codes) > 1:

@@ -30,5 +30,8 @@
  {"name": "disjoint_halves", "match": "*/disjoint_halves.*/once/none/*", "pairs": 42},
  {"name": "small_forms", "match": "*/small_forms.*/once/none/*", "pairs": 22},
  {"name": "each_field", "match": "*/each_field.*/once/none/*", "pairs": 22},
+ {"name": "view_holders", "match": "*/view_holders.*/once/none/*", "pairs": 48},
+ {"name": "closure_results", "match": "*/closure_results.*/once/none/value", "pairs": 208},
+ {"name": "closure_storage_results", "match": "*/closure_storage_results.*/once/none/value", "pairs": 6},
  {"name": "must_compile", "keys": "must_compile.keys", "pairs": 379, "stays_valid": true}
 ]

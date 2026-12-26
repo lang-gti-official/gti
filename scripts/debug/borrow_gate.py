@@ -79,7 +79,7 @@ FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", 
 # From harmless to worst. A program may stay where the list of known ones has it, or get better.
 RANK = {RIGHT: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
-PAST = "past-refusal "
+PAST, BESIDE = "past-refusal ", "beside-error "
 NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop"
 REASON = re.compile(r" (without|not|that|whose|its|with|between|of a mutable global|through a callable|async|too|from a|into a"
                     r"|lost|joins|malformed|crosses|missing|written|before|known)\b|\b(async|intrinsic|operation|aggregate|cursor) ?|"
@@ -99,6 +99,7 @@ class Found:
     counted: bool = False           # its bodies were counted in the MIR too
     status: int = 0
     output: str = ""
+    beside: Found | None = None     # of a program that is not judged: what the checker says beside an internal error
 
 
 def judge(status: int, output: str, source: str = "", mir: str | None = None) -> Found:
@@ -138,6 +139,13 @@ def judge(status: int, output: str, source: str = "", mir: str | None = None) ->
     return Found(kind, [(r.function, r.line) for r in report.rejections], "; ".join(sorted(set(report.reasons))),
                  tuple(sorted(causes)), tuple(sorted({name for name, _ in report.bodies.values() if region_check.accepts(report, name)})),
                  report=report, counted=mir is not None)
+
+
+def judge_beside(output: str, source: str = "") -> Found | None:
+    """What the new checker says of the MIR that an internal error of today's compiler left behind. No verdict, but the same mistake as one."""
+    if BESIDE + "summary" not in output:
+        return None
+    return judge(0, "\n".join("region-check " + line.removeprefix(BESIDE) for line in output.splitlines() if line.startswith(BESIDE)), source)
 
 
 def source_reasons(folder: Path) -> dict[str, str]:
@@ -228,7 +236,9 @@ def accepts_past_refusals(output: str) -> bool:
 
 def outcome(expected: dict, shared: list[str], found: Found) -> str:
     if found.kind not in ("accept", "reject", "unsupported"):
-        return found.kind
+        # A wrong program that only an internal error stops counts as accepted.
+        hidden = found.beside and expected["expect"] == "reject" and outcome(expected, shared, found.beside) == ACCEPTED
+        return ACCEPTED if hidden else found.kind
     if found.kind == "unsupported":
         # Another body gets no verdict, and the one with the fault is accepted.
         blamed = expected.get("in", []) if expected["expect"] == "reject" else []
@@ -281,6 +291,7 @@ class Gate:
                                          *arguments, "--emit-mir", "-o", mir.name], source.parent)
                 found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None)
             found.status, found.output = status, output
+            found.beside = judge_beside(output, text) if found.kind == NOT_JUDGED else None
             return found
 
         for arguments in (chosen, ["--execution-profile", "concurrent"]):
@@ -289,8 +300,12 @@ class Gate:
                 break
         # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
         if mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
-            found = ask("all," + mode.removeprefix("all,"))
+            found = ask("all," + mode.removeprefix("all,") + ",beside-errors")
             found.second = True
+        if found.kind == NOT_JUDGED and found.beside is None and found.status:
+            # The set does not ask for a verdict here, but an acceptance of a wrong program must not stay unseen.
+            other = ask("all,past-refusals,beside-errors")
+            found.beside = other.beside if other.kind == NOT_JUDGED else other
         self.note(found.report)
         if self.args.default_setting is not None:
             found.default = as_default(found, *self.compile(source, arguments, self.args.default_setting))

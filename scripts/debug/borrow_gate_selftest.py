@@ -256,6 +256,31 @@ class Judge(unittest.TestCase):
                 self.assertEqual(gate.pair_outcome(given, blamed), said)
 
 
+class BesideAnError(unittest.TestCase):
+    """A wrong program that only an internal error of today's compiler stops, and that the new checker would accept."""
+    BODY = "beside-error body main [3 1]: {0} instructions=1 points=1\n"
+    LINES = ("a.gti:1:1: error["
+             + gate.GTI_ICE + "]: Internal compiler error: failed to construct valid MIR.\n"
+             "beside-error summary: mir=yes checked=1 accepted={1} rejected={2} unsupported=0 errors=0\n" + BODY +
+             "beside-error total: program=1 bodies=1 accepted={1} rejected={2} unsupported=0 skipped-empty=0 skipped-startup=0 "
+             "skipped-omitted=0 unaccounted=0 incomplete=0 checks=1\n")
+
+    def found(self, verdict: str) -> gate.Found:
+        output = self.LINES.format(verdict, int(verdict == "accepted"), int(verdict == "rejected"))
+        found = gate.judge(1, output)
+        found.beside = gate.judge_beside(output)
+        return found
+
+    def test_an_acceptance_counts_for_a_wrong_program_only(self) -> None:
+        found = self.found("accepted")
+        self.assertEqual(found.kind, gate.NOT_JUDGED)
+        self.assertEqual(gate.outcome({"expect": "reject"}, [], found), gate.ACCEPTED)
+        self.assertEqual(gate.outcome({"expect": "accept"}, [], found), gate.NOT_JUDGED)
+
+    def test_without_the_lines_nothing_is_known(self) -> None:
+        self.assertIsNone(gate.judge_beside("a.gti:1:1: error[GTI-I0001]: Internal compiler error"))
+
+
 class Coverage(unittest.TestCase):
     KINDS = {"a": "reject", "b": "reject", "c": "accept"}
 
