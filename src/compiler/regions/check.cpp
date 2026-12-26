@@ -821,7 +821,8 @@ private:
       return facts;
     const GeneratedBody generated =
         generateBody(hir, program, types,
-                     {.kind = key.first, .owner = key.second}, inferred);
+                     {.kind = key.first, .owner = key.second}, inferred,
+                     lending, sourceBody(key), writesOf(key));
     const SignatureShape *signature = generated.signature;
     if (!signature || !signature->result ||
         signature->names.size() != signature->unwritten.size())
@@ -939,12 +940,12 @@ private:
   // conflicts with it. The report shows such a pair as one error.
   using WrongPairs = std::set<std::tuple<int, std::size_t, MirInstructionId>>;
 
-  WrongPairs wrongPairs(const MirBody &body, const GeneratedBody &generated,
+  WrongPairs wrongPairs(const Key &key, const GeneratedBody &generated,
                         const Solution &solution) const {
     WrongPairs wrong;
     for (const Conflict &conflict : solution.conflicts) {
       const MirInstructionId loan = generated.loans[conflict.loan];
-      const auto from = sourceOf(body, loan, true);
+      const auto from = sourceOf(key, loan, true);
       wrong.emplace(from ? from->line : 0, from ? from->start : loan,
                     generated.accesses[conflict.access].instruction);
     }
@@ -959,7 +960,8 @@ private:
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     const MirBody &body = *findMirBody(program, address);
     const GeneratedBody generated =
-        generateBody(hir, program, types, address, inferred);
+        generateBody(hir, program, types, address, inferred, lending,
+                     sourceBody(key), writesOf(key));
     const Solution solution = solve(generated.problem);
     std::set<Key> callees, stores;
     const auto follow = [&](const std::vector<FlowIndex> &path) {
@@ -982,7 +984,7 @@ private:
     const auto errors = [&](const std::set<Key> &changed) {
       const Solution other =
           solve(corrected(body, generated, resultsOf(changed)));
-      return wrongPairs(body, generated, other).size() + other.missing.size();
+      return wrongPairs(key, generated, other).size() + other.missing.size();
     };
     std::vector<Key> result;
     // Without those that change nothing, the rest are the reason.
@@ -1053,7 +1055,8 @@ private:
   Judged judge(const Key &key, const Trial &trial) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     GeneratedBody generated =
-        generateBody(hir, program, types, address, trial.needs);
+        generateBody(hir, program, types, address, trial.needs, lending,
+                     sourceBody(key), writesOf(key));
     generated.problem =
         corrected(*findMirBody(program, address), generated, trial.results);
     // The body's own result.
@@ -1077,7 +1080,7 @@ private:
     const Solution solution = solve(generated.problem);
     Judged result;
     result.wrong =
-        wrongPairs(*findMirBody(program, address), generated, solution);
+        wrongPairs(key, generated, solution);
     const auto same = trial.same.find(key);
     if (same != trial.same.end())
       result.asks = same->second;
