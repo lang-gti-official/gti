@@ -573,6 +573,16 @@ Previous source/stdlib build provenance, source import identity and exact
 reviewed-decision propagation through the comparison layer still require
 completion before a final qualification claim.
 
+Procedural syntax and tracked-file intrinsics are operations inside the
+compiler-evaluated bodies that the region checker judges. Their handles belong
+to the current evaluation; their text results are copied owning values. The
+intrinsic flow describes result slots as independent of body-local loans while
+still reading the inputs. This does not give syntax handles runtime lifetime:
+semantic runtime-use restrictions and the evaluator's refusal to publish or
+import `TransientSyntax` remain mandatory. Unrelated front-end-folded intrinsics
+retain their separate folded classification. The edited-asset project test
+checks these bodies and still rejects an invalid borrow after the asset changes.
+
 Declaration evidence is separate from proof hints. The planned compiler record
 is parsed without inferring identity from a function's display name:
 
