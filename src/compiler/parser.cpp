@@ -1907,7 +1907,11 @@ private:
     }
     const Mutability mutability =
         mutKeyword ? Mutability::Mutable : Mutability::Immutable;
-    TypeRef type = parseType();
+    // A return type can name a binder declared after the function name.
+    // Keep its argument lists in parse order until we know all the binders.
+    TypeRef type = allowFunction
+                       ? parseType(true, false, LifetimeSplit::AfterDeclarator)
+                       : parseType();
     std::optional<OperatorName> operatorName;
     Token name;
     if (match({TokenKind::OPERATOR})) {
@@ -1962,7 +1966,6 @@ private:
                                    peekAt(1).lexeme == "lifetime";
     if ((!operatorName || operatorLifetimes) && check(TokenKind::LESS)) {
       genericParameters = genericParameterList();
-      reclassifyLateLifetimeArguments(type);
       if (operatorLifetimes &&
           std::any_of(genericParameters.begin(), genericParameters.end(),
                       [](const GenericParameter &parameter) {
@@ -1972,6 +1975,8 @@ private:
                     "An operator overload can declare only lifetime "
                     "parameters.");
     }
+    if (allowFunction)
+      finishDeclarationType(type);
     if (blockParameters) {
       if (std::any_of(genericParameters.begin(), genericParameters.end(),
                       [](const GenericParameter &parameter) {
@@ -3182,8 +3187,11 @@ private:
         std::move(designators));
   }
 
+  enum class LifetimeSplit { Immediate, AfterDeclarator };
+
   TypeRef parseType(bool allowFunctionSignature = true,
-                    bool allowReferenceAccess = false) {
+                    bool allowReferenceAccess = false,
+                    LifetimeSplit split = LifetimeSplit::Immediate) {
     const NestingGuard nesting = enterNesting(peek());
     std::optional<LifetimeBinder> binder;
     // A `for<lifetime ...>` binder scopes the quantified signature it heads.
@@ -3226,7 +3234,7 @@ private:
     if (match({TokenKind::CONST})) {
       pointeeConst = previous();
     }
-    TypeRef type = parseBaseType();
+    TypeRef type = parseBaseType(split);
     while (match({TokenKind::STAR})) {
       checkNestingDepth(previous(), type.pointers.size());
       type.pointers.push_back(
@@ -3284,7 +3292,7 @@ private:
           if (match({TokenKind::MUT})) {
             access = previous();
           }
-          parameters.emplace_back(parseType());
+          parameters.emplace_back(parseType(true, false, split));
           parameters.back().referenceMutability = std::move(access);
           if (match({TokenKind::ELLIPSIS})) {
             parameters.back().packExpansion = previous();
@@ -3311,19 +3319,19 @@ private:
     return type;
   }
 
-  TypeRef parseBaseType() {
+  TypeRef parseBaseType(LifetimeSplit split = LifetimeSplit::Immediate) {
     if (match({TokenKind::LEFT_PAREN})) {
       std::vector<TypeRef> parameters;
       if (!check(TokenKind::RIGHT_PAREN)) {
         do {
-          parameters.emplace_back(parseType());
+          parameters.emplace_back(parseType(true, false, split));
         } while (match({TokenKind::COMMA}));
       }
       consume(TokenKind::RIGHT_PAREN,
               "Expect ')' after native function parameter types.");
       Token arrow = consume(TokenKind::ARROW,
                             "Expect '->' before native function return type.");
-      TypeRef returnType = parseType();
+      TypeRef returnType = parseType(true, false, split);
       return TypeRef::nativeFunction(std::move(arrow), std::move(parameters),
                                      std::move(returnType));
     }
@@ -3341,14 +3349,14 @@ private:
       if (match({TokenKind::LESS})) {
         if (!check(TokenKind::GREATER)) {
           do {
-            arguments.emplace_back(parseGenericArgument());
+            arguments.emplace_back(parseGenericArgument(split));
           } while (match({TokenKind::COMMA}));
         }
         consumeGenericClose("Expect '>' after generic arguments.");
       }
-      auto lifetimeArguments = takeLifetimeArguments(arguments);
       TypeRef type(std::move(name), std::move(arguments));
-      type.lifetimeArguments = std::move(lifetimeArguments);
+      if (split == LifetimeSplit::Immediate)
+        type.lifetimeArguments = takeLifetimeArguments(type.arguments);
       std::size_t qualifierDepth = 0;
       while (match({TokenKind::SCOPE})) {
         Token member = consume(TokenKind::IDENTIFIER,
@@ -3362,12 +3370,14 @@ private:
         if (match({TokenKind::LESS})) {
           if (!check(TokenKind::GREATER)) {
             do {
-              selected.arguments.emplace_back(parseGenericArgument());
+              selected.arguments.emplace_back(parseGenericArgument(split));
             } while (match({TokenKind::COMMA}));
           }
           consumeGenericClose("Expect '>' after type member arguments.");
         }
-        selected.lifetimeArguments = takeLifetimeArguments(selected.arguments);
+        if (split == LifetimeSplit::Immediate)
+          selected.lifetimeArguments =
+              takeLifetimeArguments(selected.arguments);
         type = std::move(selected);
       }
       return type;
@@ -3435,7 +3445,7 @@ private:
                 "or uint64_t value generic parameter.");
   }
 
-  TypeRef parseGenericArgument() {
+  TypeRef parseGenericArgument(LifetimeSplit split = LifetimeSplit::Immediate) {
     if (check(TokenKind::STATIC) || check(TokenKind::THIS) ||
         (check(TokenKind::IDENTIFIER) && peek().lexeme == "_")) {
       TypeRef argument(advance());
@@ -3460,7 +3470,7 @@ private:
       return argument;
     }
 
-    TypeRef argument = parseType(true, true);
+    TypeRef argument = parseType(true, true, split);
     if (match({TokenKind::ELLIPSIS})) {
       argument.packExpansion = previous();
     }
@@ -3493,9 +3503,10 @@ private:
     return lifetimes;
   }
 
-  // A function's return type precedes its binder list. Once the binders are
-  // declared, an unresolved argument there that names one is a lifetime.
-  void reclassifyLateLifetimeArguments(TypeRef &type) {
+  // Partition once per list. Appending late binders to already separated
+  // lifetimes would turn Pair<a, static> into Pair<static, a>. Token spans
+  // cannot recover the order when several generated tokens share an origin.
+  void finishDeclarationType(TypeRef &type) {
     for (auto &argument : type.arguments) {
       if (argument.genericArgumentSyntax ==
               GenericArgumentSyntax::UnresolvedIdentifier &&
@@ -3503,15 +3514,13 @@ private:
         argument.genericArgumentSyntax = GenericArgumentSyntax::Lifetime;
         noteLifetimeUse(argument.name.last());
       }
-      reclassifyLateLifetimeArguments(argument);
+      finishDeclarationType(argument);
     }
-    auto moved = takeLifetimeArguments(type.arguments);
-    type.lifetimeArguments.insert(type.lifetimeArguments.end(),
-                                  std::make_move_iterator(moved.begin()),
-                                  std::make_move_iterator(moved.end()));
+    if (!type.arguments.empty())
+      type.lifetimeArguments = takeLifetimeArguments(type.arguments);
     if (type.qualifiedOwner) {
       TypeRef owner = *type.qualifiedOwner;
-      reclassifyLateLifetimeArguments(owner);
+      finishDeclarationType(owner);
       type.qualifiedOwner = std::make_shared<const TypeRef>(std::move(owner));
     }
   }
