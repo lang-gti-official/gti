@@ -21,6 +21,9 @@
 #include <ctime>
 #include <deque>
 #include <iostream>
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/BLAKE3.h>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -47,11 +50,79 @@ using Key = std::pair<MirBodyKind, std::size_t>;
 constexpr std::string_view notLoweredCompletely =
     "a body that was not lowered completely";
 
+// All of a problem. Symbols and run-time indexes are numbered across the
+// program, so they count in the order in which they appear.
+std::string digest(const Problem &problem) {
+  std::vector<std::uint64_t> all;
+  std::map<std::pair<Projection::Kind, std::uint64_t>, std::uint64_t> seen;
+  const auto add = [&](auto... values) {
+    (all.push_back(static_cast<std::uint64_t>(values)), ...);
+  };
+  const auto list = [&](const auto &values) {
+    add(values.size());
+    for (const auto value : values)
+      add(value);
+  };
+  const auto place = [&](const Place &one) {
+    add(one.root, one.projections.size());
+    for (const Projection &step : one.projections) {
+      const bool numbered =
+          step.id != 0 && (step.kind == Projection::Kind::Part ||
+                           step.kind == Projection::Kind::Element);
+      add(step.kind,
+          numbered ? seen.try_emplace({step.kind, step.id}, seen.size() + 1)
+                         .first->second
+                   : step.id);
+    }
+  };
+  add(problem.entry, problem.pointCount, problem.blocks.size());
+  for (const Block &block : problem.blocks) {
+    add(block.first, block.last);
+    list(block.successors);
+  }
+  add(problem.regions.size());
+  for (const RegionInfo &region : problem.regions)
+    add(region.variable, region.universal, region.writable);
+  add(problem.variables.size());
+  for (const regions::Variable &variable : problem.variables) {
+    list(variable.regions);
+    list(variable.observed);
+    list(variable.uses);
+    list(variable.definitions);
+    list(variable.moves);
+    list(variable.drops);
+  }
+  add(problem.flows.size());
+  for (const Flow &flow : problem.flows)
+    add(flow.at, flow.longer, flow.shorter);
+  add(problem.loans.size());
+  for (const Loan &loan : problem.loans) {
+    add(loan.region, loan.issued, loan.exclusive, loan.local);
+    place(loan.place);
+  }
+  add(problem.accesses.size());
+  for (const Access &access : problem.accesses) {
+    add(access.at, access.kind, access.through.has_value(),
+        access.through.value_or(0));
+    place(access.place);
+  }
+  for (const auto *pairs : {&problem.retired, &problem.known}) {
+    add(pairs->size());
+    for (const auto &[first, second] : *pairs)
+      add(first, second);
+  }
+  const auto *const bytes = reinterpret_cast<const std::uint8_t *>(all.data());
+  return llvm::toHex(llvm::BLAKE3::hash<16>(llvm::ArrayRef<std::uint8_t>(
+                         bytes, all.size() * sizeof(std::uint64_t))),
+                     true);
+}
+
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
-               RegionSchemeProvider &schemes)
-      : hir(hir), program(program), schemes(schemes), types(program, schemes),
+               RegionSchemeProvider &schemes, bool digests)
+      : hir(hir), program(program), schemes(schemes), digests(digests),
+        types(program, schemes),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -80,10 +151,21 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    for (auto &[key, report] : reports)
+      if (report.verdict == RegionVerdict::Accepted) {
+        const auto signature = signatures.find(key);
+        report.row = determinedRegionRelations(
+            signature == signatures.end() || !signature->second
+                ? std::string()
+                : numbering(*signature->second),
+            report.inferred, lending.contains(key));
+      }
     RegionCheckReport result;
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
+    countMissingConstants(result);
+    nameUninstantiated(result);
     // An empty override is listed only for its signature.
     if (listed.size() != order.size())
       result.skipped["empty"] -= listed.size() - order.size();
@@ -94,6 +176,7 @@ private:
   const HirProgram &hir;
   const MirProgram &program;
   RegionSchemeProvider &schemes;
+  const bool digests;
   TypeTable types;
   InferredTable inferred;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
@@ -102,6 +185,8 @@ private:
   std::set<Key> lending;
   std::set<Key> keeping;
   std::map<Key, std::vector<Key>> callers;
+  // Every body that is judged, with those it calls or converts, in order.
+  std::map<Key, std::vector<Key>> callees;
   // The bodies that make each closure.
   std::map<HirLambdaId, std::vector<Key>> makers;
   std::map<Key, RegionBodyReport> reports;
@@ -233,6 +318,50 @@ private:
     }
   }
 
+  // What a constant runs and the program does not have. No body may be left
+  // out in silence, so each counts as one that could not be checked.
+  void countMissingConstants(RegionCheckReport &result) const {
+    const HirConstantInstances *const constants = schemes.constantInstances();
+    if (!constants)
+      return;
+    for (const auto &one : constants->missingFrom(hir)) {
+      RegionBodyReport body;
+      body.address.kind = MirBodyKind::Function;
+      body.missingConstant = std::visit(
+          [](const auto *source) { return tokenSpan(source->name()); },
+          one.source);
+      body.name =
+          "constant " + std::visit(
+                            [](const auto *source) {
+                              return source->name().lexeme + ':' +
+                                     std::to_string(source->name().line);
+                            },
+                            one.source);
+      body.verdict = RegionVerdict::Unsupported;
+      body.unsupported["a body that only a constant runs, without MIR"] = 1;
+      result.bodies.push_back(std::move(body));
+      ++result.programBodies;
+    }
+  }
+
+  void nameUninstantiated(RegionCheckReport &result) const {
+    std::unordered_set<const void *> made;
+    for (const HirFunctionInstance &one : hir.functionInstances())
+      made.insert(one.source);
+    for (const HirConstructorInstance &one : hir.constructorInstances())
+      made.insert(one.source);
+    for (const HirDestructorInstance &one : hir.destructorInstances())
+      made.insert(one.source);
+    for (const GenericBody &body : schemes.genericBodies())
+      if (std::ranges::none_of(body.sources, [&](const void *source) {
+            return source && made.contains(source);
+          }))
+        result.uninstantiated.push_back(
+            body.name + " (" + std::string(body.place->source.text()) + ":" +
+            std::to_string(body.place->line) + ")");
+    std::ranges::sort(result.uninstantiated);
+  }
+
   // From the program's own tables, so that a body the loop above misses shows.
   void countBodies(RegionCheckReport &result) const {
     const auto count = [&](const MirBody &body, const char *skipped = nullptr) {
@@ -311,7 +440,6 @@ private:
   }
 
   std::vector<Key> calleesFirst() {
-    std::map<Key, std::vector<Key>> callees;
     std::vector<Key> all;
     for (const MirBodyAddress &address : enumerateMirBodyAddresses(program)) {
       const MirBody *body = findMirBody(program, address);
@@ -543,15 +671,16 @@ private:
     return std::nullopt;
   }
 
-  std::vector<std::string> explain(const GeneratedBody &generated,
-                                   const std::vector<FlowIndex> &path) const {
-    std::vector<std::string> steps;
+  std::vector<RegionCheckStep>
+  explain(const Key &key, const GeneratedBody &generated,
+          const std::vector<FlowIndex> &path) const {
+    std::vector<RegionCheckStep> steps;
     for (const FlowIndex index : path) {
       const FlowOrigin &origin = generated.flows[index];
-      std::string step(origin.what);
-      step += " (i" + std::to_string(origin.instruction) + ")";
-      if (steps.empty() || steps.back() != step)
-        steps.push_back(std::move(step));
+      if (steps.empty() || steps.back().instruction != origin.instruction ||
+          steps.back().what != origin.what)
+        steps.push_back({std::string(origin.what), origin.instruction,
+                         sourceOf(key, origin.instruction)});
     }
     return steps;
   }
@@ -572,6 +701,8 @@ private:
                      sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
     const Problem &problem = generated.problem;
+    if (digests)
+      report.constraints = digest(problem);
     report.points = problem.pointCount;
     report.regions = problem.regions.size();
     report.flows = problem.flows.size();
@@ -583,11 +714,15 @@ private:
         key.first == MirBodyKind::Lambda) {
       const SignatureShape *signature = generated.signature;
       signatures[key] = signature;
-      // A pointer in the result can hide what a body does with it, too.
-      if (!signature || signature->mayRelate() ||
-          (signature->result && !signature->result->regions.empty()))
+      if (!signature || signature->mayBeDoubted())
         relating.insert(key);
     }
+    // What a callee needs is only found if a change of it brings this body
+    // back.
+    for (const Key &callee : generated.withoutNeeds)
+      if (callees.contains(callee) &&
+          !std::ranges::binary_search(callees[key], callee))
+        ++report.unsupported["a call of a body that was not expected"];
     if (problem.blocks.empty())
       ++report.unsupported["a body without code to follow"];
 
@@ -601,14 +736,18 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
+      const auto thread = generated.threadLocals.find(conflict.loan);
       report.errors.push_back(
-          {.message = std::string(access.what) + " (i" +
-                      std::to_string(access.instruction) +
+          {.message = (thread == generated.threadLocals.end()
+                           ? std::string(access.what)
+                           : "the end of the thread that '" + thread->second +
+                                 "' belongs to") +
+                      " (i" + std::to_string(access.instruction) +
                       ") conflicts with a borrow made at i" +
                       std::to_string(generated.loans[conflict.loan]),
            .instruction = access.instruction,
            .source = sourceOf(key, access.instruction),
-           .path = explain(generated, conflict.path)});
+           .path = explain(key, generated, conflict.path)});
       RegionCheckError &error = report.errors.back();
       // A compiler-made operand is written where its operation is; what a
       // scope's end destroys has no place, so the borrow stands for it.
@@ -918,9 +1057,10 @@ private:
     const auto search = [&](const auto *instance) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      if (instance)
-        result = writtenTypes.reason(instance->source, owner(instance->owner),
-                                     instance->body, judged);
+      result = instance ? writtenTypes.reason(instance->source,
+                                              owner(instance->owner),
+                                              instance->body, judged)
+                        : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
       result = writtenTypes.initializerReason(type, body);
@@ -1025,16 +1165,16 @@ private:
          .instruction = at,
          .source = std::move(source),
          .borrow = std::move(origin),
-         .path = explain(generated, missing.path)});
+         .path = explain(key, generated, missing.path)});
   }
 };
 
 } // namespace
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
-                               RegionSchemeProvider &schemes) {
+                               RegionSchemeProvider &schemes, bool digests) {
   const auto start = Clock::now();
-  RegionCheckReport report = ProgramCheck(hir, mir, schemes).run();
+  RegionCheckReport report = ProgramCheck(hir, mir, schemes, digests).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -1058,10 +1198,48 @@ std::string formatRegionSummary(const RegionCheckReport &report) {
   return out.str();
 }
 
+std::string regionProofFile(std::string_view compilation) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string encoded;
+  encoded.reserve(compilation.size() * 2);
+  for (const char character : compilation) {
+    const auto byte = static_cast<unsigned char>(character);
+    encoded += digits[byte >> 4];
+    encoded += digits[byte & 15];
+  }
+  return encoded.empty() ? "-" : encoded;
+}
+
+std::string formatRegionProofIdentity(MirBodyAddress address,
+                                      std::string_view compilation) {
+  return "compilation=" + regionProofFile(compilation) +
+         " body-kind=" + std::to_string(static_cast<unsigned>(address.kind)) +
+         " body-owner=" + std::to_string(address.owner);
+}
+
 std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                               const SourceManager *sources) {
+                               const SourceManager *sources,
+                               std::string_view compilation) {
   std::ostringstream out;
   out << formatRegionSummary(report);
+  if (everyBody)
+    for (const auto &[key, name] : report.names) {
+      using Coverage = RegionCheckReport::Name::Coverage;
+      static constexpr const char *coverage[] = {
+          "judged", "empty", "startup", "external", "omitted", "unjudged"};
+      out << (name.coverage == Coverage::Judged
+                  ? "region-check instance: "
+                  : "region-check other-instance: ")
+          << "body-kind=" << static_cast<unsigned>(key.first)
+          << " body-owner=" << key.second
+          << " file=" << regionProofFile(name.place ? name.place->source : "")
+          << " offset=" << (name.place ? name.place->start : 0)
+          << " instance=" << regionProofFile(name.instance)
+          << " constant=" << (name.evaluated ? "yes" : "no")
+          << " omitted=" << (name.omitted ? "yes" : "no")
+          << " coverage=" << coverage[static_cast<std::size_t>(name.coverage)]
+          << '\n';
+    }
   std::map<std::string, std::size_t> reasons;
   std::size_t counts[3] = {};
   RegionBodyReport total;
@@ -1099,8 +1277,9 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       if (error.source)
         out << " at line " << error.source->line;
       out << ": " << error.message << '\n';
-      for (const std::string &step : error.path)
-        out << "    through " << step << '\n';
+      for (const RegionCheckStep &step : error.path)
+        out << "    through " << step.what << " (i" << step.instruction << ")"
+            << '\n';
     }
     if (body.verdict == RegionVerdict::Rejected) {
       // One line for one place: a scope's end is several accesses.
@@ -1123,6 +1302,9 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
              << " column=" << column << " borrow-line=" << borrowLine
              << " borrow-column=" << borrowColumn
              << " file=" << (error.source ? error.source->source : "") << '\n';
+        text << "region-check origin: borrow-file="
+             << regionProofFile(error.borrow ? error.borrow->source : "")
+             << '\n';
         if (lines.insert(text.str()).second)
           out << text.str();
       }
@@ -1136,6 +1318,14 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
           << '\n';
     for (const auto &[reason, count] : body.unsupported)
       out << "  unsupported: " << reason << " x" << count << '\n';
+    if (body.missingConstant)
+      out << "region-check missing-constant: file="
+          << regionProofFile(body.missingConstant->source)
+          << " offset=" << body.missingConstant->start << '\n';
+    out << "region-check proof: "
+        << formatRegionProofIdentity(body.address, compilation)
+        << " verdict=" << verdicts[static_cast<std::size_t>(body.verdict)]
+        << '\n';
   }
   std::size_t accounted = report.bodies.size();
   for (const auto &[reason, count] : report.skipped)
@@ -1167,14 +1357,12 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " generate-us=" << total.generateMicroseconds
       << " solve-us=" << total.solveMicroseconds
       << " verify-us=" << total.verifyMicroseconds << '\n';
-  if (!report.constantOnly.empty())
-    out << "region-check constant only: bodies=" << report.constantOnly.size()
-        << '\n';
-  std::map<std::string, std::size_t> constants;
-  for (const std::string &name : report.constantOnly)
-    ++constants[name];
-  for (const auto &[name, count] : constants)
-    out << "region-check constant only: " << name << " x" << count << '\n';
+  if (!report.uninstantiated.empty())
+    out << "region-check uninstantiated: " << report.uninstantiated.size()
+        << " generic bodies without a verdict\n";
+  if (everyBody)
+    for (const std::string &name : report.uninstantiated)
+      out << "region-check uninstantiated: " << name << '\n';
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
@@ -1254,6 +1442,9 @@ std::string refusal(const Diagnostic &error) {
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
+  const SourceUnit *entry =
+      result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+  const std::string compilation = entry ? entry->path.string() : std::string();
   // After an internal error nobody knows whether the check read the program's
   // real MIR. After an ordinary one, lowering marks what it left incomplete.
   const Diagnostic *internal = nullptr, *first = nullptr;
@@ -1279,15 +1470,48 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!report || !result.hirValid)
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
-    return text +
-           marked(formatRegionReport(*report, everyBody, &result.sources),
-                  "beside-error ");
+    return text + marked(formatRegionReport(*report, everyBody, &result.sources,
+                                            compilation),
+                         "beside-error ");
   }
-  return formatRegionReport(*report, everyBody, &result.sources);
+  return formatRegionReport(*report, everyBody, &result.sources, compilation);
+}
+
+bool regionCheckRequired() {
+  const char *value = std::getenv("GTI_REQUIRE_REGIONS");
+  return value && std::string_view(value) == "1";
 }
 
 bool regionCheckRequested() {
   return std::getenv("GTI_REGION_CHECK") != nullptr;
+}
+
+namespace {
+bool hasWord(const std::string &setting, std::string_view word) {
+  return (',' + setting + ',').find(',' + std::string(word) + ',') !=
+         std::string::npos;
+}
+
+RegionRecordMode recordMode(const std::string &setting) {
+  if (!hasWord(setting, "records"))
+    return RegionRecordMode::Disabled;
+  // New modes must explicitly opt into recording.
+  std::string_view words = setting;
+  for (;;) {
+    const auto comma = words.find(',');
+    const auto word = words.substr(0, comma);
+    if (word != "all" && word != "records")
+      return RegionRecordMode::CompareOnly;
+    if (comma == std::string_view::npos)
+      return RegionRecordMode::Store;
+    words.remove_prefix(comma + 1);
+  }
+}
+} // namespace
+
+RegionRecordMode regionRecordMode() {
+  const char *const setting = std::getenv("GTI_REGION_CHECK");
+  return setting ? recordMode(setting) : RegionRecordMode::Disabled;
 }
 
 void printUnreachedTarget(std::string_view target) {
@@ -1302,32 +1526,23 @@ struct BuildRegionCheck::State {
   std::optional<RegionCheckReport> report;
   std::string text;
   bool keepsText = false;
-  ConstantBodies constants;
   std::vector<Diagnostic> overlooked;
 
-  bool asks(std::string_view name) const {
-    return (',' + setting + ',').find(',' + std::string(name) + ',') !=
-           std::string::npos;
-  }
+  bool asks(std::string_view name) const { return hasWord(setting, name); }
 
   void inspect(FrontendOptions &options) {
     keepsText = [] {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
     }();
-    options.onConstantProgram = [this](const HirProgram &program,
-                                       const FunctionDecl *entry) {
-      constants.note(program, entry);
-    };
     options.inspectMir = [this](RegionSchemeProvider &schemes,
                                 const HirProgram &hir, const MirProgram &mir) {
       if (keepsText)
         text = MirPrinter().print(mir);
       const PhaseTimeScope timeScope("region-check");
       const UncountedWork uncounted;
-      report = checkRegions(hir, mir, schemes);
+      report = checkRegions(hir, mir, schemes, asks("records"));
       settleRegionBodies(hir, mir, schemes, *report);
-      report->constantOnly = constants.notIn(hir);
     };
   }
 
@@ -1344,8 +1559,10 @@ struct BuildRegionCheck::State {
     std::cerr << message;
     const bool judged = !message.starts_with("region-check NOT JUDGED");
     if (judged && !result.inspectionGap.empty())
-      std::cerr << "region-check NOT JUDGED: constructors that nothing calls: "
-                << result.inspectionGap << '\n';
+      std::cerr
+          << "region-check NOT JUDGED: what nothing calls or only a constant "
+             "runs: "
+          << result.inspectionGap << '\n';
     return accountedRegionBodies(judged && result.hirValid ? checked : nullptr);
   }
 };
@@ -1372,6 +1589,12 @@ std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
   return state->print(result);
 }
 
+void BuildRegionCheck::record(FrontendResult &result, bool part) {
+  if (state->asks("records") && state->report && result.hirValid)
+    std::cerr << recordRegionRows(result, *state->report, part,
+                                  recordMode(state->setting));
+}
+
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
@@ -1396,6 +1619,9 @@ std::optional<std::set<std::string>> printRegionCheck(
   BuildRegionCheck::State state;
   state.setting = requested;
   state.inspect(options);
+  // Rows are compared with those of a build's own analysis.
+  if (state.asks("records"))
+    options.inspectionOnly = false;
   if (state.asks("past-refusals"))
     options.overlook = [&](const Diagnostic &error) {
       static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
@@ -1413,7 +1639,12 @@ std::optional<std::set<std::string>> printRegionCheck(
       return true;
     };
   const UncountedWork uncounted;
-  return state.print(analyze(options));
+  FrontendResult checked = analyze(options);
+  std::set<std::string> judged = state.print(checked);
+  if (state.asks("records") && state.report && checked.hirValid)
+    std::cerr << recordRegionRows(checked, *state.report, false,
+                                  RegionRecordMode::CompareOnly);
+  return judged;
 }
 
 } // namespace lang

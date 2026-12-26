@@ -63,10 +63,33 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
+For pre-switch qualification, `GTI_REQUIRE_REGIONS=1` makes a full frontend
+request require both the existing checks and a complete RFC 0021 judgment.
+It checks the widest diagnostic program before executable trimming, including
+otherwise unused constructors and constant instances. A gap in that lowering
+is an error. The compiler keeps structural, publication and await checks in
+force. Only the final lowering attempt contributes diagnostics. The editor
+uses this path for full verification. Partial editor queries provide no
+evidence that a program passed.
+
+Qualification rechecks source-backed records. For a detached library the
+bundle configuration identifies the required checker and rules version.
+A comparison build cannot supply that bundle, even when its exported
+functions have accepted rows. Every dependency needs the same producer
+check. A qualified library records the relations of each accepted concrete
+callable after the driver applies its final warning policy. Without the
+required row, a call across the boundary remains unproved.
+
+Both modes below and qualification use
+`needsFreshRegionAnalysis()` to rule out an old executable, object or build
+script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
+machine-readable hint to a region error without changing the verdict.
+Reporting alone leaves normal checking in charge.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
-saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
+saved is used**. A new cache or shortcut asks `needsFreshRegionAnalysis()` before it
 takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
@@ -74,6 +97,8 @@ bodies as the first.
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
+Those of the library are not: only `second` judges them, so a check of the
+library itself has to use it.
 Every other program gets a second analysis that uses nothing saved. The word
 `second` asks for that one everywhere, to compare the two:
 `scripts/debug/region_check_same_build.py --verdicts`.
@@ -90,8 +115,29 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
-A body that runs only while a constant is evaluated gets no verdict. The report
-names it under `constant only`.
+Generic code that nothing instantiates has no body to judge. The report counts it
+as `uninstantiated`, and `all` names each one. Rust would judge it once for every
+use, so **a package that exports such code isn't proven by its own check**.
+
+In the separate comparison of recorded relations (`records`), a direct GTI
+call needs its body or a determined row matching the signature and all its
+positions. This includes fully written lifetimes and signatures with no
+lifetime positions. An empty set of relations can be a checked result.
+An absent or incompatible row leaves the call unproven. A conflict that holds
+for every possible callee still counts as a rejection. Foreign calls use
+their declared contracts, and virtual calls use the checked interface contract.
+
+Only a successful build with `records` (optionally `all`) can save the
+observed rows. Each row requires a unique match in both programs and an
+accepted verdict with a verified solution. An ambiguous instance stays
+unproven even if another body with the same name passed.
+A cancelled build, suppressed diagnostics, an inspection gap
+or an error disqualifies the result. `second`, `beside-errors` and
+`past-refusals` can still print observations. Their comparison builds use a
+separate cache key and never publish rows from the diagnostic analysis.
+
+A body that runs only while a constant is evaluated is judged like every other.
+If it has no MIR, the report counts it as unsupported.
 
 ## Target Boundaries
 

@@ -75,7 +75,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
   options.lowerExecutableRootsOnly = reachedCodeOnly;
-  const bool sourceBodies = !artifact || request.program().testSuite ||
+  const bool sourceBodies = !artifact || regionCheckRequired() ||
+                            request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
   // Imported package tables have source IDs scoped to this graph. Detach
   // them before include-fix trials and on exceptional exit. Producers use
@@ -126,17 +127,18 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     suggestionOptions.preambleCache.reset();
     suggestionOptions.inspectMir = {};
     suggestionOptions.inspectionOnly = true;
-    suggestionOptions.onConstantProgram = {};
     addIncludeSuggestions(result, suggestionOptions, request.entry(),
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},
                           request.packageSources());
     result.hadSuppressedDiagnostics =
-        std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
-          return request.warnings().suppresses(diagnostic) ||
-                 request.packageWarnings().suppresses(diagnostic,
-                                                      result.sourceGraph);
-        }) != 0;
+        std::erase_if(result.diagnostics,
+                      [&](const Diagnostic &diagnostic) {
+                        return request.warnings().suppresses(diagnostic) ||
+                               request.packageWarnings().suppresses(
+                                   diagnostic, result.sourceGraph);
+                      }) != 0 ||
+        result.hadSuppressedDiagnostics;
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
@@ -165,6 +167,11 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
           request.entry(), inputs.sourceGraph, inputs.sources,
           inputs.diagnostics, inputs.sourceValid);
     });
+  // What a package or an earlier build defines is judged above, with everything
+  // else. Here its rows stand in for it.
+  const bool recordsPart = artifact && !judgesBuild &&
+                           regionRecordMode() != RegionRecordMode::Disabled &&
+                           buildCheck.attach(options);
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -187,7 +194,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   // Test artifacts clear imported receipts before installing the proof for
   // this edit. A complete application-body request or audit still uses source.
-  if (application && !request.applicationBodies() &&
+  if (application && !regionCheckRequired() && !request.applicationBodies() &&
       request.rawPointerAudit() == RawPointerAuditMode::Off)
     inputs.sourceGraph.attachApplicationEntries(std::move(application));
   // If a previous complete verification required package sources, try
@@ -243,11 +250,23 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   if (judgesBuild)
     judged = buildCheck.print(result);
-  if (judged && artifact && result.canGenerateCode())
-    std::cerr << formatLinkedBodies(result, *judged);
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
-  return finish(std::move(result));
+  // Admission must see the diagnostics of the final build, including warnings
+  // suppressed by the package or project after MIR inspection.
+  result = finish(std::move(result));
+  if (judgesBuild || recordsPart)
+    buildCheck.record(result, recordsPart);
+  if (result.qualifiedRegions) {
+    // These rows come from the same complete judgment that admitted the
+    // producer, even when no comparison has been requested.
+    const auto report = std::move(result.qualifiedRegions);
+    (void)recordRegionRows(result, *report, false, RegionRecordMode::Store,
+                           false);
+  }
+  if (judged && artifact && result.canGenerateCode())
+    std::cerr << formatLinkedBodies(result, *judged);
+  return result;
 }
 
 LoweredProgramBuild sealBackendInput(const CompilationRequest &request,

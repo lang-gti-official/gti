@@ -1,0 +1,56 @@
+// What a build after an edit could take from the build before it, instead of
+// checking every body again (RFC 0021 LC-10). A `part record` is the verdict
+// about an edited body with the earlier build's rows for the others.
+env GTI_REGION_CHECK=all,records
+$ gti build
+stderr: region-check record: accepted far (
+!stderr: region-check reused
+// Nothing else depends on this function.
+$ python3 edit.py "v + 1" "v + 2"
+$ gti build
+stderr: region-check part record: accepted other (
+stderr: region-check reused: main (
+!stderr: region-check part record: accepted far (
+// A function whose callees are reused, and one of them stores its argument.
+$ python3 edit.py "return a + int(" "return 1 + a + int("
+$ gti build
+stderr: region-check part record: accepted near (
+stderr: region-check reused: store (
+!stderr: region-check part record: unsupported
+$ python3 edit.py "View(one)" "View(a)"
+$ gti build
+stderr: region-check part record: rejected near (
+stderr: region-check reused: store (
+// The edit back leaves nothing of that.
+$ python3 edit.py "store(all, View(a))" "store(all, View(one))"
+$ gti build
+stderr: region-check part record: accepted near (
+stderr: region-check reused: store (
+!stderr: record: rejected
+!stderr: region-check part record: unsupported
+// The captures of a closure are in no declaration, and an instance gets them
+// with its type argument. Every such instance is compiled again.
+$ python3 edit.py "[&a]() { return a; }" "[&a, &b]() { return a + b; }"
+$ gti build
+stderr: region-check part record: accepted calls (
+stderr: region-check part record: accepted run (
+stderr: region-check reused: main (
+// The row of a cursor's operator says that a loop may keep its elements.
+$ python3 edit.py "cell += 1;" "cell += 2;"
+$ gti build
+stderr: region-check part record: accepted lent (
+stderr: region-check reused: __gti_operator_dereference (
+// A function now stores its argument. Callers of its callers need to know.
+$ python3 edit.py "if (all.size() == 9) { int seen = one.read(); }" "all.push_back(one);"
+$ gti build
+stderr: region-check part record: accepted keep (
+stderr: region-check part record: accepted relay (
+stderr: region-check part record: accepted far (
+stderr: region-check reused: main (
+// Neither is the target of a function pointer. Another one brings all bodies
+// back.
+$ python3 edit.py "chosen{one_of}" "chosen{two_of}"
+$ gti build
+stderr: region-check part record: accepted pick (
+stderr: region-check part record: accepted two_of (
+!stderr: region-check reused: slots (

@@ -619,8 +619,8 @@ std::optional<std::vector<std::string>> buildScriptCommand(
     return readFile(inputsFile);
   }();
   // A program from an earlier build was not judged in this one.
-  if (!regionCheckRequested() && last && last->size() > inputsHeader.size() &&
-      last->starts_with(inputsHeader) &&
+  if (!needsFreshRegionAnalysis() && last &&
+      last->size() > inputsHeader.size() && last->starts_with(inputsHeader) &&
       BuildInputs::unchanged(
           std::string_view(*last).substr(inputsHeader.size()))) {
     return command;
@@ -738,7 +738,7 @@ struct PreparedScript {
 bool reusableState(const ProjectBuildPlan &plan,
                    const BuildScriptPlan &script) {
   return !script.source ||
-         (plan.backend() == BackendKind::Cpp && !regionCheckRequested());
+         (plan.backend() == BackendKind::Cpp && !needsFreshRegionAnalysis());
 }
 
 // Nothing if a script cannot be prepared, as `result` then explains.

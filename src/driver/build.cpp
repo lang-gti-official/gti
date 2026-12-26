@@ -1881,6 +1881,13 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::optional<std::string> native = std::nullopt) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
+  if (regionCheckRequired())
+    identity.add("region-check.required", regionRulesVersion);
+  const auto records = regionRecordMode();
+  if (records != RegionRecordMode::Disabled)
+    identity.add(records == RegionRecordMode::Store ? "region-check.rows"
+                                                    : "region-check.comparison",
+                 regionRulesVersion);
   if (!inputs.standardLibraryBundleDigest.empty())
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
   if (!inputs.projectLibraryBundleDigest.empty())
@@ -5114,7 +5121,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (compiledLibrary) {
     try {
       CompiledLibrarySnapshot reused;
-      if (request.cache() && !regionCheckRequested()) {
+      if (request.cache() && !needsFreshRegionAnalysis()) {
         const detail::CheckedLibrary checked(request);
         if (auto found = checked.find()) {
           reused = std::move(found->bytes);
@@ -5423,7 +5430,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           }
           // The key is noted with the RFC 0021 check too; what it leads to was
           // not judged.
-          if (auto object = regionCheckRequested()
+          if (auto object = needsFreshRegionAnalysis()
                                 ? std::nullopt
                                 : readCompilationObjects(*objectEntry, *key,
                                                          codegen.units,
@@ -5498,7 +5505,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             keepsRecords);
         // A result from the cache is not analysed, so it would not be judged.
         if (lookup.status == CacheLookupStatus::Hit &&
-            !regionCheckRequested()) {
+            !needsFreshRegionAnalysis()) {
           cacheProgress.update("hit; restoring executable");
           result.cache.status = BuildCacheStatus::Hit;
           result.cache.detail = lookup.detail;
@@ -5684,7 +5691,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           objectReference =
               request.cache()->root / "object-entry-v1" / *objects;
           std::error_code missing;
-          const bool reuses = !regionCheckRequested();
+          const bool reuses = !needsFreshRegionAnalysis();
           const auto producer =
               reuses &&
                       !managedPathDiagnostic(*request.managedOutput(),

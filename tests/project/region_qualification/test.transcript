@@ -1,0 +1,26 @@
+// A cached executable cannot stand in for a judgment on an uncalled body.
+// The legacy checker accepts a constructor whose outlives proof runs backwards.
+$ gti build
+env GTI_REQUIRE_REGIONS=1
+$ gti build
+? 65
+stderr: GTI-S2127
+stderr: Missing lifetime relation
+!stderr: region-proof
+!stderr: region-check
+env GTI_REGION_PROOF=1
+$ gti main.gti --emit-mir -o bad.mir
+? 65
+stderr: GTI-S2127
+stderr: region-proof
+stderr: verdict=rejected kind=relation-missing
+!stderr: region-check
+$ python3 correct.py
+$ gti build
+!stderr: region-proof
+!stderr: region-check
+env GTI_REGION_CHECK=all,past-refusals
+$ gti local.gti --emit-mir -o local.mir
+? 65
+stderr: GTI-S2017
+!stderr: GTI-B0001
