@@ -52,8 +52,12 @@ regionRelationsForCall(const RegionRelations *row, std::string_view positions,
 }
 
 std::string encodeRegionRelations(const RegionRelations &row) {
-  if (!row.determined)
+  if (!row.determined) {
+    if (row.globals != RegionGlobalEffects{})
+      throw std::invalid_argument(
+          "undetermined lifetime row carries global facts");
     return std::string(undetermined);
+  }
   RegionRelationPairs pairs = row.pairs;
   canonicalize(pairs);
   std::string text = row.positions;

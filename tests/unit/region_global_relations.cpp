@@ -7,6 +7,21 @@
 
 GTI_UNIT_TEST(region_global_relation_roundtrip) {
   using namespace lang;
+  RegionRelations undetermined;
+  if (decodeRegionRelations(encodeRegionRelations(undetermined)) !=
+      undetermined)
+    return 5;
+  for (int variant = 0; variant < 3; ++variant) {
+    RegionRelations invalid;
+    invalid.globals.known = variant != 2;
+    if (variant != 0)
+      invalid.globals.accesses.readsAll = true;
+    try {
+      (void)encodeRegionRelations(invalid);
+      return 6;
+    } catch (const std::invalid_argument &) {
+    }
+  }
   auto row = determinedRegionRelations("closed signature", {});
   const auto legacy = encodeRegionRelations(row);
   if (decodeRegionRelations(legacy).globals.known)
