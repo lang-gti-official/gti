@@ -287,16 +287,6 @@ brk('a native callback hides what its function needs', BODY,
     '      if (!BROKEN && instruction.operation == MirOperation::NativeCallback) {')
 brk('a callable hides what the body of its function needs', BODY,
     '    const InferredRelations *const needs = needsOf(key);', '    const InferredRelations *const needs = BROKEN ? nullptr : needsOf(key);')
-brk('a callable hides an input that is `static`', TYPES,
-    '      if (region == staticRegion || !named', '      if ((!BROKEN && region == staticRegion) || !named')
-brk('a callable hides a lifetime that two inputs share', TYPES,
-    ' || !named.insert(region).second)', ' || (!BROKEN && !named.insert(region).second))')
-brk('a callable hides a written relation', TYPES,
-    '    return !implied.contains(relation);', '    return !BROKEN && !implied.contains(relation);')
-brk('what a class implies counts as a written relation', TYPES,
-    '    for (const auto &bound : bounds(value))\n      implied', '    for (const auto &bound : BROKEN ? decltype(bounds(value)){} : bounds(value))\n      implied')
-brk('what a reference implies counts as a written relation', TYPES,
-    '        implied.emplace(region, value.regions.front());', '        if (!BROKEN)\n          implied.emplace(region, value.regions.front());')
 brk('a converted function is not followed', CHECK,
     '          if (instruction.functionPointerFunctionTarget)', '          if (instruction.functionPointerFunctionTarget && !BROKEN)')
 brk('a converted closure is not followed', CHECK,
@@ -407,6 +397,10 @@ brk('a call need not show what its callee needs of a type argument', BODY,
     '    if (std::ranges::any_of(signature.hidden, [&](Region region) {\n          return !shown', '    if (!BROKEN && std::ranges::any_of(signature.hidden, [&](Region region) {\n          return !shown')
 brk("an object shows its own type arguments to its constructor's caller", TYPES,
     'if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)', 'if (shape.receiver && (BROKEN || scheme.owner.kind != SchemeOwner::Kind::Constructor))')
+brk('what the signature of a variable says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
+    'if (binds || !writesNothing({&type}', 'if ((binds && !BROKEN) || !writesNothing({&type}')
+brk('what a written signature says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
+    'if (binds || !writesNothing(types', 'if ((binds && !BROKEN) || !writesNothing(types')
 brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,

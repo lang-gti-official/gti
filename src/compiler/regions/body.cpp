@@ -3002,36 +3002,31 @@ private:
   // the target needs beyond the types would be lost. This has to be decided
   // where the callable is made: no borrow passes there, and its calls can be
   // out of sight.
-  // `callable` is the signature it gets; a caller in C has none that says what
-  // it provides.
+  // `callable` is the signature it gets.
   void convert(const SignatureShape *signature,
                std::pair<MirBodyKind, std::size_t> key,
-               const SemanticType *callable) {
+               const SemanticType &callable) {
     if (!signature)
       return;
     const InferredRelations *const needs = needsOf(key);
     showNeeds(*signature, {});
-    if (callable) {
-      const SignatureShape *const promised = types.callable(*callable);
-      if (!promised)
-        return unsupported("a conversion to a callable without its signature");
-      const OverrideResult found =
-          compareCallable(types, *signature, needs, *promised);
-      for (const std::string &reason : found.unsupported)
-        unsupported(reason);
-      if (found.verification)
-        unsupported(std::string(internalErrorReason) + *found.verification);
-      if (found.missing.empty())
-        return;
-    } else if (!types.asksOfCallers(*signature) && (!needs || needs->empty())) {
+    const SignatureShape *const promised = types.callable(callable);
+    if (!promised)
+      return unsupported("a conversion to a callable without its signature");
+    const OverrideResult found =
+        compareCallable(types, *signature, needs, *promised);
+    for (const std::string &reason : found.unsupported)
+      unsupported(reason);
+    if (found.verification)
+      unsupported(std::string(internalErrorReason) + *found.verification);
+    if (found.missing.empty())
       return;
-    }
     unsupported("a conversion to a callable that cannot say what the function "
                 "needs");
   }
 
   void convertFunction(const MirFunctionInstance *target,
-                       const SemanticType *callable = nullptr) {
+                       const SemanticType &callable) {
     if (!target)
       return unsupported("a conversion without its function");
     const MirClassInstance *owner =
@@ -3048,7 +3043,7 @@ private:
   }
 
   void convertClosure(const MirLambdaInstance *target,
-                      const SemanticType *callable) {
+                      const SemanticType &callable) {
     if (!target)
       return unsupported("a conversion without its closure");
     const SignatureShape *signature = types.signature(*target);
@@ -3492,8 +3487,8 @@ private:
                                        ? valueType(*instruction.result).first
                                        : SemanticType(Kind::Void);
       const SemanticType none(Kind::Unknown);
-      const SemanticType *const callable =
-          pointer.arguments.empty() ? &none : &pointer.arguments.front();
+      const SemanticType &callable =
+          pointer.arguments.empty() ? none : pointer.arguments.front();
       if (instruction.functionPointerLambdaTarget)
         convertClosure(
             program.findLambda(*instruction.functionPointerLambdaTarget),
@@ -3642,8 +3637,17 @@ private:
                 ? program.findNativeCallbackAdapter(
                       *instruction.nativeCallbackAdapter)
                 : nullptr;
+        // C gives and gets what the signature says, like any other caller.
+        const auto parameters =
+            instruction.info.type.nativeFunctionParameterTypes();
+        const SemanticType *const result =
+            instruction.info.type.nativeFunctionReturnType();
         convertFunction(adapter ? program.findFunctionInstance(adapter->target)
-                                : nullptr);
+                                : nullptr,
+                        SemanticType::functionSignature(
+                            result ? *result : SemanticType(Kind::Unknown),
+                            {parameters.begin(), parameters.end()},
+                            ReceiverMutability::ReadOnly));
       }
       evaluateAll();
       if (instruction.result)

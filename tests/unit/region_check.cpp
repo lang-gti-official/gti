@@ -2954,6 +2954,98 @@ int main() { return 0; }
                {}, {}, true) != 0;
 }
 
+// Must-reject and valid pairs through a pointer: an argument that is kept, a
+// result that outlives its source, two arguments that change places, and a
+// pointer in a field that is called later. What is unsupported is not accepted
+// either.
+GTI_UNIT_TEST(region_check_function_pointer_pairs) {
+  const std::string_view needs = "a call of a body that is not covered";
+  const std::string_view related = "relates its own";
+  return check("pairs through function pointers", R"(
+import std.functional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int&<a> first<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return x; }
+int&<b> second<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return y; }
+int& same(int& x) { return x; }
+void push<lifetime a>(mut std::vector<V<a>>& list, V<a> v) { list.push_back(v); }
+void look<lifetime a, lifetime b>(mut std::vector<V<a>>& list, V<b> v) { int seen = v.n; }
+using Swap = std::function_ptr<for<lifetime a, lifetime b> int&<a>(int&<a>, int&<b>)>;
+class Table {
+public:
+  std::function_ptr<int&(int&)> f;
+  Table(std::function_ptr<int&(int&)> f) : f(f) {}
+  int&<a> run<lifetime a>(int&<a> x) { return this.f(x); }
+};
+class Sink {
+public:
+  std::function_ptr<void(mut std::vector<V<_>>&, V<_>)> put;
+  Sink(std::function_ptr<void(mut std::vector<V<_>>&, V<_>)> put) : put(put) {}
+};
+int v_kept() { std::function_ptr<void(mut std::vector<V<_>>&, V<_>)> f{look}; int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; f(list, V(k)); } return list[0].n; }
+int w_kept() { std::function_ptr<void(mut std::vector<V<_>>&, V<_>)> f{push}; int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; f(list, V(k)); } return list[0].n; }
+int v_past() { int k = 1; std::function_ptr<int&(int&)> f{same}; int& r = f(k); return r; }
+int w_past() { int j = 1; mut V<_> kept = V(j); std::function_ptr<int&(int&)> f{same}; { int k = 2; kept = V(f(k)); } return kept.n; }
+int v_swapped() { Swap f{first}; int k = 1; mut int j = 2; int& r = f(k, j); j = 3; return r; }
+int w_swapped() { Swap f{second}; int k = 1; mut int j = 2; int& r = f(k, j); j = 3; return r; }
+int v_field() { Table t{std::function_ptr<int&(int&)>(same)}; int j = 1; mut V<_> kept = V(j); kept = V(t.run(j)); return kept.n; }
+int w_field() { Table t{std::function_ptr<int&(int&)>(same)}; int j = 1; mut V<_> kept = V(j); { int k = 2; kept = V(t.run(k)); } return kept.n; }
+int v_sink() { Sink s{std::function_ptr<void(mut std::vector<V<_>>&, V<_>)>(look)}; int j = 1; mut std::vector<V<_>> list{}; { int k = 2; s.put(list, V(k)); } return int(list.size()); }
+int w_sink() { Sink s{std::function_ptr<void(mut std::vector<V<_>>&, V<_>)>(push)}; int j = 1; mut std::vector<V<_>> list{}; { int k = 2; s.put(list, V(k)); } return int(list.size()); }
+int u_made() { auto f = Swap(first); int k = 1; int j = 2; return f(k, j); }
+int u_inline() { std::function_ptr<for<lifetime a, lifetime b> int&<a>(int&<a>, int&<b>)> f{first}; int k = 1; int j = 2; return f(k, j); }
+int main() { return 0; }
+)",
+               {{"v_kept", accepted},
+                {"w_kept", unsupported, needs},
+                {"v_past", accepted},
+                {"w_past", rejected, "the end of its storage"},
+                {"v_swapped", unsupported, related},
+                {"w_swapped", unsupported, related},
+                {"v_field", accepted},
+                {"w_field", rejected, "the end of its storage"},
+                {"v_sink", accepted},
+                {"w_sink", unsupported, needs},
+                {"u_made", unsupported, related},
+                {"u_inline", unsupported, related}},
+               {}, {}, true) != 0;
+}
+
+// C calls a native callback with what the callback's signature says. A caller
+// can shorten both texts to one lifetime, so `same` and `order` need no more.
+GTI_UNIT_TEST(region_check_native_callbacks) {
+  const std::string_view needs =
+      "a conversion to a callable that cannot say what the function needs";
+  return check("signatures of native callbacks", R"(
+import std.string;
+import std.vector;
+using One = (std::string_view) -> int32_t;
+using Two = (std::string_view, std::string_view) -> int32_t;
+extern "C" { void run_one(One f); void run_two(Two f); }
+class Last { public: mut std::string_view<static> text = "none"; Last() {} };
+int32_t read(std::string_view s) { return 1; }
+int32_t both(std::string_view s, std::string_view t) { return 2; }
+int32_t keep(std::string_view<static> s) { mut std::vector<std::string_view<static>> l{}; l.push_back(s); return 3; }
+int32_t same<lifetime a>(std::string_view<a> s, std::string_view<a> t) { return 4; }
+int32_t order<lifetime a, lifetime b>(std::string_view<a> s, std::string_view<b> t) requires outlives<a, b> { return 5; }
+int32_t relates(std::string_view s, std::string_view t) { mut std::vector<std::string_view> l{}; l.push_back(s); l.push_back(t); return 6; }
+void v_read() { unsafe { run_one(read); } }
+void v_both() { unsafe { run_two(both); } }
+void v_relates() { unsafe { run_two(relates); } }
+void v_same() { unsafe { run_two(same); } }
+void w_keep() { unsafe { run_one(keep); } }
+void v_order() { unsafe { run_two(order); } }
+int main() { return 0; }
+)",
+               {{"v_read", accepted},
+                {"v_both", accepted},
+                {"v_relates", accepted},
+                {"v_same", accepted},
+                {"w_keep", unsupported, needs},
+                {"v_order", accepted}},
+               {}, {}, true) != 0;
+}
+
 // What is written in a signature is not kept anywhere yet, so it has to say
 // the same as one with nothing written, by whatever names.
 GTI_UNIT_TEST(region_check_function_pointer_signatures) {

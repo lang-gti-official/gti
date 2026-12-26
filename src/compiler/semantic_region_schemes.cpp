@@ -495,6 +495,7 @@ private:
   // What a body writes. `read` gets the frame its types are read in.
   void inBody(const SchemeOwner &body, const RegionSource &fresh,
               const std::function<void(Frame &)> &read);
+  static const bool &namesBound(Frame &frame);
   static bool writesNothing(const std::vector<const RegionType *> &types,
                             const std::vector<SchemeRegion> &lifetimes,
                             const std::unordered_set<SchemeRegion> &fresh);
@@ -3661,6 +3662,18 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     throw Incomplete{"a lifetime in the body bounds a type parameter"};
 }
 
+// Whether what `frame` reads from now on has a callable's signature that names
+// a lifetime of its own: it can say more than one with nothing written, though
+// the names are in no slot outside.
+const bool &SemanticVisitor::Impl::RegionSchemes::namesBound(Frame &frame) {
+  const auto named = std::make_shared<bool>(false);
+  frame.add = [named, add = frame.add](SchemeRegionInfo info) {
+    *named = *named || !info.name.empty();
+    return add(std::move(info));
+  };
+  return *named;
+}
+
 // Whether every slot has a fresh region of its own. An alias can also make two
 // slots one without a name in the body.
 bool SemanticVisitor::Impl::RegionSchemes::writesNothing(
@@ -3702,8 +3715,9 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
     inBody(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
+          const bool &binds = namesBound(frame);
           RegionType type = describe(local.type(), frame);
-          if (!writesNothing({&type}, {}, issued))
+          if (binds || !writesNothing({&type}, {}, issued))
             result.types.push_back(std::move(type));
         });
   } catch (const Incomplete &incomplete) {
@@ -3755,6 +3769,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
     inBody(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
+          const bool &binds = namesBound(frame);
           const std::vector<std::string> &space = impl.currentNamespace;
           // Whether the type is one before `::`.
           bool behind = type && !exprAs<Conversion>(&expression);
@@ -3801,7 +3816,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             types.push_back(&*result.type);
           for (const RegionType &argument : result.arguments)
             types.push_back(&argument);
-          if (!writesNothing(types, result.lifetimes, issued))
+          if (binds || !writesNothing(types, result.lifetimes, issued))
             return;
           result.inherits =
               behind && result.type &&
