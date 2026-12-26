@@ -476,11 +476,27 @@ brk('callable: generic outside slots lose contravariance', TYPES,
 
 
 brk('stable method receiver is borrowed before arguments', BODY,
-    '      if (instruction.callInputRole == MirCallInputRole::Receiver &&',
-    '      if (!BROKEN && instruction.callInputRole == MirCallInputRole::Receiver &&')
+    '    if (input->callInputRole == MirCallInputRole::Receiver &&',
+    '    if (!BROKEN && input->callInputRole == MirCallInputRole::Receiver &&')
 brk('unstable method receiver is borrowed after arguments', BODY,
-    '        if (keepsItsPlace(place)) {',
-    '        if (BROKEN || keepsItsPlace(place)) {')
+    '&& keepsItsPlace(place))',
+    '&& (BROKEN || keepsItsPlace(place)))')
+
+
+brk('generic signature slot ignores inner variance', TYPES,
+    'const RegionVariance slotVariance = result.variance[slot];',
+    'const RegionVariance slotVariance = BROKEN ? variance : result.variance[slot];')
+
+
+brk('a deferred receiver is used outside its call', BODY,
+    'value >= valueUses.size() || valueUses[value] != 1 ||',
+    'value >= valueUses.size() || (!BROKEN && valueUses[value] != 1) ||')
+brk('borrowed value arguments activate together with the receiver', BODY,
+    'return input && input->kind == MirInstructionKind::CallInput &&',
+    'return !BROKEN && input && input->kind == MirInstructionKind::CallInput &&')
+brk('the delayed range end receiver loses its read exception', BODY,
+    '      rangeReads.emplace(end->second->id, begin->second->id);',
+    '      if (!BROKEN) rangeReads.emplace(end->second->id, begin->second->id);')
 
 
 def broken_sources():

@@ -199,6 +199,8 @@ private:
   std::unordered_map<MirTemporaryId, SemanticType> temporaryTypes;
   // The instruction that defines each value and produces each loan.
   std::vector<const MirInstruction *> definitions;
+  std::vector<std::size_t> valueUses;
+  std::unordered_set<MirValueId> receiverCalls;
   std::vector<const MirInstruction *> producers;
   std::unordered_set<MirLoanId> namedLoans;
   // Slots behind raw pointers that nothing they were made from shows.
@@ -219,9 +221,6 @@ private:
   std::unordered_map<MirInstructionId, HirFullExpressionId> madeIn;
   std::vector<Point> exits;
   std::unordered_map<MirValueId, Reservation> reservations;
-  // Stable receiver paths are evaluated before the arguments, but their
-  // reference is borrowed only when the call uses it (LC-5).
-  std::unordered_map<MirValueId, Resolved> deferredReceivers;
   std::unordered_map<MirLoanId, Reservation> loanReservations;
   Typed declaredResult;
   bool hasResult = false;
@@ -335,13 +334,24 @@ private:
     return operand.kind != MirOperandKind::Value &&
            operand.kind != MirOperandKind::Constant;
   }
-  static Point stagedOperands(const MirInstruction &instruction) {
+  bool needsOperandPoint(const MirOperand &operand) const {
+    if (usesPlace(operand))
+      return true;
+    const MirInstruction *input = operand.kind == MirOperandKind::Value
+                                      ? definitionOf(operand.value)
+                                      : nullptr;
+    return input && input->kind == MirInstructionKind::CallInput &&
+           mutates(input->callInputKind);
+  }
+  Point stagedOperands(const MirInstruction &instruction) const {
     if (instruction.operands.size() +
             static_cast<std::size_t>(instruction.receiver.has_value()) <
         2)
       return 0;
     return static_cast<Point>(
-        std::ranges::count_if(instruction.operands, usesPlace));
+        std::ranges::count_if(instruction.operands, [&](const auto &operand) {
+          return needsOperandPoint(operand);
+        }));
   }
 
   // An operator borrows its receiver in the call itself, after the calls that
@@ -365,6 +375,30 @@ private:
     while (place.typed.type.kind == Kind::Reference)
       stepThrough(place);
     return place;
+  }
+
+  // Eligibility comes from the defining instruction, not generation order:
+  // the call can be visited before its input's block. MIR has already saved
+  // index values in the selected place. Only named local/reference bindings
+  // and `this` permit delaying the borrow of a stable by-value path.
+  std::optional<Resolved> deferredReceiver(MirValueId value) {
+    const MirInstruction *input = definitionOf(value);
+    if (!input || input->kind != MirInstructionKind::CallInput ||
+        !borrows(input->callInputKind) || input->operands.size() != 1 ||
+        value >= valueUses.size() || valueUses[value] != 1 ||
+        !receiverCalls.contains(value))
+      return std::nullopt;
+    const MirOperand &operand = input->operands.front();
+    if (input->callInputRole == MirCallInputRole::Receiver &&
+        !input->destination && usesPlace(operand) && operand.place != 0) {
+      Resolved place = resolve(operand.place);
+      while (place.typed.type.kind == Kind::Reference)
+        stepThrough(place);
+      const Root root = storages[place.storage].root;
+      if ((root == Root::Binding || root == Root::This) && keepsItsPlace(place))
+        return place;
+    }
+    return std::nullopt;
   }
 
   // The calls whose receiver is borrowed before each instruction, and what
@@ -2032,7 +2066,7 @@ private:
                  const SemanticType *slot = nullptr) {
     ++evaluated;
     evaluation = ++evaluations;
-    const bool staged = stagedAt < stagedEnd && usesPlace(operand) &&
+    const bool staged = stagedAt < stagedEnd && needsOperandPoint(operand) &&
                         &operand != receiverOperand;
     Typed value = evaluateFor(operand, staged ? stagedAt : at, reserve, slot);
     evaluation = 0;
@@ -2060,10 +2094,9 @@ private:
     switch (operand.kind) {
     case MirOperandKind::Value: {
       const std::uint32_t storage = valueStorage(operand.value);
-      if (const auto deferred = deferredReceivers.find(operand.value);
-          deferred != deferredReceivers.end()) {
+      if (const auto deferred = deferredReceiver(operand.value)) {
         const AccessMode mode = storages[storage].typed.type.referenceAccess;
-        assign(at, storages[storage].typed, borrow(at, deferred->second, mode),
+        assign(at, storages[storage].typed, borrow(at, *deferred, mode),
                "a receiver after its arguments");
       }
       use(storage, at);
@@ -2347,10 +2380,14 @@ private:
 
   void index() {
     definitions.assign(body.values.size() + 1, nullptr);
+    valueUses.assign(body.values.size() + 1, 0);
     producers.assign(body.loans.size() + 1, nullptr);
     std::vector<const MirOperand *> placed;
     std::vector<const MirOperand *> keepers;
     const auto named = [&](const MirOperand &operand) {
+      if (operand.kind == MirOperandKind::Value &&
+          operand.value < valueUses.size())
+        ++valueUses[operand.value];
       if (operand.kind != MirOperandKind::Loan)
         return;
       if (operand.place == 0) {
@@ -2377,8 +2414,12 @@ private:
             producer = &instruction;
         }
         makesLoan = ownLoan(instruction);
-        if (instruction.receiver)
+        if (instruction.receiver) {
           named(*instruction.receiver);
+          if (instruction.kind == MirInstructionKind::Call &&
+              instruction.receiver->kind == MirOperandKind::Value)
+            receiverCalls.insert(instruction.receiver->value);
+        }
         if (instruction.kind == MirInstructionKind::Borrow &&
             instruction.loan && !instruction.result)
           waiting.insert(*instruction.loan);
@@ -2515,6 +2556,8 @@ private:
                 definitionOf(end->second->receiver->value))
           reads = input->id;
       rangeReads.emplace(reads, begin->second->id);
+      // A stable staged receiver takes its borrow at the call itself.
+      rangeReads.emplace(end->second->id, begin->second->id);
     }
   }
 
@@ -4104,23 +4147,14 @@ private:
     Typed value;
     if (borrows(instruction.callInputKind)) {
       const bool exclusive = mutates(instruction.callInputKind);
-      if (instruction.callInputRole == MirCallInputRole::Receiver &&
-          instruction.result && !instruction.destination &&
-          usesPlace(operand) && operand.place != 0) {
-        Resolved place = resolve(operand.place);
-        while (place.typed.type.kind == Kind::Reference)
-          stepThrough(place);
-        if (keepsItsPlace(place)) {
-          leaveOperands(Unrelated::Place);
-          deferredReceivers.emplace(*instruction.result, place);
-          // Only the selected place is saved. Its contents can change while
-          // the arguments run, so do not copy their slots into the reference
-          // before the later borrow reads them.
-          const std::uint32_t storage = valueStorage(*instruction.result);
-          define(storage, at);
-          leave(storages[storage].typed, Unrelated::DeferredReceiver);
-          return;
-        }
+      if (instruction.result && deferredReceiver(*instruction.result)) {
+        leaveOperands(Unrelated::Place);
+        // Only the selected place is saved. Its contents can change while
+        // the arguments run, so the later borrow reads their slots.
+        const std::uint32_t storage = valueStorage(*instruction.result);
+        define(storage, at);
+        leave(storages[storage].typed, Unrelated::DeferredReceiver);
+        return;
       }
       std::optional<Reservation> reservation;
       if (operand.kind == MirOperandKind::Value) {

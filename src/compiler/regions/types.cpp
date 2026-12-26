@@ -271,11 +271,13 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
           for (std::size_t slot = result.offsets.back(); slot < result.count;
                ++slot)
             if (result.kinds[slot] == SlotKind::Value) {
-              result.kinds[slot] = variance == RegionVariance::Covariant
-                                       ? SlotKind::CovariantCallable
-                                   : variance == RegionVariance::Contravariant
-                                       ? SlotKind::ContravariantCallable
-                                       : SlotKind::FixedCallable;
+              const RegionVariance slotVariance = result.variance[slot];
+              result.kinds[slot] =
+                  slotVariance == RegionVariance::Covariant
+                      ? SlotKind::CovariantCallable
+                  : slotVariance == RegionVariance::Contravariant
+                      ? SlotKind::ContravariantCallable
+                      : SlotKind::FixedCallable;
               result.carriers[slot] =
                   result.kinds[slot] == SlotKind::FixedCallable
                       ? carriers.size()

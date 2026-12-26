@@ -5185,7 +5185,7 @@ int main() {
 }
 )",
                {{"Table::reads", RegionVerdict::Accepted},
-                {"Table::changes", RegionVerdict::Rejected}});
+                {"Table::changes", RegionVerdict::Accepted}});
 }
 
 // What a temporary's end destroys and an operator that is not spelled as a
@@ -5207,8 +5207,8 @@ int one(bool first) {
 }
 int main() { return one(true); }
 )";
-  // The subtraction can fail, so the call is in another block than the borrow
-  // of the receiver, which has no place of its own.
+  // The subtraction can fail into another block. The stable receiver is
+  // borrowed after the argument's mutation, so it adds no diagnostic.
   const std::string blocks = R"(
 import std.memory;
 import std.vector;
@@ -5264,7 +5264,9 @@ int main() {
 }
 )",
                      {{24, 24}}) +
-         checkPlaces(arm, {{8, 9}}) + checkPlaces(blocks, {{19, 20}}) +
+         checkPlaces(arm, {{8, 9}}) +
+         // The argument's mutation ends before borrowing the stable `this`.
+         checkPlaces(blocks, {}) +
          // rustc 1.99 also marks `inner.as_str()` as the borrow that does not
          // live long enough, not the later use of `outer`.
          checkPlaces(R"(import std.string;
@@ -6298,8 +6300,8 @@ int main() {
                 {"writtenWhileCaptured", rejected, "an assignment"},
                 {"writtenWhileRead", rejected, "an assignment"},
                 {"writtenAfterLastCall", accepted},
-                {"copiedView", rejected, "first use of a mutable borrow"},
-                {"returnedView", rejected, "first use of a mutable borrow"},
+                {"copiedView", rejected, "mutable borrow"},
+                {"returnedView", rejected, "mutable borrow"},
                 {"stores", accepted},
                 {"storesTooShort", rejected, "the end of its value"},
                 {"swaps", rejected, "the end of its value"},
@@ -9015,4 +9017,141 @@ int main() { return impureIndex() + replacedStable() + readStable(); }
                 {"overloaded", rejected},
                 {"storedReference", rejected}},
                {}, {}, true);
+}
+
+// A signature-only outer parameter composes with each inner lifetime slot:
+// mutable storage stays invariant, and two negative layers are covariant.
+GTI_UNIT_TEST(region_check_signature_composed_variance) {
+  return check("composed signature variance", R"(
+import std.functional;
+import std.utility;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class M<lifetime a> { public: mut V<a>* p = nullptr; M() = default; };
+struct P<T> { std::function_ptr<int(T)> f; P(std::function_ptr<int(T)> f) : f(f) {} };
+void mutableInner<lifetime a, lifetime b>(mut P<M<a>>& d, P<M<b>> s)
+  requires outlives<a,b> { d = std::move(s); }
+void mutableInnerOther<lifetime a, lifetime b>(mut P<M<a>>& d, P<M<b>> s)
+  requires outlives<b,a> { d = std::move(s); }
+void doubleContra<lifetime a, lifetime b>(mut P<P<V<a>>>& d, P<P<V<b>>> s)
+  requires outlives<b,a> { d = std::move(s); }
+void doubleContraWrong<lifetime a, lifetime b>(mut P<P<V<a>>>& d, P<P<V<b>>> s)
+  requires outlives<a,b> { d = std::move(s); }
+int main() { return 0; }
+)",
+               {{"mutableInner", rejected},
+                {"mutableInnerOther", rejected},
+                {"doubleContra", accepted},
+                {"doubleContraWrong", rejected}});
+}
+
+// Deferred receiver classification follows MIR definitions, including when
+// split argument blocks are stored in a different physical order.
+GTI_UNIT_TEST(region_check_method_receiver_blocks) {
+  const std::string source =
+      R"(class View<lifetime a> { public: int&<a> n; View(int&<a> n) : n(n) {} };
+
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void add(int v) mut { this.n += v; }
+  void addView(View<_> v) mut { this.n += v.n; }
+};
+int touch(mut Item& x) { x.n = 3; return 1; }
+View<_> observe(Item& x, int choice) { return View(x.n); }
+void split(mut Item& x, bool b) { x.add(b ? touch(x) : 1); }
+void retained(mut Item& x, bool b) { x.addView(observe(x, b ? 1 : 2)); }
+int main() { return 0; }
+)";
+  const auto reverse = [](const HirProgram &hir, MirProgram &mir) {
+    for (const auto *name : {"split", "retained"}) {
+      MirBody &body = bodyOf(hir, mir, name);
+      std::reverse(body.blocks.begin(), body.blocks.end());
+    }
+  };
+  return check("split receiver", source,
+               {{"split", accepted}, {"retained", rejected}}, {}, {}, true) +
+         check("reordered split receiver", source,
+               {{"split", accepted}, {"retained", rejected}}, reverse, {},
+               true);
+}
+
+// A call-result borrow marked reserved must be activated before its retained
+// reference is used. The generator must notice a missing activation itself.
+GTI_UNIT_TEST(region_check_unstarted_reserved_borrow) {
+  const std::string source = R"(
+class Grid {
+public:
+  mut int values[2] = {0, 0};
+  Grid() = default;
+  mut int& cell(int i) mut { return this.values[i]; }
+};
+int reserved() { mut Grid g{}; g.cell(0) = 3; return g.cell(0); }
+int main() { return reserved(); }
+)";
+  const auto prepare = [](bool reserved) -> Edit {
+    return [reserved](const HirProgram &hir, MirProgram &mir) {
+      MirBody &body = bodyOf(hir, mir, "reserved");
+      MirInstruction *call = nullptr;
+      for (MirBlock &block : body.blocks)
+        for (MirInstruction &instruction : block.instructions)
+          if (!call && instruction.kind == MirInstructionKind::Call &&
+              instruction.loan && instruction.receiver &&
+              instruction.receiver->kind == MirOperandKind::Value)
+            call = &instruction;
+      if (!call)
+        throw std::runtime_error("no reference-producing call");
+      MirInstruction *input = nullptr;
+      for (MirBlock &block : body.blocks)
+        for (MirInstruction &instruction : block.instructions)
+          if (instruction.result == call->receiver->value)
+            input = &instruction;
+      if (!input || input->kind != MirInstructionKind::CallInput ||
+          input->operands.size() != 1)
+        throw std::runtime_error("no prepared receiver");
+      call->receiver = input->operands.front();
+      input->tombstone = true;
+      for (MirLoan &loan : body.loans)
+        if (loan.id == *call->loan) {
+          loan.twoPhase = reserved;
+          return;
+        }
+      throw std::runtime_error("no returned loan");
+    };
+  };
+  return check("ordinary result borrow", source, {{"reserved", accepted}},
+               prepare(false)) +
+         check("missing activation", source,
+               {{"reserved", unsupported, "used and never starts"}},
+               prepare(true));
+}
+
+// The destination slot decides the access of a newly formed reference. A
+// weaker operand request can still supply a writable slot from writable data.
+GTI_UNIT_TEST(region_check_reference_slot_access) {
+  const std::string source = R"(
+int slot(mut int& x) { mut int& y = x; y = 2; return x; }
+int main() { mut int x = 0; return slot(x); }
+)";
+  return check("reference slot", source, {{"slot", accepted}}) +
+         check("weaker operand request", source, {{"slot", accepted}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 MirBody &body = bodyOf(hir, mir, "slot");
+                 for (MirBlock &block : body.blocks)
+                   for (MirInstruction &instruction : block.instructions)
+                     if (instruction.kind == MirInstructionKind::Borrow &&
+                         instruction.operands.size() == 1 &&
+                         instruction.operands.front().kind ==
+                             MirOperandKind::Loan) {
+                       MirOperand &operand = instruction.operands.front();
+                       const MirLoan *source = body.findLoan(operand.loan);
+                       if (!source || !source->entry || !source->source)
+                         continue;
+                       operand.kind = MirOperandKind::BorrowRead;
+                       operand.place = source->source;
+                       operand.loan = 0;
+                       return;
+                     }
+                 throw std::runtime_error("no parameter reborrow");
+               });
 }
