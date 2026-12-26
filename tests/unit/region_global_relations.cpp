@@ -28,6 +28,9 @@ GTI_UNIT_TEST(region_global_relation_roundtrip) {
     return 1;
   row.globals.known = true;
   row.globals.accesses.readsAll = true;
+  row.globals.accesses.readsForeign = true;
+  row.globals.invokesNativeCallbacks = true;
+  row.globals.invokesFunctionPointers = true;
   row.globals.obligations.push_back(
       {RegionGlobalObligation::Family::FunctionPointers,
        {"module::root", {}},
@@ -45,10 +48,10 @@ GTI_UNIT_TEST(region_global_relation_roundtrip) {
   } catch (const std::invalid_argument &) {
   }
   auto oldEffects = text;
-  const auto effectsAt = oldEffects.find("globals=G2;");
+  const auto effectsAt = oldEffects.find("globals=G3;");
   if (effectsAt == std::string::npos)
     return 7;
-  oldEffects.replace(effectsAt, 11, "globals=G1;");
+  oldEffects.replace(effectsAt, 11, "globals=G2;");
   try {
     (void)decodeRegionRelations(oldEffects);
     return 8;

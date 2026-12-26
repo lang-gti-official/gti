@@ -359,6 +359,8 @@ void mergeAccesses(RegionGlobalAccesses &into,
                    const RegionGlobalAccesses &from) {
   into.readsAll |= from.readsAll;
   into.writesAll |= from.writesAll;
+  into.readsForeign |= from.readsForeign;
+  into.writesForeign |= from.writesForeign;
   into.reads.insert(into.reads.end(), from.reads.begin(), from.reads.end());
   into.writes.insert(into.writes.end(), from.writes.begin(), from.writes.end());
 }
@@ -586,6 +588,8 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
             break;
           }
           mergeAccesses(next.accesses, found->second.accesses);
+          next.invokesNativeCallbacks |= found->second.invokesNativeCallbacks;
+          next.invokesFunctionPointers |= found->second.invokesFunctionPointers;
           next.obligations.insert(next.obligations.end(),
                                   found->second.obligations.begin(),
                                   found->second.obligations.end());

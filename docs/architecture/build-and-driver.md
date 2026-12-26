@@ -111,11 +111,15 @@ obligations and global loan origins in result/mutable-input signature slots are
 preserved separately. Instantiating an origin requires an explicit slot mapping;
 a missing mapping cannot become an empty effect. An undetermined lifetime row
 cannot carry global facts that its encoding would discard. An older relation row
-without global facts remains missing, even for a closed signature. The `G2`
+without global facts remains missing, even for a closed signature. Symbolic native
+and function-pointer dependencies survive even when a body has no local global
+loan. Foreign-wide effects remain separate from accesses to GTI-owned storage;
+checking them needs a validated storage-domain inventory. Unresolved family
+markers or output acquisitions prevent family discharge. The `G3`
 encoding preserves whether an output origin is precise or was widened to a
 containing prefix. Projection and slot remapping preserve that distinction;
 reborrowing from a widened origin cannot append a narrower suffix. Earlier `G1`
-records are rejected because they do not carry this fact.
+and `G2` records are rejected because they lack widening or family/domain facts.
 
 The opt-in check collects direct ambient accesses from its generated places and
 solved loan holdings. Declaration metadata supplies mutability and thread-local

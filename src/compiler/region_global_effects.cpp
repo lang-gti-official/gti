@@ -45,7 +45,7 @@ void place(const RegionGlobalPlace &value) {
   }
 }
 struct Writer {
-  std::string text = "G2;";
+  std::string text = "G3;";
   void number(std::size_t n) { text += std::to_string(n) + ";"; }
   void string(std::string_view s) {
     number(s.size());
@@ -135,6 +135,10 @@ std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
   Writer w;
   w.number(row.accesses.readsAll);
   w.number(row.accesses.writesAll);
+  w.number(row.accesses.readsForeign);
+  w.number(row.accesses.writesForeign);
+  w.number(row.invokesNativeCallbacks);
+  w.number(row.invokesFunctionPointers);
   for (const auto *set : {&row.accesses.reads, &row.accesses.writes}) {
     w.number(set->size());
     for (const auto &p : *set)
@@ -167,13 +171,17 @@ std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
 RegionGlobalEffects decodeRegionGlobalEffects(std::string_view text) {
   if (text == "?")
     return {};
-  if (!text.starts_with("G2;"))
+  if (!text.starts_with("G3;"))
     invalid();
   Reader r{text.substr(3)};
   RegionGlobalEffects row;
   row.known = true;
   row.accesses.readsAll = r.boolean();
   row.accesses.writesAll = r.boolean();
+  row.accesses.readsForeign = r.boolean();
+  row.accesses.writesForeign = r.boolean();
+  row.invokesNativeCallbacks = r.boolean();
+  row.invokesFunctionPointers = r.boolean();
   for (auto *set : {&row.accesses.reads, &row.accesses.writes}) {
     const auto size = r.count();
     for (std::size_t i = 0; i < size; ++i)
@@ -257,10 +265,12 @@ bool regionGlobalPlacesOverlap(const RegionGlobalPlace &a,
   return true;
 }
 bool regionGlobalAccessConflicts(const RegionGlobalAccesses &effects,
-                                 const RegionGlobalPlace &loan,
-                                 bool exclusive) {
+                                 const RegionGlobalPlace &loan, bool exclusive,
+                                 std::optional<bool> foreignStorage) {
   place(loan);
-  if (effects.writesAll || (exclusive && effects.readsAll))
+  if (effects.writesAll || (exclusive && effects.readsAll) ||
+      (foreignStorage.value_or(true) &&
+       (effects.writesForeign || (exclusive && effects.readsForeign))))
     return true;
   const auto overlaps = [&](const auto &p) {
     return regionGlobalPlacesOverlap(p, loan);
@@ -270,8 +280,17 @@ bool regionGlobalAccessConflicts(const RegionGlobalAccesses &effects,
 }
 bool regionGlobalObligationsSatisfied(
     const RegionGlobalEffects &row, const RegionGlobalEffects *nativeCallbacks,
-    const RegionGlobalEffects *functionPointers) {
+    const RegionGlobalEffects *functionPointers,
+    const RegionGlobalStorageKinds *storageKinds) {
   if (!row.known)
+    return false;
+  const auto complete = [](const RegionGlobalEffects *targets) {
+    return targets && targets->known && targets->obligations.empty() &&
+           targets->outputs.empty() && !targets->invokesNativeCallbacks &&
+           !targets->invokesFunctionPointers;
+  };
+  if ((row.invokesNativeCallbacks && !complete(nativeCallbacks)) ||
+      (row.invokesFunctionPointers && !complete(functionPointers)))
     return false;
   for (const auto &o : row.obligations) {
     if (o.family > RegionGlobalObligation::Family::FunctionPointers)
@@ -280,9 +299,19 @@ bool regionGlobalObligationsSatisfied(
         o.family == RegionGlobalObligation::Family::NativeCallbacks
             ? nativeCallbacks
             : functionPointers;
-    if (!targets || !targets->known || !targets->obligations.empty() ||
-        !targets->outputs.empty() ||
-        regionGlobalAccessConflicts(targets->accesses, o.place, o.exclusive))
+    if (!complete(targets))
+      return false;
+    std::optional<bool> foreign;
+    if (targets->accesses.readsForeign || targets->accesses.writesForeign) {
+      if (!storageKinds)
+        return false;
+      const auto found = storageKinds->find(o.place.storage);
+      if (found == storageKinds->end())
+        return false;
+      foreign = found->second;
+    }
+    if (regionGlobalAccessConflicts(targets->accesses, o.place, o.exclusive,
+                                    foreign))
       return false;
   }
   return true;

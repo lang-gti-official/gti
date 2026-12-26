@@ -34,7 +34,7 @@ GTI_UNIT_TEST(region_global_effect_records) {
   row.outputs.push_back(
       {RegionGlobalOutput::Kind::MutableInput, 3, array, true, true});
   const auto text = encodeRegionGlobalEffects(row);
-  if (!text.starts_with("G2;") || text.find_first_of(" \t\r\n") != text.npos)
+  if (!text.starts_with("G3;") || text.find_first_of(" \t\r\n") != text.npos)
     return 14;
   const auto decoded = decodeRegionGlobalEffects(text);
   if (encodeRegionGlobalEffects(decoded) != text ||
@@ -85,6 +85,68 @@ GTI_UNIT_TEST(region_global_effect_records) {
     if (regionGlobalObligationsSatisfied(condition, &targets, &targets))
       return 21;
   }
+  auto dependency = empty;
+  dependency.invokesNativeCallbacks = true;
+  if (regionGlobalObligationsSatisfied(dependency, nullptr, nullptr) ||
+      regionGlobalObligationsSatisfied(dependency, &unknown, nullptr) ||
+      !regionGlobalObligationsSatisfied(dependency, &empty, nullptr))
+    return 22;
+  auto unresolvedFamily = empty;
+  unresolvedFamily.invokesFunctionPointers = true;
+  if (regionGlobalObligationsSatisfied(dependency, &unresolvedFamily, &empty))
+    return 23;
+  dependency.invokesFunctionPointers = true;
+  if (regionGlobalObligationsSatisfied(dependency, &empty, nullptr) ||
+      !regionGlobalObligationsSatisfied(dependency, &empty, &empty))
+    return 24;
+  dependency.accesses.readsForeign = dependency.accesses.writesForeign = true;
+  const auto dependencyText = encodeRegionGlobalEffects(dependency);
+  if (decodeRegionGlobalEffects(dependencyText) != dependency ||
+      remapRegionGlobalEffects(&dependency, {}, 0) != dependency)
+    return 25;
+  auto foreign = empty;
+  foreign.accesses.writesForeign = true;
+  if (!regionGlobalAccessConflicts(foreign.accesses, field, false) ||
+      !regionGlobalAccessConflicts(foreign.accesses, field, false, true) ||
+      regionGlobalAccessConflicts(foreign.accesses, field, false, false))
+    return 26;
+  auto condition = empty;
+  condition.obligations = {{RegionGlobalObligation::Family::NativeCallbacks,
+                            field, false, "borrow", "call"}};
+  RegionGlobalStorageKinds storageKinds;
+  if (regionGlobalObligationsSatisfied(condition, &foreign, nullptr) ||
+      regionGlobalObligationsSatisfied(condition, &foreign, nullptr,
+                                       &storageKinds))
+    return 27;
+  storageKinds[field.storage] = false;
+  if (!regionGlobalObligationsSatisfied(condition, &foreign, nullptr,
+                                        &storageKinds))
+    return 28;
+  storageKinds[field.storage] = true;
+  if (regionGlobalObligationsSatisfied(condition, &foreign, nullptr,
+                                       &storageKinds))
+    return 29;
+  foreign.accesses.writesForeign = false;
+  foreign.accesses.readsForeign = true;
+  if (!regionGlobalObligationsSatisfied(condition, &foreign, nullptr,
+                                        &storageKinds))
+    return 30;
+  condition.obligations.front().exclusive = true;
+  if (regionGlobalObligationsSatisfied(condition, &foreign, nullptr,
+                                       &storageKinds))
+    return 31;
+  const auto emptyText = encodeRegionGlobalEffects(empty);
+  for (std::size_t flag = 0; flag < 6; ++flag) {
+    auto malformed = emptyText;
+    malformed[3 + flag * 2] = '2';
+    try {
+      (void)decodeRegionGlobalEffects(malformed);
+      return 32;
+    } catch (const std::invalid_argument &) {
+    }
+  }
+  auto olderEffects = text;
+  olderEffects.replace(0, 3, "G2;");
   auto legacyOutput = text;
   legacyOutput.replace(0, 3, "G1;");
   auto badWidening = text;
@@ -93,7 +155,7 @@ GTI_UNIT_TEST(region_global_effect_records) {
        {std::string{}, std::string("?x"), text + "x",
         text.substr(0, text.size() - 1), text.substr(0, text.size() - 2),
         std::string("G2;2;0;0;0;0;0;"), std::string("G1;0;0;0;0;0;0;"),
-        legacyOutput, badWidening}) {
+        olderEffects, legacyOutput, badWidening}) {
     try {
       (void)decodeRegionGlobalEffects(bad);
       return 10;
@@ -134,6 +196,22 @@ GTI_UNIT_TEST(region_global_effect_records) {
     (void)projectRegionGlobalOutput(precise, suffix, 2);
     return 18;
   } catch (const std::invalid_argument &) {
+  }
+  for (int flag = 0; flag < 4; ++flag) {
+    auto invalid = unknown;
+    if (flag == 0)
+      invalid.accesses.readsForeign = true;
+    if (flag == 1)
+      invalid.accesses.writesForeign = true;
+    if (flag == 2)
+      invalid.invokesNativeCallbacks = true;
+    if (flag == 3)
+      invalid.invokesFunctionPointers = true;
+    try {
+      (void)encodeRegionGlobalEffects(invalid);
+      return 33;
+    } catch (const std::invalid_argument &) {
+    }
   }
   unknown.accesses.writesAll = true;
   try {

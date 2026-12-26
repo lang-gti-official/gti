@@ -5,6 +5,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -31,6 +32,9 @@ struct RegionGlobalAccesses {
   bool writesAll = false;
   std::vector<RegionGlobalPlace> reads;
   std::vector<RegionGlobalPlace> writes;
+  // Native code may touch imported storage independently of GTI callbacks.
+  bool readsForeign = false;
+  bool writesForeign = false;
   bool operator==(const RegionGlobalAccesses &) const = default;
 };
 struct RegionGlobalObligation {
@@ -61,6 +65,10 @@ struct RegionGlobalEffects {
   RegionGlobalAccesses accesses;
   std::vector<RegionGlobalObligation> obligations;
   std::vector<RegionGlobalOutput> outputs;
+  // Symbolic effects propagate through callers even when this body has no
+  // active ambient loan and therefore no place-specific obligation.
+  bool invokesNativeCallbacks = false;
+  bool invokesFunctionPointers = false;
   bool operator==(const RegionGlobalEffects &) const = default;
 };
 
@@ -85,16 +93,21 @@ encodeRegionGlobalEffects(const RegionGlobalEffects &);
 [[nodiscard]] RegionGlobalEffects decodeRegionGlobalEffects(std::string_view);
 [[nodiscard]] bool regionGlobalPlacesOverlap(const RegionGlobalPlace &,
                                              const RegionGlobalPlace &);
-[[nodiscard]] bool regionGlobalAccessConflicts(const RegionGlobalAccesses &,
-                                               const RegionGlobalPlace &,
-                                               bool exclusive);
+[[nodiscard]] bool
+regionGlobalAccessConflicts(const RegionGlobalAccesses &,
+                            const RegionGlobalPlace &, bool exclusive,
+                            std::optional<bool> foreignStorage = std::nullopt);
 // The supplied family summaries must already include every linked conversion
 // and its transitive effects, including library/runtime callbacks. Missing
 // summaries never discharge an obligation; this does not discover targets.
 // A converted callable cannot expose global acquisitions to its caller, so a
 // family with output acquisitions is incomplete for discharging a condition.
-[[nodiscard]] bool
-regionGlobalObligationsSatisfied(const RegionGlobalEffects &,
-                                 const RegionGlobalEffects *nativeCallbacks,
-                                 const RegionGlobalEffects *functionPointers);
+// A supplied inventory maps validated storage identities to their foreign
+// domain. An absent identity cannot prove that a foreign-wide effect is
+// disjoint.
+using RegionGlobalStorageKinds = std::map<std::string, bool>;
+[[nodiscard]] bool regionGlobalObligationsSatisfied(
+    const RegionGlobalEffects &, const RegionGlobalEffects *nativeCallbacks,
+    const RegionGlobalEffects *functionPointers,
+    const RegionGlobalStorageKinds *storageKinds = nullptr);
 } // namespace lang

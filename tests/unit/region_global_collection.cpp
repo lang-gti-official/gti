@@ -1,5 +1,6 @@
 // Actual body accesses and calls form global effects; caller-owned references
 // and local storage do not become ambient global roots.
+#include "../../src/compiler/regions/globals.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -10,10 +11,36 @@
 GTI_UNIT_TEST(region_global_effect_collection) {
   using namespace lang;
   RegionCheckReport report;
+  std::map<std::string, RegionGlobalEffects> propagated;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);
+    // Isolate propagation from acquisition and invocation classification. A
+    // symbolic family must reach callers that have no local ambient loan.
+    regions::GlobalEffectsTable local;
+    for (const auto address : enumerateMirBodyAddresses(mir))
+      local[{address.kind, address.owner}].known = true;
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source)
+        continue;
+      auto &row = local[{MirBodyKind::Function, function.id}];
+      if (function.source->name().lexeme == "readLeaf") {
+        row.invokesNativeCallbacks = true;
+        row.accesses.readsForeign = true;
+      }
+      if (function.source->name().lexeme == "recursiveA") {
+        row.invokesFunctionPointers = true;
+        row.accesses.writesForeign = true;
+      }
+    }
+    regions::TypeTable types(mir, schemes);
+    const auto closure = regions::programGlobalEffects(hir, mir, types, local);
+    for (const auto &function : hir.functionInstances())
+      if (function.source)
+        if (const auto row = closure.find({MirBodyKind::Function, function.id});
+            row != closure.end())
+          propagated.emplace(function.source->name().lexeme, row->second);
   };
   const auto result = Frontend(options).analyze("global-effects.gti", R"(
 mut int changed = 1;
@@ -78,5 +105,21 @@ int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + ca
   // origins still require an output acquisition contract.
   if (!rows.contains("returnedGlobal") || rows.at("returnedGlobal").known)
     return 7;
+  for (const char *name : {"readLeaf", "readChain"}) {
+    const auto &row = propagated.at(name);
+    if (!row.known || !row.invokesNativeCallbacks ||
+        !row.accesses.readsForeign || row.invokesFunctionPointers ||
+        row.accesses.writesForeign)
+      return 8;
+  }
+  for (const char *name : {"recursiveA", "recursiveB"}) {
+    const auto &row = propagated.at(name);
+    if (!row.known || !row.invokesFunctionPointers ||
+        !row.accesses.writesForeign || row.invokesNativeCallbacks ||
+        row.accesses.readsForeign)
+      return 9;
+  }
+  if (propagated.at("onlyLocal") != RegionGlobalEffects{.known = true})
+    return 10;
   return 0;
 }
