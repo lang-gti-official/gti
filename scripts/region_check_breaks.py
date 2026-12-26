@@ -124,10 +124,8 @@ brk('a type that failed once is accepted later', TYPES, '      failures != signa
 brk('an object passed by value is not borrowed', BODY, '        argument.type.kind != Kind::NullPtr) {\n      if (operand',
     '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
 brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
-brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
-    'lowering starts every reserved borrow; testable once it moves the borrow of a receiver behind the arguments')
-brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
-    'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
+brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n')
+brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?')
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
 brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
 brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
@@ -500,6 +498,11 @@ brk('the delayed range end receiver loses its read exception', BODY,
 brk('receiver reservations follow numeric block order', BODY,
     '    order = std::move(postorder);',
     '    if (!BROKEN) order = std::move(postorder);')
+
+brk('a returned bound callable requires an ordinary supplier', TYPES,
+    'return unmatched.contains(region) && positionOf[region] != boundRegion;',
+    'return unmatched.contains(region) && (BROKEN || positionOf[region] != boundRegion);')
+
 
 def broken_sources():
     texts = {}

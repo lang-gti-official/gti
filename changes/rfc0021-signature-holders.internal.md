@@ -1,1 +1,2 @@
 - Preserve callable invocation slots through generic holders in the experimental RFC 0021 checker, with semantic occurrence metadata and material-storage and variance regressions.
+- Preserve bound lifetimes in returned callable signatures without inventing an ordinary result supplier.

@@ -1183,12 +1183,6 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     for (const Typed &parameter : shape.parameters)
       for (const Region region : parameter.regions)
         unmatched.erase(region);
-    if (std::ranges::any_of(shape.result->regions, [&](Region region) {
-          return unmatched.contains(region);
-        })) {
-      fail("a result with a lifetime that nothing else has");
-      return std::nullopt;
-    }
   }
 
   // Number the lifetimes in signature order.
@@ -1284,6 +1278,16 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   for (const SchemeTypeParameter &parameter : scheme.typeParameters)
     for (const Region region : slotsOf(parameter.id))
       number(region, true);
+  // A nested callable can bind a result slot without an ordinary supplier.
+  // Decide its rank first: a generic or material occurrence can instead make
+  // that same slot an outside lifetime, which still needs a supplier.
+  if (shape.result &&
+      std::ranges::any_of(shape.result->regions, [&](Region region) {
+        return unmatched.contains(region) && positionOf[region] != boundRegion;
+      })) {
+    fail("a result with a lifetime that nothing else has");
+    return std::nullopt;
+  }
   const auto finish = [&](Typed &value) {
     for (Region &region : value.regions) {
       // A lifetime of a callable's signature that reaches a parameter.

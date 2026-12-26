@@ -9244,3 +9244,47 @@ int main() { return 0; }
              },
              {}, true);
 }
+
+// A returned callable binds its own input lifetimes, while a static or
+// generic outside slot keeps the declared invocation restriction.
+GTI_UNIT_TEST(region_check_returned_callable_signatures) {
+  return check("returned callable signatures", R"(import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int readInt(int& n) { return n; }
+int read(V<_> v) { return v.n; }
+int fixed(V<static> v) { return v.n; }
+std::function_ptr<int(int&)> pick() { std::function_ptr<int(int&)> f{readInt}; return f; }
+std::function_ptr<int(V<_>)> pickView() { std::function_ptr<int(V<_>)> f{read}; return f; }
+std::function_ptr<int(V<static>)> pickStatic() { std::function_ptr<int(V<static>)> f{fixed}; return f; }
+std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f, X value) { return f; }
+int shortCalls() { auto f = pickView(); { int n = 1; int a = f(V(n)); } int m = 2; return f(V(m)); }
+int staticReject() { int n = 1; return pickStatic()(V(n)); }
+int narrowReject() { std::function_ptr<int(V<_>)> f{read}; int outer = 1; auto next = specific(f,V(outer)); { int inner = 2; int a = next(V(inner)); } return next(V(outer)); }
+int main() { return 0; }
+)",
+               {{"pick", accepted},
+                {"pickView", accepted},
+                {"pickStatic", accepted},
+                {"shortCalls", accepted},
+                {"staticReject", rejected},
+                {"narrowReject", rejected}});
+}
+
+// Binding the callable's invocation slots does not extend an ordinary
+// reference to the object that holds the callable.
+GTI_UNIT_TEST(region_check_returned_callable_capture) {
+  return check("returned callable capture", R"(import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_> v) { return v.n; }
+class Borrowed<lifetime a, X> { public: X&<a> f; Borrowed(X&<a> f) : f(f) {} };
+Borrowed<_, std::function_ptr<int(V<_>)>> escapingRef() {
+ std::function_ptr<int(V<_>)> local{read};
+ return Borrowed<_, std::function_ptr<int(V<_>)>>(local);
+}
+Borrowed<a, std::function_ptr<int(V<_>)>> kept<lifetime a>(std::function_ptr<int(V<_>)>&<a> f) {
+ return Borrowed<a, std::function_ptr<int(V<_>)>>(f);
+}
+int main() { return 0; }
+)",
+               {{"escapingRef", rejected}, {"kept", accepted}}, {}, {}, true);
+}

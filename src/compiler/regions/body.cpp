@@ -83,6 +83,9 @@ public:
     // precede them. Visit the CFG in reverse postorder so reservations and
     // entry state exist before an instruction that uses them.
     std::vector<const MirBlock *> postorder;
+    std::vector<std::vector<MirBlockId>> nextBlocks(body.blocks.size() + 1);
+    for (const MirBlock *block : order)
+      nextBlocks[block->id] = successors(block->terminator);
     std::vector<bool> seen(body.blocks.size() + 1);
     std::vector<std::pair<MirBlockId, std::size_t>> pending;
     if (body.entry && body.entry <= body.blocks.size()) {
@@ -92,7 +95,7 @@ public:
     while (!pending.empty()) {
       auto &[id, next] = pending.back();
       const MirBlock *block = body.findBlock(id);
-      const auto targets = successors(block->terminator);
+      const auto &targets = nextBlocks[id];
       if (next < targets.size()) {
         const MirBlockId target = targets[next++];
         if (target && target <= body.blocks.size() && !seen[target] &&

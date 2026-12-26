@@ -124,6 +124,9 @@ lifetimes fresh through a generic holder. Unused parameters and opaque uses do
 not establish that property. Named outside lifetimes retain covariance or
 contravariance; mutable paths retain invariance, and erased targets still have
 to satisfy their signature and override contracts.
+A returned callable's bound signature slots need no ordinary input supplier;
+this is decided after numbering, so generic or material occurrences that make
+the slot an outside lifetime retain the supplier requirement.
 
 Receiver evaluation keeps the place selected before the arguments. A staged
 method receiver rooted in a local/reference binding or `this`, with only stable
