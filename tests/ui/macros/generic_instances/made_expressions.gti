@@ -1,0 +1,62 @@
+// A procedural macro in generic code: each instance expands it anew, and the
+// compiler reads the made expressions long after it analyzed the instance.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+
+int apply<F>(F f, int number) { return f(number); }
+
+int doubled<T>(T value, int number) { return twice!({number}); }
+int nested<T>(T value, int number) { return twice!({twice!({number})}); }
+int captured<T>(T value) {
+  return same!({apply([value](int number) -> int { return number * 2; }, 4)});
+}
+
+class Holder<T> {
+public:
+  T value;
+  int start = twice!({3});
+  int kept;
+  Holder(T value, int number) : value(value), kept(twice!({number})) {}
+  int sum() { return twice!({this.start + this.kept}); }
+};
+
+int main() {
+  if (doubled<int>(1, 5) != 10) { return 1; }
+  if (nested<int>(1, 5) != 20) { return 2; }
+  if (captured<int>(5) != 8) { return 3; }
+  return Holder<int>(1, 2).sum() == 20 ? 0 : 4;
+}
+// --- library.gti
+export module library;
+import std.string;
+import std.syntax;
+
+constexpr std::syntax::tokens sign(std::syntax::tokens before,
+                                   std::string_view text,
+                                   std::syntax::span at) {
+  return std::syntax::join(before, std::syntax::punctuation(text, at));
+}
+
+// `twice!({value})` is `[](int saved) -> int { return saved + saved; }(value)`.
+export #macro(proc) std::syntax::expr twice(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto saved = std::syntax::reference(std::syntax::fresh("saved", at));
+  auto number = std::syntax::keyword("int", at);
+  auto value = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  mut auto output = sign(std::syntax::punctuation("[", at), "]", at);
+  output = std::syntax::join(sign(output, "(", at), number);
+  output = sign(std::syntax::join(output, saved), ")", at);
+  output = std::syntax::join(sign(output, "->", at), number);
+  output = std::syntax::join(sign(output, "{", at),
+                             std::syntax::keyword("return", at));
+  output = sign(std::syntax::join(output, saved), "+", at);
+  output = sign(std::syntax::join(output, saved), ";", at);
+  output = std::syntax::join(sign(sign(output, "}", at), "(", at), value);
+  return std::syntax::parse(sign(output, ")", at));
+}
+
+export #macro(proc) std::syntax::expr same(std::syntax::tokens input) {
+  return std::syntax::parse(
+      std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

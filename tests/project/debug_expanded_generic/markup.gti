@@ -1,0 +1,22 @@
+export module markup;
+import std.string;
+import std.syntax;
+
+export class node {
+  std::string content;
+
+public:
+  node(std::string_view text) : content(text) {}
+  std::string_view text() { return this.content.view(); }
+};
+
+// `line!({value})` is `node(value)`.
+export #macro(proc) std::syntax::expr line(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto value = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  mut auto output = std::syntax::identifier("node", at);
+  output = std::syntax::join(output, std::syntax::punctuation("(", at));
+  output = std::syntax::join(output, value);
+  output = std::syntax::join(output, std::syntax::punctuation(")", at));
+  return std::syntax::parse(output);
+}
