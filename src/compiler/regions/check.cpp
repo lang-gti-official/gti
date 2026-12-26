@@ -1223,14 +1223,23 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
   std::ostringstream out;
   out << formatRegionSummary(report);
   if (everyBody)
-    for (const auto &[key, name] : report.names)
-      out << "region-check instance: body-kind="
-          << static_cast<unsigned>(key.first) << " body-owner=" << key.second
+    for (const auto &[key, name] : report.names) {
+      using Coverage = RegionCheckReport::Name::Coverage;
+      static constexpr const char *coverage[] = {
+          "judged", "empty", "startup", "external", "omitted", "unjudged"};
+      out << (name.coverage == Coverage::Judged
+                  ? "region-check instance: "
+                  : "region-check other-instance: ")
+          << "body-kind=" << static_cast<unsigned>(key.first)
+          << " body-owner=" << key.second
           << " file=" << regionProofFile(name.place ? name.place->source : "")
           << " offset=" << (name.place ? name.place->start : 0)
           << " instance=" << regionProofFile(name.instance)
           << " constant=" << (name.evaluated ? "yes" : "no")
-          << " omitted=" << (name.omitted ? "yes" : "no") << '\n';
+          << " omitted=" << (name.omitted ? "yes" : "no")
+          << " coverage=" << coverage[static_cast<std::size_t>(name.coverage)]
+          << '\n';
+    }
   std::map<std::string, std::size_t> reasons;
   std::size_t counts[3] = {};
   RegionBodyReport total;

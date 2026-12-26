@@ -340,7 +340,10 @@ This conversion is for validation while the existing checker decides
 compilation. With proof hints requested, a diagnostic also identifies the
 compilation, body and source of the borrow. The comparison report records the
 corresponding fields, concrete instances used by constant evaluation, and
-definitions omitted from the checked MIR. A declaration name alone cannot
+definitions omitted from the checked MIR. Only judged bodies receive an
+instance line paired with a verdict. Separate inventory lines distinguish
+empty bodies, hosted startup, external declarations, omitted definitions and
+unjudged code. These lines never certify execution. A declaration name alone cannot
 stand in for an instance or a checked definition.
 
 ## Terminal colour

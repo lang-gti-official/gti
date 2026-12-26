@@ -100,6 +100,10 @@ struct RegionCheckReport {
     std::optional<SourceSpan> place;
     bool evaluated = false;
     bool omitted = false;
+    // Enumeration includes declarations without a local body. Keep them
+    // available for the audit without attributing a judgment to them.
+    enum class Coverage { Judged, Empty, Startup, External, Omitted, Unjudged };
+    Coverage coverage = Coverage::Unjudged;
   };
   std::map<std::pair<MirBodyKind, std::size_t>, Name> names;
   // The bodies the program has, counted from its tables and not by the check:

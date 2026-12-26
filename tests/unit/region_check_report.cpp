@@ -1053,7 +1053,6 @@ GTI_UNIT_TEST(region_check_record_admission) {
   else
     unsetenv("GTI_REGION_CHECK");
   return failures;
-
 }
 
 // One stable body identity must correspond to one accepted judgment. A
@@ -1304,8 +1303,13 @@ GTI_UNIT_TEST(region_check_source_identity) {
       formatRegionReport(*report, true, nullptr, "main.gti");
   if (evaluated == 1 && ordinary == 1 &&
       contains(text, "region-check instance: body-kind=3 ") &&
-      contains(text, " constant=yes omitted=no") &&
-      contains(text, " constant=no omitted=no"))
+      contains(text, " constant=yes omitted=no coverage=judged") &&
+      contains(text, " constant=no omitted=no coverage=judged") &&
+      contains(text,
+               "region-check other-instance: body-kind=0 body-owner=0 ") &&
+      contains(text, " coverage=empty") &&
+      !contains(text, "region-check instance: body-kind=0 body-owner=0 ") &&
+      !contains(text, " coverage=unjudged"))
     return 0;
   std::cerr << text;
   return 1;

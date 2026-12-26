@@ -266,17 +266,35 @@ void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
   for (const RegionBodyReport &body : report.bodies)
     judged.emplace(body.address.kind, body.address.owner);
   for (const MirBodyAddress address : enumerateMirBodyAddresses(mir)) {
-    report.names[{address.kind, address.owner}] = {
-        names.instance(address),
-        names.written(address) ? names.declaration(address) : "",
-        regionDeclaration(hir, address), evaluated.contains(address),
-        omitted(hir, address)};
-    if (judged.contains({address.kind, address.owner}))
+    using Coverage = RegionCheckReport::Name::Coverage;
+    auto &entry = report.names[{address.kind, address.owner}];
+    entry = {names.instance(address),
+             names.written(address) ? names.declaration(address) : "",
+             regionDeclaration(hir, address), evaluated.contains(address),
+             omitted(hir, address)};
+    if (judged.contains({address.kind, address.owner})) {
+      entry.coverage = Coverage::Judged;
       continue;
+    }
     const MirBody *body = findMirBody(mir, address);
-    (body && !hasCode(*body) && !omitted(hir, address) ? report.settled
-                                                       : report.unjudged)
-        .push_back(address);
+    const bool empty = body && !hasCode(*body) && !entry.omitted;
+    (empty ? report.settled : report.unjudged).push_back(address);
+    const auto external = [](const auto *instance) {
+      return instance && instance->definitionKind != MirDefinitionKind::Source;
+    };
+    if (entry.omitted)
+      entry.coverage = Coverage::Omitted;
+    else if (address.kind == MirBodyKind::HostedStartup)
+      entry.coverage = Coverage::Startup;
+    else if ((address.kind == MirBodyKind::Function &&
+              external(mir.findFunctionInstance(address.owner))) ||
+             (address.kind == MirBodyKind::Constructor &&
+              external(mir.findConstructorInstance(address.owner))) ||
+             (address.kind == MirBodyKind::Destructor &&
+              external(mir.findDestructorInstance(address.owner))))
+      entry.coverage = Coverage::External;
+    else if (empty)
+      entry.coverage = Coverage::Empty;
   }
 }
 
