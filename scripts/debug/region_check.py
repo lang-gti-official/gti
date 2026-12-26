@@ -376,7 +376,20 @@ def rejection_evidence(report: Report, entry: Path, library: Path | None = None)
     """Portable rejection identity with exact contents for entry and imported sources."""
     def source(name: str) -> dict:
         return source_identity(name, entry, library)
+    def identity(r: Rejection) -> dict:
+        facts = report.instances.get(r.body, {})
+        if (facts.get("coverage") != "judged" or facts.get("instance", "-") == "-" or
+                facts.get("file", "-") == "-" or report.bodies.get(r.body, ("", ""))[1] != "rejected"):
+            raise ValueError("a rejected instance lacks its own judgment or declaration")
+        declaration = source(bytes.fromhex(facts["file"]).decode())
+        instance = bytes.fromhex(facts["instance"]).decode()
+        # Callable identities are already persistent. Storage names may
+        # include an invocation-local source path.
+        raw = bytes.fromhex(facts["file"]).decode()
+        return {"body": r.body, "declaration": declaration, "offset": int(facts["offset"]),
+                "constant": facts["constant"], "instance": instance.replace(raw, declaration["source"])}
     return [{"kind": r.kind, "function": r.function, "line": r.line, "column": r.column,
+             "identity": identity(r),
              "borrow_line": r.borrow_line, "borrow_column": r.borrow_column,
              "file": source(r.file), "borrow_file": source(bytes.fromhex(r.borrow_file).decode() if r.borrow_file not in ("", "-") else "-")}
             for r in report.rejections]

@@ -183,10 +183,7 @@ def source_reasons(folder: Path) -> dict[str, str]:
 
 
 # Native RFC diagnostics are accepted only by explicit strict replay.
-STRICT_NATIVE_CODES = {"unsupported": "GTI-S2145", "relation-missing": "GTI-S2127",
-    "lifetime-too-short": "GTI-S2045", "not-static": "GTI-S2045",
-    **{kind: "GTI-S2017" for kind in ("borrowed-while-mutably-borrowed", "written-while-borrowed",
-       "moved-while-borrowed", "destroyed-while-borrowed", "mutably-borrowed-while-borrowed", "conflict")}}
+STRICT_NATIVE_CODES = borrow_replay.STRICT_NATIVE_CODES
 
 
 def as_default(found: Found, status: int, output: str, diagnostics: set[str] | None = None,
@@ -890,6 +887,8 @@ class Gate:
                     program = render(all_cases[key])
                     linked = find_route(all_cases[key].route).linked
                     executed = render(all_cases[key], route=linked).gti if linked else program.gti
+                    if r.get("gti_sha256") != hashlib.sha256(program.gti.encode()).hexdigest():
+                        self.problems.append(f"{name}: {key}: checked source identity changed")
                     if r.get("executed_sha256") != hashlib.sha256(executed.encode()).hexdigest():
                         self.problems.append(f"{name}: {key}: executed source identity changed")
                     decision = self.decisions.get(key)
@@ -937,8 +936,9 @@ class Gate:
 
         def one(result: dict) -> str:
             with tempfile.TemporaryDirectory(prefix="gti-gate-") as folder:
-                file = Path(folder) / "pair.gti"
-                file.write_text(render(known[result["key"]]).gti, encoding="utf-8")
+                case = known[result["key"]]
+                file = Path(folder) / (borrow_replay.program_name(case.key) + ".gti")
+                file.write_text(render(case).gti, encoding="utf-8")
                 if self.strict:
                     found = self.check(file, "all")
                     if found.kind != result["new"]["kind"]:

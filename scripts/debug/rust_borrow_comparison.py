@@ -210,6 +210,7 @@ class Verdict:
     accepted: list[str] = field(default_factory=list)
     unjudged: list[str] = field(default_factory=list)
 
+    primary_codes: list[str] | None = None
     rejection_sites: list[dict] | None = None
 
 
@@ -358,7 +359,7 @@ def classify_gti(status: int, output: str) -> Verdict:
         crash = next((text for code, text in errors if code == GTI_ICE), "no diagnostic")
         return Verdict(ICE, codes, crash)
     if set(codes) <= GTI_BORROW:
-        return Verdict(REJECT, codes, message)
+        return Verdict(REJECT, codes, message, primary_codes=[code for code, _ in errors])
     foreign = [text for code, text in errors if code not in GTI_BORROW]
     if all(map(RESTRICTIONS.match, foreign)):
         return Verdict(RESTRICTED, codes, foreign[0])
@@ -396,7 +397,8 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     if not report.reached:
         return Verdict(NOT_REACHED), report
     if report.counts["rejected"]:
-        return Verdict(REJECT, sorted({r.kind for r in report.rejections}), functions=rejected_functions(report)), report
+        return Verdict(REJECT, sorted({r.kind for r in report.rejections}), functions=rejected_functions(report),
+                       primary_codes=[r.kind for r in report.rejections]), report
     if report.taken_back:
         return Verdict(TAKEN_BACK, message=report.reasons[0]), report
     kind, message = ACCEPT, ""
@@ -477,9 +479,9 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
     starts = [((source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at)), name)
               for at, name in rust_functions(source)]
     # Only the place of the error itself, never that of a note.
-    for text, line, column in re.findall(r"^error(?:\[E\d+\])?: (.*)\n *--> [^:\n]+:(\d+):(\d+)$",
+    for code, text, line, column in re.findall(r"^error(?:\[(E\d+)\])?: (.*)\n *--> [^:\n]+:(\d+):(\d+)$",
                                  output, re.M):
-        sites.append({"file": {"source": "entry", "sha256": digest(source)},
+        sites.append({"file": {"source": "entry", "sha256": digest(source)}, "code": code or "lifetime",
                       "line": int(line), "column": int(column)})
         # This message names a trait, not a variable.
         name = None if RUST_NOT_GENERAL.fullmatch(text) else re.search(r"`\*?(\w+)", text)
@@ -487,6 +489,7 @@ def classify_rust(status: int, output: str, source: str = "") -> Verdict:
         functions.update([MAIN.get(name, name) for start, name in starts if start <= (int(line), int(column))][-1:])
     return Verdict(REJECT, codes, errors[0][1], blamed=sorted(blamed), functions=sorted(functions),
                    relation=blamed == {FUNCTION} and set(codes) <= RUST_RELATION,
+                   primary_codes=[code or "lifetime" for code, _ in errors],
                    rejection_sites=sites if len(sites) == len(errors) else None)
 
 
@@ -709,7 +712,7 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
 
 def judge_rust_side(case: Case, tools: Tools) -> tuple[Verdict, str, Verdict | None]:
     """All that rustc says for `case`: of the program, of a second fault, of the same words."""
-    name = case.key.replace("/", "-")
+    name = borrow_replay.program_name(case.key)
     rust = judge_rust(name, render(case).rust, tools)
     direct = find_route(case.route).direct
     return rust, second_fault(case, rust, tools), direct and judge_rust(
@@ -717,7 +720,7 @@ def judge_rust_side(case: Case, tools: Tools) -> tuple[Verdict, str, Verdict | N
 
 
 def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
-    program, name, work = render(case), case.key.replace("/", "-"), tools.work
+    program, name, work = render(case), borrow_replay.program_name(case.key), tools.work
     gti, new = judge_gti(name, program.gti, tools)
     rust, fault, direct = judge_rust_side(case, tools)
     result = Result(case.key, outcome(gti, rust), gti, rust, direct=direct, second_fault=fault)
@@ -1398,12 +1401,7 @@ def audit_classes(record: dict, reviewed: bool = False) -> list[str]:
     previous = record.get("gti", {}).get("kind")
     if previous in (ACCEPT, REJECT) and candidate in (ACCEPT, REJECT) and previous != candidate:
         tags.append("old_new_difference_requires_audit")
-    if record.get("gti", {}).get("kind") == REJECT and not record["gti"].get("rejection_sites"):
-        tags.append("previous:missing_rejection_sites")
-    if (record.get("new") or {}).get("kind") == REJECT and not record["new"].get("rejection_sites"):
-        tags.append("candidate:missing_rejection_sites")
-    if record.get("rust", {}).get("kind") == REJECT and not record["rust"].get("rejection_sites"):
-        tags.append("rust:missing_rejection_sites")
+    tags.extend(borrow_replay.rejection_problems(record))
     tags.extend(borrow_replay.execution_problems(record))
     return sorted(set(tags)) or ["completed_exact_comparison"]
 

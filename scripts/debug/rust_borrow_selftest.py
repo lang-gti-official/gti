@@ -130,7 +130,7 @@ class ReplayTest(unittest.TestCase):
         source = "fn main() { let p = 1; }"
         output = "error[E0597]: `p` does not live long enough\n  --> pair.rs:1:21\n"
         result = comparison.classify_rust(1, output, source)
-        self.assertEqual(result.rejection_sites, [{"line": 1, "column": 21,
+        self.assertEqual(result.rejection_sites, [{"line": 1, "column": 21, "code": "E0597",
                          "file": {"source": "entry", "sha256": comparison.digest(source)}}])
         self.assertIsNone(comparison.classify_rust(1, output + "error[E0597]: other", source).rejection_sites)
 
@@ -151,11 +151,81 @@ class ReplayTest(unittest.TestCase):
         del r["execution"]["previous"]
         r["gti"] = {"kind": "reject", "codes": ["GTI-S2017"]}
         self.assertIsNone(self.check(r, self.approval(r))["review"])
-        r["gti"]["rejection_sites"] = [{"line": 14, "column": 2}]
+        r["gti"]["primary_codes"] = ["GTI-S2017"]
+        r["gti"]["rejection_sites"] = [{"line": 14, "column": 2, "code": "GTI-S2017",
+                                      "file": {"source": "entry", "sha256": r["gti_sha256"]}}]
         review = self.approval(r)
         self.assertEqual(self.check(r, review)["review"], review)
         r["gti"]["rejection_sites"][0]["column"] += 1
         self.assertIsNone(self.check(r, review)["review"])
+
+    def test_primary_codes_keep_repeated_unlocated_errors(self):
+        output = ("pair.gti:1:1: error[GTI-S2017]: conflict\n"
+                  "error[GTI-S2017]: another conflict\n")
+        verdict = comparison.classify_gti(65, output)
+        self.assertEqual(verdict.codes, ["GTI-S2017"])
+        self.assertEqual(verdict.primary_codes, ["GTI-S2017", "GTI-S2017"])
+
+    def test_site_identity_binds_the_concrete_judged_body(self):
+        rc = comparison.region_check
+        report = rc.Report(True, {"rejected": 1})
+        report.rejections = [rc.Rejection("relation-missing", "use", "program.gti", 1, "3 4", 2)]
+        report.bodies = {"3 4": ("use", "rejected")}
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/"program.gti"
+            source.write_text("int use() { return 1; }")
+            with self.assertRaises(ValueError):
+                rc.rejection_evidence(report, source)
+            report.instances["3 4"] = {"coverage": "judged", "file": str(source).encode().hex(),
+                                      "instance": b"3:instance1".hex(), "offset": "4", "constant": "no"}
+            first = rc.rejection_evidence(report, source)
+            report.instances["3 4"]["instance"] = b"3:instance2".hex()
+            self.assertNotEqual(first, rc.rejection_evidence(report, source))
+            self.assertEqual(first[0]["identity"]["declaration"]["source"], "entry")
+
+    def test_bad_or_incomplete_sites_cannot_be_reviewed(self):
+        r = self.record()
+        source = {"source": "entry", "sha256": r["gti_sha256"]}
+        old = r["gti"] = {"kind": "reject", "codes": ["GTI-S2017"],
+                          "primary_codes": ["GTI-S2017"], "rejection_sites": []}
+        site = {"code": "GTI-S2017", "file": source, "line": 1, "column": 2}
+        for incomplete in (dict(file={"source": "-"}), dict(column=0), dict(line=None),
+                           dict(code="GTI-S2045"), dict(file=dict(source, sha256="0"*64))):
+            old["rejection_sites"] = [site | incomplete]
+            self.assertIn("previous:missing_rejection_sites", self.check(r)["unresolved"])
+        old["primary_codes"].append("GTI-S2017")
+        old["rejection_sites"] = [site]
+        self.assertIsNone(self.check(r, self.approval(r))["review"])
+        old["rejection_sites"].append(site)
+        self.assertIsNotNone(self.check(r, self.approval(r))["review"])
+
+    def test_instance_and_changed_location_require_exact_review(self):
+        r = self.record()
+        source = {"source": "entry", "sha256": r["gti_sha256"]}
+        site = {"file": source, "line": 2, "column": 4}
+        def rejection(code, site):
+            return {"kind": "reject", "codes": [code], "primary_codes": [code], "rejection_sites": [site]}
+        r["gti"] = rejection("GTI-S2017", dict(site, code="GTI-S2017"))
+        identity = {"body": "3 1", "declaration": source, "offset": 4,
+                    "constant": "no", "instance": "3:one"}
+        current = dict(site, identity=identity, kind="written-while-borrowed")
+        r["new"] = rejection(current["kind"], current)
+        r["rust"] = rejection("E0597", dict(site, code="E0597",
+                                file=dict(source, sha256=r["rust_sha256"])))
+        self.assertFalse(self.check(r)["unresolved"])
+        for key in ("line", "column"):
+            current[key] += 1
+            self.assertIn("rejection_placement_requires_exact_review", self.check(r)["unresolved"])
+            current[key] -= 1
+        current["kind"] = "lifetime-too-short"
+        r["new"] = rejection(current["kind"], current)
+        approval = self.approval(r)
+        self.assertIn("rejection_placement_requires_exact_review", approval["reasons"])
+        self.assertIsNotNone(self.check(r, approval)["review"])
+        identity["instance"] = "3:another"
+        self.assertIsNone(self.check(r, approval)["review"])
+        del identity["body"]
+        self.assertIn("candidate:missing_rejection_sites", self.check(r)["unresolved"])
 
     def test_replay_review_cannot_approve_language_disagreements_or_crashes(self):
         r = self.record(1)

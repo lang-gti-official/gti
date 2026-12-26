@@ -15,6 +15,69 @@ REVIEWABLE = {"structural_approximation_requires_audit", "old_new_difference_req
               "previous:execution_requires_result_oracle"}
 
 
+STRICT_NATIVE_CODES = {"unsupported": "GTI-S2145", "relation-missing": "GTI-S2127",
+    "lifetime-too-short": "GTI-S2045", "not-static": "GTI-S2045",
+    **{kind: "GTI-S2017" for kind in ("borrowed-while-mutably-borrowed", "written-while-borrowed",
+       "moved-while-borrowed", "destroyed-while-borrowed", "mutably-borrowed-while-borrowed", "conflict")}}
+
+def program_name(key: str) -> str:
+    # The compiler includes the module name in persistent instance identities.
+    # Re-run in a new directory with the same generated module name.
+    return key.replace("/", "-")
+
+
+def primary_sites(record: dict, side: str) -> list | None:
+    """One complete primary per error, even when several have the same code."""
+    verdict = record.get(side) or {}
+    sites = verdict.get("rejection_sites")
+    codes = verdict.get("primary_codes")
+    if (not sites or not isinstance(sites, list) or not isinstance(codes, list)
+            or len(sites) != len(codes) or sorted(set(codes)) != verdict.get("codes")):
+        return None
+
+    def bound(file):
+        if not isinstance(file, dict):
+            return False
+        name, checksum = file.get("source"), file.get("sha256")
+        if not isinstance(checksum, str) or not re.fullmatch("[0-9a-f]{64}", checksum):
+            return False
+        if name == "entry":
+            return checksum == record.get("rust_sha256" if side == "rust" else "gti_sha256")
+        return side != "rust" and isinstance(name, str) and name.startswith("stdlib/") and ".." not in Path(name).parts
+
+    observed = []
+    for code, site in zip(codes, sites):
+        if (not isinstance(site, dict) or not bound(site.get("file")) or
+                not all(type(site.get(k)) is int and site[k] > 0 for k in ("line", "column"))):
+            return None
+        if side == "new":
+            identity = site.get("identity")
+            if (not isinstance(identity, dict) or not bound(identity.get("declaration")) or
+                    not identity.get("instance") or type(identity.get("offset")) is not int or
+                    identity["offset"] < 0 or identity.get("constant") not in ("yes", "no") or
+                    not re.fullmatch(r"\d+ \d+", identity.get("body") or "") or
+                    code != site.get("kind") or code not in STRICT_NATIVE_CODES or code == "unsupported"):
+                return None
+            code = STRICT_NATIVE_CODES[code]
+        elif site.get("code") != code:
+            return None
+        observed.append((site["file"]["source"], site["file"]["sha256"], site["line"], site["column"], code))
+    return sorted(observed)
+
+
+def rejection_problems(record: dict) -> list[str]:
+    compared = {}
+    problems = []
+    for side, label in (("gti", "previous"), ("new", "candidate"), ("rust", "rust")):
+        if (record.get(side) or {}).get("kind") == "reject":
+            compared[side] = primary_sites(record, side)
+            if not compared[side]:
+                problems.append(f"{label}:missing_rejection_sites")
+    if compared.get("gti") and compared.get("new") and compared["gti"] != compared["new"]:
+        problems.append("rejection_placement_requires_exact_review")
+    return problems
+
+
 def digest(value: object) -> str:
     data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(data.encode()).hexdigest()
@@ -94,7 +157,7 @@ def assess(record: dict, context: dict, tags: list[str], review: dict | None) ->
     Volatile stderr (including scratch paths and timings) is excluded from the
     digest. The comparison retains it for investigation.
     """
-    pending = set(tags) - {"completed_exact_comparison"}
+    pending = (set(tags) - {"completed_exact_comparison"}) | set(rejection_problems(record))
     runs = {side: {level: (run.get("build_status"), run.get("run_status"))
                    for level, run in levels.items()} for side, levels in record.get("execution", {}).items()}
     judgments = {side: {k: v for k, v in (record.get(side) or {}).items() if k != "message"}
