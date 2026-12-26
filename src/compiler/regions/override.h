@@ -20,14 +20,27 @@ struct OverrideResult {
     HirFunctionInstanceId method = 0;
   };
   std::vector<Missing> missing;
+  // The same for a callable, by the numbers of its signature's lifetimes.
+  std::vector<std::pair<Region, Region>> needs;
   // Why a pair of signatures could not be compared.
   std::vector<std::string> unsupported;
   // What the verifier says against the comparison.
   std::optional<std::string> verification;
 };
 
+// Whether a body needs something of the lifetime with this number.
+[[nodiscard]] bool isNeeded(const InferredRelations *needs, Region number);
+
 [[nodiscard]] OverrideResult
 compareOverride(const MirProgram &program, TypeTable &types,
                 const MirFunctionInstance &function);
+
+// Whether a function or closure with the signature `target`, whose body needs
+// `needs`, does what calls through a callable with the signature `promised`
+// count on. Nobody calls it with more than that says.
+[[nodiscard]] OverrideResult compareCallable(TypeTable &types,
+                                             const SignatureShape &target,
+                                             const InferredRelations *needs,
+                                             const SignatureShape &promised);
 
 } // namespace lang::regions

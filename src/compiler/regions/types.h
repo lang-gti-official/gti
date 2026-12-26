@@ -28,6 +28,23 @@
 
 namespace lang::regions {
 
+// In the slot of a callable's signature: each call chooses the lifetime (LC-9).
+inline constexpr Region boundRegion = ~Region{0};
+
+// A slot in a callable's signature says what a call takes or gives. A value
+// whose slots are bound can be used where lifetimes from outside are named, if
+// the place takes it as a whole (`Callable`). Behind a `mut` reference both
+// sides have to be the same (`FixedCallable`).
+enum class SlotKind : std::uint8_t {
+  Value,
+  Callable,
+  FixedCallable,
+  // A generic parameter mentioned only through signatures keeps its declared
+  // variance when both values name outside lifetimes.
+  CovariantCallable,
+  ContravariantCallable
+};
+
 // A concrete type and the region in each of its slots.
 struct Typed {
   SemanticType type = SemanticType::Unknown;
@@ -57,6 +74,10 @@ struct TypeLayout {
   std::size_t count = 0;
   // LC-4, composed through the type, for each slot.
   std::vector<RegionVariance> variance;
+  std::vector<SlotKind> kinds;
+  // For a slot that is only fixed because its class is not known to let a
+  // signature change: that class, as a number in `TypeTable::carriers`.
+  std::vector<std::size_t> carriers;
   // Where each argument's slots start; for a closure, each capture's own.
   std::vector<std::size_t> offsets;
 };
@@ -81,10 +102,33 @@ struct SignatureShape {
   // The scheme's own come first, with the names they are written with.
   std::vector<std::string> names;
   std::vector<std::pair<Region, Region>> declared;
+  // The slots of type arguments that something in `declared` is about and that
+  // no input has. Only what the call writes says what they are.
+  std::vector<Region> hidden;
+  // Slots in the signatures of callables that the body only hands on: those of
+  // its type arguments, and that of the callable a constructor makes. It holds
+  // for any lifetimes there, except for what it needs of them. Such a slot can
+  // also be bound.
+  std::vector<Region> generic;
+  // Whether some of them belong to a type argument or a capture.
+  bool passesCallables = false;
   // The parameters that come from a pack: the first, and how many.
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
+
+  // Eligible callable input occurrences, before their generic identities are
+  // collapsed to boundRegion. Input 0 is the receiver; parameters start at 1.
+  struct RankInput {
+    std::size_t input = 0;
+    std::size_t slot = 0;
+    Region identity = 0;
+    friend bool operator==(const RankInput &, const RankInput &) = default;
+  };
+  std::vector<RankInput> rankInputs;
+  // Construction identities to final signature positions. Contexts use this
+  // map to retain ordinary obligations even when they introduce more slots.
+  std::vector<Region> sourcePositions;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
@@ -110,16 +154,10 @@ struct SignatureShape {
            unwritten.end();
   }
 
-  // LC-7: whether a body could need a relation that this does not write. An
-  // input whose lifetime is not written can be stored in another one's object
-  // or in a global, and then it has to be `static`.
-  [[nodiscard]] bool canInfer() const {
-    if (unwritten.size() > names.size())
-      return true;
-    for (std::size_t i = 0; i < input.size(); ++i)
-      if (input[i] && unwritten[i])
-        return true;
-    return false;
+  // Whether an unresolved relation inside a present body can affect the
+  // caller's own verdict. The linked program still needs both judgments.
+  [[nodiscard]] bool mayBeDoubted() const {
+    return mayRelate() || (result && !result->regions.empty());
   }
 
   // Whether the callers can have to provide that a position is `static`, or
@@ -148,6 +186,17 @@ struct SignatureShape {
     }
     return needs;
   }
+};
+
+// A contextual shape is not an admitted call contract. Its body and dependency
+// graph must be proved for this exact pattern before any caller may use it.
+struct RankSignature {
+  MirBodyAddress address;
+  bool ordinaryBindsCallables = false;
+  std::vector<bool> pattern;
+  SignatureShape shape;
+  // Ordinary position n + 1 maps to ordinaryPositions[n] in this shape.
+  std::vector<Region> ordinaryPositions;
 };
 
 // What one compiler operation does with the borrows of its inputs, for one set
@@ -195,20 +244,57 @@ public:
   // is new at each call. A caller's or class's own lifetime, a `static` one or
   // a written relation would be lost without a word, so it is reported
   // (LC-10). `fresh` are the lifetimes that an enclosing signature binds.
+  // With `outside`, the slots keep the first two, and only a relation that is
+  // not the unwritten signature's is reported.
   void checkSignatures(const RegionType &type,
-                       const std::unordered_set<Region> &fresh = {});
+                       const std::unordered_set<Region> &fresh = {},
+                       bool outside = false);
 
   // LC-4: what a value of one type requires when it enters a place of a type
   // with the same slots. False when they differ.
   template <class Relate>
   [[nodiscard]] bool flows(const Typed &from, const Typed &to,
                            const Relate &relate) {
+    bool kinds = true;
+    return flows(from, to, relate,
+                 [&](Region given, Region place, SlotKind kind) {
+                   kinds &= joinCallables(given, place, kind, relate);
+                 }) &&
+           kinds;
+  }
+  // Two slots in callables' signatures. Lifetimes from outside have to be the
+  // same. False if the callable is needed for any lifetime and has one.
+  template <class Relate>
+  [[nodiscard]] static bool joinCallables(Region from, Region to, SlotKind kind,
+                                          const Relate &relate) {
+    if (from == to)
+      return true;
+    if (to == boundRegion)
+      return false;
+    if (from == boundRegion)
+      return kind != SlotKind::FixedCallable;
+    if (kind != SlotKind::ContravariantCallable)
+      relate(from, to);
+    if (kind != SlotKind::CovariantCallable)
+      relate(to, from);
+    return true;
+  }
+  template <class Relate, class Callable>
+  [[nodiscard]] bool flows(const Typed &from, const Typed &to,
+                           const Relate &relate, const Callable &callable) {
     const TypeLayout &outer = layout(to.type);
     if (from.regions.size() != to.regions.size() ||
         outer.count != to.regions.size())
       return false;
     for (std::size_t i = 0; i < to.regions.size(); ++i) {
       const RegionVariance variance = outer.variance[i];
+      if (outer.kinds[i] != SlotKind::Value) {
+        callable(from.regions[i], to.regions[i],
+                 outer.carriers[i] != 0 && !fixes(outer.carriers[i])
+                     ? SlotKind::Callable
+                     : outer.kinds[i]);
+        continue;
+      }
       if (variance != RegionVariance::Contravariant)
         relate(from.regions[i], to.regions[i]);
       if (variance != RegionVariance::Covariant)
@@ -217,9 +303,6 @@ public:
     return true;
   }
 
-  // Whether a signature asks more of a call than its types alone do: an input
-  // that is `static`, a lifetime that two inputs share, or a written relation.
-  [[nodiscard]] bool asksOfCallers(const SignatureShape &signature);
   // What a class's own clauses say about the slots of an object.
   [[nodiscard]] std::vector<std::pair<Region, Region>>
   bounds(const Typed &object);
@@ -232,6 +315,24 @@ public:
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
 
+  // Construct an isolated proof context. Each bit names one rankInputs
+  // occurrence: true binds it, false keeps it outside. Named/static and local
+  // quantified binders cannot be selected. No production caller uses this
+  // shape without a separate body proof.
+  [[nodiscard]] std::optional<RankSignature>
+  signatureInContext(SchemeOwner owner, MirBodyKind kind, std::size_t instance,
+                     const SemanticType *object,
+                     const std::vector<SemanticType> &typeArguments,
+                     const std::vector<SemanticType> &parameters,
+                     const SemanticType *result,
+                     const std::vector<bool> &pattern);
+
+  // From now on the signatures inside type arguments of this body are for any
+  // lifetime: it calls one with what its caller can't name.
+  void bindCallables(MirBodyKind kind, std::size_t instance);
+  [[nodiscard]] bool bindsCallables(MirBodyKind kind,
+                                    std::size_t instance) const;
+
   // That of a closure's call, with the closure as its receiver.
   [[nodiscard]] const SignatureShape *
   signature(const MirLambdaInstance &closure);
@@ -239,6 +340,11 @@ public:
   [[nodiscard]] const IntrinsicShape &
   intrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
             const SemanticType &result);
+
+  // LC-7, LC-9: one call through a value of the callable type `signature`, as
+  // if nothing were written in it. Each lifetime has a number of its own, and
+  // `declared` is what the signature says about them.
+  [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
 
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
@@ -288,14 +394,33 @@ private:
   ByType<TypeLayout> layouts;
   // Members with slot numbers, counted from 1, for regions.
   ByType<Members> memberShapes;
+  // Slots in signatures that one region stands for there.
+  ByType<std::vector<std::pair<std::size_t, std::size_t>>> joinedSlots;
+  // A member as this object has it.
+  [[nodiscard]] Typed memberOf(const Typed &object, const Typed &shape);
+  // Classes that take a signature as their argument, from 1.
+  std::vector<SemanticType> carriers;
+  // Whether an object of such a class keeps what its signature names where
+  // another holder of it could change it.
+  [[nodiscard]] bool fixes(std::size_t carrier);
+  std::map<std::size_t, bool> fixing;
+  void findFixed(const Typed &value, bool base, std::vector<Typed> &met,
+                 const std::function<void(Region)> &mark);
+  void findFixedBelow(const Typed &value, std::vector<Typed> &met,
+                      const std::function<void(Region)> &mark);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
-  std::map<std::pair<MirBodyKind, std::size_t>, std::optional<SignatureShape>>
-      signatures;
+  using BodyKey = std::pair<MirBodyKind, std::size_t>;
+  std::set<BodyKey> binding;
+  // Also by whether the body is in `binding`.
+  std::map<std::pair<BodyKey, bool>, std::optional<SignatureShape>> signatures;
+  ByType<std::optional<SignatureShape>> callables;
+  ByType<std::set<std::string>> callableFailures;
   // Why a cached signature or member list is not supported.
-  std::map<std::pair<MirBodyKind, std::size_t>, std::set<std::string>>
-      signatureFailures;
+  std::map<std::pair<BodyKey, bool>, std::set<std::string>> signatureFailures;
+  [[nodiscard]] std::optional<SignatureShape>
+  makeCallable(const SemanticType &signature);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;
@@ -331,7 +456,7 @@ private:
       report(std::move(reason));
   }
   [[nodiscard]] const SignatureShape *
-  signature(const std::pair<MirBodyKind, std::size_t> &key,
+  signature(const BodyKey &body,
             const std::function<std::optional<SignatureShape>()> &make);
   [[nodiscard]] TypeLayout makeLayout(const SemanticType &type);
   [[nodiscard]] const RegionScheme *declaration(const SemanticType &type);
@@ -341,14 +466,17 @@ private:
   makeSignature(const RegionScheme &scheme, const SemanticType *object,
                 const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
-                const SemanticType *result);
+                const SemanticType *result, bool binds = false,
+                const std::vector<bool> *pattern = nullptr);
   [[nodiscard]] IntrinsicShape
   makeIntrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
                 const SemanticType &result);
   [[nodiscard]] std::optional<SignatureShape>
   declarationShape(const RegionScheme &declared, const IntrinsicUse &use);
-  // The regions of `type` in slot order.
-  void flatten(const RegionType &type, std::vector<Region> &regions) const;
+  // The regions of `type` in slot order. `numbered` keeps those that a
+  // signature binds.
+  void flatten(const RegionType &type, std::vector<Region> &regions,
+               bool numbered = false) const;
   [[nodiscard]] std::optional<Typed>
   concrete(const RegionType &type, const SemanticType &actual,
            const std::unordered_set<Region> &fresh);
@@ -371,6 +499,9 @@ private:
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
 };
+
+// All of a signature that relations between its positions depend on, as text.
+[[nodiscard]] std::string numbering(const SignatureShape &signature);
 
 [[nodiscard]] bool sameShape(const SemanticType &a, const SemanticType &b);
 [[nodiscard]] Typed renamed(const Typed &shape,

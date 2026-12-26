@@ -1,0 +1,9 @@
+// Argument evaluation must not move away the object used as the receiver.
+import std.utility;
+class Item { public: Item() = default; void add(int x) mut {} };
+int eat(Item x) { return 1; }
+int main() {
+  mut Item x{};
+  x.add(eat(std::move(x)));  //~ ERROR GTI-S2018
+  return 0;
+}

@@ -1881,6 +1881,11 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::optional<std::string> native = std::nullopt) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
+  const auto records = regionRecordMode();
+  if (records != RegionRecordMode::Disabled)
+    identity.add(records == RegionRecordMode::Store ? "region-check.rows"
+                                                    : "region-check.comparison",
+                 regionRulesVersion);
   if (!inputs.standardLibraryBundleDigest.empty())
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
   if (!inputs.projectLibraryBundleDigest.empty())

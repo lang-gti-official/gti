@@ -74,6 +74,8 @@ bodies as the first.
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
+Those of the library are not: only `second` judges them, so a check of the
+library itself has to use it.
 Every other program gets a second analysis that uses nothing saved. The word
 `second` asks for that one everywhere, to compare the two:
 `scripts/debug/region_check_same_build.py --verdicts`.
@@ -90,8 +92,72 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
-A body that runs only while a constant is evaluated gets no verdict. The report
-names it under `constant only`.
+Generic code that nothing instantiates has no body to judge. The report counts it
+as `uninstantiated`, and `all` names each one. Rust would judge it once for every
+use, so **a package that exports such code isn't proven by its own check**.
+
+In the separate comparison of recorded relations (`records`), a direct GTI
+call needs its body or a determined row matching the signature and all its
+positions. This includes fully written lifetimes and signatures with no
+lifetime positions. An empty set of relations can be a checked result.
+An absent or incompatible row leaves the call unproven. A conflict that holds
+for every possible callee still counts as a rejection. Foreign calls use
+their declared contracts, and virtual calls use the checked interface contract.
+
+Only a successful build with `records` (optionally `all`) can save the
+observed rows. Each row requires a unique match in both programs and an
+accepted verdict with a verified solution. An ambiguous instance stays
+unproven even if another body with the same name passed.
+A cancelled build, suppressed diagnostics, an inspection gap
+or an error disqualifies the result. `second`, `beside-errors` and
+`past-refusals` can still print observations. Their comparison builds use a
+separate cache key and never publish rows from the diagnostic analysis.
+
+A body that runs only while a constant is evaluated is judged like every other.
+If it has no MIR, the report counts it as unsupported.
+
+Semantic lifetime schemes record both material storage and callable-signature
+occurrences of a type parameter, including specialization patterns and nested
+fields, bases and payloads. The experimental checker uses a positive signature
+occurrence together with the absence of material storage to keep invocation
+lifetimes fresh through a generic holder. Unused parameters and opaque uses do
+not establish that property. Named outside lifetimes retain covariance or
+contravariance; mutable paths retain invariance, and erased targets still have
+to satisfy their signature and override contracts.
+For direct source calls, the checker can prove a separate contract for an exact
+pattern of bound callable-input slots. It retains each occurrence's identity
+before numbering, maps every ordinary requirement into the contextual numbering,
+and checks the whole body and its dependent contexts. Ordinary inference settles
+first and remains unchanged. Named/static slots, material uses and genuine local
+signature binders are not rewritten. In a partially written holder type, an
+unrelated static slot does not fix a fresh anonymous signature-only slot.
+
+Call-pattern discovery observes arguments after reference and base conversions.
+It settles the complete caller rank graph before asking for exact callee proofs;
+changing a pattern or restoring an ordinary call regenerates that whole graph.
+Borrow verdicts do not select a pattern. An unsupported context or an extra
+required relation denies its certificate. Recursive contexts, virtual/opaque
+rank contracts and patterns with no established fixed point retain ordinary
+constraints; this is conservative coverage, not complete rank inference.
+Newly accepted bodies that depend on these local certificates do not publish an
+ordinary determined row. They must be checked from source until records describe
+contextual dependency identities. Bodies independently accepted under their
+ordinary contracts retain those ordinary rows.
+
+A returned callable's bound signature slots need no ordinary input supplier;
+this is decided after numbering, so generic or material occurrences that make
+the slot an outside lifetime retain the supplier requirement.
+
+Receiver evaluation keeps the place selected before the arguments. A staged
+method receiver rooted in a local/reference binding or `this`, with only stable
+fields or fixed-array elements after that root, is borrowed when the call
+consumes it, after argument effects. Paths through retained references or owners
+keep their earlier loans, and an argument still borrowed during the call can
+conflict with the receiver. The same rule covers staged method receivers and
+operator calls. Constraint generation follows CFG reverse postorder, so block
+numbering cannot delay the definition of a receiver or a reserved argument
+until after its use. Early receiver loans are retained across every argument
+branch, including when that branch has a later block number than the call.
 
 ## Target Boundaries
 

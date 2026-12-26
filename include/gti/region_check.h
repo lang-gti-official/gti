@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
+#include "gti/region_relations.h"
 #include "gti/region_scheme.h"
 
 #include <cstdint>
@@ -55,6 +56,12 @@ struct RegionBodyReport {
   // signature's list of slots.
   // The second is `staticSlotPosition` when a type argument must be static.
   std::vector<std::pair<std::size_t, std::size_t>> inferred;
+  // What a later build can know of a body that it does not lower again. Not
+  // determined unless the body was accepted.
+  RegionRelations row;
+  // Digest of all that the solver was given, with program-wide numbers replaced
+  // by their order of appearance. Only if asked for.
+  std::string constraints;
 
   std::size_t instructions = 0;
   std::size_t points = 0;
@@ -88,39 +95,19 @@ struct RegionCheckReport {
   // judged. A declaration without code here is no body.
   std::size_t programBodies = 0;
   std::map<std::string, std::size_t> skipped;
-  // The bodies that run only while a constant is evaluated, a macro among
-  // them. The program does not have them, so they are not judged.
-  std::vector<std::string> constantOnly;
+  // Bodies in the program's own generic code that nothing instantiates, as
+  // "NAME (FILE:LINE)". They have no MIR, and rustc would judge them.
+  std::vector<std::string> uninstantiated;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
 };
 
-// Collects the written bodies that constants are evaluated from, to name those
-// that the program itself does not have.
-class ConstantBodies {
-public:
-  void note(const HirProgram &constant, const FunctionDecl *entry);
-  [[nodiscard]] std::vector<std::string> notIn(const HirProgram &program) const;
-
-private:
-  struct Row {
-    MirBodyKind kind;
-    const void *source;
-    std::vector<SemanticType> types;
-    std::vector<CompileTimeValue> values;
-    std::string name;
-
-    [[nodiscard]] bool sameBody(const Row &other) const;
-  };
-  static std::vector<Row> rows(const HirProgram &program);
-  std::vector<Row> noted;
-};
-
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
                                              const MirProgram &mir,
-                                             RegionSchemeProvider &schemes);
+                                             RegionSchemeProvider &schemes,
+                                             bool digests = false);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
@@ -138,10 +125,13 @@ private:
 //       incomplete=N
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
-//   region-check constant only: bodies=N
-//   region-check constant only: NAME xN
 //
-// each on one line, the last two only if there are such bodies. `unaccounted`
+// each on one line. If generic code of the program has no instance, also
+//
+//   region-check uninstantiated: N generic bodies without a verdict
+//   region-check uninstantiated: NAME (FILE:LINE)
+//
+// with the names if `everyBody` is set. `unaccounted`
 // is 0 unless a body was neither judged nor skipped for a named reason.
 // `incomplete` counts the unsupported bodies that lowering stopped in, most of
 // them after an error of today's checker. A line or column that is not known is
@@ -196,6 +186,27 @@ accountedRegionBodies(const RegionCheckReport *report);
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Only a successful build's own analysis can publish reusable rows. A
+// diagnostic or second analysis can still report the exact same evidence.
+enum class RegionRecordMode { Disabled, CompareOnly, Store };
+
+// Enters the rows of `report` in the program of `result`, which may number its
+// instances differently, and lists them, one line for each body that has a name
+// of its own:
+//
+//   region-check record: VERDICT WHAT row=ROW constraints=DIGEST
+//       errors=DIGEST name=NAME
+//
+// on one line; `errors` covers all that the check says against the body.
+// The lines of a `part` of a program start with "region-check part record", and
+//
+//   region-check reused: WHAT row=ROW name=NAME
+//
+// lists the bodies it lacks, with the row that came with each.
+[[nodiscard]] std::string recordRegionRows(FrontendResult &result,
+                                           const RegionCheckReport &report,
+                                           bool part, RegionRecordMode mode);
+
 // Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
 // An empty value, `0` and `off` mean no check and remove the variable, so that
 // from then on it is set exactly when the check is on, here and in the
@@ -206,6 +217,15 @@ formatLinkedBodies(const FrontendResult &built,
 // Whether GTI_REGION_CHECK is set. A build then analyses every target: the
 // cache does not say whether this check judged what it holds.
 [[nodiscard]] bool regionCheckRequested();
+
+// Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
+// a row for each accepted body, uses the rows for what an edit leaves alone,
+// and prints both, so that they can be compared with a check of everything.
+// Its cache has keys of its own. The verdicts of a build still come from a
+// check of the whole program.
+[[nodiscard]] RegionRecordMode regionRecordMode();
+// Part of those keys. Raise it with every change of a verdict or of a row.
+inline constexpr std::string_view regionRulesVersion = "7-exact-call-ranks";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
@@ -241,6 +261,10 @@ public:
 
   [[nodiscard]] bool attach(FrontendOptions &options);
   std::set<std::string> print(const FrontendResult &result);
+  // For the word `records`: gives the program of the last analysis its rows
+  // and prints them. A `part` of a program lacks the bodies that packages or
+  // an earlier build supply; it is not reported otherwise.
+  void record(FrontendResult &result, bool part);
 
 private:
   struct State;

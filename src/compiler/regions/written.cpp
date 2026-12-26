@@ -66,6 +66,8 @@ bool isBuiltIn(TokenKind kind) {
   case TokenKind::NULLPTR_TYPE:
   case TokenKind::VOID:
   case TokenKind::AUTO:
+  // The bytes of a file, which are constants of the program.
+  case TokenKind::EMBED_BYTES:
     return true;
   default:
     return false;
@@ -166,6 +168,12 @@ struct WrittenTypes::Names {
     if (alone && scope.parameters.contains(last.lexeme))
       return std::nullopt;
     const Brings *known = find(last.lexeme, alone, scope);
+    // What the parser writes for an element of a `constexpr for`. It makes a
+    // new value of the element's type, and the sequence's type is judged where
+    // it is written.
+    if (!known && alone && last.generated &&
+        last.lexeme == "__constexpr_for_element")
+      return std::nullopt;
     if (!known ? alone && scope.patterns.contains(last.lexeme)
                : *known == Brings::Nothing ||
                      (*known == Brings::OwnersLifetime && ownerWritten))
@@ -641,8 +649,10 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         schemes.writtenLocalType(owner, *binding.variable, fresh);
     if (type.incomplete)
       continue;
-    if (!type.types.empty())
+    if (!type.types.empty()) {
+      found.anonymous.insert(type.anonymous.begin(), type.anonymous.end());
       found.locals.emplace(binding.variable, std::move(type.types.front()));
+    }
     addType(binding.variable->type(), found.judged);
   }
   // A `for` over a range states the type of its variable a second time.
@@ -682,8 +692,11 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       continue;
     }
     if (written.type || !written.arguments.empty() ||
-        !written.lifetimes.empty())
+        !written.lifetimes.empty()) {
+      found.anonymous.insert(written.anonymous.begin(),
+                             written.anonymous.end());
       found.expressions.emplace(value.source, std::move(written));
+    }
     if (cast)
       addType(cast->targetType(), found.judged);
     const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
