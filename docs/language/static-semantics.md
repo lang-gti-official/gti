@@ -2126,9 +2126,27 @@ independent owner. This is a primitive library adapter, not user-defined
 nonmember operator lookup or an implicit conversion; user declarations cannot
 replace it. Argument evaluation, temporary materialization, borrow checking,
 and cleanup use ordinary ordered call rules.
-`operator=` takes one exact argument and requires a mutable receiver. A
+`operator=` takes one exact argument and requires a mutable receiver. An
+assignment to a variable, a field, an element or the target of a reference or
+pointer calls the operator that the target's class declares for the type of the
+value, also when its parameter is a reference to that type. A
 same-type assignment with no exact user operator continues to use the class's
 generated copy or move assignment policy.
+
+An assignment to a target that was moved from calls no operator. A value of the
+target's own type initializes the target: it is moved there, or copied if the
+class is copyable, and nothing is destroyed. A value of another type is an
+error (`GTI-S2018`), since there is no object to call the operator on. The same
+holds for a target with a moved-from part. `std::move` moves from a copyable
+value too, so the next assignment to such a variable initializes it and does
+not call its `operator=`. Known gap: if the target was moved from on only some
+of the paths to the assignment, the assignment is rejected with `GTI-S2018`
+when its class declares an `operator=` for the value (issue #1505). Assign the
+new value directly after the move, on the same path, or use a new variable.
+
+Known gap: the generated assignment does not yet call an `operator=` that the
+class of a field declares (issue #1501). A class with such a field can declare
+its own `operator=` and assign the field there.
 
 Unary `+`, `-`, and `~`, and binary arithmetic, remainder, bitwise, and shift
 operators are read-only or explicitly consuming member calls returning owned

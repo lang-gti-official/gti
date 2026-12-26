@@ -1,0 +1,57 @@
+// A borrow of what the target holds ends before operator= is called on the target.
+//@ check-fail
+import std.memory;
+import std.vector;
+
+class Item {
+public:
+  mut std::unique_ptr<int> box;
+  Item(int value) : box(std::make_unique<int>(value)) {}
+  void operator=(Item& other) mut {
+    this.box = std::make_unique<int>(0);
+    *this.box = *other.box + 1;
+  }
+};
+class Outer {
+public:
+  mut Item held;
+  Outer() : held(Item(1)) {}
+  mut Item& access() mut { return this.held; }
+};
+int live_field(mut Outer& o, Item& other) {
+  int& inside = *o.held.box;
+  o.held = other;  //~ ERROR GTI-S2017
+  return inside;
+}
+int live_nested(mut std::unique_ptr<Outer>& o, Item& other) {
+  int& inside = *o->held.box;
+  o->held = other;  //~ ERROR GTI-S2017
+  return inside;
+}
+int live_deref(mut std::unique_ptr<Item>& o, Item& other) {
+  int& inside = *(*o).box;
+  *o = other;  //~ ERROR GTI-S2017
+  return inside;
+}
+int live_element(mut std::vector<Item>& o, Item& other) {
+  int& inside = *o[0u64].box;
+  o[0u64] = other;  //~ ERROR GTI-S2017
+  return inside;
+}
+int live_accessor(mut Outer& o, Item& other) {
+  int& inside = *o.access().box;
+  o.access() = other;  //~ ERROR GTI-S2017
+  return inside;
+}
+int live_reference(mut Item& o, Item& other) {
+  int& inside = *o.box;
+  o = other;  //~ ERROR GTI-S2017
+  return inside;
+}
+int main() {
+  mut Item array[1] = {Item(1)};
+  Item other{2};
+  int& inside = *array[0].box;
+  array[0] = other;  //~ ERROR GTI-S2017
+  return inside;
+}

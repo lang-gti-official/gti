@@ -1,0 +1,95 @@
+// A view of a temporary is used after the statement that made the temporary
+// (#1434, #1526). Each function is wrong by itself.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  std::vector<int>&<a> values;
+public:
+  View(std::vector<int>&<a> values) : values(values) {}
+  int first() { return this.values[0u64]; }
+};
+class Near<lifetime a> {
+  int&<a> number;
+public:
+  Near(int&<a> number) : number(number) {}
+  int read() { return this.number; }
+  Near<a> again() { return Near<a>(this.number); }
+};
+enum Seen<lifetime a> { Some(Near<a> near), Nothing };
+
+// Neither class has a destructor. `List` owns storage on the heap.
+class Plain {
+public:
+  int number = 4;
+  Plain() = default;
+  Near<_> near() { return Near<_>(this.number); }
+  Seen<_> seen() { return Seen<_>::Some(Near<_>(this.number)); }
+  Near<_> operator[](int index) { return Near<_>(this.number); }
+};
+class List {
+  mut std::vector<int> items{};
+public:
+  List(int item) { this.items.push_back(item); }
+  View<_> view() { return View<_>(this.items); }
+};
+bool put<lifetime a>(mut Near<a>& into, Near<a> near) { into = near; return true; }
+Near<a> same<lifetime a>(Near<a> near) { return near; }
+expected<Plain, int> plain() { return Plain(); }
+class Keeper<lifetime a> {
+public:
+  View<a> view;
+  Keeper(View<a> view) : view(view) {}
+};
+
+int assigned(int n) {
+  mut Near<_> kept{n};
+  kept = Plain().near();  //~ ERROR GTI-S2045
+  return kept.read();
+}
+int assigned_choice(int n, bool first) {
+  mut Near<_> kept{n};
+  kept = (first ? Plain() : Plain()).near();  //~ ERROR GTI-S2045
+  return kept.read();
+}
+int assigned_list(std::vector<int>& other, bool first) {
+  mut View<_> kept{other};
+  kept = (first ? List(4) : List(5)).view();  //~ ERROR GTI-S2045
+  return kept.first();
+}
+expected<int, int> assigned_try(int n) {
+  mut Near<_> kept{n};
+  kept = (?plain()).near();  //~ ERROR GTI-S2045
+  return kept.read();
+}
+int stored(int n) {
+  mut Near<_> kept{n};
+  [[discard]] put(kept, Plain().near());  //~ ERROR GTI-S2045
+  return kept.read();
+}
+int stored_behind_and(int n, bool now) {
+  mut Near<_> kept{n};
+  bool did = now && put(kept, Plain().near());  //~ ERROR GTI-S2045
+  return kept.read();
+}
+int in_a_list(bool first) {
+  mut std::vector<View<_>> list{};
+  list.push_back((first ? List(4) : List(5)).view());  //~ ERROR GTI-S2045
+  return list[0u64].first();
+}
+int in_a_class(bool first) {
+  Keeper<_> keeper{(first ? List(4) : List(5)).view()};  //~ ERROR GTI-S2045
+  return keeper.view.first();
+}
+int bound() {
+  Near<_> kept = same(Plain().near());  //~ ERROR GTI-S2045
+  return kept.read();
+}
+int indexed() {
+  Near<_> kept = Plain()[0];  //~ ERROR GTI-S2045
+  return kept.read();
+}
+Near<_> returned() { return Plain().near(); }  //~ ERROR GTI-S2045
+
+int main() { return 0; }

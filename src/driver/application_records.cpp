@@ -24,7 +24,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-19";
+constexpr std::string_view schema = "gti-application-records-20";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {

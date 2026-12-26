@@ -5,13 +5,34 @@
 
 #include "gti/ast.h"
 #include "gti/hir.h"
+#include "gti/region_scheme.h"
 
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lang::regions {
+
+// The lifetimes that one body writes where the analyzer can say what they mean:
+// in the type of a local, and in what an expression names. Those of a closure's
+// text are the closure's own.
+struct BodyWrites {
+  std::unordered_map<const VariableDecl *, RegionType> locals;
+  std::unordered_map<const Expr *, WrittenRegions> expressions;
+  // Expressions that write something which nobody can describe.
+  std::unordered_set<const Expr *> unknown;
+  // The types and names whose meaning is known, by their place in the source.
+  std::unordered_set<const void *> judged;
+};
+
+// Lifetimes that are not written get numbers beyond those of every scheme.
+[[nodiscard]] BodyWrites findWrites(const HirBody &body,
+                                    const SchemeOwner &owner,
+                                    const HirProgram &hir,
+                                    RegionSchemeProvider &schemes);
 
 // Which types a body can write without a lifetime that MIR would lose. MIR has
 // no lifetimes, so the check takes each one in a body's types for unwritten.
@@ -32,16 +53,21 @@ public:
 
   // Why a body cannot be judged for what it writes. A closure's body belongs
   // to the function around it. `source` can be null for a generated function.
-  // `body` adds what the source does not show, such as expanded macros.
+  // `body` adds what the source does not show, such as expanded macros. What
+  // is in `judged` is known to be harmless or is checked.
+  using Judged = std::unordered_set<const void *>;
   [[nodiscard]] std::optional<std::string> reason(const FunctionDecl *source,
                                                   const ClassDecl *owner,
-                                                  const HirBody &body) const;
+                                                  const HirBody &body,
+                                                  const Judged &judged) const;
   [[nodiscard]] std::optional<std::string> reason(const ConstructorDecl *source,
                                                   const ClassDecl *owner,
-                                                  const HirBody &body) const;
+                                                  const HirBody &body,
+                                                  const Judged &judged) const;
   [[nodiscard]] std::optional<std::string> reason(const DestructorDecl *source,
                                                   const ClassDecl *owner,
-                                                  const HirBody &body) const;
+                                                  const HirBody &body,
+                                                  const Judged &judged) const;
   // The same for a body that runs initializers. The types of the variables
   // are not part of it.
   [[nodiscard]] std::optional<std::string>
