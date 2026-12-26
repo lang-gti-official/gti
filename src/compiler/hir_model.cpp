@@ -4277,4 +4277,64 @@ verifyHirProgramPlans(const SemanticModel &semantics,
   return result;
 }
 
+std::vector<HirConstantInstances::Instance>
+HirConstantInstances::written(const HirProgram &program) {
+  std::vector<Instance> found;
+  const auto ownerOf = [&](HirClassInstanceId id) {
+    return id && id <= program.classInstances().size()
+               ? program.classInstances()[id - 1].type
+               : SemanticType(SemanticType::Unknown);
+  };
+  for (const HirClassInstance &row : program.classInstances())
+    if (row.source)
+      found.push_back({.source = row.source, .owner = row.type});
+  for (const HirFunctionInstance &row : program.functionInstances())
+    if (row.source && row.source->body() && !row.bodyOmitted)
+      found.push_back({.source = row.source,
+                       .owner = ownerOf(row.owner.value_or(0)),
+                       .types = row.typeArguments,
+                       .values = row.valueArguments,
+                       .returnType = row.returnType,
+                       .parameterTypes = row.parameterTypes});
+  for (const HirConstructorInstance &row : program.constructorInstances())
+    if (row.source && row.source->body() && !row.bodyOmitted)
+      found.push_back({.source = row.source,
+                       .owner = ownerOf(row.owner),
+                       .types = row.typeArguments,
+                       .values = row.valueArguments,
+                       .parameterTypes = row.parameterTypes,
+                       .borrowOrigin = row.borrowOrigin,
+                       .borrowParameter = row.borrowParameter,
+                       .borrowAccess = row.borrowAccess,
+                       .borrowParameters = row.borrowParameters});
+  for (const HirDestructorInstance &row : program.destructorInstances())
+    if (row.source && row.source->body() && !row.bodyOmitted)
+      found.push_back({.source = row.source, .owner = ownerOf(row.owner)});
+  // No closure is here: a constant whose functions contain one is refused.
+  return found;
+}
+
+void HirConstantInstances::note(const HirProgram &constant,
+                                const FunctionDecl *entry) {
+  for (Instance &one : written(constant))
+    if (one.source != decltype(one.source)(entry) &&
+        std::ranges::none_of(
+            noted, [&](const Instance &known) { return known.sameBody(one); }))
+      noted.push_back(std::move(one));
+}
+
+std::vector<HirConstantInstances::Instance>
+HirConstantInstances::missingFrom(const HirProgram &program) const {
+  if (noted.empty())
+    return {};
+  const auto present = written(program);
+  std::vector<Instance> missing;
+  for (const Instance &one : noted)
+    if (std::ranges::none_of(present, [&](const Instance &known) {
+          return known.sameBody(one);
+        }))
+      missing.push_back(one);
+  return missing;
+}
+
 } // namespace lang

@@ -1,0 +1,6 @@
+import std.utility;
+class Res { int id; public: Res(int v) : id(v) {} Res(Res& o) = delete; Res(Res&& o) = default; ~Res() {} int read() { return this.id; } };
+int eat(Res r) { return r.read(); }
+int main() {
+  Res r{1}; return eat(r) - 1;
+}

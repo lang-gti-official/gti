@@ -1,0 +1,11 @@
+//@ execution-profile: concurrent
+import std.io;
+import std.string;
+import std.string_view;
+import std.thread;
+
+int main() {
+  mut std::string local{"a text that is far too long to be kept inside the string itself"};
+  auto t = std::thread::start([text = std::move(local)]() -> void { std::println(text.view()); });
+  return t ? 0 : 1;
+}

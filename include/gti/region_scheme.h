@@ -29,6 +29,7 @@
 namespace lang {
 
 class Expr;
+class HirConstantInstances;
 class Stmt;
 class VariableDecl;
 
@@ -120,6 +121,11 @@ enum class RegionVariance : std::uint8_t {
   Contravariant,
   Invariant,
 };
+
+// Combine all uses of a slot. Each step in variance inference may only
+// retain or strengthen its constraints.
+[[nodiscard]] RegionVariance joinRegionVariance(RegionVariance left,
+                                                RegionVariance right);
 
 enum class SchemeRegionKind : std::uint8_t {
   Static,
@@ -223,6 +229,10 @@ struct RegionScheme {
   // belong to one erased instance and relate individual slots, which can lie
   // inside type arguments, so the checker keeps them beside its instances.
   std::vector<SchemeOutlives> declared;
+  // How many of them the declaration writes. They come first. The types show
+  // the others wherever they are used, but a written one can be about a type
+  // argument that nothing in the call has.
+  std::size_t written = 0;
 
   // Functions, constructors, destructors and lambdas. For a constructor the
   // receiver is the object being built. A class or enum publishes its own open
@@ -321,9 +331,22 @@ using RegionSource = std::function<SchemeRegion()>;
 
 // Schemes on demand. Building one never changes the analysis, and a program
 // that asks for none does none of this work.
+// A body in generic code. It gets MIR only where something instantiates it.
+struct GenericBody {
+  std::string name;
+  const Token *place = nullptr;
+  // The declarations that an instance can name as its source.
+  std::vector<const void *> sources;
+};
+
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  // All in the program's own sources, in no order.
+  [[nodiscard]] virtual std::vector<GenericBody> genericBodies() const {
+    return {};
+  }
 
   // What an analysis of the same sources in another build finds each instance
   // of `program` by.
@@ -381,6 +404,11 @@ public:
   // operation for different types.
   [[nodiscard]] virtual std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) = 0;
+
+  // The instances that the analysis evaluated constants from, if it kept them.
+  [[nodiscard]] virtual const HirConstantInstances *constantInstances() const {
+    return nullptr;
+  }
 
   // Every type alias, class, enum, function, concept and conformance of the
   // program, in no particular order.

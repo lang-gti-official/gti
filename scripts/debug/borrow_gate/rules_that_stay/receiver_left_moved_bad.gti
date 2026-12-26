@@ -1,0 +1,7 @@
+import std.utility;
+class Res { int id; public: Res(int v) : id(v) {} Res(Res& o) = delete; Res(Res&& o) = default; ~Res() {} int read() { return this.id; } };
+int eat(Res r) { return r.read(); }
+class Owner { mut Res item; public: Owner() : item(Res(1)) {} int go() mut { Res r = std::move(this.item); return r.read(); } };
+int main() {
+  mut Owner o{}; return o.go() - 1;
+}

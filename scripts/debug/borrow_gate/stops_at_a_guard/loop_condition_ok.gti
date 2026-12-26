@@ -1,0 +1,8 @@
+int one(int& x) { return x; }
+int main() {
+  mut int n = 0;
+  int& r = n;
+  int m = r;
+  for (mut int i = 0; i < 3 && one(n++) >= 0; i++) { }
+  return n - 3 + m;
+}

@@ -1,0 +1,12 @@
+// RFC 0021: The parameter says `static`, and the caller passes a constant.
+//@ check-pass
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Box { mut std::vector<View<static>> all{}; Box() {} };
+constexpr int one = 1;
+int run(int&<static> local) {
+  mut Box b{};
+  b.all.push_back(View<_>(local));
+  return b.all[0u64].value;
+}
+int main() { return run(one) - 1; }

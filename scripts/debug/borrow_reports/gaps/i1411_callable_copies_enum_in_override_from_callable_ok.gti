@@ -1,0 +1,33 @@
+// #1411: The types name the lifetime, and the owner outlives what keeps the borrow.
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Item<lifetime a> { none, some(std::string_view<a> text) };
+struct Box<lifetime a> { mut std::vector<Item<a>> items{}; Box() = default; };
+interface Mover<lifetime a> { void go(mut Box<a>& from, mut Box<a>& to) mut; };
+class Plain<lifetime a> : public Mover<a> { public: Plain() = default; void go(mut Box<a>& from, mut Box<a>& to) mut override {
+  mut auto store = std::move_only_function<void(Item<a>, mut std::vector<Item<a>>&)>([](Item<a> x, mut std::vector<Item<a>>& v) -> void { v.push_back(x); });
+  store(from.items[0u64], to.items);
+} };
+void run_it<lifetime a>(mut Mover<a>& mover, mut Box<a>& from, mut Box<a>& to) {
+  mut auto run = std::move_only_function<void(mut Mover<a>&, mut Box<a>&, mut Box<a>&)>([](mut Mover<a>& m, mut Box<a>& from, mut Box<a>& to) -> void { m.go(from, to); });
+  run(mover, from, to);
+}
+int main() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  mut Box<_> to{};
+  mut Plain<_> plain{};
+  mut Mover<_>& mover = plain;
+  {
+    mut Box<_> from{};
+    from.items.push_back(Item<_>::some(owner.view()));
+    run_it(mover, from, to);
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  switch (to.items[0u64]) {
+    case Item::some(text): return text == "a text long enough for the heap, yes" ? 0 : 1;
+    case Item::none: return 2;
+  }
+  return 3;
+}

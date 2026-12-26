@@ -1,0 +1,22 @@
+// #1571: The string changes after the last read of the view.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Words<lifetime a, lifetime b> {
+public:
+  int&<a> number;
+  mut std::vector<std::string_view<b>> all{};
+  Words(int&<a> number, std::string_view<b> text) : number(number) { this.all.push_back(text); }
+};
+std::string_view<b> first<lifetime k, lifetime a, lifetime b>(Words<a, b>&<k> words) { return words.all[0u64]; }
+int main() {
+  int number = 1;
+  mut std::string text = std::string("a text that is too long to be stored inline");
+  Words<_, _> words = Words<_, _>(number, text.view());
+  std::string_view<_> seen = first(words);
+  int result = seen[2u64] == 't' ? 0 : 1;
+  text = std::string("another text that is just as long as that one");
+  return result;
+}

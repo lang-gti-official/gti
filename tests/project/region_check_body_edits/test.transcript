@@ -1,0 +1,47 @@
+// An edit inside one body changes the verdict of a body that nobody touched
+// (RFC 0021 LC-10). The build after the edit rejects it, whatever it takes
+// from the build before, and accepts it again once the edit is undone.
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+// A closure in front of another one takes its number. The instance of `run` for
+// the new one is wrong, because the closure keeps a view of a local of `run`.
+$ cp main.gti first.gti
+$ python3 edit.py main.gti "  mut auto reads" "  mut auto keeps = [mut &kept](View<_> v) -> void { kept = v; }; [[discard]] run(keeps); mut auto reads"
+$ gti build
+? 65
+stderr: region-check reject: kind=lifetime-too-short function=run line=7
+!stderr: NOT JUDGED
+$ cp first.gti main.gti
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+// `constant` borrows one element and writes the one that `chosen` names.
+$ python3 edit.py main.gti "chosen() { return 1; }" "chosen() { return 0; }"
+$ gti build
+? 65
+stderr: region-check reject: kind=written-while-borrowed function=constant
+!stderr: NOT JUDGED
+$ cp first.gti main.gti
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+// The same with a function in another file: the new one stores its argument.
+$ python3 edit.py other.gti "export void looks" "export void keeps(mut std::vector<View<_>>& all, View<_> one) { all.push_back(one); } export void looks"
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ python3 edit.py main.gti " looks(" " keeps("
+$ gti build
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=order
+!stderr: NOT JUDGED

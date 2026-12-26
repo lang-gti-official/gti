@@ -1,0 +1,36 @@
+import std.vector;
+import "other.gti";
+
+int run<F>(mut F& act) {
+  int here = 1;
+  act(View<_>(here));
+  return here;
+}
+
+int calls() {
+  int far = 2;
+  mut View<_> kept{far};
+  mut int sum = 0;
+  mut auto reads = [mut &sum](View<_> v) -> void { sum += v.at; };
+  int seen = run(reads);
+  return seen + kept.at;
+}
+
+constexpr int chosen() { return 1; }
+
+int constant() {
+  mut int[2] items = {1, 2};
+  int& first = items[0];
+  items[chosen()] = 5;
+  return first;
+}
+
+int order() {
+  int far = 1;
+  mut std::vector<View<_>> all{};
+  all.push_back(View<_>(far));
+  { int near = 1; looks(all, View<_>(near)); }
+  return all[0u64].at;
+}
+
+int main() { return calls() + constant() + order() - 5; }

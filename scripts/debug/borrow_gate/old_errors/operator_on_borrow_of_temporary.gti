@@ -1,0 +1,20 @@
+class Counter {
+  mut int turns = 0;
+
+public:
+  int& of;
+  Counter(int& of) : of(of) {}
+  void operator++() mut { this.turns += this.of; }
+};
+
+class Owner {
+public:
+  int one = 1;
+  Owner() {}
+  Counter counter() { return Counter(this.one); }
+};
+
+int main() {
+  ++Owner().counter();
+  return 0;
+}

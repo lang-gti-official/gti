@@ -1,0 +1,19 @@
+// #1571: An object holds a reference and a list of views. The string changes while a view from the list is in use.
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Words<lifetime a, lifetime b> {
+public:
+  int&<a> number;
+  mut std::vector<std::string_view<b>> all{};
+  Words(int&<a> number, std::string_view<b> text) : number(number) { this.all.push_back(text); }
+};
+int main() {
+  int number = 1;
+  mut std::string text = std::string("a text that is too long to be stored inline");
+  Words<_, _> words = Words<_, _>(number, text.view());
+  std::string_view<_> seen = words.all[0u64];
+  text = std::string("another text that is just as long as that one");
+  return seen[2u64] == 't' ? 0 : 1;
+}

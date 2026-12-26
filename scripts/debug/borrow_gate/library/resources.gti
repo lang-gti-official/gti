@@ -1,0 +1,213 @@
+// Uses of `resources`: every function calls another part of the library.
+import std.resource;
+import std.resource_vector;
+import std.memory;
+
+int use_1() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.emplace_back(3);
+  return n;
+}
+
+int use_2() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  [[discard]] c.try_push_back(3);
+  return n;
+}
+
+int use_3() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  [[discard]] c.try_emplace_back(3);
+  return n;
+}
+
+int use_4() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  [[discard]] c.try_reserve(9);
+  return n;
+}
+
+int use_5() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.reserve(9);
+  return n;
+}
+
+int use_6() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  n += int(c.size() + c.capacity());
+  return n;
+}
+
+int use_7() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_8() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  n += c.get(0) + c[0] + c.front() + c.back();
+  return n;
+}
+
+int use_9() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.get_mut(0) = 4;
+  return n;
+}
+
+int use_10() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c[0] = 4;
+  return n;
+}
+
+int use_11() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.front() = 4;
+  return n;
+}
+
+int use_12() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.back() = 4;
+  return n;
+}
+
+int use_13() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  unsafe { n += c.get_unchecked(0); };
+  return n;
+}
+
+int use_14() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  unsafe { c.get_unchecked_mut(0) = 4; };
+  return n;
+}
+
+int use_15() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.pop_back();
+  return n;
+}
+
+int use_16() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_17() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<int, std::process_resource> c{bound};
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  c.release();
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  return sum >= 0 ? 0 : 1;
+}

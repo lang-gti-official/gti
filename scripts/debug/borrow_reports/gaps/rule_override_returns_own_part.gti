@@ -1,0 +1,23 @@
+// RFC 0021 LC-9: The base method returns a view with the lifetime of its class, and the override returns one of its own object.
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+interface Get<lifetime a> {
+  V<a> get();
+};
+class Own<lifetime a> : public Get<a> {
+  mut int n = 0;
+
+public:
+  Own() = default;
+  V<_> get() override {
+    return V<_>(this.n);
+  }
+};
+int main() {
+  int x = 0;
+  Own<_> own{};
+  return own.get().n + x;
+}

@@ -1,0 +1,51 @@
+// #1422: The text is not changed while the guard lives.
+//@ check-pass
+import std.io;
+import std.string;
+import std.vector;
+
+class Guard<lifetime a> {
+  std::string&<a> value;
+
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { std::println(this.value.view()); }
+};
+
+interface Bin {
+  int flush() mut;
+};
+
+class Sink<lifetime a, lifetime b> : public Bin {
+  mut std::vector<Guard<a>>&<b> out;
+  std::string&<a> text;
+
+public:
+  Sink(mut std::vector<Guard<a>>&<b> out, std::string&<a> text)
+      : out(out), text(text) {}
+  int flush() mut override {
+    this.out.push_back(Guard<a>(this.text));
+    return 0;
+  }
+};
+
+struct Again {
+  int kept = 0;
+  Again(mut Bin& bin, int depth) {
+    if (depth == 0) {
+      int done = bin.flush();
+    } else {
+      Again inner{bin, depth - 1};
+    }
+  }
+};
+int main() {
+  mut std::vector<std::string> names{};
+  names.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  {
+    mut Sink<_, _> sink{out, names[0u64]};
+    Again again{sink, 2};
+  }
+  return 0;
+}

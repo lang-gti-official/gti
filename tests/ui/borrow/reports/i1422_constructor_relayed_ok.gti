@@ -1,0 +1,30 @@
+// #1422: The owner lives longer than the guards and is not changed.
+//@ check-pass
+import std.string;
+import std.vector;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+interface Bin { int flush() mut; };
+class Sink<lifetime a, lifetime b> : public Bin {
+  mut std::vector<Guard<a>>&<b> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<b> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+void one(mut Bin& y) { int d = y.flush(); }
+struct Relay { Relay(mut Bin& y) { one(y); } };
+int main() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  mut std::vector<Guard<_>> out{};
+  {
+    mut Sink<_, _> b{out, xs[0u64]};
+    Relay f{b};
+  }
+  return 0;
+}

@@ -1,0 +1,19 @@
+import std.vector;
+
+class Ref {
+public:
+  int& v;
+  Ref(int& v) : v(v) {}
+};
+
+class Sum {
+public:
+  int of;
+  Sum(Ref[2] pair) : of(pair[0].v + pair[1].v) {}
+};
+
+int main() {
+  int a = 1;
+  Ref pair[2] = {Ref(a), Ref(a)};
+  return Sum(pair).of - 2;
+}
