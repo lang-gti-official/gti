@@ -33,7 +33,14 @@ Native *native(gti_mutex_slot_v1 *slot) noexcept {
 extern "C" void gti_rt_mutex_initialize_v1(gti_mutex_slot_v1 *slot) noexcept {
   require(slot != nullptr);
   auto *mutex = std::construct_at(reinterpret_cast<Native *>(slot->bytes));
-  require(pthread_mutex_init(mutex, nullptr) == 0);
+  // A second lock by the same thread must never return, because it would give
+  // out the value twice. POSIX leaves it undefined for the default kind, and
+  // glibc may elide such a lock. The normal kind has to deadlock.
+  pthread_mutexattr_t attributes;
+  require(pthread_mutexattr_init(&attributes) == 0);
+  require(pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_NORMAL) == 0);
+  require(pthread_mutex_init(mutex, &attributes) == 0);
+  require(pthread_mutexattr_destroy(&attributes) == 0);
 }
 
 extern "C" void gti_rt_mutex_destroy_v1(gti_mutex_slot_v1 *slot) noexcept {

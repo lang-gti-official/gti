@@ -1,0 +1,52 @@
+// The closure keeps what the carrier it took over borrowed, for as long as
+// the closure is used.
+import std.utility;
+
+struct Counter {
+  mut int32_t count;
+};
+
+class Pair {
+public:
+  mut Counter& first;
+  mut Counter& second;
+  Pair(mut Counter& first, mut Counter& second)
+      : first(first), second(second) {}
+};
+
+int32_t after_last_use() {
+  mut Counter one{.count = 3};
+  mut Counter two{.count = 4};
+  Pair pair{one, two};
+  auto sum = [held = std::move(pair)]() -> int32_t {
+    return held.first.count + held.second.count;
+  };
+  int32_t total = sum();
+  one.count = 9;
+  two.count = 9;
+  return total;
+}
+
+int32_t write_first() {
+  mut Counter one{.count = 3};
+  mut Counter two{.count = 4};
+  Pair pair{one, two};
+  auto sum = [held = std::move(pair)]() -> int32_t {
+    return held.first.count + held.second.count;
+  };
+  one.count = 9; //~ ERROR GTI-S2017
+  return sum();
+}
+
+int32_t write_second() {
+  mut Counter one{.count = 3};
+  mut Counter two{.count = 4};
+  Pair pair{one, two};
+  auto sum = [held = std::move(pair)]() -> int32_t {
+    return held.first.count + held.second.count;
+  };
+  two.count = 9; //~ ERROR GTI-S2017
+  return sum();
+}
+
+int main() { return after_last_use() + write_first() + write_second(); }

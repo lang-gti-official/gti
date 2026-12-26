@@ -1,0 +1,21 @@
+// A type argument that holds a borrow is assumed stored, as Rust assumes for PhantomData.
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+};
+
+class Tag<T> {
+public:
+  int k = 0;
+  Tag() = default;
+};
+
+Tag<Guard> tag(int& x) { return Tag<Guard>(); }
+
+int main() {
+  mut int n = 41;
+  auto marker = tag(n);
+  n = 2;  //~ ERROR GTI-S2017
+  return marker.k;
+}

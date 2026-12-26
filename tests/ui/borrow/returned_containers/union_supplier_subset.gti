@@ -1,0 +1,38 @@
+// A container result holding what only some of its named suppliers lend can be indexed while every supplier lives.
+//@ run-pass
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> second<lifetime a>(int&<a> x, Plain<a> v) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(v);
+  return items;
+}
+
+std::vector<Plain<a>> last<lifetime a>(Plain<a> w, Plain<a> v) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(v);
+  return items;
+}
+
+std::vector<Plain<a>> keep<lifetime a>(int&<a> x, std::vector<Plain<a>> v) { return v; }
+
+int main() {
+  int n = 1;
+  int m = 41;
+  auto one = second(n, Plain(m));
+  Plain<_> named = Plain(m);
+  auto two = second(n, named);
+  auto three = last(Plain(n), Plain(m));
+  mut std::vector<Plain<_>> source{};
+  source.push_back(Plain(m));
+  auto four = keep(n, std::move(source));
+  return one[0u64].get() + two[0u64].get() + three[0u64].get() +
+         four[0u64].get() - 164;
+}

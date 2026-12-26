@@ -1,0 +1,24 @@
+// A returned vector may hold elements that borrow several named suppliers.
+//@ run-pass
+import std.vector;
+
+class Two<lifetime a> {
+  int&<a> first;
+  int&<a> second;
+public:
+  Two(int&<a> first, int&<a> second) : first(first), second(second) {}
+  int get() { return this.first + this.second; }
+};
+
+std::vector<Two<a>> twos<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Two<a>> items{};
+  items.push_back(Two<a>(x, y));
+  return items;
+}
+
+int main() {
+  int x = 1;
+  int y = 41;
+  auto items = twos(x, y);
+  return items[0u64].get() - 42;
+}

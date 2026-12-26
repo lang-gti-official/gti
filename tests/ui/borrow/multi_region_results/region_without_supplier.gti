@@ -7,7 +7,7 @@ public:
 };
 // Rust rejects the equivalent: `'a` does not outlive `'b`.
 Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<a> y) {  //~ ERROR GTI-S2127 region 'b'
-  return Pair<a, b>(x, y);  //~ ERROR GTI-S2127 borrows region 'a', which is not declared to outlive the region 'b'
+  return Pair<a, b>(x, y);  //~ ERROR GTI-S2127 region 'a' is not declared to outlive the region 'b'
 }
 int main() {
   int x = 1;
