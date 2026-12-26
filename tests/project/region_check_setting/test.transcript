@@ -24,7 +24,7 @@ $ gti main.gti --emit-mir -o out.mir
 env GTI_REGION_CHECK=no
 $ gti main.gti --emit-mir -o out.mir
 ? 64
-stderr: gti: unknown value 'no' of GTI_REGION_CHECK; use 1, or any of all, beside-errors and past-refusals with commas between them, or 0 or off for no check
+stderr: gti: unknown value 'no' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, past-refusals and second with commas between them, or 0 or off for no check
 !stderr: region-check
 env GTI_REGION_CHECK=all,
 $ gti main.gti --emit-mir -o out.mir

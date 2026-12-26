@@ -1,0 +1,61 @@
+// A forward list gets an empty list, which is swapped with a filled one.
+// Changing or clearing the owner first is refused.
+import std.forward_list;
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+int seen(mut std::forward_list<std::vector<View<_>>>& lists) {
+  mut int found = 0;
+  for (mut auto& item : lists) for (auto& view : item) found = view.value;
+  return found;
+}
+
+int local_owner() {
+  mut int owner = 4;
+  mut std::forward_list<std::vector<View<_>>> out{};
+  out.push_front(std::vector<View<_>>());
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(owner));
+  for (mut auto& item : out) item.swap(views);
+  owner = 9;  //~ ERROR GTI-S2017
+  return seen(out) - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  mut std::forward_list<std::vector<View<_>>> out{};
+  out.push_front(std::vector<View<_>>());
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(owner[0u64]));
+  for (mut auto& item : out) item.swap(views);
+  owner.clear();  //~ ERROR GTI-S2017
+  return seen(out) - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};
+  mut std::forward_list<std::vector<View<_>>> out{};
+  out.push_front(std::vector<View<_>>());
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(owner.value));
+  for (mut auto& item : out) item.swap(views);
+  owner.value = 9;  //~ ERROR GTI-S2017
+  return seen(out) - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

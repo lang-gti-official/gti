@@ -602,11 +602,36 @@ bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
   return defaults;
 }
 
+bool ownsLifetimes(const RegionScheme &closure) {
+  const std::function<bool(const RegionType &)> own =
+      [&](const RegionType &type) {
+        return std::ranges::all_of(type.regions,
+                                   [&](SchemeRegion region) {
+                                     return region < closure.regions.size() &&
+                                            closure.regions[region].kind !=
+                                                SchemeRegionKind::Declared;
+                                   }) &&
+               std::ranges::all_of(type.arguments, own);
+      };
+  return !closure.incomplete && std::ranges::all_of(closure.parameters, own) &&
+         (!closure.result || own(*closure.result));
+}
+
 } // namespace
 
 BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
-                      const HirProgram &hir, RegionSchemeProvider &schemes) {
+                      const HirProgram &hir, RegionSchemeProvider &schemes,
+                      const HirLambda *closure) {
   BodyWrites found;
+  // What a closure's own signature writes is in its scheme. A lifetime of the
+  // function or class around it is not the closure's, and nothing says yet
+  // that each call means the same one.
+  if (closure && closure->source &&
+      ownsLifetimes(schemes.lambdaScheme(closure->type))) {
+    for (const Parameter &parameter : closure->source->parameters())
+      addType(parameter.type, found.judged);
+    addType(closure->source->returnType(), found.judged);
+  }
   SchemeRegion next = SchemeRegion{1} << 28;
   const RegionSource fresh = [&next] { return next++; };
   for (const HirBinding &binding : body.bindings) {
@@ -626,6 +651,17 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       if (const auto *element = stmtAs<VariableDecl>(loop->elementBinding());
           element && found.judged.contains(&element->type()))
         addType(loop->bindingType(), found.judged);
+  // A variable of this body is no type of its name.
+  std::unordered_set<SymbolId> bound;
+  for (const HirBinding &binding : body.bindings)
+    if (binding.info.symbol != 0)
+      bound.insert(binding.info.symbol);
+  for (const HirValue &value : body.values)
+    if (const auto *name = exprAs<Variable>(value.source);
+        name && bound.contains(value.symbol)) {
+      found.judged.insert(name);
+      found.judged.insert(&name->name());
+    }
   // The name of a call's callee is a part of the call.
   std::unordered_set<const Expr *> callees;
   for (const HirValue &value : body.values)

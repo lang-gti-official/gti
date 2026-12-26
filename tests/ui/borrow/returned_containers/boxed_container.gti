@@ -1,0 +1,25 @@
+// A boxed container whose elements borrow keeps reading while their owner lives.
+import std.memory;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  std::unique_ptr<std::vector<View>> boxed =
+      std::make_unique<std::vector<View>>(std::move(inner));
+  mut int total = 0;
+  for (auto& view : *boxed) {
+    total = total + view.get();
+  }
+  return total - 41;
+}

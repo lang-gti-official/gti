@@ -1238,6 +1238,23 @@ struct MirSourceDebugTables {
                          const MirSourceDebugTables &) = default;
 };
 
+struct MirScopeEnd {
+  HirBindingId binding = 0;
+  MirDebugPoint point;
+};
+
+// Where the storage of the body's variables ends, for the lifetime check.
+// Lowering records it only if its `recordScopeEnds` is set. It changes nothing
+// about the body, so comparisons, verification keys and archives leave it out:
+// a body from an archive has none recorded.
+struct MirScopeEnds {
+  bool recorded = false;
+  std::vector<MirScopeEnd> ends;
+  friend bool operator==(const MirScopeEnds &, const MirScopeEnds &) {
+    return true;
+  }
+};
+
 // Where an async body's await stands in the source, for failure reports
 // (draft RFC 0015 question 16): the `await`, or the `?` whose exit waits.
 struct MirAwaitLocation {
@@ -1295,6 +1312,7 @@ struct MirBody {
   std::vector<MirValue> values;
   std::vector<std::vector<MirValueUse>> valueUses;
   SourceDebugRecord<MirSourceDebugTables> sourceDebug;
+  MirScopeEnds scopeEnds;
 
   [[nodiscard]] const MirBlock *findBlock(MirBlockId id) const {
     return id == 0 || id > blocks.size() ? nullptr : &blocks[id - 1];
@@ -1387,6 +1405,13 @@ struct MirTemporaryCarrierDependency {
 
 [[nodiscard]] MirTemporaryCarrierDependency
 findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
+
+// RFC 0003 M6: the whole-value stored group a call publishes for a temporary
+// result whose type has no stored-reference path (an opaque-borrow result,
+// such as a container of carriers). The temporary's cleanup may read the
+// group, so the group, with its ancestry, may end after that cleanup.
+[[nodiscard]] const MirLoan *findMirOpaqueTemporaryLoan(const MirBody &body,
+                                                        const MirPlace &place);
 
 // Includes the loan itself, physical-parent/stored-owner edges, and the
 // independent input authorities retained by composed stored dependencies.
@@ -1757,6 +1782,10 @@ struct MirFunctionContract {
   // Formals a returned fresh value holds in a direct text field (L-OWN-02).
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters: a call's borrow of the
+  // argument at one of these positions reaches the result only through the
+  // references the argument stores.
+  std::vector<std::size_t> storedOnlyResultParameters;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;
@@ -1909,6 +1938,9 @@ struct MirConstructorInstance {
   std::size_t borrowParameter = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
+  // Which inputs the constructor's written lifetimes let it store in the
+  // object (destination 0) or another input (RFC 0003 M6).
+  std::vector<DeclaredStore> declaredStores;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
   MirDefinitionKind definitionKind = MirDefinitionKind::Declaration;
   bool mayRaiseDefinedFailure = true;

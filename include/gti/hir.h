@@ -797,6 +797,8 @@ struct HirFunctionInstance {
   std::vector<SemanticType> parameterTypes;
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters.
+  std::vector<std::size_t> storedOnlyResultParameters;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;
@@ -1345,6 +1347,14 @@ struct HirLoweringResult {
   // is smaller than `program` and verifies: what the MIR borrow checker must
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
+  // `program` with the constructors that `HirLoweringScope::inspectsApart`
+  // adds, for an inspection. Nothing of it is in `program`, whose instances
+  // have the same numbers here.
+  std::optional<HirProgram> inspected;
+  // Why `inspected` could not be made, though it would differ.
+  std::string inspectionGap;
+  // How many of the provider's diagnostics are not from making it.
+  std::optional<std::size_t> ownDiagnostics;
   std::optional<HirDemandTrace> demands;
   // The trace was requested but exceeded its row limit.
   bool demandsTooLarge = false;
@@ -1424,6 +1434,11 @@ struct HirLoweringScope {
   // Lower every constructor of a non-generic class for inspection, including
   // those a package cannot export.
   bool uncalledConstructors = false;
+  // Lower those only after everything else, into `inspected`, with nothing left
+  // behind in `program`, the diagnostics or a cache. `beforeInspected` runs
+  // first, so that the caller can tell what the provider reports from then on.
+  bool inspectsApart = false;
+  std::function<void()> beforeInspected;
   // Keep the syntax that the analysis of an instance makes as long as the
   // program, for an inspection that reads the sources of values.
   bool retainMadeSyntax = false;

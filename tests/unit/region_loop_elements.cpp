@@ -250,7 +250,6 @@ int check(bool attribute) {
 
   RegionCheckReport report;
   FrontendOptions options;
-  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     report = checkRegions(hir, mir, schemes);

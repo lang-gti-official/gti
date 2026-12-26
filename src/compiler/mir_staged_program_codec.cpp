@@ -468,6 +468,9 @@ public:
   }
 #include "mir_structural_fields.inc"
   template <class V>
+    requires std::same_as<std::remove_cv_t<V>, MirScopeEnds>
+  void record(V &) {}
+  template <class V>
     requires std::same_as<std::remove_cv_t<V>, MirFunctionInstance>
   void record(V &v) {
     // A structured binding cannot name a base and a member together. The

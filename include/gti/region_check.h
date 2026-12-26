@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -75,6 +76,13 @@ struct RegionCheckReport {
   std::vector<MirBodyAddress> settled;
   // All others that are not in `bodies`.
   std::vector<MirBodyAddress> unjudged;
+  // What another analysis of the same sources finds each body by. Taken during
+  // the check: what its frontend returns no longer has what nothing calls.
+  struct Name {
+    std::string instance;
+    std::string declaration; // Empty for what only the compiler wrote.
+  };
+  std::map<std::pair<MirBodyKind, std::size_t>, Name> names;
   // The bodies the program has, counted from its tables and not by the check:
   // every one is in `bodies` or in `skipped`, which says why it was not
   // judged. A declaration without code here is no body.
@@ -164,16 +172,17 @@ formatRegionReport(const RegionCheckReport &report, bool everyBody,
 formatPastRefusal(const std::vector<Diagnostic> &overlooked,
                   const std::string &report);
 
-// Fills in the bodies without a verdict: `settled` and `unjudged`.
+// Fills in the bodies without a verdict, `settled` and `unjudged`, and the
+// names of all.
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        const RegionSchemeProvider &schemes,
                         RegionCheckReport &report);
 
 // The bodies of one analysed program that `report` accounts for, named so that
 // another analysis of the same sources finds them again: judged, or without
 // code. Empty when the program was not judged.
 [[nodiscard]] std::set<std::string>
-accountedRegionBodies(const FrontendResult &result,
-                      const RegionCheckReport *report);
+accountedRegionBodies(const RegionCheckReport *report);
 
 // Compares them with the program that code generation gets, and prints
 //
@@ -217,6 +226,29 @@ void printUncompiledBuildScript(const std::filesystem::path &script);
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+
+// The same check in the analysis of the build itself, whose result it leaves
+// as it is. `attach` says whether it applies: the variable is set, and neither
+// `past-refusals` nor `second` is among its words. `second` asks for the
+// analysis of its own that printRegionCheck makes, to compare the two. `print`
+// takes the result of the last analysis with these options.
+class BuildRegionCheck {
+public:
+  BuildRegionCheck();
+  ~BuildRegionCheck();
+  BuildRegionCheck(const BuildRegionCheck &) = delete;
+  BuildRegionCheck &operator=(const BuildRegionCheck &) = delete;
+
+  [[nodiscard]] bool attach(FrontendOptions &options);
+  std::set<std::string> print(const FrontendResult &result);
+
+private:
+  struct State;
+  friend std::optional<std::set<std::string>> printRegionCheck(
+      FrontendOptions options,
+      const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+  std::unique_ptr<State> state;
+};
 
 // The text of the last program `printRegionCheck` checked, printed by
 // `MirPrinter` without the check. `--emit-mir` writes it when today's checker
