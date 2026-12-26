@@ -1,0 +1,25 @@
+// RFC 0021: The override keeps nothing.
+//@ run-pass
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+interface Sink<lifetime a> { void put(int&<a> x) mut; int first(); };
+class Any<lifetime a> : public Sink<a> {
+public:
+  Any() = default;
+  void put(int& x) mut override { int seen = x; }
+  int first() override { return 0; }
+};
+class Keeper<lifetime a> : public Any<a> {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int& x) mut override { int seen = x; }
+  int first() override { return this.items.size() > 0u64 ? this.items[0u64].value : 5; }
+};
+void send(mut Any<_>& s, int& x) { s.put(x); }
+int main() {
+  mut Keeper<_> k{};
+  { int n = 5; send(k, n); }
+  int other = 9;
+  return k.first() - 5;
+}

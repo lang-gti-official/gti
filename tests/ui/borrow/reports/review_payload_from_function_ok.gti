@@ -1,0 +1,25 @@
+// RFC 0021: The variable is read after the last write.
+//@ check-pass
+enum Cursor { at(mut int& target), done };
+
+class Writer {
+  mut Cursor cursor;
+public:
+  Writer(Cursor cursor) : cursor(std::move(cursor)) {}
+  void write(int value) mut {
+    switch (this.cursor) {
+    case Cursor::at(mut auto& target): target = value; break;
+    case Cursor::done: break;
+    }
+  }
+};
+
+Cursor make(mut int& value) { return Cursor::at(value); }
+
+int main() {
+  mut int value = 3;
+  mut Writer writer = Writer(make(value));
+  writer.write(5);
+  int seen = value;
+  return seen - 5;
+}

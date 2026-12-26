@@ -1,0 +1,9 @@
+//@ execution-profile: concurrent
+import std.string;
+
+class Text { public: std::string body; Text() : body("a text") {} };
+thread_local int count = 7;
+thread_local Text held{};
+int&<static> number() { return count; }
+std::string&<static> text() { return held.body; }
+int main() { return number() - 7 + (text()[0] == 'a' ? 0 : 9); }

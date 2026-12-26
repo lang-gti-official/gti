@@ -183,7 +183,6 @@ public:
   enum class ProgramEffectOwnerKind {
     None,
     Initializer,
-    ProgramCleanup,
     Function,
     Constructor,
     FunctionDefaultArgument,
@@ -396,7 +395,14 @@ public:
   // Whether specializedLambdaCalls is filled.
   bool recordsLambdaSchemes = false;
   // Workers share the request's StagedConstantResults, which carries it.
-  SemanticVisitor::ConstantProgramObserver onConstantProgram;
+  std::shared_ptr<HirConstantInstances> constantInstances;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const {
+    std::vector<GenericBody> found;
+    for (const SourceUnit &unit : sourceGraph->sourceUnits())
+      if (!sourceGraph->isCompilerTrusted(unit.id))
+        model().collectGenericBodies(unit.id, found);
+    return found;
+  }
   SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
@@ -2075,6 +2081,9 @@ private:
     bool unsafeOwned = false;
     // `[[not_across_await]]`: values may not be live across a suspension.
     bool notAcrossAwait = false;
+    // `[[releases_memory_only]]`: beyond releasing memory, the destructor only
+    // destroys values of the class's type arguments.
+    bool releasesMemoryOnly = false;
     bool unsafeDisjoint = false;
     // `[[unsafe_drop_unobserved]]`: the source destructor destroys what the
     // object holds without reading a borrowed value in it.
@@ -2102,6 +2111,7 @@ private:
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
     std::optional<Token> notAcrossAwaitSource;
+    std::optional<Token> releasesMemoryOnlySource;
     std::optional<Token> unsafeDisjointSource;
     std::optional<Token> unobservedDropSource;
     ConcurrencyCapabilityPolicy transfer =
@@ -2501,7 +2511,7 @@ private:
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
-    SemanticVisitor::ConstantProgramObserver onProgram;
+    std::shared_ptr<HirConstantInstances> instances;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -2903,6 +2913,16 @@ private:
   [[nodiscard]] bool requiresActiveCleanup(const SemanticType &type,
                                            ActiveCleanupQuery &query) const;
   [[nodiscard]] bool requiresSourceCleanupFor(const SemanticType &type) const;
+  // A destructor that a value of a type would run and that does more than
+  // release memory. `hidden` is an owner whose object's type is not known.
+  struct EffectiveDestructor {
+    const ClassInfo *owner = nullptr;
+    std::optional<SemanticType> hidden;
+  };
+  [[nodiscard]] EffectiveDestructor
+  effectiveDestructor(const SemanticType &type,
+                      std::vector<SemanticType> &active) const;
+  void warnGlobalsNeverDestroyed(const ProgramInitializationPlan &plan);
 
   [[nodiscard]] std::optional<ActiveCleanupCause>
   activeCleanupCause(const SemanticType &type) const;
@@ -6766,7 +6786,6 @@ private:
 
   void
   validateProgramInitializationEffects(const ProgramInitializationPlan &plan);
-  void validateProgramCleanupEffects(const ProgramInitializationPlan &plan);
 
   void finalizeDeferredProgramConstantSubstitutions(
       const ProgramInitializationPlan &plan);

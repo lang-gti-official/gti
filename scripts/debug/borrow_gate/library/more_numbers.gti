@@ -1,0 +1,115 @@
+import std.numeric;
+import std.simd;
+import std.vector;
+
+using size_t = uint64_t;
+using ptrdiff_t = int64_t;
+
+int inner() {
+  mut int n = 0;
+  std::vector<int> v = {1, 2};
+  n += std::inner_product(v.begin(), v.begin(), v.begin(), 1);
+  return n;
+}
+
+int inner_with() {
+  mut int n = 0;
+  std::vector<int> v = {1, 2};
+  n += std::inner_product(v.begin(), v.begin(), v.begin(), 1, [](int a, int b) -> int { return a + b; }, [](int a, int b) -> int { return a * b; });
+  return n;
+}
+
+int inner_with_references() {
+  mut int n = 0;
+  std::vector<int> v = {1, 2};
+  n += std::inner_product(v.begin(), v.begin(), v.begin(), 1, [](int a, int b) -> int { return a + b; }, [](int& a, int& b) -> int { return a * b; });
+  return n;
+}
+
+int reduced() {
+  mut int n = 0;
+  std::vector<int> v = {1, 2};
+  n += std::transform_reduce(v.begin(), v.end(), 1, [](int a, int b) -> int { return a + b; }, [](int a) -> int { return a * 2; });
+  return n;
+}
+
+int reduced_reference() {
+  mut int n = 0;
+  std::vector<int> v = {1, 2};
+  n += std::transform_reduce(v.begin(), v.end(), 1, [](int a, int b) -> int { return a + b; }, [](int& a) -> int { return a * 2; });
+  return n;
+}
+
+int lane_math() {
+  mut int n = 0;
+  mut std::simd<float, 4> a{1.0f32};
+  std::simd<float, 4> b{2.0f32};
+  auto c = a + b - b * a / b;
+  a += b;
+  a -= b;
+  a *= b;
+  a /= b;
+  n += int(c[size_t(0)] + a[size_t(1)]);
+  return n;
+}
+
+int mask_jumps() {
+  mut int n = 0;
+  bool lanes[4] = {true, false, true, false};
+  std::simd_mask<4> m{lanes};
+  mut auto i = m.begin();
+  i += ptrdiff_t(2);
+  i -= ptrdiff_t(1);
+  --i;
+  auto j = m.begin();
+  n += i[ptrdiff_t(1)] ? 1 : 0;
+  n += 9 + int(i - j) + (i == j ? 1 : 0) + (i != j ? 1 : 0) + int(i - m.end()) + (i == m.end() ? 1 : 0);
+  return n;
+}
+
+int mask_mut_jumps() {
+  mut int n = 0;
+  bool lanes[4] = {true, false, true, false};
+  mut std::simd_mask<4> m{lanes};
+  auto e = m.end();
+  mut auto i = m.begin_mut();
+  i += ptrdiff_t(2);
+  i -= ptrdiff_t(1);
+  --i;
+  i[ptrdiff_t(1)] = true;
+  n += 9 + int(i - e) + (i == e ? 1 : 0);
+  return n;
+}
+
+int mask_mut_read() {
+  mut int n = 0;
+  bool lanes[4] = {true, false, true, false};
+  mut std::simd_mask<4> m{lanes};
+  auto i = m.begin_mut();
+  n += *i ? 1 : 0;
+  n += i[ptrdiff_t(1)] ? 1 : 0;
+  return n;
+}
+
+int lane_array() {
+  mut int n = 0;
+  float lanes[4] = {1.0f32, 2.0f32, 3.0f32, 4.0f32};
+  std::simd<float, 4> a{lanes};
+  n += int(a[size_t(1)]);
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += inner();
+  sum += inner_with();
+  sum += inner_with_references();
+  sum += reduced();
+  sum += reduced_reference();
+  sum += lane_math();
+  sum += mask_jumps();
+  sum += mask_mut_jumps();
+  sum += mask_mut_read();
+  sum += lane_array();
+  return sum >= 0 ? 0 : 1;
+}

@@ -17,6 +17,7 @@ class VerifiedMacroUnit;
 class SemanticPreamble;
 class SourceManager;
 class SemanticInstanceProvider;
+class HirConstantInstances;
 class HirProgram;
 
 struct EditedFunctionBody {
@@ -92,6 +93,11 @@ public:
   [[nodiscard]] virtual bool analyzeDemandedPrimaryBody(const FunctionDecl &) {
     return false;
   }
+
+  // What the analysis has evaluated constants from so far, if it keeps that.
+  [[nodiscard]] virtual const HirConstantInstances *constantInstances() const {
+    return nullptr;
+  }
 };
 
 class SemanticVisitor final : public SemanticInstanceProvider,
@@ -134,10 +140,12 @@ public:
   void setLambdaSchemeRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
-  using ConstantProgramObserver =
-      std::function<void(const HirProgram &, const FunctionDecl *)>;
-  // FrontendOptions::onConstantProgram. Set before check().
-  void setConstantProgramObserver(ConstantProgramObserver observer);
+  // Keep what constants are evaluated from, for an inspection. No result that
+  // an earlier build saved is then used in place of an evaluation. Set before
+  // check().
+  void setConstantInstanceRecording(bool record);
+  [[nodiscard]] const HirConstantInstances *constantInstances() const override;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =
       std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
   void setMacroUnitObserver(MacroUnitObserver observer);

@@ -1,0 +1,5 @@
+import std.memory;
+enum class Tree { leaf, node(std::unique_ptr<int> inner) };
+int main() {
+  return 0;
+}

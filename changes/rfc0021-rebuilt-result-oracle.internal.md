@@ -1,0 +1,1 @@
+Restore the elided-result signature in the #927 historical comparison and retain the formerly mislabeled explicit-result program as an accepted GTI/Rust control. The checker policy is unchanged.

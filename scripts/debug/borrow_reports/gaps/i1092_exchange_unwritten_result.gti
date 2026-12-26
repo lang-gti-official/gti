@@ -1,0 +1,35 @@
+// #1092: The unwritten result of `replace` borrows the list it was called on, which ends first.
+import std.string;
+import std.utility;
+import std.vector;
+mut int64_t dropped = 0;
+struct Entry {
+  mut std::string_view text = "literal";
+  Entry() = default;
+  ~Entry() { dropped = dropped + 1; }
+};
+class Holder {
+public:
+  mut std::vector<Entry> data{};
+  Holder() = default;
+  std::vector<Entry> replace(std::vector<Entry> next) mut {
+    auto previous = std::move(this.data);
+    this.data = std::move(next);
+    return std::move(previous);
+  }
+  void exchange(mut Holder& other) mut {
+    auto previous = std::move(this.data);
+    this.data = other.replace(std::move(previous));
+  }
+};
+int main() {
+  std::string owner{"text"};
+  mut Holder keep{};
+  {
+    mut Holder scratch{};
+    scratch.data.push_back(Entry());
+    scratch.data[0u64].text = owner.view();
+    keep.exchange(scratch);
+  }
+  return keep.data[0u64].text == "text" ? 0 : 1;
+}

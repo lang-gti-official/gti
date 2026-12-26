@@ -1,0 +1,12 @@
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Cell<T> {
+  mut T item;
+public:
+  Cell(T item) : item(item) {}
+  T operator[](uint64 i) { return this.item; }
+  T operator()() { return this.item; }
+  T operator()(uint64 i, T other) { if (i > 0u64) { return other; } return this.item; }
+};
+struct Box<T> { T held; Box(T held) : held(held) {} };
+class Boxed<T> { T item; public: Boxed(T item) : item(item) {} Box<T> operator[](uint64 i) { return Box<T>(this.item); } };
+int main() { int n = 4; mut View<_> v = View<_>(n); { Cell<View<_>> c = Cell<View<_>>(View<_>(n)); v = c[0u64]; } return v.value - 4; }

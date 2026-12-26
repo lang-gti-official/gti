@@ -329,6 +329,25 @@ outer request. This provenance follows concrete discovery across included files;
 it does not rely on standard-library names or alter instance identity or limits.
 Named call anchors highlight the callee, not the closing argument parenthesis.
 
+### RFC 0021 diagnostic comparison
+
+The region checker can translate a judgment of the current HIR and MIR into
+structured diagnostics. A live borrow conflict uses `GTI-S2017`, an escape
+uses `GTI-S2045`, and a missing lifetime relation uses `GTI-S2127`. Each
+diagnostic identifies the conflicting use, the origin and the shortest
+reported path between them. A missing judgment is `GTI-S2145`. A solver
+answer refused by its independent verifier remains an internal error.
+
+This conversion is for validation while the existing checker decides
+compilation. With proof hints requested, a diagnostic also identifies the
+compilation, body and source of the borrow. The comparison report records the
+corresponding fields, concrete instances used by constant evaluation, and
+definitions omitted from the checked MIR. Only judged bodies receive an
+instance line paired with a verdict. Separate inventory lines distinguish
+empty bodies, hosted startup, external declarations, omitted definitions and
+unjudged code. These lines never certify execution. A declaration name alone cannot
+stand in for an instance or a checked definition.
+
 ## Terminal colour
 
 The CLI accepts `--color=auto|always|never` (also `--color <mode>`), before a
@@ -456,8 +475,8 @@ adapters validate names against the typed registry before constructing a
 and frontend diagnostics. Suppression tests both severity and group, so an
 error cannot be hidden merely because it has a group. The currently
 disableable groups are `configuration`, `unreachable-code`, `unused-mut`,
-`unused-unsafe`, `macro-build-output`, `raw-pointer-violation`,
-`raw-pointer-potential`, and `raw-pointer-incomplete`. Raw-pointer findings require explicit audit enablement
+`unused-unsafe`, `macro-build-output`, `global-destructor`,
+`raw-pointer-violation`, `raw-pointer-potential`, and `raw-pointer-incomplete`. Raw-pointer findings require explicit audit enablement
 and distinguish contradictory evidence, possible violations and incomplete
 analysis. `--raw-pointer-audit=strict` promotes only those findings at the
 frontend boundary after inference; promoted errors cannot be suppressed by
@@ -1623,14 +1642,16 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   export-table rules. Point at the exact manifest kind, linkage, or exports
   value. Do not suggest an undocumented feature switch: activation is gated
   on the complete wrapper, runtime, publication, and dynamic-host evidence.
-- `GTI-S2061` owns a namespace global or static field whose resolved concrete
-  type requires source or owning cleanup. Native-only resource retirement is
-  permitted by an exact structural recipe; it does not authorize source
-  destructors or allocation release, including infallible destructors.
-  Point at the binding name, attach the first exact declared-cleanup, base, or
+- `GTI-S2061` owns `constexpr` program storage and function-local `static`
+  constants whose resolved concrete type requires cleanup. Point at the
+  binding name, attach the first exact declared-cleanup, base, or
   field cause when available, suggest local storage or removing the owning
   component, and do not offer a mechanical fix-it. More-specific owner,
   private-storage, and borrowed-state diagnostics take precedence.
+- `GTI-S2143` warns at a namespace global or static field whose type has a
+  destructor that does more than release memory, because nothing destroys
+  program storage. Relate that destructor. Say "may" when only the dynamic
+  type behind an owner decides. Its group is `global-destructor`.
 - `GTI-S2068` owns an executable namespace-global or non-generic static-field
   initializer that may read, write, address, reference, or borrow its own or a
   later program-storage step, or whose transitive GTI effect closure cannot be

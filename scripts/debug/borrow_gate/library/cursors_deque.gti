@@ -1,0 +1,259 @@
+// Each way to get a cursor of std::deque<int>, and each operator of the cursors.
+import std.deque;
+
+int read() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.begin();
+  auto end = c.end();
+  if (at != end) { n += 1; }
+  if (at == end) { n += 1; }
+  auto& value = *at;
+  ++at;
+  return n;
+}
+
+int arrow() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto at = c.begin();
+
+  return n;
+}
+
+int same() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto one = c.cbegin();
+  auto two = c.begin();
+  if (one == two) { n += 1; }
+  if (one != two) { n += 1; }
+  if (one != c.cend()) { n += 1; }
+  return n;
+}
+
+int back() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.end_iterator();
+  --at;
+  auto& value = *at;
+  return n;
+}
+
+int reverse() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.rbegin();
+  if (at != c.rend()) { n += 1; }
+  auto& value = *at;
+  ++at;
+  --at;
+  return n;
+}
+
+int reverse_const() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto at = c.crbegin();
+  if (at != c.crend()) { n += 1; }
+  return n;
+}
+
+int jump() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.begin();
+  at += 1;
+  at -= 1;
+  auto& value = at[0];
+  return n;
+}
+
+int apart() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto at = c.begin();
+  auto start = c.begin();
+  if (at - start == 0) { n += 1; }
+  if (at - c.end() != 0) { n += 1; }
+  return n;
+}
+
+int mut_steps() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.begin_mut();
+  ++at;
+  --at;
+  at += 1;
+  at -= 1;
+  return n;
+}
+
+int mut_ends() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto end = c.end();
+  mut auto at = c.begin_mut();
+  if (at != end) { n += 1; }
+  if (at == end) { n += 1; }
+  if (at - end != 0) { n += 1; }
+  return n;
+}
+
+int mut_ends_direct() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto count = c.size();
+  mut auto at = c.end_mut();
+  --at;
+  mut auto& value = *at;
+  return n;
+}
+
+int mut_value() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.begin_mut();
+  mut auto& value = *at;
+  value = 5;
+  return n;
+}
+
+int mut_read() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto at = c.begin_mut();
+  auto& value = *at;
+  return n;
+}
+
+int mut_index() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.begin_mut();
+  mut auto& value = at[0];
+  value = 5;
+  return n;
+}
+
+int mut_index_read() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto at = c.begin_mut();
+  auto& value = at[0];
+  return n;
+}
+
+int mut_reverse() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  mut auto at = c.rbegin_mut();
+  ++at;
+  mut auto& value = *at;
+  value = 5;
+  return n;
+}
+
+int mut_reverse_end() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  auto at = c.rend_mut();
+  return n;
+}
+
+int loop() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  for (auto& value : c) { n += 1; }
+  return n;
+}
+
+int loop_mut() {
+  mut std::deque<int> c{};
+  c.push_back(3);
+  c.push_back(1);
+  c.push_back(2);
+  mut int n = 0;
+  for (mut auto& value : c) { value = 5; }
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += read();
+  sum += arrow();
+  sum += same();
+  sum += back();
+  sum += reverse();
+  sum += reverse_const();
+  sum += jump();
+  sum += apart();
+  sum += mut_steps();
+  sum += mut_ends();
+  sum += mut_ends_direct();
+  sum += mut_value();
+  sum += mut_read();
+  sum += mut_index();
+  sum += mut_index_read();
+  sum += mut_reverse();
+  sum += mut_reverse_end();
+  sum += loop();
+  sum += loop_mut();
+  return sum >= 0 ? 0 : 1;
+}

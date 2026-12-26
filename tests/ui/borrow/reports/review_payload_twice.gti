@@ -1,0 +1,23 @@
+// RFC 0021: Two payloads hold a `mut` borrow of the same variable.
+enum Cursor { at(mut int& target), done };
+
+class Writer {
+  mut Cursor cursor;
+public:
+  Writer(Cursor cursor) : cursor(std::move(cursor)) {}
+  void write(int value) mut {
+    switch (this.cursor) {
+    case Cursor::at(mut auto& target): target = value; break;
+    case Cursor::done: break;
+    }
+  }
+};
+
+int main() {
+  mut int value = 3;
+  mut Writer first = Writer(Cursor::at(value));
+  mut Writer second = Writer(Cursor::at(value));  //~ ERROR GTI-S2017
+  first.write(5);
+  second.write(6);
+  return value - 6;
+}

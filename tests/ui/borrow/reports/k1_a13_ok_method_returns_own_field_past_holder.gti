@@ -1,0 +1,5 @@
+// RFC 0021: A method returns a reference to its own field that went through a local holder.
+//@ check-pass
+class Holder<lifetime a> { public: int&<a> owner; Holder(int&<a> o) : owner(o) {} ~Holder() {} };
+class C { public: mut int n = 1; C() = default; int&<this> good() { Holder<_> h{this.n}; return h.owner; } };
+int main() { C c{}; int& r = c.good(); return r - 1; }

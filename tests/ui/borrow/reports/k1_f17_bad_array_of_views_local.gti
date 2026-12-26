@@ -1,0 +1,4 @@
+// RFC 0021: An array gets a view of an inner scope's local.
+//@ check-fail
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+int main() { int outer = 1; mut View<_>[2] all = {View<_>(outer), View<_>(outer)}; { int local = 2; all[1] = View<_>(local); } return all[1].get() - 2; }  //~ ERROR GTI-S2017

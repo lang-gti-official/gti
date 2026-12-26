@@ -1,0 +1,19 @@
+// #1409: A lambda passes a local guard on to a function that gives out an element for longer than it may use the guard, whose destructor clears the list.
+import std.vector;
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> v) : owner(v) {}
+  ~Guard() { this.owner.clear(); }
+};
+int&<a> through<lifetime a, lifetime b>(Guard<a>&<b> c) { return c.owner[0u64]; }
+int&<a> f<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return [](Guard<a>& q) -> int&<a> { return through(q); }(v);
+}
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  int& r = f(x);
+  return r - 7;
+}

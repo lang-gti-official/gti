@@ -1,0 +1,10 @@
+// #1438: The method and the destructor of the consumed temporary are in one class.
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Loud<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Loud(mut Box&<o> direct) : direct(direct) {}
+  ~Loud() { this.direct.value = 99; }
+  int&<o> consumed() && { return this.direct.value; }
+};
+int main() { mut Box b{3}; int& r = Loud<_>(b).consumed(); return r - 3; }

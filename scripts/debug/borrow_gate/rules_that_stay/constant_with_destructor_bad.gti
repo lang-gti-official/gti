@@ -1,0 +1,10 @@
+class Last {
+public:
+  int one;
+  constexpr Last(int one) : one(one) {}
+  ~Last() {}
+};
+
+constexpr Last held{1};
+
+int main() { return held.one - 1; }

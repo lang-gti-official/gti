@@ -1,0 +1,16 @@
+// #1538: The callback changes another global.
+//@ check-pass
+import std.io;
+import std.string;
+import std.string_view;
+using Hook = () -> void;
+extern "C" { void now(Hook f); }
+mut std::string text = std::string("a name long enough to live on the heap");
+mut int count = 0;
+void change() { count = 1; }
+int main() {
+  std::string_view v = text.view();
+  unsafe { now(change); }
+  std::println(v);
+  return 0;
+}
