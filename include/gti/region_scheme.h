@@ -11,6 +11,7 @@
 // scheme with a region type substituted for each type parameter, so every use
 // of one type parameter keeps the same regions (LC-2).
 
+#include "gti/instance_identities.h"
 #include "gti/semantic_core.h"
 
 #include <array>
@@ -323,6 +324,11 @@ using RegionSource = std::function<SchemeRegion()>;
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  // What an analysis of the same sources in another build finds each instance
+  // of `program` by.
+  [[nodiscard]] virtual PersistentInstanceIdentities
+  instanceIdentities(const HirProgram &program) const = 0;
 
   [[nodiscard]] virtual const RegionScheme &
   regionScheme(const SchemeOwner &owner) = 0;

@@ -1,0 +1,49 @@
+// A method that stores a consumed container in its receiver keeps the elements' owners borrowed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int set(mut int& value) {
+  value = 0;
+  return 0;
+}
+int add(int left, int right) { return left + right; }
+
+class Keeper {
+public:
+  mut std::vector<std::vector<Guard>> kept;
+  Keeper() : kept(std::vector<std::vector<Guard>>()) {}
+  int keep(std::vector<Guard> items) mut {
+    this.kept.push_back(std::move(items));
+    return 1;
+  }
+  int count() { return int(this.kept.size()); }
+};
+
+int as_an_argument() {
+  mut int n = 41;
+  mut Keeper keeper{};
+  int kept = add(keeper.keep(guards(n)), set(n));  //~ ERROR GTI-S2017
+  return kept + keeper.count();
+}
+int through_a_reference() {
+  mut int n = 41;
+  mut int& again = n;
+  mut Keeper keeper{};
+  int kept = keeper.keep(guards(again)) + set(again);  //~ ERROR GTI-S2017
+  return kept + keeper.count();
+}
+
+int main() { return as_an_argument() + through_a_reference(); }

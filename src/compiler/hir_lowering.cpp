@@ -47,6 +47,8 @@ public:
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
         uncalledConstructors(scope.uncalledConstructors),
+        inspectsApart(scope.inspectsApart),
+        beforeInspected(std::move(scope.beforeInspected)),
         overlook(std::move(scope.overlook)),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
@@ -285,10 +287,63 @@ public:
         output.borrowChecked = std::move(prefix);
     }
     finishDemands(reachable);
+    if (inspectsApart && output.program.valid_)
+      lowerInspected(source);
     return std::move(output);
   }
 
 private:
+  // What HirLoweringScope::inspectsApart asks for. It starts from the finished
+  // program and gives everything that it changes back.
+  void lowerInspected(const Program &source) {
+    const PhaseTimeScope timeScope("region-check-extra-hir");
+    const UncountedWork uncounted;
+    if (beforeInspected)
+      beforeInspected();
+    const InstanceCounts before = instanceCounts();
+    HirProgram finished = output.program;
+    HirLoweringResult kept = std::exchange(
+        output, HirLoweringResult{.program = std::move(output.program)});
+    auto *const expressions = std::exchange(expressionCache, nullptr);
+    auto *const lowerings = std::exchange(reuse, nullptr);
+    const bool demanded = std::exchange(recordDemands, false);
+    uncalledConstructors = true;
+    const StmtList &declarations = source.declarations();
+    if (completeDeclarations)
+      for (const auto &[first, count] : *completeDeclarations)
+        for (std::size_t index = first;
+             index < std::min(declarations.size(), first + count); ++index)
+          seedDeclaration(declarations[index], std::nullopt);
+    else
+      seedDeclarations(declarations, std::nullopt);
+    processPendingInstances();
+    uncalledConstructors = false;
+    recordDemands = demanded;
+    reuse = lowerings;
+    expressionCache = expressions;
+    HirLoweringResult made = std::exchange(output, std::move(kept));
+    output.program = std::move(finished);
+    const auto after = [&] {
+      std::swap(output.program, made.program);
+      const InstanceCounts counts = instanceCounts();
+      std::swap(output.program, made.program);
+      return counts;
+    }();
+    const bool complete =
+        lifecycleValid && made.requiredSemanticBodies.empty() &&
+        !hasErrorDiagnostics(made.diagnostics) &&
+        verifyHirProgramPlans(*baseModel, made.program).valid();
+    lifecycleValid = true;
+    if (before == after && complete)
+      return;
+    if (complete)
+      output.inspected = std::move(made.program);
+    else
+      output.inspectionGap = made.diagnostics.empty()
+                                 ? "they could not be lowered"
+                                 : made.diagnostics.front().message;
+  }
+
   using DemandKind = HirDemandTrace::Kind;
   using DemandRoot = HirDemandTrace::Root;
   using DemandNode = HirDemandTrace::Node;
@@ -1092,6 +1147,7 @@ private:
          .parameterTypes = std::move(parameterTypes),
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
+         .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -1981,6 +2037,7 @@ private:
     } else if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
+      construction.borrowAccess = AccessMode::ReadOnly;
       if (referents.size() > 1)
         construction.borrowArguments = std::move(referents);
     }
@@ -9541,6 +9598,8 @@ private:
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
   bool uncalledConstructors = false;
+  bool inspectsApart = false;
+  std::function<void()> beforeInspected;
   std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;

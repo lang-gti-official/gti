@@ -724,6 +724,8 @@ private:
   MIR_RECEIPT_FIELDS(SourceDebugRecord<HirSourceDebugTables>, collection,
                      tables)
   void write(const HirSourceDebugTables &) { complete = false; }
+  // Not a fact that a verification reads.
+  void write(const MirScopeEnds &) {}
   // Debug source tables carry independently sealed pointer mappings; miss
   // conservatively until they have their own portable identity.
   void write(const BindingDependency &) { complete = false; }
@@ -1165,6 +1167,8 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
     for (const auto &[target, held] : stores)
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
+  // Whether a returned value may carry borrows its type does not name.
+  writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);
 }
 } // namespace lang::mir_detail

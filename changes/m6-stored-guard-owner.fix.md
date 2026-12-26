@@ -1,0 +1,1 @@
+A method that keeps what its object holds where the object's references lead, such as `flush() mut { this.out.push_back(Guard<a>(this.s)); }` called on `Sink<_> b{out, xs[0u64]}`, no longer lets the caller's vector outlive the borrow of `xs[0u64]`, `xs.front()` or `*u`: clearing or dropping the vector after the owner changed is now GTI-S2017 instead of a use after free.

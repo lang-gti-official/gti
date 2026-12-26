@@ -1,0 +1,44 @@
+// A result in the region of an object the caller destroys can leave the
+// function. So can a read through a local object without a destructor.
+//@ run-pass
+import std.vector;
+
+class Clears<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Clears(mut std::vector<int> &<a> value) : owner(value) {}
+  ~Clears() {
+    this.owner.clear();
+    this.owner.shrink_to_fit();
+  }
+};
+class Plain<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Plain(mut std::vector<int> &<a> value) : owner(value) {}
+};
+
+int &<a> first<lifetime a, lifetime b>(Clears<a> &<b> from)
+  requires outlives<b, a> {
+  return from.owner[0u64];
+}
+
+int &<a> relay<lifetime a, lifetime b>(Clears<a> &<b> from)
+  requires outlives<b, a> {
+  return first(from);
+}
+int &<a> plain_local<lifetime a>(mut std::vector<int> &<a> source) {
+  Plain<a> local = Plain<a>(source);
+  return local.owner[0u64];
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(7);
+  int &plain = plain_local(values);
+  if (plain != 7)
+    return 1;
+  Clears<_> clears{values};
+  int &relayed = relay(clears);
+  return relayed == 7 ? 0 : 2;
+}

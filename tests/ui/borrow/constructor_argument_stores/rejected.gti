@@ -1,0 +1,32 @@
+// A construction stores in its arguments as a call does. A constructor whose
+// body keeps one argument's borrow in another (`y.flush_direct()` pushing a
+// guard of `this.s` into `this.out`) leaves that borrow in the caller's object,
+// which then outlives the owner it borrows (Rust's E0597). The same store by an
+// override, through an interface reference, is issue #1422.
+//@ check-fail
+import std.vector;
+import std.string;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+class Sink<lifetime a> {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int flush_direct() mut { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+struct Direct { Direct(mut Sink<_>& y) { int d = y.flush_direct(); } };
+
+int direct() {  //~ ERROR GTI-S2017
+  mut std::vector<Guard<_>> out{};
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  { mut Sink<_> b{out, xs[0u64]}; Direct f{b}; }
+  xs.clear();
+  return 0;
+}
+int main() { return direct(); }

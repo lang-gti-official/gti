@@ -1,0 +1,10 @@
+// A constructor may keep a vector element while the vector is only read.
+import holder;
+import std.vector;
+int main() {
+  mut std::vector<int> xs{};
+  xs.push_back(4);
+  holder::Idx<_> idx{xs[0u64]};
+  int count = int(xs.size());
+  return idx.at(0u64) + count == 5 ? 0 : 1;
+}
