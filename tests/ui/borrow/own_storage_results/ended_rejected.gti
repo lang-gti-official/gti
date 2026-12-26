@@ -1,0 +1,92 @@
+// The object ends while a view of its own storage is in use.
+import std.string;
+import std.string_view;
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::string text;
+  Ref(int&<a> item) : item(item), text(std::string("own")) {}
+  std::string_view name() { return this.text.view(); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View get_mut(mut Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View<b> written<lifetime a, lifetime b>(Ref<a>&<b> ref) {
+  return View<_>(ref.own);
+}
+
+std::string_view text(Ref& ref) {
+  return ref.text.view();
+}
+
+int ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = get(ref);
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int ended_written() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = written(ref);
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int ended_text() {
+  int item = 1;
+  std::string outer{"abc"};
+  mut std::string_view view = outer.view();
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = text(ref);
+  }
+  return int(view.size());  //~ ERROR GTI-S2017
+}
+
+int ended_name() {
+  int item = 1;
+  std::string outer{"abc"};
+  mut std::string_view view = outer.view();
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = ref.name();
+  }
+  return int(view.size());  //~ ERROR GTI-S2017
+}
+
+int ended_parameter(int& item) {
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = get(ref);
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int item = 1;
+  return ended() + ended_written() + ended_text() + ended_name() +
+         ended_parameter(item);
+}

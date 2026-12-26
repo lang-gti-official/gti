@@ -1,0 +1,52 @@
+// A closure returns a reference into the object it is given. The object also
+// stores a reference. Changing it after the last use is fine.
+//@ run-pass
+import std.utility;
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  Ref(int&<a> item) : item(item) {}
+};
+
+void take(Ref ref) {}
+
+int last_use() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  auto get = [](Ref& ref) -> int& { return ref.own; };
+  int& own = get(ref);
+  int read = own;
+  ref.own = 9;
+  return read - 4;
+}
+
+int moved_after_use() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  auto get = [](Ref& ref) -> int& { return ref.own; };
+  int& own = get(ref);
+  int read = own;
+  take(std::move(ref));
+  return read - 4;
+}
+
+int captured() {
+  int item = 1;
+  int offset = 2;
+  mut Ref<_> ref = Ref<_>(item);
+  auto get = [offset](Ref& ref) -> int& {
+    if (offset == 3) {
+      return ref.item;
+    }
+    return ref.own;
+  };
+  int read = get(ref);
+  ref.own = 9;
+  return read + get(ref) - 13;
+}
+
+int main() {
+  return last_use() + moved_after_use() + captured();
+}

@@ -1,0 +1,436 @@
+// A view of an object's own storage keeps the object borrowed when it is
+// passed on through further calls (rustc: E0506, E0505, E0597).
+//@ check-fail
+//@ error-limit: 100
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  View<a> same() { return View<_>(this.value); }
+};
+
+class Holder<lifetime a> {
+public:
+  View<a> view;
+  Holder(View<a> view) : view(view) {}
+  View<a> got() { return this.view; }
+};
+
+enum class Case<lifetime a> { none, some(int&<a> value) };
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::vector<int> list{};
+  Ref(int&<a> item) : item(item) { this.list.push_back(4); }
+  View whole() { return View<_>(this.own); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View element(Ref& ref) {
+  return View<_>(ref.list[0]);
+}
+
+Case boxed(Ref& ref) {
+  return Case<_>::some(ref.own);
+}
+
+View<a> pass<lifetime a>(View<a> view) {
+  return view;
+}
+
+T generic<T>(T value) {
+  return value;
+}
+
+Holder<a> hold<lifetime a>(View<a> view) {
+  return Holder<_>(view);
+}
+
+int inner(Case& value) {
+  switch (value) {
+    case Case::none:
+      return 0;
+    case Case::some(auto& found):
+      return found;
+  }
+}
+
+void take(Ref ref) {}
+
+int passed_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(get(ref));
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int passed_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(get(ref));
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int passed_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(get(ref));
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int passed_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = pass(get(ref));
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int generic_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(get(ref));
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int generic_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(get(ref));
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int generic_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(get(ref));
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int generic_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = generic(get(ref));
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int method_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = ref.whole().same();
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int method_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = ref.whole().same();
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int method_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = ref.whole().same();
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int method_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = ref.whole().same();
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int stored_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(get(ref)).got();
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int stored_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(get(ref)).got();
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int stored_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(get(ref)).got();
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int stored_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = hold(get(ref)).got();
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int pass_method_stored_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(pass(get(ref)).same()).got();
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int pass_method_stored_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(pass(get(ref)).same()).got();
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int pass_method_stored_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(pass(get(ref)).same()).got();
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int pass_method_stored_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = hold(pass(get(ref)).same()).got();
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int generic_stored_method_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(generic(ref.whole())).got().same();
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int generic_stored_method_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(generic(ref.whole())).got().same();
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int generic_stored_method_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = hold(generic(ref.whole())).got().same();
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int generic_stored_method_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = hold(generic(ref.whole())).got().same();
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int stored_generic_pass_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(generic(hold(get(ref)).got()));
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int stored_generic_pass_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(generic(hold(get(ref)).got()));
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int stored_generic_pass_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = pass(generic(hold(get(ref)).got()));
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int stored_generic_pass_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = pass(generic(hold(get(ref)).got()));
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int element_three_grown() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(pass(element(ref).same()));
+  ref.list.push_back(5);  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int element_three_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(pass(element(ref).same()));
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int element_three_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> view = generic(pass(element(ref).same()));
+  item = 5;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int element_three_ended() {
+  int item = 1;
+  mut View<_> view = View<_>(item);
+  {
+    Ref<_> ref = Ref<_>(item);
+    view = generic(pass(element(ref).same()));
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int named_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> first = get(ref);
+  View<_> second = first.same();
+  View<_> third = pass(second);
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return third.value;
+}
+
+int named_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> first = get(ref);
+  View<_> second = first.same();
+  View<_> third = pass(second);
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return third.value;
+}
+
+int named_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  View<_> first = get(ref);
+  View<_> second = first.same();
+  View<_> third = pass(second);
+  item = 5;  //~ ERROR GTI-S2017
+  return third.value;
+}
+
+int payload_changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  Case<_> value = generic(boxed(ref));
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return inner(value);
+}
+
+int payload_moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  Case<_> value = generic(boxed(ref));
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return inner(value);
+}
+
+int payload_item() {
+  mut int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  Case<_> value = generic(boxed(ref));
+  item = 5;  //~ ERROR GTI-S2017
+  return inner(value);
+}
+
+int main() {
+  mut int total = 0;
+  total = total + passed_changed();
+  total = total + passed_moved();
+  total = total + passed_item();
+  total = total + passed_ended();
+  total = total + generic_changed();
+  total = total + generic_moved();
+  total = total + generic_item();
+  total = total + generic_ended();
+  total = total + method_changed();
+  total = total + method_moved();
+  total = total + method_item();
+  total = total + method_ended();
+  total = total + stored_changed();
+  total = total + stored_moved();
+  total = total + stored_item();
+  total = total + stored_ended();
+  total = total + pass_method_stored_changed();
+  total = total + pass_method_stored_moved();
+  total = total + pass_method_stored_item();
+  total = total + pass_method_stored_ended();
+  total = total + generic_stored_method_changed();
+  total = total + generic_stored_method_moved();
+  total = total + generic_stored_method_item();
+  total = total + generic_stored_method_ended();
+  total = total + stored_generic_pass_changed();
+  total = total + stored_generic_pass_moved();
+  total = total + stored_generic_pass_item();
+  total = total + stored_generic_pass_ended();
+  total = total + element_three_grown();
+  total = total + element_three_moved();
+  total = total + element_three_item();
+  total = total + element_three_ended();
+  total = total + named_changed();
+  total = total + named_moved();
+  total = total + named_item();
+  total = total + payload_changed();
+  total = total + payload_moved();
+  total = total + payload_item();
+  return total;
+}

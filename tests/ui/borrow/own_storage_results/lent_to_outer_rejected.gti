@@ -1,0 +1,18 @@
+// A method's view of its object's own field is stored in an object that lives
+// longer (#1492).
+struct Own<lifetime a> {
+  int&<a> value;
+  mut int own = 1;
+  Own(int&<a> value) : value(value) {}
+  Own<this> lend() { return Own<_>(this.own); }
+};
+int main() {
+  int first = 1;
+  mut Own<_> keep{first};
+  {
+    int second = 1;
+    Own<_> from{second};
+    keep = from.lend();
+  }
+  return keep.value - 1;  //~ ERROR GTI-S2017
+}

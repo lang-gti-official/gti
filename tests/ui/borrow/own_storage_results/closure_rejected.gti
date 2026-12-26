@@ -1,0 +1,56 @@
+// A closure returns a reference into the object it is given. The object also
+// stores a reference, and is changed, moved or ended while the result is used.
+import std.utility;
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  Ref(int&<a> item) : item(item) {}
+};
+
+void take(Ref ref) {}
+
+int changed() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  auto get = [](Ref& ref) -> int& { return ref.own; };
+  int& own = get(ref);
+  ref.own = 9;  //~ ERROR GTI-S2017
+  return own;
+}
+
+int moved() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  auto get = [](Ref& ref) -> int& { return ref.own; };
+  int& own = get(ref);
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return own;
+}
+
+int captured() {
+  int item = 1;
+  int offset = 2;
+  Ref<_> ref = Ref<_>(item);
+  auto get = [offset](Ref& ref) -> int& {
+    if (offset == 3) {
+      return ref.item;
+    }
+    return ref.own;
+  };
+  int& own = get(ref);
+  take(std::move(ref));  //~ ERROR GTI-S2017
+  return own;
+}
+
+int& returned(int& item) {
+  Ref<_> ref = Ref<_>(item);
+  auto get = [](Ref& ref) -> int& { return ref.own; };
+  return get(ref);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int item = 1;
+  return changed() + moved() + captured() + returned(item);
+}

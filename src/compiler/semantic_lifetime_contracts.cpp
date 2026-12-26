@@ -646,10 +646,42 @@ auto SemanticVisitor::Impl::storedOnlyResultParameters(
     const FunctionDecl &syntax) const -> std::vector<std::size_t> {
   const auto &parameters = syntax.parameters();
   const TypeRef &result = syntax.returnType();
-  // Only a reference result written in a named region states its suppliers;
-  // an elided one is bounded by every input, its referents included.
-  if (!result.reference || !result.referenceLifetime ||
-      result.referenceLifetime->name.kind != TokenKind::IDENTIFIER ||
+  // Only a result written in named regions states its suppliers: a reference,
+  // or a value such as `View<a>` or `std::vector<View<a>>`. An elided one is
+  // bounded by every input, its referents included.
+  const bool writtenReference =
+      result.reference && result.referenceLifetime &&
+      result.referenceLifetime->name.kind == TokenKind::IDENTIFIER;
+  // Every region of a value is written, those of its type arguments included.
+  const auto writesRegions = [&](const auto &self,
+                                 const TypeRef &type) -> bool {
+    if (type.reference && !type.referenceLifetime)
+      return false;
+    if (std::any_of(type.lifetimeArguments.begin(),
+                    type.lifetimeArguments.end(), [](const auto &argument) {
+                      return argument.name.segments.size() != 1;
+                    }))
+      return false;
+    if (!type.reference && type.lifetimeArguments.empty()) {
+      const SemanticType resolved = typeOf(type);
+      if (resolved.kind == SemanticType::Class && resolved.classId != 0)
+        if (const auto *owner = classInfo(resolved.classId).declaration;
+            owner != nullptr && !owner->lifetimeParameters().empty())
+          return false;
+      if (containsBorrowedState(resolved) &&
+          std::none_of(type.arguments.begin(), type.arguments.end(),
+                       [&](const TypeRef &argument) {
+                         return containsBorrowedState(typeOf(argument));
+                       }))
+        return false;
+    }
+    return std::all_of(
+        type.arguments.begin(), type.arguments.end(),
+        [&](const TypeRef &argument) { return self(self, argument); });
+  };
+  const bool writtenValue = !result.reference && writesNamedRegion(result) &&
+                            writesRegions(writesRegions, result);
+  if ((!writtenReference && !writtenValue) ||
       std::any_of(parameters.begin(), parameters.end(),
                   [](const Parameter &parameter) { return parameter.pack; }))
     return {};

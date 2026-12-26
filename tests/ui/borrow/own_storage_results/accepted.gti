@@ -1,0 +1,124 @@
+// A view of an object's own storage, from a function given the object. The
+// object also stores a reference. Changing it after the last use is fine.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::string text;
+  Ref(int&<a> item) : item(item), text(std::string("own")) {}
+  std::string_view name() { return this.text.view(); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View get_mut(mut Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View<b> written<lifetime a, lifetime b>(Ref<a>&<b> ref) {
+  return View<_>(ref.own);
+}
+
+std::string_view text(Ref& ref) {
+  return ref.text.view();
+}
+
+int last_use() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = get(ref);
+  int read = view.value;
+  ref.own = 9;
+  return read - 4;
+}
+
+int mutable_last_use() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = get_mut(ref);
+  int read = view.value;
+  ref.own = 9;
+  return read - 4;
+}
+
+int written_last_use() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  View<_> view = written(ref);
+  int read = view.value;
+  ref.own = 9;
+  return read - 4;
+}
+
+int text_last_use() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  std::string_view view = text(ref);
+  int read = int(view.size());
+  ref.text = std::string("another");
+  return read - 3;
+}
+
+int name_last_use() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  std::string_view view = ref.name();
+  int read = int(view.size());
+  ref.text = std::string("another");
+  return read - 3;
+}
+
+int one_path() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  mut View<_> view = View<_>(item);
+  if (item == 1) {
+    view = get(ref);
+  }
+  return view.value - 4;
+}
+
+int each_turn() {
+  int item = 1;
+  mut Ref<_> ref = Ref<_>(item);
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; ++i) {
+    View<_> view = get(ref);
+    sum += view.value;
+    ref.own = 4;
+  }
+  return sum - 12;
+}
+
+int other_object() {
+  int item = 1;
+  Ref<_> ref = Ref<_>(item);
+  mut Ref<_> other = Ref<_>(item);
+  View<_> view = get(ref);
+  other.own = 8;
+  return view.value + other.own - 12;
+}
+
+int main() {
+  return last_use() +
+         mutable_last_use() +
+         written_last_use() +
+         text_last_use() +
+         name_last_use() +
+         one_path() +
+         each_turn() +
+         other_object();
+}

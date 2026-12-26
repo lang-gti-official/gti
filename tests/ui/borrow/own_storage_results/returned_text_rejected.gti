@@ -1,0 +1,45 @@
+// Text in a local object's own storage is returned.
+import std.string;
+import std.string_view;
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Ref<lifetime a> {
+public:
+  int&<a> item;
+  mut int own = 4;
+  mut std::string text;
+  Ref(int&<a> item) : item(item), text(std::string("own")) {}
+  std::string_view name() { return this.text.view(); }
+};
+
+View get(Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View get_mut(mut Ref& ref) {
+  return View<_>(ref.own);
+}
+
+View<b> written<lifetime a, lifetime b>(Ref<a>&<b> ref) {
+  return View<_>(ref.own);
+}
+
+std::string_view text(Ref& ref) {
+  return ref.text.view();
+}
+
+std::string_view returned_text(int& item) {
+  Ref<_> ref = Ref<_>(item);
+  return text(ref);  //~ ERROR GTI-S2045
+}
+
+int main() {
+  int item = 1;
+  return int(returned_text(item).size());
+}
