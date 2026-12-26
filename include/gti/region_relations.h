@@ -4,8 +4,9 @@
 // for callers that do not have the body: a compiled package's functions, and
 // those that an incremental build took from the previous one.
 //
-// Only the format so far. No body is recorded as determined, and the check
-// does not read a record: it analyses every body from source.
+// The comparison run can apply a record to an omitted body. Even when a
+// signature has no positions, an empty determined row proves something that
+// an absent row cannot. The full analysis still judges bodies from source.
 //
 // Calls through `virtual` and `extern "C"` declarations never need this. They
 // use the declared signature alone, whatever body they reach. That is safe:
