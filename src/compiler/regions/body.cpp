@@ -3070,6 +3070,7 @@ private:
         flow(at, positions[longer],
              shorter == staticSlotPosition ? staticRegion : positions[shorter],
              "a store in the callee");
+    output.callSlots.push_back({current, at, callee, positions});
     return positions;
   }
 

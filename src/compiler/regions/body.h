@@ -55,10 +55,21 @@ struct GlobalObservation {
   std::optional<std::size_t> widenAt;
 };
 
+// The exact fresh lifetimes of one invocation, shared with its ordinary
+// argument/result flows. A zero callee owner denotes an erased signature.
+// Converting a function is not an invocation and adds no entry here.
+struct CallSlots {
+  MirInstructionId instruction = 0;
+  Point at = 0;
+  CalleeKey callee;
+  std::vector<Region> regions;
+};
+
 struct GeneratedBody {
   Problem problem;
   std::map<std::uint32_t, SymbolId> globalRoots;
   std::vector<GlobalObservation> globalAccesses;
+  std::vector<CallSlots> callSlots;
   // Parallel to problem.loans; only the reference path is needed here.
   std::vector<std::vector<std::pair<std::size_t, Region>>> loanReferences;
   std::vector<std::optional<std::size_t>> loanWidenAt;

@@ -56,12 +56,25 @@ public:
   View<static> source() override { return View<static>(changed); }
   void fill(mut View<static>& out) override { out = View<static>(changed); }
 };
+// A shared receiver keeps an invariant inner slot through a raw pointer.
+// Read-only access to the shell does not prevent writing its pointee.
+class SharedBase<lifetime a> {
+  View<a>* slot = nullptr;
+public:
+  SharedBase(View<a>* slot) : slot(slot) {}
+  virtual int fillShared() {
+    unsafe { *this.slot = View<a>(changed); }
+    return 1;
+  }
+};
+int sharedDispatch(SharedBase<static>& base) { return base.fillShared(); }
 int scalarDispatch(Base& base) { return base.scalar(); }
 View<static> outputDispatch(Base& base) { return base.source(); }
 void storeDispatch(Base& base, mut View<static>& out) { base.fill(out); }
 int main() { Derived value{}; mut View<static> out{changed};
   storeDispatch(value, out); View<static> result = outputDispatch(value);
-  return scalarDispatch(value) + result.ref; }
+  unsafe { SharedBase<static> shared{&out};
+    return scalarDispatch(value) + sharedDispatch(shared) + result.ref; } }
 )");
   // The legacy post-MIR borrow pass can also reject the deliberate global
   // stores. Permit only those same two established refusals; the complete
@@ -72,10 +85,14 @@ int main() { Derived value{}; mut View<static> out{changed};
       return 1;
     }
   if (!effects.contains("outputDispatch") ||
-      !effects.contains("storeDispatch") || !effects.contains("scalarDispatch"))
+      !effects.contains("storeDispatch") ||
+      !effects.contains("scalarDispatch") ||
+      !effects.contains("sharedDispatch"))
     return 2;
   if (effects.at("outputDispatch").known || effects.at("storeDispatch").known)
     return 3;
+  if (effects.at("sharedDispatch").known)
+    return 5;
   const auto &scalar = effects.at("scalarDispatch");
   return scalar.known && scalar.accesses.readsAll && scalar.accesses.writesAll
              ? 0

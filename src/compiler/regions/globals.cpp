@@ -240,12 +240,16 @@ bool unknownGlobalAcquisition(const MirFunctionInstance *function,
   };
   for (const auto &parameter : function->parameterTypes)
     borrowed |= writable(parameter);
-  if (function->owner &&
-      function->receiverMutability != ReceiverMutability::ReadOnly) {
-    if (const auto *owner = program.findClassInstance(*function->owner))
-      borrowed |=
-          writable(SemanticType::referenceTo(owner->type, AccessMode::Mutable));
-    else
+  if (function->owner && !function->staticMember) {
+    if (const auto *owner = program.findClassInstance(*function->owner)) {
+      // Read-only shells can still contain shared-writable storage. Preserve
+      // its invariant/contravariant inner slots when composing the reference.
+      const auto access =
+          function->receiverMutability == ReceiverMutability::ReadOnly
+              ? AccessMode::ReadOnly
+              : AccessMode::Mutable;
+      borrowed |= writable(SemanticType::referenceTo(owner->type, access));
+    } else
       incomplete = true;
   }
   types.setReport({});
@@ -321,9 +325,18 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
           } else if (instruction.intrinsic != IntrinsicKind::None ||
                      instruction.synchronization.kind !=
                          SynchronizationOperationKind::None) {
-            // Runtime hooks have not been proved storage-free by this checker.
-            // Conservatively include both reads and writes.
-            all();
+            // Consult the sealed operation definitions, never an inferred
+            // legacy body/storage summary. Pure representation operations
+            // (notably function-pointer formation) do not invoke a target.
+            const auto ambient = [](const MirEffectTraits &effect) {
+              return effect.readsUnknownMemory || effect.writesUnknownMemory ||
+                     effect.allocates || effect.invokesRuntime ||
+                     effect.invokesUserCode || effect.maySynchronize ||
+                     effect.mayTrap;
+            };
+            if (ambient(effects(instruction.intrinsic)) ||
+                ambient(effects(instruction.synchronization.kind)))
+              all();
           }
           break;
         }
