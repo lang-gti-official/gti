@@ -8,7 +8,8 @@
 Each break drops one flow, inverts one rule or skips one step of the checker,
 its solver or its verifier. It works like region_scheme_breaks.py, which has
 the breaks of the lifetime schemes: one build holds all of them, and the
-sources are restored when that build ends.
+sources are restored when that build ends. A break that changes nothing in the
+checker's answers is a finding by itself: the line it breaks may not be needed.
 
 Run it after changing the checker. A break is done with the first unit case
 that catches it. The exit status is 1 when none does, unless the list below
@@ -72,6 +73,14 @@ brk('variance: every type argument is covariant', TYPES,
     '                             : parameter.variance;', '                             : BROKEN ? RegionVariance::Covariant : parameter.variance;')
 brk('variance: the outer type does not count', TYPES,
     '  return outer == inner ? Covariant : Contravariant;', '  if (BROKEN) return inner;\n  return outer == inner ? Covariant : Contravariant;')
+
+# --- what a restored object may hold
+brk('a type with a borrow can be restored', BODY,
+    '        unsupported("a restored object whose borrows a store could replace");',
+    '        if (!BROKEN) unsupported("a restored object whose borrows a store could replace");')
+brk('restoring overlooks shared places that allow changes', BODY,
+    '              : std::ranges::any_of(variances, [](RegionVariance variance) {',
+    '              : !BROKEN && std::ranges::any_of(variances, [](RegionVariance variance) {')
 
 # --- control flow
 brk('no failure edge', BODY, '  case MirTerminatorKind::Invoke:\n    return {terminator.target, terminator.elseTarget};',
@@ -477,7 +486,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|erased|solver|verifier|place)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

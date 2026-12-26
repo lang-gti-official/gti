@@ -99,6 +99,13 @@ use, so **a package that exports such code isn't proven by its own check**.
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 
+Erasing a reference keeps its loan and access mode. Restoring it connects the
+erased lifetime to each lifetime in the result, so reads keep their owners
+borrowed. The erased type cannot tell the checker how long a replacement
+borrow must live. The checker reports a restoration as unsupported if mutable
+access can replace a borrow, or if shared access reaches a lifetime slot
+that is not covariant. This verdict appears in the comparison report only.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache

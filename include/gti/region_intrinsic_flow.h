@@ -47,9 +47,8 @@ struct IntrinsicFlow {
   //
   // Restoring an erased reference relates its one region to every slot of the
   // restored type. That protects what is read through the result. A store
-  // through a mutably restored object is checked against that region only,
-  // since the erased type cannot show the object's own slots: that what is
-  // stored outlives them is the responsibility of the unsafe author (LC-10).
+  // through it would not show in the erased type, so the check of a body
+  // refuses to restore a type whose borrows a store could replace.
   std::vector<SchemeOutlives> relations;
 
   // The call constructs an object of this type from the arguments that follow
