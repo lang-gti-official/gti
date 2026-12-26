@@ -46,14 +46,15 @@ public:
         classes.emplace(type.declaration, type.source);
   }
 
-  SuggestedLifetimes make(const SuggestionBody &body,
-                          const std::vector<SuggestionNeed> &needs,
-                          const InferredRelations &inferred) {
-    declaration(body);
-    name(body, needs);
+  SuggestedLifetimes make(const std::vector<SuggestionTarget> &targets) {
+    for (const SuggestionTarget &target : targets) {
+      declaration(target.body);
+      name(target.body, target.needs);
+    }
     // What callers were asked for so far has to be written once the shorter
     // lifetime is.
-    follow({body, &inferred});
+    for (const SuggestionTarget &target : targets)
+      follow({target.body, target.inferred});
     // Everything that a class with a new lifetime keeps under it.
     while (!renamed.empty()) {
       const ClassId id = *renamed.begin();
@@ -63,13 +64,16 @@ public:
           follow(reliance);
     }
     SuggestedLifetimes result;
-    result.signatures.push_back(signature(body));
-    for (const SuggestionReliance &reliance : reliances)
-      if (reliance.body.owner != body.owner &&
-          std::ranges::none_of(result.signatures, [&](const auto &known) {
-            return known.owner == reliance.body.owner;
+    const auto add = [&](const SuggestionBody &body) {
+      if (std::ranges::none_of(result.signatures, [&](const auto &known) {
+            return known.owner == body.owner;
           }))
-        result.signatures.push_back(signature(reliance.body));
+        result.signatures.push_back(signature(body));
+    };
+    for (const SuggestionTarget &target : targets)
+      add(target.body);
+    for (const SuggestionReliance &reliance : reliances)
+      add(reliance.body);
     for (const Entry &entry : entries) {
       Declaration written = entry.written;
       for (const auto &[slot, edit] : entry.edits)
@@ -582,15 +586,15 @@ private:
 
 SuggestedLifetimes
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
-                 const SuggestionBody &body,
-                 const std::vector<SuggestionNeed> &needs,
-                 const InferredRelations &inferred,
+                 const std::vector<SuggestionTarget> &targets,
                  const std::vector<SuggestionReliance> &reliances) {
-  if (body.function && body.function->isOverride())
+  if (std::ranges::any_of(targets, [](const SuggestionTarget &target) {
+        return target.body.function && target.body.function->isOverride();
+      }))
     return {.text = {.none = "the base class decides what an override can "
                              "promise"}};
   try {
-    return Suggestion(hir, schemes, reliances).make(body, needs, inferred);
+    return Suggestion(hir, schemes, reliances).make(targets);
   } catch (const Unwritable &refused) {
     return {.text = {.none = refused.why}};
   }

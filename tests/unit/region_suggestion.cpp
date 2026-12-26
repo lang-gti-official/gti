@@ -72,8 +72,8 @@ Checked check(const std::string &source) {
       checked.message = body.errors.front().message;
     if (!body.suggestion)
       continue;
-    if (!body.suggestion->callee.empty())
-      checked.callee = body.suggestion->callee;
+    for (const std::string &callee : body.suggestion->callees)
+      checked.callee += (checked.callee.empty() ? "" : " ") + callee;
     if (!body.suggestion->none.empty()) {
       checked.none = body.suggestion->none;
       continue;
@@ -110,6 +110,8 @@ struct Case {
   std::string uses = {};
   // Where today's compiler stops after the check of the corrected program.
   std::string stops = {};
+  // Another error stays, so the corrected program is rejected once more.
+  bool more = false;
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -370,6 +372,56 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
         "Slot(std::string_view<a> l)",
         "std::string_view<a> pick(std::string_view<a> other) mut",
         "void keep(mut Slot<a>& other) mut"}},
+      {"a caller of a function that passes on the result of a wrong one",
+       "import std.string;\nclass Token {\npublic:\n"
+       "  std::string_view text;\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view& ref() { return this.text; }\n"
+       "  std::string_view& alias() { return this.ref(); }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  { Token token = Token(\"a\"); kept = token.ref();\n"
+       "    std::println(kept); kept = token.alias(); }\n"
+       "  return int(kept.size()) - 1; }\n",
+       {}},
+      {"one of two errors at the same operation",
+       "import std.string;\nclass Token {\npublic:\n"
+       "  std::string_view text;\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view& ref() { return this.text; }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  { std::string owner{\"a\"}; Token token = Token(owner.view());\n"
+       "    kept = token.ref(); }\n"
+       "  return int(kept.size()) - 1; }\n",
+       {"class Token<lifetime a>", "std::string_view<a> text",
+        "Token(std::string_view<a> text)", "std::string_view<a>&<this> ref()"},
+       {},
+       "Token::ref",
+       {},
+       {},
+       {},
+       true},
+      {"a caller of a function that has no body here",
+       "import std.string;\n"
+       "extern \"C\" { c_string relay(c_string input); }\n"
+       "int main() { mut std::string owner{\"some text\"};\n"
+       "  auto result = relay(owner.c_string()); owner.clear();\n"
+       "  return result == nullptr ? 1 : 0; }\n",
+       {}},
+      {"a caller that two signatures together make wrong",
+       "class Token {\npublic:\n  std::string_view text;\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view& ref() { return this.text; }\n"
+       "  std::string_view& alias() { return this.text; }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  mut std::string_view other = \"\";\n"
+       "  { Token token = Token(\"a\"); kept = token.ref();\n"
+       "    other = token.alias(); }\n"
+       "  return int(kept.size() - other.size()); }\n",
+       {"class Token<lifetime a>", "std::string_view<a> text",
+        "Token(std::string_view<a> text)", "std::string_view<a>&<this> ref()",
+        "std::string_view<a>&<this> alias()"},
+       {},
+       "Token::ref Token::alias"},
       {"a method that keeps a borrow of its argument itself",
        "import std.string;\n"
        "class Holder {\n  mut std::string own{\"own\"};\n"
@@ -455,8 +507,8 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
     if ((item.stops.empty()
              ? !second.diagnostics.empty()
              : !second.diagnostics.contains(item.stops) || !second.checked) ||
-        second.rejected != 0)
-      fail("the corrected program is still rejected",
+        (second.rejected != 0) != item.more)
+      fail(item.more ? "nothing is left" : "the corrected program is rejected",
            first.corrected + second.diagnostics);
   }
   return failures;

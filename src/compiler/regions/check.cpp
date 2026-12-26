@@ -24,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace lang {
 namespace {
@@ -759,7 +760,9 @@ private:
     using End = SuggestionEnd::Kind;
     const auto [entry, added] = resultFacts.try_emplace(key);
     ResultFacts &facts = entry->second;
-    if (!added || dispatched(key))
+    const MirBody *body =
+        findMirBody(program, {.kind = key.first, .owner = key.second});
+    if (!added || dispatched(key) || !body || !hasBody(*body))
       return facts;
     const GeneratedBody generated =
         generateBody(hir, program, types,
@@ -972,8 +975,9 @@ private:
   };
 
   struct Judged {
-    // An operation stays wrong as long as it conflicts with anything.
-    std::set<MirInstructionId> wrong;
+    // Where something was borrowed, as a line and a place, and the operation
+    // that conflicts with it. The report shows such a pair as one error.
+    std::set<std::tuple<int, std::size_t, MirInstructionId>> wrong;
     // The relations that neither the signature nor a caller provides.
     std::size_t missing = 0;
     InferredRelations asks;
@@ -1007,8 +1011,13 @@ private:
         }
     const Solution solution = solve(generated.problem);
     Judged result;
-    for (const Conflict &conflict : solution.conflicts)
-      result.wrong.insert(generated.accesses[conflict.access].instruction);
+    const MirBody &body = *findMirBody(program, address);
+    for (const Conflict &conflict : solution.conflicts) {
+      const MirInstructionId loan = generated.loans[conflict.loan];
+      const auto from = sourceOf(body, loan, true);
+      result.wrong.emplace(from ? from->line : 0, from ? from->start : loan,
+                           generated.accesses[conflict.access].instruction);
+    }
     const auto same = trial.same.find(key);
     if (same != trial.same.end())
       result.asks = same->second;
@@ -1109,15 +1118,15 @@ private:
     return reliances;
   }
 
-  // Whether a new signature of the callee takes away all the errors of `key`
-  // that its result is the reason for, and makes none in the bodies that it
-  // changes. One name for two lifetimes can ask too much of a caller.
-  bool helps(const Key &key, const Key &callee,
+  // Whether new signatures of the callees take away all the errors of `key`
+  // that their results are the reason for, and make none in the bodies that
+  // change. One name for two lifetimes can ask too much of a caller.
+  bool helps(const Key &key, const std::set<Key> &callees,
              const SuggestedLifetimes &suggested) {
     const Trial trial = trialOf(suggested);
     const std::size_t after = judge(key, trial).errors();
     if (after >= judge(key, Trial{.needs = inferred}).errors() ||
-        after > judge(key, trialOf(resultsOf({callee}))).errors())
+        after > judge(key, trialOf(resultsOf(callees))).errors())
       return false;
     return std::ranges::all_of(trial.named, [&](const auto &changed) {
       return changed.second.empty() ||
@@ -1126,27 +1135,41 @@ private:
     });
   }
 
-  // What to write for a function that promises less for its result than its
-  // body gives, if every instance of it does. A written lifetime is a promise
-  // that its author chose.
-  std::optional<SuggestedLifetimes> resultSuggestion(const Key &callee) {
+  // Whether something can be written for a function that promises less for its
+  // result than its body gives: every instance of it has to do so. A written
+  // lifetime is a promise that its author chose.
+  bool promisesLess(const Key &callee) {
     const auto body = suggestionBody(callee);
     const std::vector<SuggestionNeed> &needs = factsOf(callee).sources;
-    if (!body || !body->function || needs.empty() ||
-        writesLifetimes(body->function->returnType()) ||
-        reports[callee].verdict != RegionVerdict::Accepted)
+    return body && body->function && !needs.empty() &&
+           !writesLifetimes(body->function->returnType()) &&
+           reports[callee].verdict == RegionVerdict::Accepted &&
+           std::ranges::all_of(reports, [&](const auto &other) {
+             const auto same = suggestionBody(other.first);
+             return !same || same->owner != body->owner ||
+                    factsOf(other.first).sources == needs;
+           });
+  }
+
+  // What to write for such functions, if that helps the body that calls them.
+  std::optional<LifetimeSuggestion>
+  resultSuggestion(const Key &caller, const std::set<Key> &callees) {
+    const Trial trial = trialOf(resultsOf(callees));
+    std::vector<SuggestionTarget> targets;
+    for (const Key &callee : callees)
+      targets.push_back({*suggestionBody(callee), factsOf(callee).sources,
+                         &asked(trial, callee)});
+    SuggestedLifetimes result =
+        suggestLifetimes(hir, schemes, targets, reliancesOf(trial));
+    const bool written = result.text.none.empty();
+    if (written &&
+        (result.text.declarations.empty() || !helps(caller, callees, result)))
       return std::nullopt;
-    for (const auto &[other, report] : reports)
-      if (const auto same = suggestionBody(other);
-          same && same->owner == body->owner && factsOf(other).sources != needs)
-        return std::nullopt;
-    const Trial trial = trialOf(resultsOf({callee}));
-    SuggestedLifetimes result = suggestLifetimes(
-        hir, schemes, *body, needs, asked(trial, callee), reliancesOf(trial));
-    if (result.text.none.empty() && result.text.declarations.empty())
-      return std::nullopt;
-    result.text.callee = reports[callee].name;
-    return result;
+    for (const Key &callee : callees)
+      if (std::ranges::find(result.text.callees, reports[callee].name) ==
+          result.text.callees.end())
+        result.text.callees.push_back(reports[callee].name);
+    return std::move(result.text);
   }
 
   // A class of the result that declares all its lifetimes gets a name for each
@@ -1195,7 +1218,7 @@ private:
       else if (need.longer.kind == End::Result)
         results[key][need.longer.index].insert(need.shorter);
     const Trial trial = trialOf(std::move(results));
-    return suggestLifetimes(hir, schemes, body, needs, asked(trial, key),
+    return suggestLifetimes(hir, schemes, {{body, needs, &asked(trial, key)}},
                             reliancesOf(trial))
         .text;
   }
@@ -1231,15 +1254,24 @@ private:
         report.suggestion = ownSuggestion(key, *body, needs);
       if (report.suggestion && report.suggestion->none.empty())
         continue;
-      // The signature that is wrong can be that of a function it calls.
-      std::set<Key> seen;
+      // The signature that is wrong can be that of a function it calls, or
+      // of several together.
+      std::set<Key> seen, all;
       for (const Key &callee : blamed(key, seen))
-        if (auto written = resultSuggestion(callee)) {
-          const bool complete = written->text.none.empty();
-          if (complete && !helps(key, callee, *written))
-            continue;
-          if (complete || !report.suggestion)
-            report.suggestion = std::move(written->text);
+        if (promisesLess(callee))
+          all.insert(callee);
+      std::vector<std::set<Key>> choices;
+      if (!all.empty())
+        choices.push_back(all);
+      if (all.size() > 1)
+        for (const Key &callee : all)
+          choices.push_back({callee});
+      for (const std::set<Key> &callees : choices)
+        if (auto written = resultSuggestion(key, callees)) {
+          const bool complete = written->none.empty();
+          // What cannot be written is said of one function.
+          if (complete || (!report.suggestion && callees.size() == 1))
+            report.suggestion = std::move(written);
           if (complete)
             break;
         }
@@ -1561,9 +1593,10 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       for (const std::string &step : error.path)
         out << "    through " << step << '\n';
     }
-    if (body.suggestion && !body.suggestion->callee.empty())
-      out << "  the result of " << body.suggestion->callee
-          << " does not borrow what its signature says\n";
+    if (body.suggestion)
+      for (const std::string &callee : body.suggestion->callees)
+        out << "  the result of " << callee
+            << " does not borrow what its signature says\n";
     if (body.suggestion && !body.suggestion->none.empty())
       out << "  no signature is suggested: " << body.suggestion->none << '\n';
     else if (body.suggestion &&

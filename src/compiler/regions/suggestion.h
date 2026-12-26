@@ -70,17 +70,23 @@ struct SuggestedLifetimes {
   std::vector<SuggestedSignature> signatures;
 };
 
-// Names the lifetimes of `body` so that all its missing relations hold.
+// A body whose signature is wrong. `inferred` is what it asks of its callers
+// already.
+struct SuggestionTarget {
+  SuggestionBody body;
+  std::vector<SuggestionNeed> needs;
+  const InferredRelations *inferred = nullptr;
+};
+
+// Names the lifetimes of the targets so that all their missing relations hold.
 //
 // The answer is all that has to be written: the signature, and the classes
 // that hold a borrow without saying for how long. When a part of it cannot be
 // written that way, only the reason is returned, because half an answer leads
-// to the next error. `inferred` is what the body asks of its callers already.
+// to the next error.
 [[nodiscard]] SuggestedLifetimes
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
-                 const SuggestionBody &body,
-                 const std::vector<SuggestionNeed> &needs,
-                 const InferredRelations &inferred,
+                 const std::vector<SuggestionTarget> &targets,
                  const std::vector<SuggestionReliance> &reliances);
 
 } // namespace lang::regions
