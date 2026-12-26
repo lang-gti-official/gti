@@ -1862,6 +1862,26 @@
    "name": "i1565_alias_swaps_lifetimes_ok",
    "got": "reject",
    "report": "#1565"
+  },
+  {
+   "name": "i1568_result_through_interface_changed",
+   "got": "accept",
+   "report": "#1568"
+  },
+  {
+   "name": "i1568_result_through_interface_moved",
+   "got": "accept",
+   "report": "#1568"
+  },
+  {
+   "name": "i1571_view_from_list_element",
+   "got": "accept",
+   "report": "#1571"
+  },
+  {
+   "name": "i1571_view_from_list_function",
+   "got": "accept",
+   "report": "#1571"
   }
  ],
  "new": [

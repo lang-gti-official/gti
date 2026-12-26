@@ -6559,6 +6559,18 @@ def small_forms() -> tuple[Route, ...]:
         swapped = tuple(text.replace("Flip<a, b>(r, l)", "Flip<a, b>(l, r)").replace("l: r, r: l", "l, r") if wrong else text for text in flipped)
         routes.append(library_call(f"flipped_body_{'wrong' if wrong else 'right'}", swapped, ("std.utility",), wrong, "flipped_body_right", (
             f"{make[0]}\n  int n = flip(num, more).l;", f"{make[1]}\n  let n = *flip(&num, &more).l;"), "small_forms"))
+    # A payload with two references: which one a function returns. As a pattern the field was once lost.
+    for way, texts in {"direct": ("return x.$;", "x.$"), "local": ("int& r = x.$; return r;", "let r = x.$; r")}.items():
+        for wrong in (False, True):
+            inner = [text.replace("$", "r" if wrong else "l") for text in texts]
+            functions = tuple(held[i] + (
+                f"enum class Kind<lifetime a, lifetime b> {{ one(Both<a, b> x), two(Both<a, b> x) }};\nint&<a> pick<lifetime k, lifetime a, lifetime b>(Kind<a, b>&<k> kind) {{ "
+                f"switch (kind) {{ case Kind::one(auto& x): {{ {inner[0]} }} case Kind::two(auto& x): {{ {inner[0]} }} }} }}",
+                "enum Kind<'a, 'b> { One(Both<'a, 'b>), Two(Both<'a, 'b>) }\nfn pick<'k, 'a, 'b>(kind: &'k Kind<'a, 'b>) -> &'a i32 { "
+                f"match kind {{ Kind::One(x) => {{ {inner[1]} }} Kind::Two(x) => {{ {inner[1]} }} }} }}")[i] for i in (0, 1))
+            routes.append(library_call(f"payload_{way}_{'other' if wrong else 'named'}_field", functions, ("std.utility",), wrong, f"payload_{way}_named_field", (
+                f"{make[0]}\n  Kind<_, _> kind = Kind<_, _>::one(Both<_, _>(num, more));\n  int n = pick(kind);",
+                f"{make[1]}\n  let kind = Kind::One(Both {{ l: &num, r: &more }});\n  let n = *pick(&kind);"), "small_forms"))
     return tuple(routes)
 
 
