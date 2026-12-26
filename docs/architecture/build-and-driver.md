@@ -136,6 +136,8 @@ loan authority. Separate acquisition targets map private result copies and writa
 input slots to signature positions without changing ordinary lifetime inference.
 Origin queries distinguish ordinary caller sources from explicit ambient sources,
 retain widening through aliases, and leave missing source holdings unknown.
+Each reference-load prefix is resolved through its preceding hops, so an ambient
+carrier read is retained even when the final referent is caller-owned.
 Cleanup output acquisition still needs its receiver mapping.
 Missing identities, omitted bodies, unresolved callback inventories and output
 acquisition mappings leave the global row unknown. This includes global origins

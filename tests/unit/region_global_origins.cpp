@@ -179,6 +179,52 @@ GTI_UNIT_TEST(region_global_origins) {
   input.batches[0].holdings.push_back({staticRegion, {0, 2}, 1});
   if (bodyGlobalEffects(caller, input, types, hir).known)
     return 16;
+  // Loading through a local alias can read a reference stored in an ambient
+  // carrier even when the final referent belongs to the caller. Every hop's
+  // reference load needs its own prefix read, not only the first and last.
+  GeneratedBody hops;
+  hops.problem.regions = {
+      {.universal = true}, {}, {.universal = true}, {.universal = true}};
+  hops.problem.loans.push_back({1, 0, {7, {}}, false, false});
+  hops.globalSources.emplace(2, AmbientGlobalSource{{field, false}, 0});
+  hops.globalAccesses = {{1,
+                          {7,
+                           {{Projection::Kind::SharedReference, 0},
+                            fieldPart(3),
+                            {Projection::Kind::SharedReference, 0}}},
+                          AccessKind::Write,
+                          {{0, 2}, {2, 3}},
+                          {},
+                          12}};
+  Solution hopSolution;
+  hopSolution.batches = {{{2}, true, {{2, {0, 2}, 1}}},
+                         {{3}, true, {{3, {0, 2}, 1}}}};
+  auto carrier = field;
+  carrier.projections.push_back(
+      {RegionGlobalProjection::Kind::Field, "field3"});
+  auto hopEffects = bodyGlobalEffects(hops, hopSolution, types, hir);
+  if (!hopEffects.known || hopEffects.accesses.reads != std::vector{carrier} ||
+      !hopEffects.accesses.writes.empty())
+    return 21;
+  auto missingHop = hopSolution;
+  missingHop.batches.erase(missingHop.batches.begin());
+  if (bodyGlobalAccessOrigins(hops, missingHop, types, hir).known)
+    return 22;
+  hops.globalSources.at(2).origin.widened = true;
+  hopEffects = bodyGlobalEffects(hops, hopSolution, types, hir);
+  if (!hopEffects.known || hopEffects.accesses.reads != std::vector{field})
+    return 23;
+  auto unorderedHops = hops;
+  std::swap(unorderedHops.globalAccesses[0].references[0],
+            unorderedHops.globalAccesses[0].references[1]);
+  if (bodyGlobalAccessOrigins(unorderedHops, hopSolution, types, hir).known)
+    return 25;
+  hops.globalSources.clear();
+  hopEffects = bodyGlobalEffects(hops, hopSolution, types, hir);
+  if (!hopEffects.known || !hopEffects.accesses.reads.empty() ||
+      !hopEffects.accesses.writes.empty())
+    return 24;
+
   // Caller-origin holdings carry no ambient root.
   solution.batches[0].callers = true;
   effects = bodyGlobalEffects(body, solution, types, hir);

@@ -18,7 +18,7 @@ class Origins {
   std::set<LoanIndex> expanding;
 
   using Origin = GlobalOrigin;
-  using References = std::vector<std::pair<std::size_t, Region>>;
+  using References = std::span<const std::pair<std::size_t, Region>>;
 
   // Unknown array indexes include their whole containing array. Do not append
   // a suffix after widening, which would wrongly separate its elements.
@@ -56,7 +56,7 @@ class Origins {
     return result;
   }
 
-  std::vector<Origin> place(const Place &source, const References &references,
+  std::vector<Origin> place(const Place &source, References references,
                             Point at, std::optional<std::size_t> widenAt) {
     if (!references.empty()) {
       const auto [projection, region] = references.back();
@@ -167,11 +167,24 @@ public:
         result.accesses.push_back({access.at, access.instruction,
                                    std::move(origin), access.kind,
                                    access.through});
-      // Reading a reference in global storage also reads the reference itself.
-      if (!access.references.empty()) {
+      // Every reference load reads its stored value. A local first hop can
+      // reach an ambient carrier even when the final referent is caller-owned.
+      const References references = access.references;
+      for (std::size_t hop = 0; hop < references.size(); ++hop) {
+        const auto projection = references[hop].first;
+        if (projection >= access.place.projections.size() ||
+            (hop != 0 && references[hop - 1].first >= projection)) {
+          complete = false;
+          break;
+        }
+        // The common local-reference load has no ambient prefix to read.
+        if (hop == 0 && projection == 0 &&
+            !body.globalRoots.contains(access.place.root))
+          continue;
         Place prefix = access.place;
-        prefix.projections.resize(access.references.front().first);
-        for (auto &origin : place(prefix, {}, access.at, access.widenAt))
+        prefix.projections.resize(projection);
+        for (auto &origin :
+             place(prefix, references.first(hop), access.at, access.widenAt))
           result.accesses.push_back({access.at, access.instruction,
                                      std::move(origin), AccessKind::Read});
       }
