@@ -1,0 +1,12 @@
+// [[releases_memory_only]] goes once on a class or struct, like the other class attributes.
+[[releases_memory_only, releases_memory_only]] class Twice {};  //~ ERROR GTI-S2059 declared more than once
+[[releases_memory_only]] interface Shape {  //~ ERROR GTI-S2059 applies to classes and structs, not to interfaces
+  int32_t sides();
+};
+[[releases_memory_only]] union Either {  //~ ERROR GTI-S2066 Unions accept only
+  int32_t left;
+  float right;
+};
+[[releases_memory_only]] int32_t number() { return 1; }  //~ ERROR GTI-S2099 Unknown GTI function attribute
+
+int main() { return 0; }
