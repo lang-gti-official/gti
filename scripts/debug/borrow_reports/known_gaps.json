@@ -2878,11 +2878,6 @@
    "report": "starting a thread is not supported yet"
   },
   {
-   "name": "i1557_name_in_exit_callback",
-   "got": "wrong result",
-   "report": "#1557"
-  },
-  {
    "name": "i1557_literal_in_unjoined_thread_ok",
    "got": "unsupported",
    "report": "starting a thread is not supported yet"
