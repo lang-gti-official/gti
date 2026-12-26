@@ -2396,6 +2396,45 @@ int main() { return 0; }
                 {"v_res", accepted}});
 }
 
+// A generic function that calls a closure with two lifetimes. A closure that
+// keeps what it is given needs them to be one, and the shorter one ends first.
+GTI_UNIT_TEST(region_check_closure_called_twice) {
+  return check("a closure called twice", R"(
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int both<F>(mut F f, V<_> x) {
+  int a = f(x);
+  {
+    int k = 2;
+    int b = f(V(k));
+  }
+  return a;
+}
+int bothKept<F>(mut F f, V<_> x) {
+  int a = f(x);
+  {
+    int k = 2;
+    int b = f(V(k));
+  }
+  return a;
+}
+int reads(V<_> x) { return both([](V<_> v) -> int { return v.n; }, x); }
+int keeps(V<_> x) {
+  mut std::vector<V<_>> kept{};
+  int a = bothKept([mut &kept](V<_> v) -> int {
+    kept.push_back(v);
+    return v.n;
+  }, x);
+  return kept[1].n;
+}
+int main() { return 0; }
+)",
+               {{"reads", accepted},
+                {"both", accepted},
+                {"bothKept", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
+}
+
 // A callable that lives longer than what it is called with: right if each call
 // chooses the lifetime. If its type has one, its destructor could use that.
 GTI_UNIT_TEST(region_check_callable_before_owner) {
