@@ -8,16 +8,14 @@
 Each break drops one flow, inverts one rule or skips one step of the checker,
 its solver or its verifier. It works like region_scheme_breaks.py, which has
 the breaks of the lifetime schemes: one build holds all of them, and the
-sources are restored when that build ends.
+original sources stay unchanged.
 
 Run it after changing the checker. A break is done with the first unit case
 that catches it. The exit status is 1 when none does, unless the list below
-says why the two cannot be told apart yet.
+says why the two cannot be told apart yet. Use --strict for switch qualification.
 """
 
 import concurrent.futures
-import os
-import subprocess
 import sys
 import time
 
@@ -406,7 +404,7 @@ brk("a row says nothing about its signature's numbering", TYPES,
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,
     '          step.id != 0 && (step.kind', '          !BROKEN && step.id != 0 && (step.kind')
 brk('what a closure captured is looked for outside it', BODY,
-    'source && (!source->projections.empty() || source->capture != 0)', 'source && (!source->projections.empty() || (!BROKEN && source->capture != 0))')
+    'source && (!source->projections.empty() || isCaptured(*source))', 'source && (!source->projections.empty() || (!BROKEN && isCaptured(*source)))')
 brk('a captured variable without its closure is a variable of its own', BODY,
     '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
     unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
@@ -427,6 +425,9 @@ brk("a lifetime in a specialization's pattern is not the object's", TYPES,
     '      if (!substitution.regions.contains(region)) {',
     '      if (BROKEN || !substitution.regions.contains(region)) {')
 
+brk('nobody looks for a captured variable in its closure', BODY,
+    'return place.capture != 0; }', 'return !BROKEN && place.capture != 0; }')
+
 
 def broken_sources():
     texts = {}
@@ -444,15 +445,6 @@ def broken_sources():
     return {path: GUARDED + text for path, text in texts.items()}
 
 
-def fails(binary, case, number):
-    environment = dict(os.environ, GTI_REGION_BREAK=str(number))
-    try:
-        return subprocess.run([binary, "--test", case], cwd=ROOT, env=environment,
-                              capture_output=True, timeout=300).returncode != 0
-    except subprocess.TimeoutExpired:
-        return True
-
-
 order = []
 
 
@@ -461,13 +453,13 @@ def caught_by(binary, cases, number):
         # Without a break, all of them; the quickest are asked first later.
         def timed(case):
             start = time.monotonic()
-            return fails(binary, case, 0), time.monotonic() - start, case
+            return shared.fails(binary, case, 0, timeout=60), time.monotonic() - start, case
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             results = sorted(pool.map(timed, cases), key=lambda result: result[1])
-        order.extend(case for _, _, case in results)
+        order[:] = [case for _, _, case in results]
         return [case for failed, _, case in results if failed]
     for case in order:
-        if fails(binary, case, number):
+        if shared.fails(binary, case, number, timeout=60):
             return [case]
     name = breaks[number - 1][0]
     return [shared.NOTHING_YET + known[name]] if name in known else []

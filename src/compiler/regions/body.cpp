@@ -1199,7 +1199,7 @@ private:
     if (const MirLoan *loan = body.findLoan(operand.loan);
         operand.value == 0 && loan && loan->entry)
       if (const MirPlace *source = body.findPlace(loan->source);
-          source && source->capture != 0 &&
+          source && isCaptured(*source) &&
           resolve(loan->source).typed.type.kind == Kind::Reference)
         return std::nullopt;
     const std::uint32_t storage = operand.value != 0
@@ -1311,6 +1311,9 @@ private:
     unsupported("a receiver its scheme does not describe");
     return addStorage(Root::This, 0, place.type, false);
   }
+
+  // Such a place is found through the closure, and never by itself.
+  static bool isCaptured(const MirPlace &place) { return place.capture != 0; }
 
   std::uint32_t rootStorage(const MirPlace &place) {
     if (place.capture != 0) {
@@ -2008,7 +2011,7 @@ private:
       }
       if (loan && loan->entry)
         if (const MirPlace *source = body.findPlace(loan->source);
-            source && (!source->projections.empty() || source->capture != 0)) {
+            source && (!source->projections.empty() || isCaptured(*source))) {
           // A reference inside a parameter, such as an element of a pack, or
           // one that a closure captured.
           Resolved place = resolve(loan->source);
