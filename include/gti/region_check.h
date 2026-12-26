@@ -221,7 +221,7 @@ formatLinkedBodies(const FrontendResult &built,
 // check of the whole program.
 [[nodiscard]] bool regionRecordsRequested();
 // Part of those keys. Raise it with every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "1";
+inline constexpr std::string_view regionRulesVersion = "2";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

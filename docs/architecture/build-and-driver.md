@@ -96,6 +96,14 @@ Generic code that nothing instantiates has no body to judge. The report counts i
 as `uninstantiated`, and `all` names each one. Rust would judge it once for every
 use, so **a package that exports such code isn't proven by its own check**.
 
+In the separate comparison of recorded relations (`records`), a direct GTI
+call needs its body or a determined row matching the signature and all its
+positions. This includes fully written lifetimes and signatures with no
+lifetime positions. An empty set of relations can be a checked result.
+An absent or incompatible row leaves the call unproven. A conflict that holds
+for every possible callee still counts as a rejection. Foreign calls use
+their declared contracts, and virtual calls use the checked interface contract.
+
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 

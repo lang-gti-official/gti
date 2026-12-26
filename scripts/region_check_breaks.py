@@ -354,8 +354,9 @@ brk('only one variable of a scope ends with it', LOWERING,
 brk('a stored row relates nothing', BODY,
     '        recorded.insert_or_assign(key, std::move(*needs));',
     '        recorded.insert_or_assign(key, BROKEN ? RegionRelationPairs{} : std::move(*needs));')
-brk('a body without a usable row is taken for an accepted one', BODY,
-    '    if (!shape.canInfer() && !doubted)', '    if (BROKEN || (!shape.canInfer() && !doubted))')
+brk('a closed callee without a usable row is taken for an accepted one', BODY,
+    '    if (source && !callee.blocks.empty())',
+    '    if ((BROKEN && shape.unwritten.empty()) || (source && !callee.blocks.empty()))')
 brk('a body that was not accepted gets a row', CHECKED,
     '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
     '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')

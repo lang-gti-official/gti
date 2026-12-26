@@ -2962,8 +2962,8 @@ private:
     return result;
   }
 
-  // LC-10: without the callee's body, a relation that it needs and does not
-  // write is unknown, not absent.
+  // LC-10: even a signature with no lifetimes needs evidence that the
+  // omitted GTI body was checked. A foreign declaration stands for itself.
   void needBody(bool source, const MirBody &callee, const SignatureShape &shape,
                 std::pair<MirBodyKind, std::size_t> key) {
     if (source && !callee.blocks.empty())
@@ -2978,10 +2978,6 @@ private:
           recordedLending.insert(key);
         return;
       }
-    // An earlier build judged the body and did not accept it.
-    const bool doubted = row && shape.mayBeDoubted();
-    if (!shape.canInfer() && !doubted)
-      return;
     unsupported(std::string(missingCalleeBody));
     output.missingNeeds.insert_or_assign(key, shape.everyNeed());
   }
