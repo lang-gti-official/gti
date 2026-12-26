@@ -1,0 +1,74 @@
+// Recursion and lambdas whose stores settle as known keep working: ones that
+// store nothing or only read through a shared reference.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.string;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+interface Bin { int flush() mut; int peek(); };
+class Sink<lifetime a> : public Bin {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override { this.out.push_back(Guard<a>(this.s)); return 0; }
+  int peek() override { return 0; }
+};
+int rec(mut Bin& y, int n) { if (n == 0) { return y.flush(); } return rec(y, n - 1); }
+int other(mut Bin& y, int n);
+int mutual(mut Bin& y, int n) { if (n == 0) { return y.flush(); } return other(y, n - 1); }
+int other(mut Bin& y, int n) { return mutual(y, n); }
+int iife(mut Bin& y) { return [](mut Bin& z) -> int { return z.flush(); }(y); }
+int captured(mut Bin& y) { mut auto f = [mut &y]() -> int { return y.flush(); }; return f(); }
+struct Again { int k = 0; Again(mut Bin& y, int n) { mut int d = 0; if (n == 0) { d = y.flush(); } else { Again inner{y, n - 1}; } } };
+struct Field { mut Bin& y; Field(mut Bin& y) : y(y) { int d = this.y.flush(); } };
+struct Method { mut Bin& y; Method(mut Bin& y) : y(y) { int d = this.go(); } int go() mut { return this.y.flush(); } };
+struct Inner { mut Bin& y; Inner(mut Bin& y) : y(y) {} int fl() mut { return this.y.flush(); } };
+struct Nested { mut Inner i; Nested(mut Bin& y) : i(Inner(y)) { int d = this.i.y.flush(); } };
+struct Through { mut Inner i; Through(mut Bin& y) : i(Inner(y)) { int d = this.i.fl(); } };
+struct HasRef { mut Bin& y; HasRef(mut Bin& y) : y(y) {} };
+struct FromBase : public HasRef { FromBase(mut Bin& y) : HasRef(y) { int d = this.y.flush(); } };
+int build_field(mut Bin& y) { Field f{y}; return 0; }
+int peek_rec(Bin& y, int n) { if (n == 0) { return y.peek(); } return peek_rec(y, n - 1); }
+int ignore(Bin& y) { return [](Bin& z) -> int { return 0; }(y); }
+int count(mut int& n, int k) { if (k == 0) { return n; } n = n + 1; return count(n, k - 1); }
+int walk(mut Bin& y, int n) { if (n > 0) { return walk(y, n - 1); } return 0; }
+
+int read_recursive() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { Sink<_> b{out, xs[0u64]}; int d = peek_rec(b, 2); }
+  xs.clear();
+  return int(out.size());
+}
+int lambda_ignoring() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { Sink<_> b{out, xs[0u64]}; int d = ignore(b); }
+  xs.clear();
+  return int(out.size());
+}
+int recursive_counter() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { Sink<_> b{out, xs[0u64]}; mut int n = 0; int d = count(n, 3); }
+  xs.clear();
+  return int(out.size());
+}
+int recursive_walk() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { mut Sink<_> b{out, xs[0u64]}; int d = walk(b, 2); }
+  xs.clear();
+  return int(out.size());
+}
+int main() { return read_recursive() + lambda_ignoring() + recursive_counter() + recursive_walk(); }

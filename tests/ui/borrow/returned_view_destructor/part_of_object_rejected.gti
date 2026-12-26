@@ -1,0 +1,122 @@
+// A destructor can change what a part of its object borrows, though the part
+// itself has none. So a result in the region of such a part cannot leave the
+// function that destroys the whole object, however the part is reached.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class Plain<lifetime a> {
+public:
+  mut std::vector<int> &<a> owner;
+  Plain(mut std::vector<int> &<a> value) : owner(value) {}
+};
+
+// The destructor belongs to the object that holds the plain part.
+class Late<lifetime a> {
+public:
+  mut Plain<a> part;
+  Late(mut std::vector<int> &<a> value) : part(Plain<a>(value)) {}
+  ~Late() {
+    this.part.owner.clear();
+    this.part.owner.shrink_to_fit();
+  }
+};
+class Outer<lifetime a> {
+public:
+  mut Late<a> late;
+  Outer(mut std::vector<int> &<a> value) : late(Late<a>(value)) {}
+};
+class Base<lifetime a> {
+public:
+  mut Plain<a> part;
+  Base(mut std::vector<int> &<a> value) : part(Plain<a>(value)) {}
+};
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(mut std::vector<int> &<a> value) : Base<a>(value) {}
+  ~Derived() {
+    this.part.owner.clear();
+    this.part.owner.shrink_to_fit();
+  }
+};
+enum class Choice<lifetime a> { none, some(Late<a> value) };
+
+int &<a> first<lifetime a, lifetime b>(Plain<a> &<b> from) {
+  return from.owner[0u64];
+}
+
+int &<a> member<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Late<a> local = Late<a>(source);
+  return first(local.part);  //~ ERROR GTI-S2127
+}
+
+int &<a> two_levels<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Outer<a> local = Outer<a>(source);
+  return first(local.late.part);  //~ ERROR GTI-S2127
+}
+
+int &<a> through_local<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Late<a> local = Late<a>(source);
+  int &result = first(local.part);  //~ ERROR GTI-S2127
+  return result;
+}
+
+int &<a> reference_to_object<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Late<a> local = Late<a>(source);
+  Late<a> &object = local;
+  return first(object.part);  //~ ERROR GTI-S2127
+}
+
+int &<a> reference_to_part<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Late<a> local = Late<a>(source);
+  Plain<a> &part = local.part;
+  return first(part);  //~ ERROR GTI-S2127
+}
+
+int &<a> base<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Derived<a> local = Derived<a>(source);
+  return first(local.part);  //~ ERROR GTI-S2127
+}
+
+int &<a> base_reference<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Derived<a> local = Derived<a>(source);
+  Base<a> &object = local;
+  return first(object.part);  //~ ERROR GTI-S2127
+}
+
+int &<a> element<lifetime a>(mut std::vector<int> &<a> source) {
+  mut std::vector<Late<a>> all{};
+  all.push_back(Late<a>(source));
+  return first(all[0u64].part);  //~ ERROR GTI-S2127
+}
+
+int &<a> payload<lifetime a>(mut std::vector<int> &<a> source) {
+  mut Choice<a> choice = Choice<a>::some(Late<a>(source));
+  switch (choice) {
+  case Choice::some(auto &value):
+    return first(value.part);  //~ ERROR GTI-S2127
+  case Choice::none:
+    return source[0u64];
+  }
+}
+
+int &<a> by_value<lifetime a>(mut Late<a> local) {
+  return first(local.part);  //~ ERROR GTI-S2127
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(7);
+  mut int sum = 0;
+  sum += member(values);
+  sum += two_levels(values);
+  sum += through_local(values);
+  sum += reference_to_object(values);
+  sum += reference_to_part(values);
+  sum += base(values);
+  sum += base_reference(values);
+  sum += element(values);
+  sum += payload(values);
+  sum += by_value(Late<_>(values));
+  return sum;
+}

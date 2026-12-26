@@ -18,8 +18,8 @@ struct Wrap<lifetime a> {
 
 View<a> assigned<lifetime a>(int&<a> x, Wrap<a>& wrap) {
   mut View<_> view = View<_>(x);
-  view = View<_>(wrap.count);
-  return view;  //~ ERROR GTI-S2127
+  view = View<_>(wrap.count);  //~ ERROR GTI-S2127
+  return view;
 }
 
 int main() {
