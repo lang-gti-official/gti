@@ -69,6 +69,9 @@ struct LifetimeSuggestion {
   };
   // The one with the error first.
   std::vector<Declaration> declarations;
+  // Where the error is in a caller: the functions whose results are not
+  // written as their bodies make them.
+  std::vector<std::string> callees;
   // Set instead: why nothing is suggested.
   std::string none;
 };
@@ -87,8 +90,15 @@ struct WrittenSuggestion {
     std::size_t end = 0;
     std::string replacement;
   };
+  // The body still writes a lifetime that its result had before.
+  struct Use {
+    std::string source;
+    int line = 0;
+    std::string name;
+  };
   std::vector<Head> heads;
   std::vector<Edit> edits;
+  std::vector<Use> uses;
 };
 
 [[nodiscard]] std::optional<WrittenSuggestion>
@@ -204,9 +214,13 @@ private:
 // written-while-borrowed, borrowed-while-mutably-borrowed,
 // mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
 // relation-missing.
+//
+// `foreign` has the files that the program's author cannot change, so nothing
+// is written into them.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                   const SourceManager *sources = nullptr);
+                   const SourceManager *sources = nullptr,
+                   const std::set<std::string> &foreign = {});
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the

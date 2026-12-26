@@ -1,0 +1,7 @@
+// A text that its object does not own.
+export module fixed;
+export class Fixed {
+public:
+  Fixed() {}
+  std::string_view name() { return "fixed"; }
+};

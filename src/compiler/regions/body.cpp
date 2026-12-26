@@ -2917,8 +2917,10 @@ private:
                                      std::pair<MirBodyKind, std::size_t> callee,
                                      Point at) {
     std::vector<Region> positions;
-    for (std::size_t i = 0; i < shape.unwritten.size(); ++i)
+    for (std::size_t i = 0; i < shape.unwritten.size(); ++i) {
       positions.push_back(temporaryRegion());
+      output.callPositions.emplace(positions.back(), i);
+    }
     const auto region = [&](Region number) {
       return number == staticRegion ? staticRegion : positions[number - 1];
     };
@@ -3235,6 +3237,18 @@ private:
 
   void finishResult(const MirInstruction &instruction, const Typed &value,
                     Point at) {
+    const auto receive = [&](const Typed &into) {
+      if (into.regions.size() == value.regions.size())
+        for (std::size_t i = 0; i < into.regions.size(); ++i)
+          output.receivedSlots.emplace(
+              std::pair(instruction.id, into.regions[i]), i);
+    };
+    if (instruction.result)
+      receive(storages[valueStorage(*instruction.result)].typed);
+    if (instruction.destination)
+      receive(resolve(*instruction.destination).typed);
+    else if (instruction.successResultDestination)
+      receive(resolve(*instruction.successResultDestination).typed);
     defineResult(instruction, at, value, "the result of a call");
     if (!instruction.result)
       writeType(instruction, at, value);

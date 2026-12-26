@@ -18,12 +18,18 @@ using namespace lang;
 namespace {
 
 struct Checked {
+  bool checked = false;
   std::size_t rejected = 0;
   std::vector<std::string> heads;
+  // The lifetimes that a body still writes, with their lines.
+  std::string uses;
   // The program with everything written that was suggested.
   std::string corrected;
   std::string diagnostics;
   std::string none;
+  // The function that the caller's error comes from.
+  std::string callee;
+  std::string message;
 };
 
 Checked check(const std::string &source) {
@@ -57,13 +63,17 @@ Checked check(const std::string &source) {
     checked.diagnostics += "no program was checked\n";
     return checked;
   }
+  checked.checked = true;
   std::vector<WrittenSuggestion::Edit> edits;
   for (const RegionBodyReport &body : report->bodies) {
     if (body.verdict != RegionVerdict::Rejected)
       continue;
-    ++checked.rejected;
+    if (checked.rejected++ == 0 && !body.errors.empty())
+      checked.message = body.errors.front().message;
     if (!body.suggestion)
       continue;
+    for (const std::string &callee : body.suggestion->callees)
+      checked.callee += (checked.callee.empty() ? "" : " ") + callee;
     if (!body.suggestion->none.empty()) {
       checked.none = body.suggestion->none;
       continue;
@@ -75,6 +85,8 @@ Checked check(const std::string &source) {
     }
     for (const WrittenSuggestion::Head &head : written->heads)
       checked.heads.push_back(head.text);
+    for (const WrittenSuggestion::Use &use : written->uses)
+      checked.uses += use.name + ':' + std::to_string(use.line) + ' ';
     edits.insert(edits.end(), written->edits.begin(), written->edits.end());
   }
   std::ranges::sort(edits, std::ranges::greater{},
@@ -91,6 +103,15 @@ struct Case {
   std::vector<std::string> heads;
   // Why nothing can be suggested.
   std::string none = {};
+  std::string callee = {};
+  // What the first error says.
+  std::string message = {};
+  // What the body still writes. Then the program can still be rejected.
+  std::string uses = {};
+  // Where today's compiler stops after the check of the corrected program.
+  std::string stops = {};
+  // Another error stays, so the corrected program is rejected once more.
+  bool more = false;
 };
 
 const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
@@ -213,6 +234,290 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
            start,
        {},
        "the method consumes the object that its result borrows"},
+      {"a result whose class has two lifetimes, from one argument",
+       "class Ref<lifetime a> { int&<a> n; public: Ref(int&<a> n) : n(n) {} "
+       "};\n"
+       "[[unsafe_disjoint]] class Step<lifetime lease, lifetime owner> {\n"
+       "  mut Ref<lease>&<owner> from;\npublic:\n"
+       "  Step(mut Ref<lease>&<owner> from) : from(from) {}\n};\n"
+       "Step pass(Step x) { return std::move(x); }\n" +
+           start,
+       {"Step<a, b> pass<lifetime a, lifetime b>(Step<a, b> x)"},
+       {},
+       {},
+       "the signature does not say which lifetime of its parameters the "
+       "result has"},
+      {"a caller of a method whose result is a literal",
+       "class Fixed {\npublic:\n  Fixed() {}\n"
+       "  std::string_view name() { return \"fixed\"; }\n};\n"
+       "int main() { std::string_view name = Fixed().name();\n"
+       "  return int(name.size()); }\n",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
+      {"a caller that keeps what an ended object held",
+       "class Label {\n  std::string_view text;\npublic:\n"
+       "  Label(std::string_view text) : text(text) {}\n"
+       "  std::string_view read() { return this.text; }\n};\n"
+       "int main() { std::string_view kept = Label(\"a\").read();\n"
+       "  return int(kept.size()); }\n",
+       {"std::string_view<a> read()", "class Label<lifetime a>",
+        "std::string_view<a> text", "Label(std::string_view<a> text)"},
+       {},
+       "Label::read"},
+      {"a struct without a constructor, made from one of two arguments",
+       "class Text {\n  mut int size = 1;\npublic:\n  Text() {}\n"
+       "  std::string_view<this> view() { return \"a\"; }\n"
+       "  void clear() mut { this.size = 0; }\n};\n"
+       "struct Frame { int size; int& count; };\n"
+       "Frame get(std::string_view name, int& x) {\n"
+       "  Frame frame{.size = int(name.size()), .count = x};\n"
+       "  return frame;\n}\n"
+       "int main() { mut Text text{}; int x = 1;\n"
+       "  Frame frame = get(text.view(), x); text.clear();\n"
+       "  return frame.count - 1; }\n",
+       {"Frame<a> get<lifetime a>(std::string_view name, int&<a> x)",
+        "struct Frame<lifetime a>", "int&<a> count"},
+       {},
+       "get"},
+      {"a caller of a method that promises less on purpose",
+       "class Text {\n  mut int size = 1;\npublic:\n  Text() {}\n"
+       "  std::string_view<this> view() { return \"a\"; }\n"
+       "  void clear() mut { this.size = 0; }\n};\n"
+       "int main() { mut Text text{}; std::string_view view = text.view();\n"
+       "  text.clear(); return int(view.size()); }\n",
+       {}},
+      {"a caller that is wrong whatever the callee's signature says",
+       "class Part<lifetime v> {\n  int&<v> value;\npublic:\n"
+       "  Part(int&<v> value) : value(value) {}\n"
+       "  int read() { return this.value; }\n};\n"
+       "class Cursor<lifetime v> {\n  mut Part<v> part;\npublic:\n"
+       "  Cursor(int&<v> value) : part(Part<v>(value)) {}\n"
+       "  Part& get() { return this.part; }\n"
+       "  void step(int&<v> next) mut { this.part = Part<v>(next); }\n};\n"
+       "int main() { int x = 1; mut Cursor<_> cursor{x};\n"
+       "  auto& part = cursor.get(); cursor.step(x); return part.read(); }\n",
+       {}},
+      {"a caller of a method that stores the result of another",
+       "mut std::string_view kept = \"\";\n"
+       "void keep(std::string_view text) { kept = text; }\n"
+       "class Fixed {\npublic:\n  Fixed() {}\n"
+       "  std::string_view name() { return \"fixed\"; }\n"
+       "  void pass() { keep(this.name()); }\n};\n"
+       "int main() { Fixed().pass(); return 0; }\n",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
+      {"a caller of a method whose result is in an enum",
+       "enum Word { text(std::string_view value), none };\n"
+       "class Line {\n  Word word;\npublic:\n"
+       "  Line(std::string_view text) : word(Word::text(text)) {}\n"
+       "  Word copy() { return this.word; }\n};\n"
+       "int main() { Word word = Line(\"a\").copy();\n"
+       "  switch (word) { case Word::text(v): return int(v.size());\n"
+       "  case Word::none: return 0; } }\n",
+       {},
+       "an alias, a macro or a type's form hides where they belong",
+       "Line::copy"},
+      {"a caller through two methods, of which the first is right",
+       "class Fixed {\npublic:\n  Fixed() {}\n"
+       "  Fixed& self() { return this; }\n"
+       "  std::string_view name() { return \"fixed\"; }\n};\n"
+       "int main() { std::string_view name = Fixed().self().name();\n"
+       "  return int(name.size()); }\n",
+       {"std::string_view<static> name()"},
+       {},
+       "Fixed::name"},
+      {"methods that rely on what the callee's result was",
+       "import std.string;\nimport std.vector;\nimport std.utility;\n"
+       "mut int64_t dropped = 0;\n"
+       "struct Entry {\n  mut std::string_view text = \"literal\";\n"
+       "  Entry() = default;\n  ~Entry() { dropped = dropped + 1; }\n};\n"
+       "class Holder {\npublic:\n"
+       "  mut std::vector<Entry> data{};\n"
+       "  Holder() = default;\n"
+       "  std::vector<Entry> replace(std::vector<Entry> next) mut {\n"
+       "    auto previous = std::move(this.data);\n"
+       "    this.data = std::move(next); return std::move(previous); }\n"
+       "  void exchange(mut Holder& other) mut {\n"
+       "    auto previous = std::move(this.data);\n"
+       "    this.data = other.replace(std::move(previous)); }\n};\n"
+       "int main() { std::string owner{\"text\"}; mut Holder keep{};\n"
+       "  { mut Holder scratch{}; scratch.data.push_back(Entry());\n"
+       "    scratch.data[0u64].text = owner.view();\n"
+       "    keep.exchange(scratch); }\n"
+       "  return int(keep.data[0u64].text.size()) - 4; }\n",
+       {"struct Entry<lifetime a>", "mut std::string_view<a> text",
+        "class Holder<lifetime a>", "mut std::vector<Entry<a>> data",
+        "std::vector<Entry<a>> replace(std::vector<Entry<a>> next) mut",
+        "void exchange(mut Holder<a>& other) mut"},
+       {},
+       "Holder::replace",
+       {},
+       {},
+       "owner-dependent return is missing its escaping loan"}, // #1446
+      {"a method that relies on the old result of a wrong one",
+       "import std.string;\nclass Slot {\n"
+       "  mut std::string_view label;\npublic:\n"
+       "  Slot(std::string_view l) : label(l) {}\n"
+       "  std::string_view pick(std::string_view other) mut {\n"
+       "    if (other.size() == 0u64) { return this.label; }\n"
+       "    return other;\n  }\n"
+       "  void keep(mut Slot& other) mut { this.label = other.pick(\"\"); }\n"
+       "  int size() { return int(this.label.size()); }\n};\n"
+       "int main() { std::string owner{\"text\"}; mut Slot kept{\"\"};\n"
+       "  { mut Slot scratch{owner.view()}; kept.keep(scratch); }\n"
+       "  return kept.size() - 4; }\n",
+       {"class Slot<lifetime a>", "mut std::string_view<a> label",
+        "Slot(std::string_view<a> l)",
+        "std::string_view<a> pick(std::string_view<a> other) mut",
+        "void keep(mut Slot<a>& other) mut"}},
+      {"a caller of a function that passes on the result of a wrong one",
+       "import std.string;\nclass Token {\npublic:\n"
+       "  std::string_view text;\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view& ref() { return this.text; }\n"
+       "  std::string_view& alias() { return this.ref(); }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  { Token token = Token(\"a\"); kept = token.ref();\n"
+       "    std::println(kept); kept = token.alias(); }\n"
+       "  return int(kept.size()) - 1; }\n",
+       {}},
+      {"one of two errors at the same operation",
+       "import std.string;\nclass Token {\npublic:\n"
+       "  std::string_view text;\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view& ref() { return this.text; }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  { std::string owner{\"a\"}; Token token = Token(owner.view());\n"
+       "    kept = token.ref(); }\n"
+       "  return int(kept.size()) - 1; }\n",
+       {"class Token<lifetime a>", "std::string_view<a> text",
+        "Token(std::string_view<a> text)", "std::string_view<a>&<this> ref()"},
+       {},
+       "Token::ref",
+       {},
+       {},
+       {},
+       true},
+      {"a true and a wrong borrow of an object that ends",
+       "import std.string;\nclass Token {\n  std::string own{\"own\"};\n"
+       "  std::string_view text;\npublic:\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view ref() { return this.text; }\n"
+       "  std::string_view mine() { return this.own.view(); }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  mut std::string_view other = \"\";\n"
+       "  { Token token = Token(\"a\"); kept = token.ref();\n"
+       "    other = token.mine(); }\n"
+       "  return int(kept.size() - other.size()); }\n",
+       {"class Token<lifetime a>", "std::string_view<a> text",
+        "Token(std::string_view<a> text)", "std::string_view<a> ref()"},
+       {},
+       "Token::ref",
+       {},
+       {},
+       {},
+       true},
+      {"a caller whose error a better signature does not take away",
+       "import std.vector;\n"
+       "class Point { public: int y; Point(int y) : y(y) {} };\n"
+       "class Holder { public: Point& p; Holder(Point& p) : p(p) {} };\n"
+       "Point& get(Holder& s) { return s.p; }\n"
+       "void put(mut Holder& h, Holder src) { h = Holder(get(src)); }\n"
+       "int main() { mut std::vector<Point> owners{};\n"
+       "  owners.push_back(Point(0)); Point other{1}; mut Holder v{other};\n"
+       "  put(v, Holder(owners[0u64])); owners.push_back(Point(7));\n"
+       "  return v.p.y; }\n",
+       {"class Holder<lifetime a>", "public: Point&<a> p",
+        "Holder(Point&<a> p)", "Point&<a> get<lifetime a>(Holder<a>& s)"},
+       {},
+       "get",
+       {},
+       {},
+       {},
+       true},
+      {"two wrong signatures of which one is enough",
+       "import std.string;\nclass Fixed {\npublic:\n  Fixed() {}\n"
+       "  std::string_view name() { return \"a\"; }\n};\n"
+       "std::string_view other(std::string_view x) { return \"b\"; }\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  { Fixed fixed{}; kept = other(fixed.name()); }\n"
+       "  return int(kept.size()) - 1; }\n",
+       {"std::string_view<static> other(std::string_view x)"},
+       {},
+       "other"},
+      {"a caller of a function that has no body here",
+       "import std.string;\n"
+       "extern \"C\" { c_string relay(c_string input); }\n"
+       "int main() { mut std::string owner{\"some text\"};\n"
+       "  auto result = relay(owner.c_string()); owner.clear();\n"
+       "  return result == nullptr ? 1 : 0; }\n",
+       {}},
+      {"a caller that two signatures together make wrong",
+       "class Token {\npublic:\n  std::string_view text;\n"
+       "  Token(std::string_view text) : text(text) {}\n"
+       "  std::string_view& ref() { return this.text; }\n"
+       "  std::string_view& alias() { return this.text; }\n};\n"
+       "int main() { mut std::string_view kept = \"\";\n"
+       "  mut std::string_view other = \"\";\n"
+       "  { Token token = Token(\"a\"); kept = token.ref();\n"
+       "    other = token.alias(); }\n"
+       "  return int(kept.size() - other.size()); }\n",
+       {"class Token<lifetime a>", "std::string_view<a> text",
+        "Token(std::string_view<a> text)", "std::string_view<a>&<this> ref()",
+        "std::string_view<a>&<this> alias()"},
+       {},
+       "Token::ref Token::alias"},
+      {"a method that keeps a borrow of its argument itself",
+       "import std.string;\n"
+       "class Holder {\n  mut std::string own{\"own\"};\n"
+       "  mut std::string_view seen = \"\";\npublic:\n  Holder() {}\n"
+       "  std::string_view swap(std::string_view next) mut {\n"
+       "    std::string_view old = this.seen; this.seen = next; return old; }\n"
+       "  void look(Holder& other) mut { this.seen = other.own.view(); }\n};\n"
+       "int main() { std::string owner{\"text\"};\n"
+       "  mut std::string_view old = \"\";\n"
+       "  { mut Holder scratch{};\n"
+       "    std::string_view none = scratch.swap(owner.view());\n"
+       "    old = scratch.swap(\"\"); }\n"
+       "  return int(old.size()) - 4; }\n",
+       {"class Holder<lifetime a>", "mut std::string_view<a> seen",
+        "std::string_view<a> swap(std::string_view<a> next) mut",
+        "void look(Holder&<a> other) mut"},
+       {},
+       "Holder::swap"},
+      {"a signature with comments on several lines",
+       "import std.string;\n"
+       "std::string_view<a> /* the {text; */ pick\n"
+       "    // the lifetime <b>\n"
+       "    <lifetime a>(std::string& s, // first; it's not \"used\n"
+       "                 std::string_view<a> t, char c = '{', /* ) */\n"
+       "                 int n = 1) { return s.view(); }\n" +
+           start,
+       {"std::string_view<b> pick <lifetime a, lifetime b>(std::string&<b> s, "
+        "std::string_view<a> t, char c = '{', int n = 1)"}},
+      {"a body that writes the lifetime of its result",
+       "struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };\n"
+       "View<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y) {\n"
+       "  // View<a> here is no use\n"
+       "  return View<a>(y);\n}\n" +
+           start,
+       {"View<b> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y)"},
+       {},
+       {},
+       {},
+       "a:4 "},
+      {"a body that writes the lifetime for something else",
+       "struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };\n"
+       "View<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y) {\n"
+       "  View<a> other{x}; return View<_>(y);\n}\n" +
+           start,
+       {"View<b> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y)"},
+       {},
+       {},
+       {},
+       "a:3 "},
   };
   int failures = 0;
   for (const Case &item : cases) {
@@ -237,11 +542,20 @@ GTI_UNIT_TEST(region_suggestion_is_right) {
     }
     if (first.none != item.none)
       fail("another reason is given", first.none + '\n');
-    if (item.heads.empty())
+    if (!item.message.empty() && first.message != item.message)
+      fail("the error says something else", first.message + '\n');
+    if (first.callee != item.callee)
+      fail("another function is named", first.callee + '\n');
+    if (first.uses != item.uses)
+      fail("the body writes something else", first.uses + '\n');
+    if (item.heads.empty() || !item.uses.empty())
       continue;
     const Checked second = check(first.corrected);
-    if (!second.diagnostics.empty() || second.rejected != 0)
-      fail("the corrected program is still rejected",
+    if ((item.stops.empty()
+             ? !second.diagnostics.empty()
+             : !second.diagnostics.contains(item.stops) || !second.checked) ||
+        (second.rejected != 0) != item.more)
+      fail(item.more ? "nothing is left" : "the corrected program is rejected",
            first.corrected + second.diagnostics);
   }
   return failures;
