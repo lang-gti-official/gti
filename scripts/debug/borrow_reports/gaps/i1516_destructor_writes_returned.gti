@@ -1,0 +1,15 @@
+// #1516: The destructor writes through a mut reference that was already returned as read-only.
+class Late<lifetime a> {
+public:
+  mut int&<a> n;
+  Late(mut int&<a> n) : n(n) {}
+  ~Late() { this.n = 2; }
+};
+int&<a> escape<lifetime a>(mut int&<a> n) {
+  mut Late<_> late = Late<_>(n);
+  return late.n;
+}
+int main() {
+  mut int n = 1;
+  return escape(n) - 1;
+}

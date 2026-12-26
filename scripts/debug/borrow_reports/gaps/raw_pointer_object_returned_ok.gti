@@ -1,0 +1,15 @@
+// RFC 0021: The same with an owner that lives longer.
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+View<_> at(const View<_>* item) { unsafe { return View<_>((*item).value); } }
+int main() {
+  int first = 1;
+  int own = 2;
+  mut View<_> out = View<_>(first);
+  View<_> v = View<_>(own);
+  unsafe { out = at(&v); }
+  return out.value - 2;
+}

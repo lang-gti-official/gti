@@ -357,6 +357,8 @@ private:
       if (solved[l])
         continue;
       const Loan &loan = problem.loans[l];
+      if (loan.observe)
+        return fail("an observed borrow was not solved");
       if (loan.exclusive && accessed.contains(loan.place.root))
         return fail("an exclusive borrow was not solved");
       for (const std::uint32_t access : bodyEnds)
@@ -390,6 +392,10 @@ private:
       return fail("a batch is too large");
     for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
       const Region caller = batch.sources[bit];
+      if (problem.regions[caller].observe)
+        for (const Block &block : problem.blocks)
+          if ((heldAt(caller, block.first) >> bit & 1) == 0)
+            return fail("an observed caller source is not accounted for");
       for (const FlowIndex f : flowsFrom[caller])
         if ((heldAt(caller, problem.flows[f].at) >> bit & 1) == 0)
           return fail("a caller lifetime is not accounted for");
@@ -412,6 +418,8 @@ private:
       if (!problem.regions[caller].universal || solved[caller] ||
           caller == staticRegion)
         continue;
+      if (problem.regions[caller].observe)
+        return fail("an observed caller lifetime was not solved");
       std::set<Region> reached{caller};
       std::vector<Region> pending{caller};
       while (!pending.empty()) {

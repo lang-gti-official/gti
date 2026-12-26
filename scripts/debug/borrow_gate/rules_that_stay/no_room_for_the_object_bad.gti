@@ -1,0 +1,6 @@
+import std.polymorphic;
+interface Shape { int area(); };
+class Square : public Shape { public: Square() {} int area() override { return 4; } };
+int main() {
+  mut std::inline_polymorphic<Shape, 0, 8> s{}; return 0;
+}

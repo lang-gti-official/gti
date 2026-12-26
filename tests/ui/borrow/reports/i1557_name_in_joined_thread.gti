@@ -1,0 +1,41 @@
+// #1557: The same, and the thread names the global.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.atomic;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.thread;
+import std.vector;
+
+// A panic would only end the thread.
+extern "C" { void abort(); }
+
+std::vector<std::string> fill() {
+  mut std::vector<std::string> all{};
+  for (mut int i = 0; i < 1000000; ++i) {
+    all.push_back(std::string("a text that is too long to be kept inside the string itself"));
+  }
+  return all;
+}
+
+// Destroyed after `name`. That takes a while, so the thread has time to look.
+std::vector<std::string> many = fill();
+std::string name{"a text that is far too long to be kept inside the string itself"};
+std::atomic<bool> started{false};
+
+void watch() {
+  started.store(true);
+  for (mut int i = 0; i < 1000; ++i) {
+    if (name.size() != uint64_t(63)) {
+      abort();
+    }
+  }
+}
+
+int main() {
+  // Joined at the end of its scope.
+  std::thread run = std::thread::start([]() -> void { watch(); }).value();
+  return 0;
+}

@@ -66,6 +66,8 @@ bool isBuiltIn(TokenKind kind) {
   case TokenKind::NULLPTR_TYPE:
   case TokenKind::VOID:
   case TokenKind::AUTO:
+  // The bytes of a file, which are constants of the program.
+  case TokenKind::EMBED_BYTES:
     return true;
   default:
     return false;
@@ -166,6 +168,12 @@ struct WrittenTypes::Names {
     if (alone && scope.parameters.contains(last.lexeme))
       return std::nullopt;
     const Brings *known = find(last.lexeme, alone, scope);
+    // What the parser writes for an element of a `constexpr for`. It makes a
+    // new value of the element's type, and the sequence's type is judged where
+    // it is written.
+    if (!known && alone && last.generated &&
+        last.lexeme == "__constexpr_for_element")
+      return std::nullopt;
     if (!known ? alone && scope.patterns.contains(last.lexeme)
                : *known == Brings::Nothing ||
                      (*known == Brings::OwnersLifetime && ownerWritten))

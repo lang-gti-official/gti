@@ -1,0 +1,9 @@
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+concept observed<T> { typename element; int id(T source); };
+class H { public: H() {} };
+for concept observed<H> { using element = V<static>; int id(H source) { return 1; } };
+void take<T>(T x) {}
+T same<T>(T x) { return x; }
+void f<lifetime b>(V<b> y) { observed<H>::element q = y; }
+int main() { return 0; }

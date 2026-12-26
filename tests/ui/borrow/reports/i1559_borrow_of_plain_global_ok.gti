@@ -1,0 +1,25 @@
+// #1559: The borrowed global has no destructor.
+//@ check-pass
+import std.memory;
+import std.panic;
+import std.vector;
+
+class Late<lifetime a> {
+public:
+  int&<a> of;
+  mut std::unique_ptr<int> live = std::make_unique<int>(1);
+  Late(int&<a> of) : of(of) {}
+  Late(Late<a>&) = delete;
+  Late(Late<a>&&) = default;
+  ~Late() {
+    if (this.live && this.of != 41) { std::panic("a destroyed global is read"); }
+  }
+};
+
+mut std::vector<Late<static>> held{};
+int name = 41;
+
+int main() {
+  held.push_back(Late<static>(name));
+  return 0;
+}

@@ -1,0 +1,27 @@
+//@ execution-profile: concurrent
+import std.cstdio;
+import std.format;
+import std.mutex;
+
+void say(std::string_view text) {
+  std::println("{}", text);
+  [[discard]] std::try_flush_stdout();
+}
+
+void two(std::mutex<int32_t>& x, std::mutex<int32_t>& y) {
+  mut auto first = x.lock();
+  mut int32_t& p = first.get();
+  say("before");
+  mut auto second = y.lock();
+  mut int32_t& q = second.get();
+  q = 2;
+  p = 1;
+  say("after");
+}
+
+int main() {
+  std::mutex<int32_t> number{7};
+  std::mutex<int32_t> other{8};
+  two(number, other);
+  return 0;
+}

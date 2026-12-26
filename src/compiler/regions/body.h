@@ -44,15 +44,71 @@ needsInstruction(const MirConstructorInitializer &initializer) {
          !initializer.generatedDefault || !initializer.arguments.empty();
 }
 
+// Provenance retained by generation for ambient effects. References name the
+// same region graph the solver judges; no legacy MIR loan origin is consulted.
+struct GlobalObservation {
+  Point at = 0;
+  Place place;
+  AccessKind kind = AccessKind::Read;
+  std::vector<std::pair<std::size_t, Region>> references;
+  // The first overlapping union/payload selector, if any.
+  std::optional<std::size_t> widenAt;
+  MirInstructionId instruction = 0;
+  std::optional<LoanIndex> through;
+};
+
+// The exact fresh lifetimes of one invocation, shared with its ordinary
+// argument/result flows. A zero callee owner denotes an erased signature.
+// Converting a function is not an invocation and adds no entry here.
+struct CallSlots {
+  MirInstructionId instruction = 0;
+  Point at = 0;
+  CalleeKey callee;
+  std::vector<Region> regions;
+};
+
+struct GlobalOrigin {
+  RegionGlobalPlace place;
+  bool widened = false;
+  bool operator==(const GlobalOrigin &) const = default;
+};
+struct AmbientGlobalSource {
+  GlobalOrigin origin;
+  // The borrow whose source lifetime this represents, for exclusivity and
+  // diagnostics. Ambient sources are universal but never the static region.
+  LoanIndex loan = 0;
+};
+
 struct GeneratedBody {
   Problem problem;
+  std::map<std::uint32_t, SymbolId> globalRoots;
+  std::vector<GlobalObservation> globalAccesses;
+  std::vector<CallSlots> callSlots;
+  std::map<MirInstructionId, Point> instructionPoints;
+  std::map<Region, AmbientGlobalSource> globalSources;
+  // Canonical numeric places have no TypeTable selector identities. Preserve
+  // their original ambient provenance explicitly; never reconstruct a suffix.
+  std::map<LoanIndex, GlobalOrigin> canonicalGlobalLoans;
+  // Caller-visible acquisition targets, separate from lifetime inference.
+  // Private result copies map back to their original signature positions.
+  std::map<Region, std::set<std::pair<RegionGlobalOutput::Kind, std::size_t>>>
+      globalOutputSlots;
+  // Parallel to problem.loans; only the reference path is needed here.
+  std::vector<std::vector<std::pair<std::size_t, Region>>> loanReferences;
+  std::vector<std::optional<std::size_t>> loanWidenAt;
+
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;
+  // The names of the `thread_local` variables among the loans.
+  std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
   // All that a called function without its body could need, by function.
   InferredTable missingNeeds;
+  // The functions it calls or converts whose needs were not known. A function
+  // that is judged and needs nothing is among them.
+  std::set<CalleeKey> withoutNeeds;
   // The body's own signature: a caller lifetime for each position.
   const SignatureShape *signature = nullptr;
   // Position of each caller lifetime that has one.

@@ -1,0 +1,19 @@
+//@ execution-profile: concurrent
+import std.cstdio;
+import std.format;
+import std.mutex;
+
+void say(std::string_view text) {
+  std::println("{}", text);
+  [[discard]] std::try_flush_stdout();
+}
+
+int main() {
+  std::mutex<int32_t> number{7};
+  std::mutex<int32_t> other{8};
+  auto first = number.lock();
+  say("before");
+  auto second = number.lock();
+  say("after");
+  return 0;
+}

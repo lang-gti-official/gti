@@ -1,0 +1,6 @@
+import "m.gti";
+import std.vector;
+import "k.gti";
+
+void f<lifetime b>(V<b> y) { take<S>(y); }
+int main() { return 0; }

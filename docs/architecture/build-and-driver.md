@@ -74,6 +74,8 @@ bodies as the first.
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
+Those of the library are not: only `second` judges them, so a check of the
+library itself has to use it.
 Every other program gets a second analysis that uses nothing saved. The word
 `second` asks for that one everywhere, to compare the two:
 `scripts/debug/region_check_same_build.py --verdicts`.
@@ -90,8 +92,107 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
-A body that runs only while a constant is evaluated gets no verdict. The report
-names it under `constant only`.
+Generic code that nothing instantiates has no body to judge. The report counts it
+as `uninstantiated`, and `all` names each one. Rust would judge it once for every
+use, so **a package that exports such code isn't proven by its own check**.
+
+In the separate comparison of recorded relations (`records`), a direct GTI
+call needs its body or a determined row matching the signature and all its
+positions. This includes fully written lifetimes and signatures with no
+lifetime positions. An empty set of relations can be a checked result.
+An absent or incompatible row leaves the call unproven. A conflict that holds
+for every possible callee still counts as a rejection. Foreign calls use
+their declared contracts, and virtual calls use the checked interface contract.
+
+`RegionRelations` also has an independent global-effect row. Its canonical
+encoding distinguishes missing facts, a checked empty set, and conservative
+read-all/write-all effects. Stable storage projections, callback-family link
+obligations and global loan origins in result/mutable-input signature slots are
+preserved separately. Instantiating an origin requires an explicit slot mapping;
+a missing mapping cannot become an empty effect. An undetermined lifetime row
+cannot carry global facts that its encoding would discard. An older relation row
+without global facts remains missing, even for a closed signature. Symbolic native
+and function-pointer dependencies survive even when a body has no local global
+loan. Foreign-wide effects remain separate from accesses to GTI-owned storage;
+checking them needs a validated storage-domain inventory. Unresolved family
+markers or output acquisitions prevent family discharge. The `G3`
+encoding preserves whether an output origin is precise or was widened to a
+containing prefix. Projection and slot remapping preserve that distinction;
+reborrowing from a widened origin cannot append a narrower suffix. Earlier `G1`
+and `G2` records are rejected because they lack widening or family/domain facts.
+
+The opt-in check collects direct ambient accesses from its generated places and
+solved loan holdings. Declaration metadata supplies mutability and thread-local
+status; a body that only reads a declaration does not make it immutable. Dynamic
+indexes and overlapping union/payload selectors widen before persistence.
+Read-only global loans and relevant caller lifetimes are propagated for origin
+observation even when no access can conflict, and the independent solution
+verifier requires their holdings, including a caller source with no flow edges.
+Type-derived destructor writer paths widen their synthesized suffix because it
+does not carry overlapping-storage provenance.
+A separate invocation graph reaches a fixed point over actual calls, construction,
+cleanup and reached initializers. Merely converting a function is not an invocation:
+sealed intrinsic definitions keep stateless pointer formation free of runtime
+access effects. A scalar defined-failure detector does not itself read or write
+ambient storage: the graph visits its explicit failure successor and cleanup.
+Hosted containment ends the invocation after cleanup, without resuming its normal
+continuation; the current embedding backend admits only infallible closures.
+Opaque runtime, unknown-memory and user-code operations remain conservative.
+Place-bearing intrinsic operations retain their previous failure barrier until
+holder-access coverage is established even with missing intrinsic scheme facts.
+Each signature instantiation retains the same fresh slot mapping
+used by its ordinary argument/result flows, including separate maps for repeated
+calls of one callee. Generated provenance retains instruction points and access
+loan authority. Separate acquisition targets map private result copies and writable
+input slots to signature positions without changing ordinary lifetime inference.
+Origin queries distinguish ordinary caller sources from explicit ambient sources,
+retain widening through aliases, and leave missing source holdings unknown.
+Each reference-load prefix is resolved through its preceding hops, so an ambient
+carrier read is retained even when the final referent is caller-owned.
+Canonical ambient-place interning uses fresh solver roots and widens mixed
+selector kinds at their common prefix. It preserves disjoint outer fields, storage
+roots and constant indices; ordinary reference flows retain the original loans.
+The constraint helper interns direct ambient loans/accesses and known invocation
+accesses as one set, preserving original origins separately from numeric selectors.
+It gives mutable, thread-local and foreign loans distinct nonstatic source
+lifetimes, leaves ordinary alias authority intact, and rejects incomplete facts
+before mutation. Its independent solver checks cover disjoint targets, escapes
+and exact activation authority. The opt-in program check refreshes the ambient
+closure after lifetime inference settles, then revisits ambient borrowers and
+any lifetime callers affected by their new requirements. Ordinary non-global
+bodies do not get an extra solve. If an ambient proof revokes a propagated
+lifetime need or lending fact, its recursive component remains unproven and the
+analysis restarts with entirely fresh derived tables. The blocked set grows
+monotonically, so direct, mutual and transitive-effect cycles cannot oscillate;
+provisional relations cannot survive into caller errors or persisted proofs.
+Complete local and invocation facts plus a
+verified augmented solution discharge the mutable-global guard.
+Cleanup output acquisition still needs its receiver mapping.
+Missing identities, omitted bodies, unresolved callback inventories and output
+acquisition mappings leave the global row unknown. This includes global origins
+reaching private result-lifetime copies or unnamed caller-owned regions, not only
+numbered input positions. Runtime and virtual effects
+retain conservative reads and writes. A virtual call with a borrowed result or
+writable lifetime input also needs an acquisition contract, including a readonly
+receiver with noncovariant inner storage; read/write-all alone
+leaves its row unknown. Direct and transitive known accesses now constrain
+mutable namespace, static-field and thread-local borrows at actual invocation
+points. Mutable global receivers use the same two-phase reservation and exclusive
+activation as local receivers, including the exact reserved loan authority.
+Linked callback obligations and output acquisitions remain incomplete;
+those bodies retain the conservative guard rather than an empty effect.
+
+Only a successful build with `records` (optionally `all`) can save the
+observed rows. Each row requires a unique match in both programs and an
+accepted verdict with a verified solution. An ambiguous instance stays
+unproven even if another body with the same name passed.
+A cancelled build, suppressed diagnostics, an inspection gap
+or an error disqualifies the result. `second`, `beside-errors` and
+`past-refusals` can still print observations. Their comparison builds use a
+separate cache key and never publish rows from the diagnostic analysis.
+
+A body that runs only while a constant is evaluated is judged like every other.
+If it has no MIR, the report counts it as unsupported.
 
 ## Target Boundaries
 

@@ -1,0 +1,785 @@
+#include "globals.h"
+#include "../mir_invocation_queries.h"
+
+#include "gti/hir.h"
+
+#include <algorithm>
+#include <limits>
+#include <set>
+#include <stdexcept>
+
+namespace lang::regions {
+std::optional<std::vector<Place>>
+internGlobalPlaces(std::span<const RegionGlobalPlace> places,
+                   std::uint32_t firstRoot) {
+  using Kind = RegionGlobalProjection::Kind;
+  std::map<std::string, std::uint32_t> roots;
+  std::map<RegionGlobalProjection, std::uint64_t> selectors;
+  std::map<RegionGlobalPlace, std::set<Kind>> kinds;
+  try {
+    for (const auto &place : places) {
+      (void)projectRegionGlobalOutput(
+          {RegionGlobalOutput::Kind::Result, 0, place, false, false}, {});
+      roots.emplace(place.storage, 0);
+      RegionGlobalPlace prefix{place.storage, {}};
+      for (const auto &part : place.projections) {
+        kinds[prefix].insert(part.kind);
+        selectors.emplace(part, 0);
+        prefix.projections.push_back(part);
+      }
+    }
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+  if (!roots.empty() &&
+      roots.size() - 1 > std::numeric_limits<std::uint32_t>::max() - firstRoot)
+    return std::nullopt;
+  std::uint64_t next = firstRoot;
+  for (auto &[identity, root] : roots)
+    root = static_cast<std::uint32_t>(next++);
+  next = 0;
+  for (auto &[identity, selector] : selectors)
+    selector = next++;
+  std::vector<Place> result;
+  result.reserve(places.size());
+  for (const auto &place : places) {
+    Place value{roots.at(place.storage), {}};
+    RegionGlobalPlace prefix{place.storage, {}};
+    for (const auto &part : place.projections) {
+      if (kinds.at(prefix).size() != 1)
+        break;
+      value.projections.push_back({part.kind == Kind::Owner
+                                       ? Projection::Kind::Owner
+                                       : Projection::Kind::Part,
+                                   selectors.at(part)});
+      prefix.projections.push_back(part);
+    }
+    result.push_back(std::move(value));
+  }
+  return result;
+}
+
+namespace {
+class Origins {
+  const GeneratedBody &body;
+  const Solution &solution;
+  TypeTable &types;
+  const HirProgram &hir;
+  bool complete = true;
+  std::set<LoanIndex> expanding;
+
+  using Origin = GlobalOrigin;
+  using References = std::span<const std::pair<std::size_t, Region>>;
+
+  // Unknown array indexes include their whole containing array. Do not append
+  // a suffix after widening, which would wrongly separate its elements.
+  bool append(Origin &target, const std::vector<Projection> &path,
+              std::size_t begin, std::size_t end,
+              std::optional<std::size_t> widenAt) {
+    if (target.widened)
+      return true;
+    for (std::size_t i = begin; i < end; ++i) {
+      if (path[i].kind == Projection::Kind::Element || widenAt == i) {
+        target.widened = true;
+        return true;
+      }
+      auto projection = types.globalProjection(path[i]);
+      if (!projection) {
+        complete = false;
+        return false;
+      }
+      target.place.projections.push_back(std::move(*projection));
+    }
+    return true;
+  }
+
+  std::vector<Origin> loan(LoanIndex index) {
+    if (index >= body.problem.loans.size() ||
+        index >= body.loanReferences.size() ||
+        index >= body.loanWidenAt.size() || !expanding.insert(index).second) {
+      complete = false;
+      return {};
+    }
+    if (const auto canonical = body.canonicalGlobalLoans.find(index);
+        canonical != body.canonicalGlobalLoans.end()) {
+      expanding.erase(index);
+      return {canonical->second};
+    }
+    const auto &source = body.problem.loans[index];
+    auto result = place(source.place, body.loanReferences[index], source.issued,
+                        body.loanWidenAt[index]);
+    expanding.erase(index);
+    return result;
+  }
+
+  std::vector<Origin> place(const Place &source, References references,
+                            Point at, std::optional<std::size_t> widenAt) {
+    if (!references.empty()) {
+      const auto [projection, region] = references.back();
+      if (projection >= source.projections.size()) {
+        complete = false;
+        return {};
+      }
+      std::vector<Origin> result;
+      bool found = false;
+      for (const Batch &batch : solution.batches)
+        for (const Holding &holding : batch.holdings) {
+          if (holding.region != region || at < holding.range.first ||
+              at > holding.range.last)
+            continue;
+          for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
+            if (!(holding.loans & (std::uint64_t{1} << bit)))
+              continue;
+            found = true;
+            // An input's referent is the caller's obligation, not an ambient
+            // global effect. A global loan that also reaches it is separate.
+            if (batch.callers) {
+              if (const auto global =
+                      body.globalSources.find(batch.sources[bit]);
+                  global != body.globalSources.end()) {
+                auto origin = global->second.origin;
+                if (append(origin, source.projections, projection + 1,
+                           source.projections.size(), widenAt))
+                  result.push_back(std::move(origin));
+              }
+              continue;
+            }
+            for (auto origin : loan(batch.sources[bit]))
+              if (append(origin, source.projections, projection + 1,
+                         source.projections.size(), widenAt))
+                result.push_back(std::move(origin));
+          }
+        }
+      // A caller region can have no loan batch when no value has reached it.
+      // Static, unlike an ordinary caller lifetime, may hide a global origin.
+      if (!found &&
+          (region == staticRegion || body.globalSources.contains(region) ||
+           region >= body.problem.regions.size() ||
+           !body.problem.regions[region].universal))
+        complete = false;
+      return result;
+    }
+    if (std::ranges::any_of(source.projections, [](const Projection &p) {
+          return p.kind == Projection::Kind::SharedReference ||
+                 p.kind == Projection::Kind::MutableReference ||
+                 p.kind == Projection::Kind::Raw;
+        })) {
+      complete = false;
+      return {};
+    }
+    const auto root = body.globalRoots.find(source.root);
+    if (root == body.globalRoots.end())
+      return {};
+    const auto &declaration = types.globalStorage(root->second, hir);
+    if (!declaration || declaration->identity.empty()) {
+      complete = false;
+      return {};
+    }
+    Origin result{{declaration->identity, {}}, false};
+    if (!append(result, source.projections, 0, source.projections.size(),
+                widenAt))
+      return {};
+    return {std::move(result)};
+  }
+
+public:
+  Origins(const GeneratedBody &body, const Solution &solution, TypeTable &types,
+          const HirProgram &hir)
+      : body(body), solution(solution), types(types), hir(hir) {
+    for (const auto &[index, origin] : body.canonicalGlobalLoans) {
+      (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                       origin.place, false, origin.widened},
+                                      {});
+      if (index >= body.problem.loans.size())
+        complete = false;
+    }
+    for (const auto &[region, source] : body.globalSources) {
+      (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                       source.origin.place, false,
+                                       source.origin.widened},
+                                      {});
+      if (region == staticRegion || region >= body.problem.regions.size() ||
+          !body.problem.regions[region].universal ||
+          source.loan >= body.problem.loans.size())
+        complete = false;
+    }
+  }
+
+  GlobalLoanOrigins loanSources() {
+    GlobalLoanOrigins result{.known = true};
+    for (LoanIndex index = 0; index < body.problem.loans.size(); ++index) {
+      auto origins = loan(index);
+      // Validate the same persisted identities and path bounds before these
+      // facts can be used to construct an augmented borrow problem.
+      for (const auto &origin : origins)
+        (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                         origin.place, false, origin.widened},
+                                        {});
+      result.loans.push_back(std::move(origins));
+    }
+    return complete ? std::move(result) : GlobalLoanOrigins{};
+  }
+
+  GlobalAccessOrigins accessSources() {
+    GlobalAccessOrigins result{.known = true};
+    for (const GlobalObservation &access : body.globalAccesses) {
+      if (access.kind == AccessKind::EndBody)
+        continue;
+      for (auto &origin :
+           place(access.place, access.references, access.at, access.widenAt))
+        result.accesses.push_back(
+            {access.at, access.instruction, std::move(origin), access.kind,
+             access.through,
+             access.references.empty() &&
+                 body.globalRoots.contains(access.place.root)});
+      // Every reference load reads its stored value. A local first hop can
+      // reach an ambient carrier even when the final referent is caller-owned.
+      const References references = access.references;
+      for (std::size_t hop = 0; hop < references.size(); ++hop) {
+        const auto projection = references[hop].first;
+        if (projection >= access.place.projections.size() ||
+            (hop != 0 && references[hop - 1].first >= projection)) {
+          complete = false;
+          break;
+        }
+        // The common local-reference load has no ambient prefix to read.
+        if (hop == 0 && projection == 0 &&
+            !body.globalRoots.contains(access.place.root))
+          continue;
+        Place prefix = access.place;
+        prefix.projections.resize(projection);
+        for (auto &origin :
+             place(prefix, references.first(hop), access.at, access.widenAt))
+          result.accesses.push_back(
+              {access.at, access.instruction, std::move(origin),
+               AccessKind::Read, std::nullopt,
+               hop == 0 && body.globalRoots.contains(prefix.root)});
+      }
+    }
+    for (const auto &access : result.accesses)
+      (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
+                                       access.origin.place, false,
+                                       access.origin.widened},
+                                      {});
+    return complete ? std::move(result) : GlobalAccessOrigins{};
+  }
+
+  RegionGlobalEffects run() {
+    RegionGlobalEffects result{.known = true};
+    const auto observed = accessSources();
+    if (!observed.known)
+      return {};
+    for (const auto &access : observed.accesses) {
+      auto &dest = access.kind == AccessKind::Read ? result.accesses.reads
+                                                   : result.accesses.writes;
+      dest.push_back(access.origin.place);
+    }
+    // Global-origin outputs need a call-site acquisition contract. Until that
+    // mapping is emitted, the row is incomplete rather than claiming that a
+    // lifetime-only signature proves the returned reference.
+    for (const Batch &batch : solution.batches) {
+      if (batch.callers && body.globalSources.empty())
+        continue;
+      for (const Holding &holding : batch.holdings) {
+        // Result lifetimes have private universal copies that are absent
+        // from positionOf. Receiver/constructor lifetimes can be unnamed too.
+        // Any global origin reaching the caller needs an acquisition contract.
+        if (holding.region >= body.problem.regions.size() ||
+            !body.problem.regions[holding.region].universal ||
+            body.globalSources.contains(holding.region))
+          continue;
+        for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
+          if (!(holding.loans & (std::uint64_t{1} << bit)))
+            continue;
+          if (batch.callers) {
+            if (body.globalSources.contains(batch.sources[bit]))
+              complete = false;
+          } else if (!loan(batch.sources[bit]).empty())
+            complete = false;
+        }
+      }
+    }
+    if (!complete)
+      return {};
+    return decodeRegionGlobalEffects(encodeRegionGlobalEffects(result));
+  }
+};
+} // namespace
+
+GlobalLoanOrigins bodyGlobalLoanOrigins(const GeneratedBody &body,
+                                        const Solution &solution,
+                                        TypeTable &types,
+                                        const HirProgram &hir) {
+  try {
+    return Origins(body, solution, types, hir).loanSources();
+  } catch (const std::invalid_argument &) {
+    return {};
+  }
+}
+
+GlobalAccessOrigins bodyGlobalAccessOrigins(const GeneratedBody &body,
+                                            const Solution &solution,
+                                            TypeTable &types,
+                                            const HirProgram &hir) {
+  try {
+    return Origins(body, solution, types, hir).accessSources();
+  } catch (const std::invalid_argument &) {
+    return {};
+  }
+}
+
+RegionGlobalEffects bodyGlobalEffects(const GeneratedBody &body,
+                                      const Solution &solution,
+                                      TypeTable &types, const HirProgram &hir) {
+  try {
+    return Origins(body, solution, types, hir).run();
+  } catch (const std::invalid_argument &) {
+    // A source program beyond the representable fact bounds is not a proof.
+    return {};
+  }
+}
+bool constrainGlobalBody(
+    GeneratedBody &body, const Solution &solution,
+    const std::map<MirInstructionId, RegionGlobalEffects> &calls,
+    TypeTable &types, const HirProgram &hir) {
+  if (verifySolution(body.problem, solution) ||
+      body.loans.size() != body.problem.loans.size() ||
+      body.accesses.size() != body.problem.accesses.size() ||
+      body.flows.size() != body.problem.flows.size() ||
+      !body.globalSources.empty() || !body.canonicalGlobalLoans.empty())
+    return false; // Rebuild all derived identities from a fresh generated body.
+  const auto loans = bodyGlobalLoanOrigins(body, solution, types, hir);
+  const auto accesses = bodyGlobalAccessOrigins(body, solution, types, hir);
+  if (!loans.known || !accesses.known)
+    return false;
+  struct Borrow {
+    LoanIndex index;
+    std::size_t place;
+    GlobalOrigin origin;
+    RegionStorageDeclaration declaration;
+  };
+  struct AddedAccess {
+    Point at;
+    std::size_t place;
+    AccessKind kind;
+    std::optional<LoanIndex> through;
+    MirInstructionId instruction;
+    std::string_view what;
+  };
+  std::vector<RegionGlobalPlace> places;
+  std::vector<Borrow> borrows;
+  std::vector<AddedAccess> added;
+  const auto addPlace = [&](const RegionGlobalPlace &place) {
+    places.push_back(place);
+    return places.size() - 1;
+  };
+  for (LoanIndex i = 0; i < body.problem.loans.size(); ++i) {
+    const auto &loan = body.problem.loans[i];
+    const auto root = body.globalRoots.find(loan.place.root);
+    if (root == body.globalRoots.end() || !body.loanReferences[i].empty())
+      continue;
+    const auto &declaration = types.globalStorage(root->second, hir);
+    if (!declaration || loans.loans[i].size() != 1)
+      return false;
+    const auto &origin = loans.loans[i].front();
+    borrows.push_back({i, addPlace(origin.place), origin, *declaration});
+  }
+  for (const auto &access : accesses.accesses)
+    if (access.direct) {
+      if (access.through && *access.through >= body.problem.loans.size())
+        return false;
+      added.push_back({access.at, addPlace(access.origin.place), access.kind,
+                       access.through, access.instruction,
+                       "an access to global storage"});
+    }
+  for (const auto &[instruction, effects] : calls) {
+    const auto point = body.instructionPoints.find(instruction);
+    if (point == body.instructionPoints.end() || !effects.known ||
+        !effects.outputs.empty() || !effects.obligations.empty() ||
+        effects.invokesNativeCallbacks || effects.invokesFunctionPointers)
+      return false;
+    const auto add = [&](const RegionGlobalPlace &place, AccessKind kind) {
+      added.push_back({point->second, addPlace(place), kind, std::nullopt,
+                       instruction,
+                       "a called body's access to global storage"});
+    };
+    for (const auto &place : effects.accesses.reads)
+      add(place, AccessKind::Read);
+    for (const auto &place : effects.accesses.writes)
+      add(place, AccessKind::Write);
+    for (const auto &borrow : borrows) {
+      const bool foreign = borrow.declaration.foreignStorage;
+      const RegionGlobalPlace root{borrow.origin.place.storage, {}};
+      if (effects.accesses.readsAll ||
+          (foreign && effects.accesses.readsForeign))
+        add(root, AccessKind::Read);
+      if (effects.accesses.writesAll ||
+          (foreign && effects.accesses.writesForeign))
+        add(root, AccessKind::Write);
+    }
+  }
+  std::uint32_t lastRoot = 0;
+  for (const auto &loan : body.problem.loans)
+    lastRoot = std::max(lastRoot, loan.place.root);
+  for (const auto &access : body.problem.accesses)
+    lastRoot = std::max(lastRoot, access.place.root);
+  for (const auto &[root, symbol] : body.globalRoots)
+    lastRoot = std::max(lastRoot, root);
+  for (const auto &access : body.globalAccesses)
+    lastRoot = std::max(lastRoot, access.place.root);
+  if (lastRoot == std::numeric_limits<std::uint32_t>::max())
+    return false;
+  const auto interned = internGlobalPlaces(places, lastRoot + 1);
+  if (!interned ||
+      body.problem.regions.size() > std::numeric_limits<Region>::max() ||
+      borrows.size() >
+          std::numeric_limits<Region>::max() - body.problem.regions.size())
+    return false;
+  // Nothing mutates the body before all provenance and invocation facts pass.
+  for (const auto &borrow : borrows) {
+    auto &loan = body.problem.loans[borrow.index];
+    loan.place = (*interned)[borrow.place];
+    body.canonicalGlobalLoans.emplace(borrow.index, borrow.origin);
+    if (borrow.declaration.mutableStorage || borrow.declaration.threadLocal ||
+        borrow.declaration.foreignStorage) {
+      const Region source = static_cast<Region>(body.problem.regions.size());
+      body.problem.regions.push_back({.universal = true, .observe = true});
+      body.globalSources.emplace(
+          source, AmbientGlobalSource{borrow.origin, borrow.index});
+      body.problem.flows.push_back({loan.issued, source, loan.region});
+      body.flows.push_back(
+          {body.loans[borrow.index], "a global borrow's source"});
+    }
+  }
+  for (const auto &access : added) {
+    body.problem.accesses.push_back(
+        {access.at, (*interned)[access.place], access.kind, access.through});
+    body.accesses.push_back({access.instruction, access.what});
+  }
+  return true;
+}
+
+namespace {
+bool emptyGlobalBody(const HirProgram &hir, const MirProgram &program,
+                     MirBodyAddress address, const MirBody &body) {
+  if (std::ranges::find(program.incompleteBodies(), address) !=
+          program.incompleteBodies().end() ||
+      body.instructionCount() != 0 ||
+      std::ranges::any_of(body.blocks, [](const auto &block) {
+        return block.terminator.value.has_value();
+      }))
+    return false;
+  const auto defined = [](const auto *instance, const auto *source) {
+    return instance && instance->definitionKind == MirDefinitionKind::Source &&
+           source && !source->bodyOmitted;
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return defined(program.findFunctionInstance(address.owner),
+                   hir.findFunctionInstance(address.owner));
+  case MirBodyKind::Constructor: {
+    const auto *constructor = program.findConstructorInstance(address.owner);
+    return defined(constructor, hir.findConstructorInstance(address.owner)) &&
+           std::ranges::none_of(constructor->initializers, needsInstruction);
+  }
+  case MirBodyKind::Destructor:
+    return defined(program.findDestructorInstance(address.owner),
+                   hir.findDestructorInstance(address.owner));
+  case MirBodyKind::HostedStartup:
+    return false;
+  default:
+    return true;
+  }
+}
+
+void mergeAccesses(RegionGlobalAccesses &into,
+                   const RegionGlobalAccesses &from) {
+  into.readsAll |= from.readsAll;
+  into.writesAll |= from.writesAll;
+  into.readsForeign |= from.readsForeign;
+  into.writesForeign |= from.writesForeign;
+  into.reads.insert(into.reads.end(), from.reads.begin(), from.reads.end());
+  into.writes.insert(into.writes.end(), from.writes.begin(), from.writes.end());
+}
+
+// Read/write-all bounds what a call accesses, but does not say where a
+// borrowed result or a lifetime written through an input comes from.
+bool unknownGlobalAcquisition(const MirFunctionInstance *function,
+                              const MirProgram &program, TypeTable &types) {
+  if (!function)
+    return true;
+  bool incomplete = false;
+  types.setReport([&](std::string) { incomplete = true; });
+  bool borrowed = types.slots(function->returnType) != 0;
+  const auto writable = [&](const SemanticType &type) {
+    const auto &layout = types.layout(type);
+    return std::ranges::any_of(layout.variance, [](RegionVariance variance) {
+      return variance != RegionVariance::Covariant;
+    });
+  };
+  for (const auto &parameter : function->parameterTypes)
+    borrowed |= writable(parameter);
+  if (function->owner && !function->staticMember) {
+    if (const auto *owner = program.findClassInstance(*function->owner)) {
+      // Read-only shells can still contain shared-writable storage. Preserve
+      // its invariant/contravariant inner slots when composing the reference.
+      const auto access =
+          function->receiverMutability == ReceiverMutability::ReadOnly
+              ? AccessMode::ReadOnly
+              : AccessMode::Mutable;
+      borrowed |= writable(SemanticType::referenceTo(owner->type, access));
+    } else
+      incomplete = true;
+  }
+  types.setReport({});
+  return borrowed || incomplete;
+}
+
+bool nativeCleanup(const MirDropType &type) {
+  return type.type.kind == SemanticType::UniqueOwner ||
+         type.type.kind == SemanticType::SharedPointer ||
+         std::ranges::any_of(type.aggregate, nativeCleanup);
+}
+void mergeInvokedEffects(RegionGlobalEffects &into,
+                         const RegionGlobalEffects &from) {
+  if (!into.known || !from.known || !from.outputs.empty()) {
+    into = {};
+    return;
+  }
+  mergeAccesses(into.accesses, from.accesses);
+  into.invokesNativeCallbacks |= from.invokesNativeCallbacks;
+  into.invokesFunctionPointers |= from.invokesFunctionPointers;
+  into.obligations.insert(into.obligations.end(), from.obligations.begin(),
+                          from.obligations.end());
+}
+
+} // namespace
+
+std::vector<GlobalInvocation>
+bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
+                      TypeTable &types,
+                      mir_detail::MirInvocationQueries &queries) {
+  std::vector<GlobalInvocation> result;
+  for (const MirBlock &block : body.blocks) {
+    if (!block.reachable && block.id != body.entry)
+      continue;
+    for (const MirInstruction &instruction : block.instructions) {
+      if (instruction.tombstone)
+        continue;
+      GlobalInvocation node{.instruction = instruction.id};
+      const auto all = [&] {
+        node.direct.accesses.readsAll = node.direct.accesses.writesAll = true;
+      };
+      // Conversions are not calls. The owning MIR invocation query knows
+      // construction, reached TLS initializers and exact cleanup schedules.
+      const auto targets = queries.targets(body, instruction);
+      for (const auto target : targets.addresses)
+        node.invokes.emplace_back(target.kind, target.owner);
+      bool boundary = targets.boundary;
+      if (instruction.rawMemoryAccess)
+        all();
+      switch (instruction.kind) {
+      case MirInstructionKind::Call: {
+        const auto *callee =
+            instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (instruction.dispatch != CallDispatch::Static) {
+          all();
+          boundary = false;
+          if (unknownGlobalAcquisition(callee, program, types))
+            node.direct.known = false;
+        } else if (instruction.nativeCalleeType ||
+                   instruction.nativeCallbackAdapter ||
+                   (callee && callee->linkage == LanguageLinkage::C) ||
+                   instruction.intrinsic ==
+                       IntrinsicKind::FunctionPointerInvoke) {
+          // Requires the complete linked conversion family, even when a
+          // native function's lifetime contract is closed. Local MIR cannot
+          // certify an empty callback family for a separate compilation.
+          node.direct.known = false;
+        } else if (instruction.intrinsic != IntrinsicKind::None ||
+                   instruction.synchronization.kind !=
+                       SynchronizationOperationKind::None) {
+          // Consult the sealed operation definitions, never an inferred
+          // legacy body/storage summary. Pure representation operations
+          // (notably function-pointer formation) do not invoke a target.
+          // A pure defined-failure detector is not an ambient access. Its
+          // failure successor and cleanup are explicit MIR. Preserve the
+          // existing barrier for place-bearing operations until their holder
+          // access is proven even when intrinsic scheme information is absent.
+          // Runtime and user-code operations remain conservative independently.
+          const auto ambient = [](const MirEffectTraits &effect) {
+            return effect.readsUnknownMemory || effect.writesUnknownMemory ||
+                   effect.allocates || effect.invokesRuntime ||
+                   effect.invokesUserCode || effect.maySynchronize ||
+                   (effect.mayTrap &&
+                    (effect.readsPlace || effect.writesPlace));
+          };
+          if (ambient(effects(instruction.intrinsic)) ||
+              ambient(effects(instruction.synchronization.kind)))
+            all();
+        }
+        break;
+      }
+      case MirInstructionKind::Drop: {
+        bool represented = false;
+        for (const MirLifecycleEvent &event : instruction.lifecycle) {
+          if (event.kind != MirLifecycleEventKind::Drop)
+            continue;
+          const auto *obligation = body.findDropObligation(event.source);
+          if (!obligation) {
+            node.direct.known = false;
+            continue;
+          }
+          represented = true;
+          if (nativeCleanup(obligation->dropType) ||
+              mirDropHasPolymorphicCleanup(obligation->dropType))
+            all();
+        }
+        // Empty passive cleanup is a checked empty source-call set, not an
+        // absent body. Its exact lifetime schedule still comes from MIR.
+        if (represented)
+          boundary = false;
+        break;
+      }
+      case MirInstructionKind::CleanupBeforeAssign:
+        if (instruction.replacementCleanup &&
+            (nativeCleanup(*instruction.replacementCleanup) ||
+             mirDropHasPolymorphicCleanup(*instruction.replacementCleanup))) {
+          all();
+          boundary = false;
+        }
+        break;
+      case MirInstructionKind::AllocateObject:
+      case MirInstructionKind::DrainThreadLocals:
+      case MirInstructionKind::CleanupProgramStorage:
+      case MirInstructionKind::AsyncCurrentWaker:
+      case MirInstructionKind::AsyncLoadState:
+      case MirInstructionKind::AsyncStoreState:
+      case MirInstructionKind::AsyncComplete:
+        all();
+        break;
+      case MirInstructionKind::Count:
+        node.direct.known = false;
+        break;
+      case MirInstructionKind::Compute:
+      case MirInstructionKind::Load:
+      case MirInstructionKind::Initialize:
+      case MirInstructionKind::Assign:
+      case MirInstructionKind::Modify:
+      case MirInstructionKind::Move:
+      case MirInstructionKind::Borrow:
+      case MirInstructionKind::ActivateBorrow:
+      case MirInstructionKind::CallInput:
+      case MirInstructionKind::Construct:
+      case MirInstructionKind::EndBorrow:
+      case MirInstructionKind::Lifecycle:
+      case MirInstructionKind::CallBody:
+      case MirInstructionKind::InitializeBase:
+      case MirInstructionKind::ParkRangeCursor:
+      case MirInstructionKind::RestoreRangeCursor:
+      case MirInstructionKind::EnsureThreadLocal:
+      case MirInstructionKind::BeginThreadLocals:
+      case MirInstructionKind::RetireProgramStorage:
+        break;
+      }
+      if (boundary)
+        node.direct.known = false;
+      if (!node.direct.known)
+        node.direct = {};
+      if (!node.invokes.empty() ||
+          node.direct != RegionGlobalEffects{.known = true})
+        result.push_back(std::move(node));
+    }
+  }
+  return result;
+}
+
+std::map<MirInstructionId, RegionGlobalEffects>
+bodyGlobalCallEffects(const MirBody &body, const MirProgram &program,
+                      TypeTable &types, const GlobalEffectsTable &effects) {
+  mir_detail::MirInvocationQueries queries(program);
+  std::map<MirInstructionId, RegionGlobalEffects> result;
+  for (const auto &invocation :
+       bodyGlobalInvocations(body, program, types, queries)) {
+    auto row = invocation.direct;
+    for (const auto &callee : invocation.invokes) {
+      const auto found = effects.find(callee);
+      if (found == effects.end()) {
+        row = {};
+        break;
+      }
+      mergeInvokedEffects(row, found->second);
+      if (!row.known)
+        break;
+    }
+    result.emplace(invocation.instruction, std::move(row));
+  }
+  return result;
+}
+
+GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
+                                        const MirProgram &program,
+                                        TypeTable &types,
+                                        const GlobalEffectsTable &local) {
+  struct Node {
+    RegionGlobalEffects direct;
+    std::set<CalleeKey> invokes;
+  };
+  std::map<CalleeKey, Node> nodes;
+  mir_detail::MirInvocationQueries queries(program);
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const MirBody *body = findMirBody(program, address);
+    if (!body || address.kind == MirBodyKind::HostedStartup)
+      continue;
+    const CalleeKey key{address.kind, address.owner};
+    auto &node = nodes[key];
+    if (const auto found = local.find(key); found != local.end())
+      node.direct = found->second;
+    else
+      node.direct.known = emptyGlobalBody(hir, program, address, *body);
+    if (!node.direct.known)
+      continue;
+    for (const auto &invocation :
+         bodyGlobalInvocations(*body, program, types, queries)) {
+      mergeInvokedEffects(node.direct, invocation.direct);
+      node.invokes.insert(invocation.invokes.begin(), invocation.invokes.end());
+    }
+    if (!node.direct.known)
+      node.direct = {};
+  }
+  GlobalEffectsTable result;
+  for (const auto &[key, node] : nodes)
+    result[key] = node.direct;
+  bool changed;
+  do {
+    changed = false;
+    for (const auto &[key, node] : nodes) {
+      RegionGlobalEffects next = node.direct;
+      if (next.known)
+        for (const auto &callee : node.invokes) {
+          const auto found = result.find(callee);
+          if (found == result.end() || !found->second.known ||
+              !found->second.outputs.empty()) {
+            next = {};
+            break;
+          }
+          mergeInvokedEffects(next, found->second);
+        }
+      if (next.known) {
+        try {
+          next = decodeRegionGlobalEffects(encodeRegionGlobalEffects(next));
+        } catch (const std::invalid_argument &) {
+          next = {};
+        }
+      }
+      if (result.at(key) != next) {
+        result[key] = std::move(next);
+        changed = true;
+      }
+    }
+  } while (changed);
+  return result;
+}
+} // namespace lang::regions

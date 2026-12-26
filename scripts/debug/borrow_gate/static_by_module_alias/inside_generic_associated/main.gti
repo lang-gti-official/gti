@@ -1,0 +1,6 @@
+import "m.gti";
+import std.vector;
+
+void f<T, lifetime b>(T t, V<b> y) requires observed<T> { take<observed<H>::element>(y); }
+void g<lifetime b>(V<b> y) { f(H(), y); }
+int main() { return 0; }

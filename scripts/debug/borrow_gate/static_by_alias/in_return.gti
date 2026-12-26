@@ -1,0 +1,9 @@
+import std.vector;
+import std.string;
+import std.string_view;
+import std.utility;
+class V<lifetime a> { public: std::string&<a> n; V(std::string&<a> n) : n(n) {} };
+T same<T>(T x) { return std::move(x); }
+void take<T>(T x) {}
+V<b> f<lifetime b>(V<b> y) { return same<V<static>>(y); }
+int main() { return 0; }

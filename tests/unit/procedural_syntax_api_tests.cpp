@@ -143,6 +143,19 @@ void arena() {
         arena.identifier("a_very_long_generated_name", origin), 0, 1);
     check(arena.failure(location, "message").primary.end == 6,
           "generated spelling cannot extend its validated source span");
+    // Text inputs are copied into request-owned syntax, not retained as a
+    // borrow of the caller's string. Attribution still uses the given origin.
+    std::string spelling = "123";
+    const auto copied = arena.literal(spelling, origin);
+    spelling[0] = '9';
+    check(arena.text(copied) == "123", "literal owns copied input text");
+    const auto copiedOrigin =
+        arena.failure(arena.span(copied, 0, 1), "copy").primary;
+    const auto originalOrigin = arena.failure(origin, "original").primary;
+    check(copiedOrigin.source == originalOrigin.source &&
+              copiedOrigin.start == originalOrigin.start &&
+              copiedOrigin.end == originalOrigin.end,
+          "copy preserves the input's diagnostic origin");
     lang::SyntaxArena other(30, 40, [&] { return ++identity; });
     rejects([&] { (void)other.size(input); }, "foreign arena handle rejected");
     rejects([&] { (void)arena.identifier("unsafe", origin); },

@@ -306,6 +306,33 @@
     "arguments": 2
   },
   {
+    "id": "RegionBorrowConflict",
+    "code": "GTI-S2017",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "borrow",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "RegionBorrowEscape",
+    "code": "GTI-S2045",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "borrow",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "RegionProofIncomplete",
+    "code": "GTI-S2145",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "borrow",
+    "format": "Cannot prove the lifetime requirements of {0}.",
+    "arguments": 1
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

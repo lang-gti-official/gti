@@ -4,13 +4,15 @@
 // for callers that do not have the body: a compiled package's functions, and
 // those that an incremental build took from the previous one.
 //
-// Only the format so far. No body is recorded as determined, and the check
-// does not read a record: it analyses every body from source.
+// The comparison run can apply a record to an omitted body. Even when a
+// signature has no positions, an empty determined row proves something that
+// an absent row cannot. The full analysis still judges bodies from source.
 //
-// Calls through `virtual` and `extern "C"` declarations never need this. They
-// use the declared signature alone, whatever body they reach. That is safe:
-// an override that stores what its signature does not say is an error at the
-// store, and the author of an `extern "C"` declaration vouches for it.
+// Declared lifetime contracts remain obligations. They do not establish that
+// foreign or virtual calls have no ambient storage effects; globals are a
+// separate part of the row and may require final-link conditions.
+
+#include "gti/region_global_effects.h"
 
 #include <cstddef>
 #include <limits>
@@ -40,6 +42,9 @@ struct RegionRelations {
   // [[unsafe_disjoint]] cursor gives its elements that lifetime (LC-5). A row
   // that is not determined counts as borrowing the cursor.
   bool lends = false;
+  // Independent of signature shape: zero lifetime slots do not imply that a
+  // function touches no globals. A default row has missing global facts.
+  RegionGlobalEffects globals;
 
   friend bool operator==(const RegionRelations &,
                          const RegionRelations &) = default;

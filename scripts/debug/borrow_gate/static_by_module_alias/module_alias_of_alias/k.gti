@@ -1,0 +1,4 @@
+export module k;
+export class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+export void take<T>(T x) {}
+export using S0 = V<static>;

@@ -1,0 +1,21 @@
+// #1387: The owner lives as long as the view that the class writes through its address.
+//@ check-pass
+import std.memory;
+import std.string;
+
+class Handle<lifetime a> {
+  void* address = nullptr;
+public:
+  Handle(mut std::string_view<a>& target) : address(std::erase_address(&target)) {}
+  void put(std::string_view<a> value) {
+    unsafe { *std::typed_address<std::string_view<a>>(this.address) = value; }
+  }
+};
+
+int main() {
+  mut std::string_view seen = "none";
+  Handle<_> handle{seen};
+  std::string owner = "a text that is long enough for the heap";
+  handle.put(owner.view());
+  return seen[0u64] == 'a' ? 0 : 1;
+}

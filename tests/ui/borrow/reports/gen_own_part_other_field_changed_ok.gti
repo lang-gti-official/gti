@@ -1,0 +1,42 @@
+// #1385: The field changes after the last use of the list.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Outer<lifetime a> {
+  int tag;
+  View<a> inner;
+  Outer(View<a> inner) : tag(3), inner(inner) {}
+};
+int read(Outer& c) { return c.inner.value; }
+struct Inner { mut int n = 1; Inner() = default; };
+class Own<lifetime a> {
+public:
+  mut Inner inner{};
+  mut int n = 1;
+  mut int m = 5;
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+  int& part() { return this.n; }
+};
+void take_own<lifetime a>(Own<a> value) {}
+int&<a> part_of<lifetime a, lifetime h>(Own<h>&<a> h) { return h.n; }
+
+int main() {
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 1;  //~ WARN GTI-S2096
+  mut Own<_> p{y};  //~ WARN GTI-S2096
+  mut Own<_> o{x};
+  mut std::vector<Outer<_>> out{};
+  out.push_back(Outer<_>(View<_>(part_of(o))));
+  int seen = (out.size() > 0u64 ? 1 : 2);
+  o.m = 6;
+  return seen - 1;
+}

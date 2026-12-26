@@ -1,0 +1,11 @@
+class Once<lifetime a> {
+  int&<a> at;
+public:
+  Once(int&<a> at) : at(at) {}
+  int operator()() && { return this.at; }
+};
+int main() {
+  mut int n = 1;
+  Once<_> once{n};
+  return std::move(once)() - 1;
+}

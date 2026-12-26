@@ -1,0 +1,49 @@
+// The same for tasks, threads and atomics.
+import std.async;
+import std.atomic;
+import std.optional;
+import std.thread;
+import std.utility;
+
+async int add(int a, int b) { return a + b; }
+async int one() { return 1; }
+expected<int, int> check(int n) { if (n > 5) { return unexpected(n); } return n; }
+async expected<int, int> waits(mut std::async::task_group<int>& group) { auto pending = group.next(); int k = ?check(1); std::optional<int> got = await pending; return k + got.value(); }
+async int go() { mut std::async::task_group<int> group{}; group.spawn(one()); expected<int, int> n = await waits(group); await std::move(group); return n.value(); }
+async std::awaitable<A>::result_type through<A>(A task) requires std::awaitable<A> { return await std::move(task); }
+
+int atomic_waits() {
+  mut std::atomic<int> a{1};
+  a.wait(0);
+  a.wait(0, std::memory_order_relaxed());
+  a.wait(0, std::memory_order_seq_cst());
+  a.notify_all();
+  return a.load();
+}
+
+int joinable() {
+  mut std::thread_result<int> t{};
+  return t.joinable() ? 1 : 0;
+}
+
+int async_two() {
+  return std::async::run(std::async::call(async [](int a, int b) -> int { return a + b; }, 1, 2));
+}
+
+int cancel_next() {
+  return std::async::run(go());
+}
+
+int task_through_concept() {
+  return std::async::run(through(one()));
+}
+
+int main() {
+  mut int sum = 0;
+  sum += atomic_waits();
+  sum += joinable();
+  sum += async_two();
+  sum += cancel_next();
+  sum += task_through_concept();
+  return sum >= 0 ? 0 : 1;
+}
