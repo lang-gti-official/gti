@@ -1829,6 +1829,31 @@
    "name": "i1571_view_from_list_function",
    "got": "accept",
    "report": "#1571"
+  },
+  {
+   "name": "i1573_swapped_enum_alias",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_alias_of_parameter",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_copy",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_class_alias",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_class_alias_ok",
+   "got": "reject",
+   "report": "#1573"
   }
  ],
  "new": [
