@@ -2554,7 +2554,6 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
   }
   const SchemeRegion closure = frame.add({.name = "this"});
 
-  const bool reference = lambda.returnType.kind == SemanticType::Reference;
   std::optional<SchemeRegion> supplied;
   const RegionSource unwritten = frame.elide;
   const auto bounded = [&](Suppliers suppliers) -> SchemeRegion {
@@ -2577,11 +2576,16 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     for (const RegionType &parameter : scheme.parameters)
       inputs.push_back(&parameter);
     Suppliers suppliers = resultSuppliers(inputs);
-    // A returned value can also hold what a capture holds. A returned
-    // reference cannot come from a capture.
-    if (!reference)
-      for (const SchemeMember &capture : scheme.members)
-        freeTerms(capture.type, suppliers);
+    // A result can also come from a capture, and a reference from the closure
+    // itself if that owns the capture. The body says which of them it is.
+    for (const SchemeMember &capture : scheme.members)
+      freeTerms(capture.type, suppliers);
+    if (lambda.returnType.kind == SemanticType::Reference &&
+        std::ranges::any_of(lambda.captures,
+                            [](const LambdaCaptureInfo &capture) {
+                              return !isBorrowingCapture(capture.mode);
+                            }))
+      suppliers.regions.push_back(closure);
     return *(supplied = bounded(std::move(suppliers)));
   };
   if (lambda.async) {

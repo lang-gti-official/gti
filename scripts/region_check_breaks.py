@@ -412,6 +412,12 @@ brk('a captured variable without its closure is a variable of its own', BODY,
     unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
 brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
     '  if (!impl.isPersistentStorageSymbol(id))', '  if (!BROKEN && !impl.isPersistentStorageSymbol(id))')
+brk("a closure's result cannot come from a capture", 'src/compiler/semantic_region_schemes.cpp',
+    '    for (const SchemeMember &capture : scheme.members)\n      freeTerms(capture.type, suppliers);\n    if (lambda.returnType',
+    '    for (const SchemeMember &capture : scheme.members)\n      if (!BROKEN)\n        freeTerms(capture.type, suppliers);\n    if (lambda.returnType')
+brk("a closure's result cannot come from what it owns", 'src/compiler/semantic_region_schemes.cpp',
+    '    if (lambda.returnType.kind == SemanticType::Reference &&\n        std::ranges::any_of(lambda.captures',
+    '    if (!BROKEN && lambda.returnType.kind == SemanticType::Reference &&\n        std::ranges::any_of(lambda.captures')
 
 
 def broken_sources():

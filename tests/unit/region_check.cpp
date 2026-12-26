@@ -2387,6 +2387,110 @@ int main() {
          0;
 }
 
+// An unwritten result of a closure comes from whatever its body returns: an
+// argument, a capture, or the closure itself. Nothing else has to live on.
+GTI_UNIT_TEST(region_check_closure_result_source) {
+  return check("the source of a closure's result", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int argumentEnded() {
+  int k = 2;
+  mut V<_> keep{k};
+  {
+    int g = 1;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int argumentChanged() {
+  int k = 2;
+  mut int g = 1;
+  auto l = [&k](int& x) -> int& { return k; };
+  V<_> keep = V<_>(l(g));
+  g = 3;
+  return keep.n;
+}
+int captureEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int otherCaptureEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [&k](int& x) -> int& { return x; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int takenArgumentEnded() {
+  int k = 2;
+  mut V<_> keep{k};
+  {
+    int g = 1;
+    auto l = [&k](int& x) -> int& { return x; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int ownedUsed() {
+  int k = 2;
+  mut V<_> keep{k};
+  auto l = [k](int& x) -> int& { return k; };
+  {
+    int g = 1;
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+int ownedEnded() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    int k = 2;
+    auto l = [k](int& x) -> int& { return k; };
+    keep = V<_>(l(g));
+  }
+  return keep.n;
+}
+class Box {
+public:
+  mut int own = 4;
+  Box() = default;
+  int& via() { auto l = [&this]() -> int& { return this.own; }; return l(); }
+};
+int alive() { Box b{}; return b.via() - 4; }
+int gone() {
+  int g = 1;
+  mut V<_> keep{g};
+  {
+    Box b{};
+    keep = V<_>(b.via());
+  }
+  return keep.n;
+}
+int main() { return 0; }
+)",
+               {{"argumentEnded", accepted},
+                {"argumentChanged", accepted},
+                {"captureEnded", rejected, "the end of its storage"},
+                {"otherCaptureEnded", accepted},
+                {"takenArgumentEnded", rejected, "the end of its storage"},
+                {"ownedUsed", accepted},
+                {"ownedEnded", rejected, "the end of its storage"},
+                {"Box::via", accepted},
+                {"alive", accepted},
+                {"gone", rejected, "the end of its"}},
+               {}, {}, true) != 0;
+}
+
 // What a global holds counts as `static`. A parameter, a local and a captured
 // variable have a symbol too, and none of them may pass for a global.
 GTI_UNIT_TEST(region_check_local_is_no_global) {
