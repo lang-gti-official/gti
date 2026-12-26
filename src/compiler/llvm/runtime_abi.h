@@ -7,7 +7,6 @@ namespace lang::native_llvm {
 enum class RuntimeService {
   BeginThreadLocals,
   DrainThreadLocals,
-  DrainThreadLocalsChecked,
   ThreadLocalsAttached,
   ThreadLocalsClosing,
   RegisterThreadLocal,
@@ -37,7 +36,6 @@ enum class RuntimeService {
   ThreadCleanupFailureKind,
   CopyThreadCleanupPrimary,
   QuarantineThread,
-  ProgramStorageRetirementReady,
   AtomicNotifyRegistered,
 };
 

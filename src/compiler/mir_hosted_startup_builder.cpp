@@ -35,22 +35,6 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
       program.programInitializationPlan().steps.end(), [](const auto &step) {
         return step.role == ProgramInitializationStepRole::Initializer;
       });
-  const bool retiresProgramStorage = std::any_of(
-      program.programInitializationPlan().steps.begin(),
-      program.programInitializationPlan().steps.end(),
-      [](const auto &step) { return step.nativeRetirement.has_value(); });
-  const bool cleansProgramStorage = std::any_of(
-      program.programInitializationPlan().steps.begin(),
-      program.programInitializationPlan().steps.end(),
-      [](const auto &step) { return step.sourceCleanup.has_value(); });
-  const bool programCleanupMayRaise = std::any_of(
-      program.programInitializationPlan().steps.begin(),
-      program.programInitializationPlan().steps.end(), [&](const auto &step) {
-        return step.sourceCleanup &&
-               mirDropMayRaiseDefinedFailure(program, *step.sourceCleanup);
-      });
-  bool cThreadStarted = false;
-  std::function<void(MirBlock &)> finishNativeFailure;
 
   MirHostedStartupPlan plan;
   plan.kind = hirPlan->kind;
@@ -343,8 +327,6 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
                             {.kind = MirInstructionKind::Lifecycle,
                              .cleanupBoundaryEnd = boundary});
         }
-        if (retiresProgramStorage || cleansProgramStorage)
-          finishNativeFailure(*cleanup);
         const MirHostedStartupOperationId containOperation =
             beginOperation(MirHostedStartupOperationKind::ContainFailure,
                            MirHostedStartupFailureBehavior::None, cleanup->id);
@@ -398,26 +380,21 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
     begin.info = generatedInfo(SemanticType::Void);
     appendInstruction(operation, entryBlock, std::move(begin));
   }
-  const auto drainThreadLocals = [&](MirBlock &block, bool unwinding) {
+  const auto drainThreadLocals = [&](MirBlock &block) {
     if (program.threadLocalStorage().empty())
-      return MirInstructionId{0};
-    const bool mayRaise = cleansProgramStorage && !unwinding;
+      return;
     const auto operation =
         beginOperation(MirHostedStartupOperationKind::DrainThreadLocals,
-                       failureBehavior(mayRaise), block.id);
+                       MirHostedStartupFailureBehavior::None, block.id);
     MirInstruction drain;
     drain.kind = MirInstructionKind::DrainThreadLocals;
-    drain.definedFailure =
-        propagation(FailurePropagationKind::Destructor, mayRaise);
     drain.info = generatedInfo(SemanticType::Void);
-    return appendInstruction(operation, block, std::move(drain));
+    appendInstruction(operation, block, std::move(drain));
   };
   const auto cThreadBoundary = [&](MirBlock &block, bool begin) {
     if (!program.requiresCThreadRuntime()) {
       return;
     }
-    if (begin)
-      cThreadStarted = true;
     const auto operation = beginOperation(
         begin ? MirHostedStartupOperationKind::BeginCThreadRuntime
               : MirHostedStartupOperationKind::EndCThreadRuntime,
@@ -428,37 +405,6 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
     call.info = generatedInfo(SemanticType::Void);
     appendInstruction(operation, block, std::move(call));
   };
-  const auto retireProgramStorage = [&](MirBlock &block) {
-    if (!retiresProgramStorage)
-      return;
-    const auto operation =
-        beginOperation(MirHostedStartupOperationKind::RetireProgramStorage,
-                       MirHostedStartupFailureBehavior::None, block.id);
-    appendInstruction(operation, block,
-                      {.kind = MirInstructionKind::RetireProgramStorage,
-                       .info = generatedInfo(SemanticType::Void)});
-  };
-  const auto cleanupProgramStorage = [&](MirBlock &block, bool unwinding) {
-    if (!cleansProgramStorage)
-      return MirInstructionId{0};
-    const bool mayRaise = !unwinding && programCleanupMayRaise;
-    const auto operation =
-        beginOperation(MirHostedStartupOperationKind::CleanupProgramStorage,
-                       failureBehavior(mayRaise), block.id);
-    return appendInstruction(operation, block,
-                             {.kind = MirInstructionKind::CleanupProgramStorage,
-                              .definedFailure = propagation(
-                                  FailurePropagationKind::Destructor, mayRaise),
-                              .info = generatedInfo(SemanticType::Void)});
-  };
-  finishNativeFailure = [&](MirBlock &block) {
-    drainThreadLocals(block, true);
-    if (cThreadStarted)
-      cThreadBoundary(block, false);
-    cleanupProgramStorage(block, true);
-    retireProgramStorage(block);
-  };
-
   if (hirPlan->kind == ProgramEntryKind::NoArguments) {
     MirBlock *startupBlock = &entryBlock;
     valid = valid && entry != nullptr && entry->parameterTypes.empty() &&
@@ -506,15 +452,8 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
     }
     plan.entryResult = entryResult;
 
-    const auto tlsDrain = drainThreadLocals(*startupBlock, false);
-    if (tlsDrain && cleansProgramStorage)
-      routeOperationFailure(startupBlock, tlsDrain, {});
+    drainThreadLocals(*startupBlock);
     cThreadBoundary(*startupBlock, false);
-    cThreadStarted = false;
-    const auto programCleanup = cleanupProgramStorage(*startupBlock, false);
-    if (programCleanup && programCleanupMayRaise)
-      routeOperationFailure(startupBlock, programCleanup, {});
-    retireProgramStorage(*startupBlock);
 
     const MirHostedStartupOperationId returnOperation =
         beginOperation(MirHostedStartupOperationKind::ReturnEntry,
@@ -1036,15 +975,8 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
     }
     plan.entryResult = entryResult;
 
-    const auto tlsDrain = drainThreadLocals(*finalBlock, false);
-    if (tlsDrain && cleansProgramStorage)
-      routeOperationFailure(finalBlock, tlsDrain, {});
+    drainThreadLocals(*finalBlock);
     cThreadBoundary(*finalBlock, false);
-    cThreadStarted = false;
-    const auto programCleanup = cleanupProgramStorage(*finalBlock, false);
-    if (programCleanup && programCleanupMayRaise)
-      routeOperationFailure(finalBlock, programCleanup, {});
-    retireProgramStorage(*finalBlock);
 
     const MirHostedStartupOperationId returnOperation =
         beginOperation(MirHostedStartupOperationKind::ReturnEntry,
