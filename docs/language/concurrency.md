@@ -813,6 +813,9 @@ lock-acquisition exception is contained and reported as the defined
 `infallible_host_operation_failed`/`mutex_lock` outcome; no partially active
 guard is published.
 
+A second `lock()` by the thread that already holds the mutex never returns. The
+thread blocks for good, so the payload never has two guards.
+
 The representation promises neither recursive locking, fairness, stable
 layout, C/C++ ABI compatibility, nor that moving a mutex preserves waiter
 identity. A move constructs a fresh unlocked native mutex around the moved

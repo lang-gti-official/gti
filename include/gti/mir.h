@@ -1406,6 +1406,13 @@ struct MirTemporaryCarrierDependency {
 [[nodiscard]] MirTemporaryCarrierDependency
 findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 
+// RFC 0003 M6: the whole-value stored group a call publishes for a temporary
+// result whose type has no stored-reference path (an opaque-borrow result,
+// such as a container of carriers). The temporary's cleanup may read the
+// group, so the group, with its ancestry, may end after that cleanup.
+[[nodiscard]] const MirLoan *findMirOpaqueTemporaryLoan(const MirBody &body,
+                                                        const MirPlace &place);
+
 // Includes the loan itself, physical-parent/stored-owner edges, and the
 // independent input authorities retained by composed stored dependencies.
 [[nodiscard]] bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,
@@ -1775,6 +1782,10 @@ struct MirFunctionContract {
   // Formals a returned fresh value holds in a direct text field (L-OWN-02).
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters: a call's borrow of the
+  // argument at one of these positions reaches the result only through the
+  // references the argument stores.
+  std::vector<std::size_t> storedOnlyResultParameters;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;
@@ -1927,6 +1938,9 @@ struct MirConstructorInstance {
   std::size_t borrowParameter = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
+  // Which inputs the constructor's written lifetimes let it store in the
+  // object (destination 0) or another input (RFC 0003 M6).
+  std::vector<DeclaredStore> declaredStores;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
   MirDefinitionKind definitionKind = MirDefinitionKind::Declaration;
   bool mayRaiseDefinedFailure = true;

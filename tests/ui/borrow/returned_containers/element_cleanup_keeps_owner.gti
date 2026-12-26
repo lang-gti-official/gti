@@ -1,0 +1,31 @@
+// The owner of a returned vector's observing elements stays borrowed until the vector drops.
+import std.vector;
+
+mut int observed = 0;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+  int set(int v) mut { this.n = v; return v; }
+};
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+int main() {
+  mut Owner owner{};
+  std::vector<Guard> keep = guards(owner.n);
+  int written = owner.set(4);  //~ ERROR GTI-S2017
+  return keep.size() == 1u64 && written == 4 ? 0 : 1;
+}

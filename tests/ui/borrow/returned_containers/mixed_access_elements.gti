@@ -1,0 +1,34 @@
+// A container result keeps each supplier of its elements at that supplier's own access.
+import std.vector;
+
+class Pair<lifetime a> {
+  int&<a> shared;
+  mut int&<a> exclusive;
+public:
+  Pair(int&<a> shared, mut int&<a> exclusive) : shared(shared), exclusive(exclusive) {}
+  int get() { return this.shared + this.exclusive; }
+};
+
+std::vector<Pair<a>> pairs<lifetime a>(int&<a> x, mut int&<a> y) {
+  mut std::vector<Pair<a>> items{};
+  items.push_back(Pair<a>(x, y));
+  return items;
+}
+
+int write_shared() {
+  mut int x = 1;
+  mut int y = 41;
+  auto items = pairs(x, y);
+  x = 2;  //~ ERROR GTI-S2017
+  return items[0u64].get();
+}
+
+int read_exclusive() {
+  int x = 1;
+  mut int y = 41;
+  auto items = pairs(x, y);
+  int seen = y;  //~ ERROR GTI-S2017
+  return items[0u64].get() - seen;
+}
+
+int main() { return write_shared() + read_exclusive(); }

@@ -1,0 +1,30 @@
+// A record given a new value on one path may leave in a returned container.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+
+std::vector<Pair<a, b>> in_container<lifetime a, lifetime b>(int&<a> x,
+                                                             int&<b> y,
+                                                             bool k) {
+  mut Pair<_, _> pair = Pair<_, _>(x, y);
+  if (k) {
+    pair = Pair<_, _>(x, y);
+  }
+  mut std::vector<Pair<a, b>> out{};
+  out.push_back(pair);
+  return out;
+}
+
+int main() {
+  int a = 1;
+  int b = 2;
+  auto made = in_container(a, b, true);
+  return made[0u64].first * 10 + made[0u64].second == 12 ? 0 : 1;
+}

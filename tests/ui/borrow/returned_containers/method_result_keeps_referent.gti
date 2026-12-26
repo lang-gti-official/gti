@@ -1,0 +1,26 @@
+// A method's relayed container result keeps the receiver's referents borrowed.
+import std.vector;
+
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(std::move(reading)); }
+  std::vector<Reading> copy() { return this.items.clone(); }
+};
+
+int main() {
+  mut int n = 41;
+  mut Shelf shelf{};
+  shelf.add(Reading(n));
+  std::vector<Reading> kept = shelf.copy();
+  n = 2;  //~ ERROR GTI-S2017
+  return kept[0u64].read();
+}

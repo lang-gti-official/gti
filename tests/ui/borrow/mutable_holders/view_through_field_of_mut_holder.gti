@@ -1,0 +1,40 @@
+// An element read through a view of a field reached through a holder of a `mut` reference stays usable while the holder is unchanged.
+//@ run-pass
+import std.string;
+import std.vector;
+
+struct Store {
+  mut std::vector<std::string> names{};
+  Store() = default;
+};
+
+struct Keep<lifetime a> {
+  std::vector<std::string>&<a> v;
+  Keep(std::vector<std::string>&<a> v) : v(v) {}
+};
+
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+
+struct Mut<lifetime a> {
+  mut Store&<a> r;
+  Mut(mut Store&<a> r) : r(r) {}
+};
+
+int name_size(bool on) {
+  mut Store l{};
+  l.names.push_back(std::string("a heap allocated element name"));
+  Mut<_> c{l};
+  Pack p{Keep(c.r.names)};
+  Keep b{p.inner.v};
+  mut std::vector<std::string_view> views{};
+  if (on) {
+    std::string& name = b.v[0u64];
+    views.push_back(name.view());
+  }
+  return views.empty() ? 0 : int(views[0u64].size());
+}
+
+int main() { return name_size(true) + name_size(false) - 29; }
