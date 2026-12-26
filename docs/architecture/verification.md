@@ -74,7 +74,9 @@ driver helpers, LLVM pass units, formatter checks) live in `tests/unit/` and
 link into one executable, `gti_unit_tests`, registered once in
 `tests/gti_test.cmake`. A file declares `GTI_UNIT_TEST(name)` cases
 (`tests/unit/unit_test.h`); each case runs in its own child process, and 77
-skips. The cases keep the names of the CTest entries they replaced, so a name
+skips. CTest reserves up to two workers within the configured test budget.
+Each child has its own output pipe, process group and elapsed time limit.
+Direct runs are serial unless given `--jobs N`. The cases keep the names of the CTest entries they replaced, so a name
 below such as `runtime_failure_boundary` or `test_runner` is now
 `gti_unit_tests --test <name>`; `--list` shows them all. Outside that target a
 file's case is its `main`, which is how the installed-library smoke and the
