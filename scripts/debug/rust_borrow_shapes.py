@@ -5942,6 +5942,129 @@ STATIC_STORAGE = Group(
     (Shape("static_storage", static_storage(), approximate="the storage is a parameter, which a GTI signature does not show"),))
 
 
+# Who writes the state where the program shows no call, or a call that is hard to see: the declarations
+# beside `State`, what stands before the borrow, and what writes. `state.n = 6` is the write unless noted.
+def counting_allocator(allocate: str, release: str) -> str:
+    return ("import std.memory;\nimport std.resource;\nimport std.resource_vector;\n"
+            "class Counts {\n  std::process_resource process{};\npublic:\n  Counts() = default;\n"
+            "  unsafe expected<std::raw_allocation, std::alloc_errc> allocate(std::layout request) { "
+            f"{allocate}unsafe {{ return this.process.allocate(request); }} }}\n"
+            f"  unsafe void release(std::raw_allocation allocation) {{ {release}unsafe {{ this.process.release(allocation); }} }}\n}};\n")
+
+
+RUST_WRITE = "fn touch(s: &mut State) { s.n = 6; }\n"
+RUST_DROP = ("struct Ends<'s> { s: &'s mut State }\nimpl Drop for Ends<'_> { fn drop(&mut self) { self.s.n = 6; } }\n",
+             "drop(Ends { s: &mut *s });")
+WRITING_DESTRUCTOR = "class Ends {\npublic:\n  Ends() = default;\n  Ends(Ends&& other) = default;\n  ~Ends() { state.n = 6; }\n};\n"
+WRITING_CLASS = "class Num {\npublic:\n  mut int n = 1;\n  Num() = default;\n  %s\n};\n"
+OWN_ALLOCATOR = "Counts counts{}; auto bound = unsafe { std::bind_resource(counts) }; mut std::resource_vector<int, Counts> own{bound};"
+WRITERS = {
+    # The program's own allocator counts in a global.
+    "allocation": (counting_allocator("state.n = 6; ", ""), OWN_ALLOCATOR, "own.push_back(1);"),
+    "reallocation": (counting_allocator("state.n = 6; ", ""), OWN_ALLOCATOR + " own.push_back(1);", "own.reserve(99u64);"),
+    "release": (counting_allocator("", "state.n = 6; "), OWN_ALLOCATOR + " own.push_back(1);", "own.release();"),
+    "release_at_end": (counting_allocator("", "state.n = 6; "), "", "{ " + OWN_ALLOCATOR + " own.push_back(1); }"),
+    # A destructor that no word in `run` names.
+    "destructor_of_field": (WRITING_DESTRUCTOR + "class Has {\npublic:\n  Ends ends;\n  Has() = default;\n};\n", "", "{ Has has{}; }"),
+    "destructor_of_element": (WRITING_DESTRUCTOR, "mut std::vector<Ends> own{}; own.push_back(Ends());", "own.clear();"),
+    "destructor_of_temporary": (WRITING_DESTRUCTOR, "", "[[discard]] Ends();"),
+    "destructor_of_old_value": (WRITING_DESTRUCTOR, "mut Ends ends{}; mut Ends other{};", "ends = std::move(other);"),
+    # Calls that are written as something else.
+    "assignment": (WRITING_CLASS % "void operator=(Num& other) mut { state.n = 6; this.n = other.n; }", "mut Num x{}; Num y{};", "x = y;"),
+    "addition": (WRITING_CLASS % "void operator+=(int by) mut { state.n = 6; this.n += by; }", "mut Num x{};", "x += 1;"),
+    "conversion": (WRITING_CLASS % "implicit operator int64_t() { state.n = 6; return 1; }", "Num x{};", "int64_t t = x;"),
+    "truth": (WRITING_CLASS % "operator bool() { state.n = 6; return true; }", "Num x{};", "if (x) { m = m + 1; }"),
+    "comparison": (WRITING_CLASS % "bool operator==(Num& other) { state.n = 6; return true; } bool operator!=(Num& other) { state.n = 6; return false; }", "Num x{}; Num y{};", "if (x != y) { m = m + 1; }"),
+    "subscript": (WRITING_CLASS % "int& operator[](int at) { state.n = 6; return this.n; }", "Num x{};", "m = m + x[0];"),
+    "implicit_constructor": (WRITING_CLASS % "implicit Num(int n) : n(n) { state.n = 6; }", "", "Num y = 2;"),
+    "field_initializer": ("int next() { state.n = 6; return 1; }\nclass Num {\npublic:\n  int n = next();\n  Num() = default;\n};\n", "", "Num y{};"),
+    "default_argument": ("int next() { state.n = 6; return 1; }\nint plus(int a, int b = next()) { return a + b; }\n", "", "m = m + plus(1);"),
+    "loop_cursor": ("class End { public: End() = default; };\nclass At {\n  mut int n = 0;\npublic:\n  At() = default;\n  int& operator*() { return this.n; }\n"
+                    "  void operator++() mut { state.n = 6; this.n += 1; }\n  bool operator!=(End& other) { return this.n < 2; }\n};\n"
+                    "class Steps {\npublic:\n  Steps() = default;\n  At begin() { return At(); }\n  End end() { return End(); }\n};\n",
+                    "Steps steps{};", "for (auto& k : steps) { m = m + k; }"),
+    # The body is known only through a type argument, or is chosen by the library.
+    "generic_function": ("class Act {\npublic:\n  Act() = default;\n  void run() { state.n = 6; }\n};\n"
+                         "concept Runs<F> = requires(F& f) { { f.run() } -> void; };\nvoid act<Runs F>(F& f) { f.run(); }\n", "Act a{};", "act(a);"),
+    "generic_closure": ("concept Runs<F> = requires(F& f) { { f() } -> void; };\nvoid act<Runs F>(F& f) { f(); }\n", "auto run_it = []() -> void { state.n = 6; };", "act(run_it);"),
+    "generic_class": ("interface Action { void act(); };\nclass Setter<T> : public Action {\npublic:\n  Setter() = default;\n  void act() override { state.n = 6; }\n};\n"
+                      "void through(Action& a) { a.act(); }\n", "Setter<int> setter{};", "through(setter);"),
+    "library_sort": ("import std.algorithm;\n", "mut std::vector<int> own{}; own.push_back(2); own.push_back(1);",
+                     "std::sort(own, [](int& a, int& b) -> bool { state.n = 6; return a < b; });"),
+    "library_compares": (WRITING_CLASS % "bool operator==(Num& other) { state.n = 6; return true; } bool operator!=(Num& other) { return false; }", "mut std::vector<Num> own{}; own.push_back(Num());",
+                         "if (own.contains(Num())) { m = m + 1; }"),
+    # Values that hold a function.
+    "function_pointer": ("import std.functional;\nvoid touch() { state.n = 6; }\n", "std::function_ptr<void()> f{touch};", "f();"),
+    "erased": ("import std.functional;\n", "std::function<void()> f{[]() -> void { state.n = 6; }};", "f();"),
+    "borrowed_callable": ("import std.functional;\n", "auto act = []() -> void { state.n = 6; }; std::function_ref<void()> f{act};", "f();"),
+    "destructor_behind_interface": ("import std.memory;\ninterface Action { int act(); };\nclass Kind : public Action {\npublic:\n  Kind() = default;\n"
+                                    "  int act() override { return 1; }\n  ~Kind() { state.n = 6; }\n};\n",
+                                    "mut std::unique_ptr<Action> own = std::upcast_unique<Action, Kind>(std::make_unique<Kind>());", "own.reset();"),
+}
+# A write to more or to less than what is borrowed, and one beside it: what is borrowed, what is written, whether that is right.
+WRITTEN_PLACES = {
+    "whole_state": ("state.n", "&s.n", "state = State();", "*s = State::new();", True),
+    "field_of_borrowed": ("state", "&*s", "state.n = 6;", "s.n = 6;", True),
+    "element_cleared": ("state.list[0u64]", "&s.list[0]", "state.list.clear();", "s.list.clear();", True),
+    "list_assigned": ("state.list[0u64]", "&s.list[0]", "state.list = std::vector<int>();", "s.list = vec![];", True),
+    "element_of_borrowed": ("state.list", "&s.list", "state.list[0u64] = 6;", "s.list[0] = 6;", True),
+    "other_index": ("state.list[0u64]", "&s.list[0]", "state.list[at] = 6;", "s.list[at] = 6;", True),
+    "array_index": ("state.row[0]", "&s.row[0]", "state.row[int(at)] = 6;", "s.row[at] = 6;", True),
+    "array_other": ("state.row[0]", "{ let [a, b] = &mut s.row; (a, b) }", "state.row[1] = 6;", "*r.1 = 6;", False),
+    "other_field": ("state.n", "&s.n", "state.list.push_back(6);", "s.list.push(6);", False),
+    "receiver_is_argument": ("state.n", "&s.n", "state.add(state.n);", "{ let k = s.n; s.add(&k); }", True)}
+
+
+def global_writer() -> tuple[Route, ...]:
+    routes = []
+    state = ("class State {\npublic:\n  mut int n = 1;\n  mut int[2] row = {1, 2};\n  mut std::vector<int> list{};\n  State() = default;\n"
+             "  void add(int& by) mut { this.n = by; }\n};\nmut State state = State();\n")
+    rust = ("struct State { n: i32, row: [i32; 2], list: Vec<i32> }\nimpl State {\n  fn new() -> Self { State { n: 1, row: [1, 2], list: vec![] } }\n"
+            "  fn add(&mut self, by: &i32) { self.n = *by; }\n}\n")
+
+    def add(name: str, declares: tuple[str, str], before: tuple[str, str], borrowed: tuple[str, str], write: tuple[str, str],
+            use: tuple[str, str], wrong: bool) -> None:
+        first = "\n".join(line for line in declares[0].splitlines() if line.startswith("import "))
+        rest = "\n".join(line for line in declares[0].splitlines() if not line.startswith("import "))
+        for side in ("wrong", "right") if wrong else ("together",):
+            texts = []
+            for at, head in enumerate((f"{first}\n{state}{rest}\nint run(uint64_t at) {{\n  mut int m = 0; state.list.push_back(1); state.list.push_back(2);\n  ",
+                                       f"{rust}{declares[1]}fn run(s: &mut State, at: usize) -> i32 {{\n  let mut m = 0; s.list.push(1); s.list.push(2);\n  ")):
+                steps = [(f"auto& r = {borrowed[0]};", f"let r = {borrowed[1]};")[at], write[at], use[at]]
+                if side == "right":
+                    steps[1:] = steps[:0:-1]
+                texts.append(head + "\n  ".join(filter(None, [before[at], *steps])) + ("\n  return m;\n}\n", "\n  m\n}\n")[at])
+            routes.append(declared(f"{name}_{side}", tuple(texts), ("", "let mut state = State::new();"),
+                                   ("int n = run(1u64);", "let n = run(&mut state, 1);"), side == "wrong",
+                                   f"{name}_right" if side == "wrong" else "", "global_writer"))
+    for name, (declares, before, write) in WRITERS.items():
+        drops = name.startswith("destructor")
+        add(name, (declares, RUST_DROP[0] if drops else RUST_WRITE), (before, ""), ("state.n", "&s.n"),
+            (write, RUST_DROP[1] if drops else "touch(s);"), ("m = m + r;", "m += *r;"), True)
+    for name, (place, rust_place, write, rust_write, wrong) in WRITTEN_PLACES.items():
+        part = {"state": (".n", ".n"), "state.list": ("[0u64]", "[0]")}.get(place)
+        if name == "array_other":
+            part = ("", ".0")
+        use = (f"m = m + r{part[0]};", f"m += r{part[1]};" if name != "array_other" else "m += *r.0;") if part else ("m = m + r;", "m += *r;")
+        if name == "receiver_is_argument":
+            use = ("", "")
+            routes += [declared(f"{name}_{side}", (f"{state}int run(uint64_t at) {{ {body[0]} return state.n; }}\n",
+                                                   f"{rust}fn run(s: &mut State, at: usize) -> i32 {{ {body[1]} s.n }}\n"),
+                                ("", "let mut state = State::new();"), ("int n = run(1u64);", "let n = run(&mut state, 1);"), side == "wrong",
+                                f"{name}_right" if side == "wrong" else "", "global_writer")
+                       for side, body in (("wrong", ("state.add(state.n);", "s.add(&s.n);")), ("right", ("int k = state.n; state.add(k);", "let k = s.n; s.add(&k);")))]
+            continue
+        add(name, ("", ""), ("", ""), (place, rust_place), (write, rust_write), use, wrong)
+    return tuple(routes)
+
+
+GLOBAL_WRITERS = Group(
+    "Something writes a borrowed global where the program shows no call: an allocator, a destructor, an operator, an initializer. "
+    "Rust passes the state to a plain function that stands for it, so only the conflict is compared, not how it comes about.",
+    (Shape("global_writer", global_writer(), approximate="the state is a parameter, and a plain call stands for the hidden one"),))
+
+
+
 # A task runs on after its call. How it is kept, and what happens to the object that it borrows
 # before `await`, decide. `x` is the object, `o` another one.
 KEPT_TASKS = (
@@ -6095,7 +6218,7 @@ GROUPS: dict[str, Group] = {
     "statement ends": STATEMENT_ENDS, "task borrows": TASK_BORROWS,
     "own beside reference": OWN_BESIDE_REFERENCE,
     "constructor lifetime": CONSTRUCTOR_LIFETIMES,
-    "static storage": STATIC_STORAGE,
+    "static storage": STATIC_STORAGE, "global writers": GLOBAL_WRITERS,
     "kept task": Group(
         "A task that is kept borrows what its call borrowed until `await`. A Rust future does the same, although it starts later and a "
         "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",

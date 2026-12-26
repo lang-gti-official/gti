@@ -886,5 +886,19 @@
    "transfer_function_argument_narrowed": {"expect": "accept"},
    "transfer_function_in_vector_widened": {"expect": "accept", "differs": "Nothing written for a task in a signature without inputs reads as `static` today, so both types are one. Part D makes the task new at each call: then this must be rejected, and this entry changes."},
    "transfer_function_in_vector_narrowed": {"expect": "accept"}
+  }},
+ {"set": "thread_local_as_static", "mode": "all,past-refusals", "about": "A `thread_local` is borrowed for `static`, but it ends with its thread. Rust has no name for such a borrow: `with` lends it to a closure only. Today's checker refuses five of the seven, and the other two only where they would reach another thread.",
+  "programs": {
+   "field_and_number_returned": {"expect": "reject", "in": ["number", "text"], "every": true},
+   "kept_then_returned": {"expect": "reject", "in": ["text"]},
+   "passed_as_static": {"expect": "reject", "in": ["text"]},
+   "returned": {"expect": "reject", "in": ["text"]},
+   "stored_in_global": {"expect": "reject", "in": ["module"]},
+   "view_returned": {"expect": "reject", "in": ["text"]},
+   "written_static_local": {"expect": "reject", "in": ["text"]},
+   "constant_static_ok": {"expect": "accept"},
+   "copied_out_ok": {"expect": "accept"},
+   "lent_to_call_ok": {"expect": "accept"},
+   "read_here_ok": {"expect": "accept"}
   }}
 ]

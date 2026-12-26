@@ -105,6 +105,7 @@
    "program": "using Entry = (int&) -> void;\nint main() { return 0; }\n"},
   {"form": "a call of a closure that changes its capture, through a reference that is not `mut`",
    "codes": ["GTI-S2046"],
-   "program": "int use<F>(F& call) { return call(); }\nint main() {\n  mut auto count = [mut n = 0]() -> int { n += 1; return n; };\n  return use(count) - 1;\n}\n"}
+   "program": "int use<F>(F& call) { return call(); }\nint main() {\n  mut auto count = [mut n = 0]() -> int { n += 1; return n; };\n  return use(count) - 1;\n}\n"},
+  {"form": "a class declared in a function's body", "codes": ["GTI-P0001"], "program": "int main() {\n  int k = 1;\n  class Local {\n  public:\n    int& at;\n    Local(int& at) : at(at) {}\n  };\n  Local all{k};\n  return all.at - 1;\n}\n"}
  ]
 }
