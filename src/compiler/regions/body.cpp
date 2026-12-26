@@ -4145,8 +4145,6 @@ private:
     case MirInstructionKind::EnsureThreadLocal:
     case MirInstructionKind::DrainThreadLocals:
     case MirInstructionKind::BeginThreadLocals:
-    case MirInstructionKind::RetireProgramStorage:
-    case MirInstructionKind::CleanupProgramStorage:
       break;
     case MirInstructionKind::ParkRangeCursor:
     case MirInstructionKind::RestoreRangeCursor:

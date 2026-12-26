@@ -1,9 +1,6 @@
-// Namespace owners destroy their fields and bases before earlier roots.
+// Neither the fields nor the bases of a global are destroyed.
 //@ run-pass
-//@ stdout: 4
-//@ stdout: 3
-//@ stdout: 2
-//@ stdout: 1
+//@ stdout: 5
 class Marker {
   int value;
 public:
@@ -21,6 +18,6 @@ public:
   Derived() : Base(), member(Marker(3)) {}
   ~Derived() { std::println(4); }
 };
-Marker earlier{1};
-Derived later{};
-int main() { return 0; }
+Marker earlier{1}; //~ WARN GTI-S2143 never destroyed
+Derived later{}; //~ WARN GTI-S2143 never destroyed
+int main() { std::println(5); return 0; }

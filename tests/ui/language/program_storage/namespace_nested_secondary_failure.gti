@@ -1,8 +1,8 @@
-// A global destructor's secondary failure abandons its remaining subobjects.
+// After a failure in main neither a global's destructor nor its fields' run.
 //@ run-fail
 //@ exit-code: 70
-//@ stdout: 2
-//@ stderr-contains: failure_during_cleanup
+//@ stdout: 1
+//@ stderr-contains: division_by_zero
 class Field {
 public:
   Field() {}
@@ -19,8 +19,9 @@ public:
     if (checked == 99) { std::println(99); }
   }
 };
-Owner global{0};
+Owner global{0}; //~ WARN GTI-S2143 never destroyed
 int main() {
+  std::println(1);
   mut int zero = 0; //~ WARN GTI-S2096 never used mutably
   return 1 / zero;
 }
