@@ -8017,6 +8017,29 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
           expectedSources.insert(expectedSources.end(),
                                  mappedAlternatives.begin(),
                                  mappedAlternatives.end());
+          // A mapping names the object and its reference fields. A result in
+          // the object's storage also keeps the owners of every other plain
+          // shared group the object holds, such as those of a list of views.
+          const auto *lent =
+              loan->kind == MirLoanKind::Stored && loan->storedDependency == 0
+                  ? body.findPlace(lentInputStorage(program, body, instruction))
+                  : nullptr;
+          if (lent != nullptr && lent->id == loan->source &&
+              lent->root == MirPlaceRootKind::Binding)
+            for (const auto &held : body.loans) {
+              if (std::find(held.carriers.begin(), held.carriers.end(),
+                            lent->binding) == held.carriers.end())
+                continue;
+              const auto *group = held.kind == MirLoanKind::Stored
+                                      ? &held
+                                      : body.findLoan(held.storedDependency);
+              if (!mirPlainSharedDependency(group))
+                continue;
+              for (auto owner : concreteDependencies(*group)) {
+                owner.designatedFields = loan->designatedFields;
+                expectedSources.push_back(std::move(owner));
+              }
+            }
         }
         // A complete enum contract states its suppliers per result field.
         // The same mutable input may also supply a shared field. Flattening
@@ -9661,6 +9684,7 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
       dependencySource = source;
     MirLoanId expected = 0;
     bool severalGroups = false;
+    std::vector<MirLoanId> otherGroups;
     // Text reached through a loan holds exactly that loan's stored
     // dependency, which is none when its referent's text is ownerless or the
     // caller's (L-OWN-02).
@@ -9810,6 +9834,11 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
             severalGroups |= loan.kind == MirLoanKind::Local;
             continue;
           }
+          // A result in the object's storage names the owners of every group.
+          if (carried && lentStorage && loan.storedDependency == 0) {
+            otherGroups.push_back(dependency);
+            continue;
+          }
           return verificationFailure(
               body, owner,
               "carrier shell has ambiguous stored-owner authority");
@@ -9865,11 +9894,8 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
         body.findLoan(expected)->storedDependency == loan.storedDependency)
       continue;
     // A result in the storage of an object may name, beside the object, each
-    // owner that the object's plain shared group names, instead of that group.
-    if (const auto *held = lentStorage && loan.storedDependency == 0
-                               ? body.findLoan(expected)
-                               : nullptr;
-        mirPlainSharedDependency(held)) {
+    // owner that the object's plain shared groups name, instead of a group.
+    if (lentStorage && loan.storedDependency == 0 && expected != 0) {
       const auto named = [&](MirPlaceId owned, AccessMode access) {
         return std::any_of(loan.additionalDependencies.begin(),
                            loan.additionalDependencies.end(),
@@ -9879,15 +9905,22 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
                                     dependency.conditions.empty();
                            });
       };
-      if (named(held->source, held->access) &&
-          std::all_of(held->additionalDependencies.begin(),
-                      held->additionalDependencies.end(),
-                      [&](const MirLoanDependency &dependency) {
-                        return named(dependency.source, dependency.access);
-                      }))
+      const auto namesOwners = [&](MirLoanId group) {
+        const auto *held = body.findLoan(group);
+        return mirPlainSharedDependency(held) &&
+               named(held->source, held->access) &&
+               std::all_of(held->additionalDependencies.begin(),
+                           held->additionalDependencies.end(),
+                           [&](const MirLoanDependency &dependency) {
+                             return named(dependency.source, dependency.access);
+                           });
+      };
+      if (namesOwners(expected) &&
+          std::all_of(otherGroups.begin(), otherGroups.end(), namesOwners))
         continue;
     }
-    if (expected == 0 || loan.storedDependency != expected)
+    if (expected == 0 || loan.storedDependency != expected ||
+        !otherGroups.empty())
       return verificationFailure(
           body, owner,
           "carrier shell loan does not preserve its exact stored dependency");

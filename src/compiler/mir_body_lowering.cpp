@@ -10472,6 +10472,34 @@ private:
     return result;
   }
 
+  // Every group that a local object holds, when each is a plain shared one: an
+  // object with a reference field and a list of views holds one for each.
+  // Empty when any other group is among them.
+  [[nodiscard]] std::vector<MirLoanId> plainGroupsHeld(MirPlaceId id) const {
+    if (const MirLoanId single = storedDependencyForPlace(id))
+      return mirPlainSharedDependency(output.findLoan(single))
+                 ? std::vector{single}
+                 : std::vector<MirLoanId>{};
+    const MirPlace *place = output.findPlace(id);
+    std::vector<MirLoanId> groups;
+    if (place == nullptr || place->root != MirPlaceRootKind::Binding)
+      return groups;
+    for (const auto &loan : output.loans) {
+      if (std::find(loan.carriers.begin(), loan.carriers.end(),
+                    place->binding) == loan.carriers.end())
+        continue;
+      const MirLoanId group =
+          loan.kind == MirLoanKind::Stored ? loan.id : loan.storedDependency;
+      if (group == 0 ||
+          std::find(groups.begin(), groups.end(), group) != groups.end())
+        continue;
+      if (!mirPlainSharedDependency(output.findLoan(group)))
+        return {};
+      groups.push_back(group);
+    }
+    return groups;
+  }
+
   [[nodiscard]] std::optional<SemanticType>
   borrowedFieldType(const SemanticType &type, SymbolId field,
                     std::optional<std::size_t> variant = std::nullopt) const {
@@ -11696,8 +11724,11 @@ private:
     const auto *held = output.findLoan(loanForValue(*input));
     const MirPlaceId id = placeForValue(*input);
     const auto *place = output.findPlace(id);
-    if (held == nullptr || held->kind != MirLoanKind::Stored ||
-        place == nullptr || place->root != MirPlaceRootKind::Binding ||
+    // An object that holds several groups names no single one.
+    const bool holdsGroups = held != nullptr ? held->kind == MirLoanKind::Stored
+                                             : !plainGroupsHeld(id).empty();
+    if (!holdsGroups || place == nullptr ||
+        place->root != MirPlaceRootKind::Binding ||
         place->type.kind != SemanticType::Class ||
         std::any_of(place->projections.begin(), place->projections.end(),
                     [](const MirPlaceProjection &part) {
@@ -15229,13 +15260,18 @@ private:
             published.additionalDependencies.push_back(std::move(alternative));
         }
       }
-      if (const auto *held =
+      if (const auto groups =
               lentStorage && output.loans[loan - 1].storedDependency == 0
-                  ? output.findLoan(storedDependencyForPlace(origin))
-                  : nullptr) {
-        auto owners = held->additionalDependencies;
-        owners.insert(owners.begin(),
-                      {.source = held->source, .access = held->access});
+                  ? plainGroupsHeld(origin)
+                  : std::vector<MirLoanId>{};
+          !groups.empty()) {
+        std::vector<MirLoanDependency> owners;
+        for (const MirLoanId group : groups) {
+          const auto &held = output.loans[group - 1];
+          owners.push_back({.source = held.source, .access = held.access});
+          owners.insert(owners.end(), held.additionalDependencies.begin(),
+                        held.additionalDependencies.end());
+        }
         // The one reference that the result stores may name any of them. A
         // later call that relays the result then keeps them all.
         if (const auto path = soleStoredReferencePath(value.info.type))

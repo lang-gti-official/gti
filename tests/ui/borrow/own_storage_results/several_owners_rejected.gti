@@ -1,0 +1,131 @@
+// A view of the own storage of an object with several owners keeps the object
+// and each of those owners borrowed (rustc: E0505, E0506, E0502, E0597).
+//@ check-fail
+//@ error-limit: 100
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+// Refers to one integer, owns a list and holds a list of views.
+class Keeper<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut std::vector<View<a>> views{};
+  int&<a> link;
+  Keeper(int&<a> link) : link(link) { this.own.push_back(41); }
+  Keeper(int&<a> link, std::vector<View<a>> views)
+      : views(std::move(views)), link(link) {
+    this.own.push_back(41);
+  }
+  void hold(std::vector<View<a>> views) mut { this.views = std::move(views); }
+};
+
+class Derived<lifetime a> : public Keeper<a> {
+public:
+  Derived(int&<a> link) : Keeper<a>(link) {}
+};
+
+View own(Keeper& k) {
+  return View<_>(k.own[0u64]);
+}
+
+View derived_own(Derived& k) {
+  return View<_>(k.own[0u64]);
+}
+
+void take(Keeper k) {}
+void take_derived(Derived k) {}
+
+std::vector<View<a>> list_of<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> views{};
+  views.push_back(View<_>(value));
+  return views;
+}
+
+int link_changed() {
+  mut int linked = 1;
+  int viewed = 2;
+  Keeper<_> k{linked, list_of(viewed)};
+  View<_> view = own(k);
+  linked = 7;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int viewed_changed() {
+  int linked = 1;
+  mut int viewed = 2;
+  Keeper<_> k{linked, list_of(viewed)};
+  View<_> view = own(k);
+  viewed = 7;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int grown() {
+  int linked = 1;
+  int viewed = 2;
+  mut Keeper<_> k{linked, list_of(viewed)};
+  View<_> view = own(k);
+  k.own.push_back(5);  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int moved() {
+  int linked = 1;
+  int viewed = 2;
+  Keeper<_> k{linked, list_of(viewed)};
+  View<_> view = own(k);
+  take(std::move(k));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int base_link_changed() {
+  mut int linked = 1;
+  int viewed = 2;
+  mut Derived<_> k{linked};
+  k.hold(list_of(viewed));
+  View<_> view = derived_own(k);
+  linked = 7;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int base_viewed_changed() {
+  int linked = 1;
+  mut int viewed = 2;
+  mut Derived<_> k{linked};
+  k.hold(list_of(viewed));
+  View<_> view = derived_own(k);
+  viewed = 7;  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int base_moved() {
+  int linked = 1;
+  int viewed = 2;
+  mut Derived<_> k{linked};
+  k.hold(list_of(viewed));
+  View<_> view = derived_own(k);
+  take_derived(std::move(k));  //~ ERROR GTI-S2017
+  return view.value;
+}
+
+int ended() {
+  int linked = 1;
+  int viewed = 2;
+  int start = 3;
+  mut View<_> view{start};
+  {
+    Keeper<_> k{linked, list_of(viewed)};
+    view = own(k);
+  }
+  return view.value;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  return 0;
+}
