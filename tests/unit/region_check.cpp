@@ -3456,6 +3456,32 @@ int main() { return readOnly(1) + exclusive(2) +
                {}, {}, true) != 0;
 }
 
+// A sealed read through an owner witness does not become an ambient write.
+// Unknown reads still conflict with an exclusive global borrow, and opaque
+// destruction retains its write barrier even for a borrow-free element type.
+GTI_UNIT_TEST(region_check_global_read_effect_modes) {
+  return check("global loans across unknown reads", R"(
+import std.vector;
+mut std::vector<int> values{};
+mut int state = 1;
+int read() { return values[0]; }
+void destroy() { values.pop_back(); }
+int shared() { int& r = state; int v = read(); return r + v; }
+int exclusive() { mut int& r = state; int v = read(); return r + v; }
+int ended() { mut int& r = state; int v = r; return v + read(); }
+int local() { mut int value = 1; mut int& r = value;
+  int v = read(); return r + v; }
+int destroyed() { int& r = state; destroy(); return r; }
+int main() { return shared() + ended() + local(); }
+)",
+               {{"shared", accepted},
+                {"exclusive", rejected},
+                {"ended", accepted},
+                {"local", accepted},
+                {"destroyed", rejected}},
+               {}, {}, true) != 0;
+}
+
 GTI_UNIT_TEST(region_check_thread_local_borrows) {
   const std::string ends = "the end of the thread that 'name' belongs to";
   return check("borrows of a thread_local", R"(

@@ -458,8 +458,16 @@ brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
 
 
 brk('global: a trapping holder is classified as checked empty', GLOBALS,
-    '                   (effect.mayTrap &&',
-    '                   (!BROKEN && effect.mayTrap &&')
+    '                (effect.mayTrap && (effect.readsPlace || effect.writesPlace))) {',
+    '                (!BROKEN && effect.mayTrap && (effect.readsPlace || effect.writesPlace))) {')
+
+
+brk('global: a sealed unknown read is omitted', GLOBALS,
+    '            node.direct.accesses.readsAll |= effect.readsUnknownMemory;',
+    '            node.direct.accesses.readsAll |= !BROKEN && effect.readsUnknownMemory;')
+brk('global: an unproven loan start becomes readonly', GLOBALS,
+    '              if (!loan || loan->access != AccessMode::ReadOnly) {',
+    '              if (!BROKEN && (!loan || loan->access != AccessMode::ReadOnly)) {')
 
 
 def broken_sources():

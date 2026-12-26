@@ -1,5 +1,6 @@
 #include "globals.h"
 #include "../mir_invocation_queries.h"
+#include "../mir_verification_queries.h"
 
 #include "gti/hir.h"
 
@@ -609,16 +610,30 @@ bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
           // existing barrier for place-bearing operations until their holder
           // access is proven even when intrinsic scheme information is absent.
           // Runtime and user-code operations remain conservative independently.
-          const auto ambient = [](const MirEffectTraits &effect) {
-            return effect.readsUnknownMemory || effect.writesUnknownMemory ||
-                   effect.allocates || effect.invokesRuntime ||
-                   effect.invokesUserCode || effect.maySynchronize ||
-                   (effect.mayTrap &&
-                    (effect.readsPlace || effect.writesPlace));
+          const auto ambient = [&](const MirEffectTraits &effect) {
+            if (effect.allocates || effect.invokesRuntime ||
+                effect.invokesUserCode || effect.maySynchronize ||
+                (effect.mayTrap && (effect.readsPlace || effect.writesPlace))) {
+              all();
+              return;
+            }
+            // Starting a mutable loan need not write memory. The sealed
+            // read flag alone therefore cannot establish read-only authority.
+            // Use the same complete witness shape as MIR verification; an
+            // absent, malformed or exclusive result keeps the old barrier.
+            if (effect.readsUnknownMemory && effect.startsLoan) {
+              const auto *loan =
+                  mir_detail::rawBorrowResultLoan(body, instruction);
+              if (!loan || loan->access != AccessMode::ReadOnly) {
+                all();
+                return;
+              }
+            }
+            node.direct.accesses.readsAll |= effect.readsUnknownMemory;
+            node.direct.accesses.writesAll |= effect.writesUnknownMemory;
           };
-          if (ambient(effects(instruction.intrinsic)) ||
-              ambient(effects(instruction.synchronization.kind)))
-            all();
+          ambient(effects(instruction.intrinsic));
+          ambient(effects(instruction.synchronization.kind));
         }
         break;
       }

@@ -137,7 +137,12 @@ access effects. A scalar defined-failure detector does not itself read or write
 ambient storage: the graph visits its explicit failure successor and cleanup.
 Hosted containment ends the invocation after cleanup, without resuming its normal
 continuation; the current embedding backend admits only infallible closures.
-Opaque runtime, unknown-memory and user-code operations remain conservative.
+Sealed unknown-memory reads and writes retain their access modes; a read does
+not imply a write. A loan-starting unknown read requires the MIR verifier's
+complete readonly owner-witness shape before dropping its write barrier.
+Missing, malformed and mutable witnesses retain both effects. Opaque runtime,
+user-code and synchronization operations still conservatively read and write
+ambient storage; raw-pointer destruction has no inferred receiver permission.
 Place-bearing intrinsic operations retain their previous failure barrier until
 holder-access coverage is established even with missing intrinsic scheme facts.
 Each signature instantiation retains the same fresh slot mapping
