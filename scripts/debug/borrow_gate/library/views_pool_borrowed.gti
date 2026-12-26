@@ -1,0 +1,110 @@
+// `pool` with elements that are views. Today's compiler refuses some of it, but after the new checker.
+import std.memory;
+import std.string;
+import std.string_view;
+
+int num<T>(T& x) { return 1; }
+
+int use_5() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  n += int(c.capacity());
+  return n;
+}
+
+int use_6() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  n += num(c.get(0));
+  return n;
+}
+
+int use_7() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  c.get_mut(0) = text.view();
+  return n;
+}
+
+int use_8() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_10() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  n += int(c.size());
+  return n;
+}
+
+int use_11() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_12() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  if (c.full()) { n += 1; };
+  return n;
+}
+
+int use_14() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  c.erase(0);
+  return n;
+}
+
+int use_16() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  [[discard]] c.try_insert(text.view());
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_14();
+  sum += use_16();
+  return sum >= 0 ? 0 : 1;
+}
