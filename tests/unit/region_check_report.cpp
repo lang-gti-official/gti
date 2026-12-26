@@ -1,8 +1,10 @@
 // Which programs the report of the RFC 0021 check counts as judged.
+#include "../../src/driver/compilation_pipeline.h"
 #include "gti/frontend.h"
 #include "gti/frontend_work.h"
 #include "gti/mir_printer.h"
 #include "gti/region_check.h"
+#include "gti/source_loader.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -915,5 +917,108 @@ GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
     std::cerr << text.str();
     ++failures;
   }
+  return failures;
+}
+
+// Only the build's own successful check may publish a record. Comparison
+// runs can print evidence, including errors, without leaving a reusable row.
+GTI_UNIT_TEST(region_check_record_admission) {
+  const char *outer = std::getenv("GTI_REGION_CHECK");
+  const std::string saved = outer ? outer : "";
+  int failures = 0;
+  const auto run = [&](const char *setting, const char *what, bool attach,
+                       bool publish, const auto &edit) {
+    setenv("GTI_REGION_CHECK", setting, 1);
+    FrontendOptions options;
+    BuildRegionCheck check;
+    const bool attached = check.attach(options);
+    if (attached != attach) {
+      std::cerr << what << ": unexpected analysis mode\n";
+      ++failures;
+    }
+    if (!attached)
+      return;
+    FrontendResult result =
+        Frontend(options).analyze(std::filesystem::current_path() / "proof.gti",
+                                  "int main() { return 1; }\n");
+    if (!result.canGenerateCode() || result.hir.functionInstances().empty()) {
+      std::cerr << what << ": no program\n";
+      ++failures;
+      return;
+    }
+    const MirBodyAddress main{MirBodyKind::Function,
+                              result.hir.functionInstances().front().id};
+    edit(result);
+    std::ostringstream text;
+    auto *const errors = std::cerr.rdbuf(text.rdbuf());
+    check.record(result, false);
+    std::cerr.rdbuf(errors);
+    const auto *row = result.mir.regionRelations(main);
+    if (bool(row && row->determined) != publish ||
+        !contains(text.str(), "region-check record: accepted main")) {
+      std::cerr << what << ": unexpected saved result or missing comparison\n"
+                << text.str();
+      ++failures;
+    }
+  };
+  const auto unchanged = [](FrontendResult &) {};
+  run("records", "build", true, true, unchanged);
+  run("all,records", "verbose build", true, true, unchanged);
+  run("records,second", "second analysis", false, false, unchanged);
+  run("past-refusals,records", "overlooked errors", false, false, unchanged);
+  run("records,beside-errors", "diagnostic analysis", true, false, unchanged);
+  run("records", "cancelled", true, false,
+      [](FrontendResult &r) { r.cancelled = true; });
+  run("records", "suppressed diagnostics", true, false,
+      [](FrontendResult &r) { r.hadSuppressedDiagnostics = true; });
+  run("records", "missing analysis", true, false,
+      [](FrontendResult &r) { r.inspectionGap = "unlowered constructor"; });
+  run("records", "invalid MIR", true, false,
+      [](FrontendResult &r) { r.mirValid = false; });
+  run("records", "reported error", true, false, [](FrontendResult &r) {
+    Diagnostic error;
+    error.severity = DiagnosticSeverity::Error;
+    r.diagnostics.push_back(error);
+  });
+  // The real driver decides warning suppression after the MIR inspection.
+  // A disabled warning therefore exercises the ordering of those two steps.
+  for (const bool warn : {false, true}) {
+    setenv("GTI_REGION_CHECK", "records", 1);
+    const auto path = std::filesystem::current_path() / "admit.gti";
+    const driver::CompilationRequest request(
+        path, {}, TargetInfo::host(), OptimizationLevel::O0, CppStandard::Cpp20,
+        {}, {}, {}, WarningPolicy({"unused-mut"}));
+    SourceLoader loader;
+    driver::CompilationInputs inputs;
+    inputs.sourceGraph =
+        loader.load(path, warn ? "int main() { mut int n = 1; return n; }\n"
+                               : "int main() { int n = 1; return n; }\n");
+    inputs.sources = loader.sources();
+    inputs.sourceValid = !loader.hadError();
+    std::ostringstream text;
+    auto *const errors = std::cerr.rdbuf(text.rdbuf());
+    const auto result =
+        driver::detail::analyzeForArtifact(request, std::move(inputs), nullptr);
+    std::cerr.rdbuf(errors);
+    if (!result.canGenerateCode() || !result.diagnostics.empty() ||
+        result.hadSuppressedDiagnostics != warn ||
+        result.hir.functionInstances().empty() ||
+        !contains(text.str(), "region-check record: accepted main")) {
+      std::cerr << "unexpected driver analysis, warning=" << warn << '\n'
+                << text.str();
+      ++failures;
+      continue;
+    }
+    const auto *row = result.mir.regionRelations(
+        {MirBodyKind::Function, result.hir.functionInstances().front().id});
+    if (bool(row && row->determined) == warn) {
+      std::cerr << "unexpected driver row, warning=" << warn << '\n';
+      ++failures;
+    }
+  }
+  if (outer)
+    setenv("GTI_REGION_CHECK", saved.c_str(), 1);
+  else
+    unsetenv("GTI_REGION_CHECK");
   return failures;
 }

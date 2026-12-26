@@ -265,7 +265,20 @@ std::string formatLinkedBodies(const FrontendResult &built,
 }
 
 std::string recordRegionRows(FrontendResult &result,
-                             const RegionCheckReport &report, bool part) {
+                             const RegionCheckReport &report, bool part,
+                             RegionRecordMode mode) {
+  if (mode == RegionRecordMode::Disabled)
+    return {};
+  // An inspection may have succeeded before a later step failed. Even then
+  // its observations are useful for comparison, never for a later build.
+  const bool store =
+      mode == RegionRecordMode::Store && report.hasMir &&
+      result.canGenerateCode() && !result.cancelled &&
+      !result.hadSuppressedDiagnostics && result.inspectionGap.empty() &&
+      !result.mirBorrowRejected &&
+      std::ranges::none_of(result.diagnostics, [](const Diagnostic &d) {
+        return d.severity == DiagnosticSeverity::Error;
+      });
   const BodyNames names(
       result.hir, persistentInstanceIdentities(result.semantics, result.hir));
   // A name that two bodies share says nothing about either.
@@ -301,9 +314,9 @@ std::string recordRegionRows(FrontendResult &result,
     if (found == judged.end() || !found->second)
       continue;
     const RegionBodyReport &body = *found->second;
-    if (address.kind == MirBodyKind::Function ||
-        address.kind == MirBodyKind::Constructor ||
-        address.kind == MirBodyKind::Destructor)
+    if (store && (address.kind == MirBodyKind::Function ||
+                  address.kind == MirBodyKind::Constructor ||
+                  address.kind == MirBodyKind::Destructor))
       result.mir.recordRegionRelations(address, body.row);
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '

@@ -104,6 +104,12 @@ An absent or incompatible row leaves the call unproven. A conflict that holds
 for every possible callee still counts as a rejection. Foreign calls use
 their declared contracts, and virtual calls use the checked interface contract.
 
+Only a successful build with `records` (optionally `all`) can save the
+observed rows. A cancelled build, suppressed diagnostics, an inspection gap
+or an error disqualifies the result. `second`, `beside-errors` and
+`past-refusals` can still print observations. Their comparison builds use a
+separate cache key and never publish rows from the diagnostic analysis.
+
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 
