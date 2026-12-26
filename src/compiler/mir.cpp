@@ -1863,8 +1863,7 @@ namespace {
 [[nodiscard]] MirVerificationResult
 failure(const MirBody &body, std::size_t owner, std::string message,
         MirBlockId block = 0, MirInstructionId instruction = 0,
-        MirVerificationObligation obligation =
-            MirVerificationObligation::Structure) {
+        std::optional<MirVerificationObligation> obligation = std::nullopt) {
   MirVerificationResult result;
   result.errors.push_back({.bodyKind = body.kind,
                            .owner = owner,
@@ -15501,7 +15500,7 @@ namespace mir_detail {
 MirVerificationResult
 verificationFailure(const MirBody &body, std::size_t owner, std::string message,
                     MirBlockId block, MirInstructionId instruction,
-                    MirVerificationObligation obligation) {
+                    std::optional<MirVerificationObligation> obligation) {
   return failure(body, owner, std::move(message), block, instruction,
                  obligation);
 }
@@ -19695,39 +19694,49 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                     !constructedField &&
                     (!callResult || operand.place != 0 || operand.value != 0));
           });
-      if (instruction.id == 0 ||
-          !instructionIds.insert(instruction.id).second ||
-          instruction.intrinsic == IntrinsicKind::Count ||
-          (instruction.destination && !validPlace(*instruction.destination)) ||
-          (instruction.receiver && !validOperand(*instruction.receiver)) ||
-          (instruction.loan && !validLoan(*instruction.loan)) ||
-          (instruction.result && !validValue(*instruction.result)) ||
-          (instruction.preparedParameterDrop &&
-           body.findDropObligation(*instruction.preparedParameterDrop) ==
-               nullptr) ||
-          (instruction.successResultDrop &&
-           body.findDropObligation(*instruction.successResultDrop) ==
-               nullptr) ||
-          (instruction.successResultDestination &&
-           body.findPlace(*instruction.successResultDestination) == nullptr) ||
-          std::any_of(instruction.operands.begin(), instruction.operands.end(),
-                      [&](const MirOperand &operand) {
-                        return !validOperand(operand);
-                      })) {
-        return failure(body, owner,
-                       "instruction has an invalid shape or reference",
-                       block.id, instruction.id);
-      }
+      // Preserve the first failing reference. Shape checks can rely on
+      // identities being valid and must run last.
+      const auto invalidInstruction =
+          [&](std::string detail, MirVerificationObligation obligation =
+                                      MirVerificationObligation::Structure) {
+            return failure(body, owner,
+                           "instruction has an invalid shape or reference: " +
+                               std::string(lang::name(instruction.kind)) + " " +
+                               detail,
+                           block.id, instruction.id, obligation);
+          };
+      if (instruction.id == 0)
+        return invalidInstruction("has zero identity");
+      if (!instructionIds.insert(instruction.id).second)
+        return invalidInstruction("has a duplicate identity");
+      if (instruction.intrinsic == IntrinsicKind::Count)
+        return invalidInstruction("has an invalid intrinsic");
+      if (instruction.destination && !validPlace(*instruction.destination))
+        return invalidInstruction("destination place is missing");
+      if (instruction.receiver && !validOperand(*instruction.receiver))
+        return invalidInstruction("receiver operand is invalid");
+      if (instruction.loan && !validLoan(*instruction.loan))
+        return invalidInstruction("loan is missing");
+      if (instruction.result && !validValue(*instruction.result))
+        return invalidInstruction("result value is missing");
+      if (instruction.preparedParameterDrop &&
+          !body.findDropObligation(*instruction.preparedParameterDrop))
+        return invalidInstruction("prepared parameter drop is missing");
+      if (instruction.successResultDrop &&
+          !body.findDropObligation(*instruction.successResultDrop))
+        return invalidInstruction("success result drop is missing");
+      if (instruction.successResultDestination &&
+          !body.findPlace(*instruction.successResultDestination))
+        return invalidInstruction("success result destination is missing");
+      for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+        if (!validOperand(instruction.operands[i]))
+          return invalidInstruction("operand " + std::to_string(i + 1) +
+                                    " is invalid");
       if (invalidLoanValueEvidence)
-        return failure(body, owner,
-                       "instruction has an invalid shape or reference: "
-                       "loan publication lacks its value evidence",
-                       block.id, instruction.id,
-                       MirVerificationObligation::Publication);
+        return invalidInstruction("loan publication lacks its value evidence",
+                                  MirVerificationObligation::Publication);
       if (!validInstructionShape(instruction))
-        return failure(body, owner,
-                       "instruction has an invalid shape or reference",
-                       block.id, instruction.id);
+        return invalidInstruction("shape violates the instruction contract");
       if (instruction.fullExpressionEnd != 0) {
         if (instruction.fullExpressionEnd > body.fullExpressions.size()) {
           return failure(body, owner,

@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -125,12 +126,13 @@ struct MirVerificationError {
   MirBorrowRejection borrow;
   // Exact global or thread-local symbol addressed by a rejected access.
   SymbolId conflictingStorage = 0;
-  // Without a source rejection, an unclassified failure is structural.
-  MirVerificationObligation invariant = MirVerificationObligation::Structure;
+  // A check may specify its own proof independently of any later source
+  // explanation. Otherwise derive it from the rejection, if present.
+  std::optional<MirVerificationObligation> invariant;
 
   [[nodiscard]] MirVerificationObligation obligation() const {
-    if (invariant != MirVerificationObligation::Structure)
-      return invariant;
+    if (invariant)
+      return *invariant;
     switch (borrow.kind) {
     case MirBorrowRejectionKind::None:
       return MirVerificationObligation::Structure;

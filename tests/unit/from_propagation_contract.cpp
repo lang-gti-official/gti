@@ -105,9 +105,10 @@ GTI_UNIT_TEST(from_empty_result_needs_normal_return) {
     return 3;
   const auto result = lang::verifyMirProgram(forged);
   for (const auto &error : result.errors)
-    if (error.message.find(
+    if (error.obligation() == lang::MirVerificationObligation::Publication &&
+        error.message.find(
             "owner-dependent return is missing its escaping loan") !=
-        std::string::npos)
+            std::string::npos)
       return 0;
   return 4;
 }

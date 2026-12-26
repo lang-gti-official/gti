@@ -1144,21 +1144,30 @@ int main() {
   if (forgedEmptyConstruct != nullptr) {
     forgedEmptyConstruct->callSite = forgedEmptyConstruct->hirValue;
   }
-  const lang::MirVerificationResult forgedEmptyResult =
-      lang::verifyMirProgram(forgedEmptySchedule);
-  expect(
-      forgedEmptyConstruct != nullptr && !forgedEmptyResult.valid() &&
-          std::any_of(forgedEmptyResult.errors.begin(),
-                      forgedEmptyResult.errors.end(),
-                      [&](const auto &error) {
-                        return error.instruction == forgedEmptyConstruct->id &&
-                               error.obligation() ==
-                                   lang::MirVerificationObligation::Structure;
-                      }) &&
-          hasVerificationMessage(forgedEmptyResult,
-                                 "invalid shape or reference"),
-      "MIR verification should reject an ordered marker on zero-argument "
-      "construction");
+  const auto rejectedConstruction = [&](std::string_view detail) {
+    if (!forgedEmptyConstruct)
+      return false;
+    const auto result = lang::verifyMirProgram(forgedEmptySchedule);
+    return !result.valid() &&
+           std::any_of(
+               result.errors.begin(), result.errors.end(),
+               [&](const auto &error) {
+                 return error.bodyKind == lang::MirBodyKind::Function &&
+                        error.owner == forgedEmptyMain->id &&
+                        error.instruction == forgedEmptyConstruct->id &&
+                        error.invariant ==
+                            lang::MirVerificationObligation::Structure &&
+                        error.message.find(detail) != std::string::npos;
+               });
+  };
+  expect(rejectedConstruction("invalid shape or reference: construct shape"),
+         "MIR verification should reject an ordered marker on zero-argument "
+         "construction");
+  // A missing destination must be reported before testing the shape.
+  if (forgedEmptyConstruct)
+    forgedEmptyConstruct->destination = 0;
+  expect(rejectedConstruction("construct destination place"),
+         "an invalid destination should identify the broken reference");
 
   lang::MirProgram bypassed = frontend.mir;
   lang::MirFunctionInstance *bypassedMain = mutableMain(bypassed);

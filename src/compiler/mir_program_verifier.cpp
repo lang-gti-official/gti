@@ -11264,12 +11264,12 @@ verifyMirOpaqueReturn(const MirProgram &program,
       bindingLoans[carrier].push_back(loan.id);
     }
   }
-  const auto invalidSummary = [&](std::string message,
-                                  MirVerificationObligation obligation =
-                                      MirVerificationObligation::Structure) {
-    return verificationFailure(body, instance.id, std::move(message), 0, 0,
-                               obligation);
-  };
+  const auto invalidSummary =
+      [&](std::string message,
+          std::optional<MirVerificationObligation> obligation = std::nullopt) {
+        return verificationFailure(body, instance.id, std::move(message), 0, 0,
+                                   obligation);
+      };
   // Draft RFC 0015: an async body returns its result into the frame, and the
   // call returns the task. The task's contract is not a fact about the body's
   // returns: it holds the loans of exactly the reference and borrowed-state
@@ -13119,12 +13119,12 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                                   const MirConstructorInstance &instance,
                                   bool completeProof = false) {
   const MirBody &body = instance.body;
-  const auto invalidSummary = [&](std::string message,
-                                  MirVerificationObligation obligation =
-                                      MirVerificationObligation::Structure) {
-    return verificationFailure(body, instance.id, std::move(message), 0, 0,
-                               obligation);
-  };
+  const auto invalidSummary =
+      [&](std::string message,
+          std::optional<MirVerificationObligation> obligation = std::nullopt) {
+        return verificationFailure(body, instance.id, std::move(message), 0, 0,
+                                   obligation);
+      };
   std::vector<SemanticType> bindingTypes;
   std::unordered_set<HirBindingId> parameterBindings;
   for (const HirBindingId binding : instance.parameterBindings) {

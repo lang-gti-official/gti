@@ -2877,15 +2877,18 @@ int main() {
     ++forgedGet.returnBorrowPlace->root;
     const lang::MirVerificationResult forgedResult =
         lang::verifyMirProgram(forged);
-    expect(!forgedResult.valid() &&
-               std::any_of(forgedResult.errors.begin(),
-                           forgedResult.errors.end(),
-                           [](const lang::MirVerificationError &error) {
-                             return error.message.find(
-                                        "summarized static storage place") !=
-                                    std::string::npos;
-                           }),
-           "the MIR verifier should reject a forged global return origin");
+    expect(
+        !forgedResult.valid() &&
+            std::any_of(
+                forgedResult.errors.begin(), forgedResult.errors.end(),
+                [](const lang::MirVerificationError &error) {
+                  return error.obligation() ==
+                             lang::MirVerificationObligation::OwnerEvidence &&
+                         error.message.find(
+                             "summarized static storage place") !=
+                             std::string::npos;
+                }),
+        "the MIR verifier should reject a forged global return origin");
   }
 
   std::size_t globalCalls = 0;
