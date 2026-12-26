@@ -1063,6 +1063,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     bring(*shape.receiver);
   for (const Typed &value : shape.parameters)
     bring(value);
+  // The object that a constructor makes shows its type only to whoever takes
+  // it.
+  std::unordered_set<Region> brought;
+  if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)
+    brought.insert(shape.receiver->regions.begin(),
+                   shape.receiver->regions.end());
+  for (const Typed &value : shape.parameters)
+    brought.insert(value.regions.begin(), value.regions.end());
   for (const auto &[longer, shorter] : bounds) {
     if ((shorter != staticRegion && positionOf[shorter] == staticRegion) ||
         (longer != staticRegion && positionOf[longer] == staticRegion)) {
@@ -1109,6 +1117,12 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       for (const Region to : regionsOf(relation.shorter))
         if (positionOf[from] != positionOf[to])
           shape.declared.emplace_back(positionOf[from], positionOf[to]);
+    if (&relation - scheme.declared.data() <
+        static_cast<std::ptrdiff_t>(scheme.written))
+      for (const Region from : longer)
+        if (positionOf[from] > shape.names.size() &&
+            !brought.contains(positionOf[from]))
+          shape.hidden.push_back(positionOf[from]);
   }
   return shape;
 }

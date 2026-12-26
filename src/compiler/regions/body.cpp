@@ -686,31 +686,47 @@ private:
   }
 
   // The type of a value: what it constructs, casts to or is a case of.
-  void writeType(const MirInstruction &instruction, Point at,
+  // Whether the program shows them.
+  bool writeType(const MirInstruction &instruction, Point at,
                  const Typed &made) {
     const auto *written =
         instruction.functionTarget ? nullptr : writtenBy(instruction);
     if (!written || !written->second.type || !written->second.arguments.empty())
-      return;
+      return false;
     const std::optional<Typed> type =
         types.written(*output.signature, *written->second.type);
     if (!type || !sameShape(type->type, made.type) ||
         type->regions.size() != made.regions.size())
-      return;
+      return false;
     equate(at, made.regions, type->regions);
     writtenExpressions.insert(written->first);
+    return true;
+  }
+
+  // A `requires` clause about a type argument holds for the argument that the
+  // call names, also if no value has that type.
+  void showNeeds(const SignatureShape &signature,
+                 const std::unordered_set<Region> &shown) {
+    if (std::ranges::any_of(signature.hidden, [&](Region region) {
+          return !shown.contains(region);
+        }))
+      unsupported("a requirement on a type argument that the call does not "
+                  "show");
   }
 
   // The type and lifetime arguments of a call, and the class it goes through.
-  void writeCall(const MirInstruction &instruction,
-                 const SignatureShape &signature,
-                 const std::vector<Region> &fresh, Point at) {
+  // The slots of the callee that they give their lifetimes.
+  std::unordered_set<Region> writeCall(const MirInstruction &instruction,
+                                       const SignatureShape &signature,
+                                       const std::vector<Region> &fresh,
+                                       Point at) {
+    std::unordered_set<Region> shown;
     const auto *written = writtenBy(instruction);
     if (!written) {
       if (signature.owner && !signature.owner->empty() &&
           !namesOwner(instruction))
         unsupported("a static call that does not show its class");
-      return;
+      return shown;
     }
     const auto own = [&](const std::vector<Region> &numbers) {
       std::vector<Region> regions;
@@ -724,15 +740,16 @@ private:
     if (all.type && (signature.owner || !all.inherits)) {
       std::optional<Typed> type = types.written(*output.signature, *all.type);
       if (!type || !signature.owner)
-        return;
+        return shown;
       const auto *callee =
           program.findFunctionInstance(*instruction.functionTarget);
       type->regions = ownRegions(type->regions);
       type = asBase(at, *type, program.findClassInstance(*callee->owner)->type,
                     staticRegion, "a written lifetime");
       if (!type || signature.owner->size() != type->regions.size())
-        return;
+        return shown;
       relateBoth(at, own(*signature.owner), type->regions);
+      shown.insert(signature.owner->begin(), signature.owner->end());
     }
     std::vector<std::vector<Region>> given(signature.arguments.size());
     std::vector<bool> said(signature.arguments.size());
@@ -741,7 +758,7 @@ private:
       const std::optional<Typed> type =
           types.written(*output.signature, argument);
       if (!type || next >= given.size())
-        return;
+        return shown;
       said[next] = true;
       given[next].insert(given[next].end(), type->regions.begin(),
                          type->regions.end());
@@ -751,12 +768,14 @@ private:
     for (std::size_t i = 0; i < given.size(); ++i)
       if (said[i]) {
         if (given[i].size() != signature.arguments[i].regions.size())
-          return;
+          return shown;
         equate(at, own(signature.arguments[i].regions), given[i]);
+        shown.insert(signature.arguments[i].regions.begin(),
+                     signature.arguments[i].regions.end());
       }
     if (!all.lifetimes.empty()) {
       if (all.lifetimes.size() != signature.lifetimes.size())
-        return;
+        return shown;
       std::vector<Region> lifetimes;
       for (const SchemeRegion region : all.lifetimes) {
         const auto known = output.signature->substitution.regions.find(region);
@@ -768,6 +787,7 @@ private:
       equate(at, own(signature.lifetimes), lifetimes);
     }
     writtenExpressions.insert(written->first);
+    return shown;
   }
 
   // The value of a static member such as `Buffer<static>::count`, which keeps
@@ -2990,6 +3010,7 @@ private:
     if (!signature)
       return;
     const InferredRelations *const needs = needsOf(key);
+    showNeeds(*signature, {});
     if (callable) {
       const SignatureShape *const promised = types.callable(*callable);
       if (!promised)
@@ -3199,8 +3220,9 @@ private:
                  std::pair<MirBodyKind, std::size_t> callee,
                  const SemanticType &returned, Point at) {
     const std::vector<Region> positions = applySignature(signature, callee, at);
-    if (callee.first == MirBodyKind::Function)
-      writeCall(instruction, signature, positions, at);
+    showNeeds(signature, callee.first == MirBodyKind::Function
+                             ? writeCall(instruction, signature, positions, at)
+                             : std::unordered_set<Region>{});
     std::size_t next = 0;
     if (instruction.receiver) {
       if (signature.receiver)
@@ -3355,17 +3377,21 @@ private:
                             const std::vector<Typed> &values,
                             const std::vector<MirOperand> &operands,
                             const SemanticType &type, Point at) {
+    const SignatureShape *signature = nullptr;
     std::optional<Typed> made =
-        makeObject(instruction, values, operands, type, at);
-    if (made)
-      writeType(instruction, at, *made);
+        makeObject(instruction, values, operands, type, at, signature);
+    if (!made)
+      return made;
+    if (!writeType(instruction, at, *made) && signature)
+      showNeeds(*signature, {});
     return made;
   }
 
   std::optional<Typed> makeObject(const MirInstruction &instruction,
                                   const std::vector<Typed> &values,
                                   const std::vector<MirOperand> &operands,
-                                  const SemanticType &type, Point at) {
+                                  const SemanticType &type, Point at,
+                                  const SignatureShape *&signature) {
     const MirConstructorInstance *callee =
         instruction.constructorTarget
             ? program.findConstructorInstance(*instruction.constructorTarget)
@@ -3395,7 +3421,7 @@ private:
       unsupported("a constructor without its class");
       return std::nullopt;
     }
-    const SignatureShape *signature =
+    signature =
         types.signature({SchemeOwner::Kind::Constructor, declared->declaration},
                         MirBodyKind::Constructor, callee->id, &owner->type,
                         callee->typeArguments, callee->parameterTypes, nullptr);

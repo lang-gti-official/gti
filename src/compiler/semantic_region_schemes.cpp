@@ -2397,6 +2397,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
   if (block != nullptr)
     writtenBounds(block->declaration->requiresClause(), frame, scheme.declared);
   writtenBounds(syntax.requiresClause(), frame, scheme.declared);
+  scheme.written = scheme.declared.size();
   if (scheme.receiver)
     impliedBounds(*scheme.receiver, scheme.declared);
   for (const RegionType &parameter : scheme.parameters)
@@ -2457,6 +2458,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildConstructor(
                        constructor.parameterTypes, scheme, frame);
     writtenBounds(constructor.declaration->requiresClause(), frame,
                   scheme.declared);
+    scheme.written = scheme.declared.size();
   } else if (!constructor.parameterTypes.empty()) {
     throw Incomplete{"it has no written signature"};
   }

@@ -399,6 +399,10 @@ brk("a pointer's signature relates nothing by its types", TYPES,
     '      for (std::size_t j = 1; !BROKEN && j < part.regions.size(); ++j)')
 brk('a signature in a signature may bind its lifetimes anywhere', TYPES,
     '        if (&part != &signature)\n', '        if (!BROKEN && &part != &signature)\n')
+brk('a call need not show what its callee needs of a type argument', BODY,
+    '    if (std::ranges::any_of(signature.hidden, [&](Region region) {\n          return !shown', '    if (!BROKEN && std::ranges::any_of(signature.hidden, [&](Region region) {\n          return !shown')
+brk("an object shows its own type arguments to its constructor's caller", TYPES,
+    'if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)', 'if (shape.receiver && (BROKEN || scheme.owner.kind != SchemeOwner::Kind::Constructor))')
 brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,

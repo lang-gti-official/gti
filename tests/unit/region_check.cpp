@@ -2992,6 +2992,55 @@ int main() { return 0; }
                {}, {}, true) != 0;
 }
 
+// LC-7: a requirement about a type argument is checked at every call that
+// names one, also if no value has the type. An argument whose lifetimes the
+// call doesn't show is not judged. `n_given` shows them with its value.
+GTI_UNIT_TEST(region_check_hidden_requirements) {
+  const std::string_view hidden =
+      "a requirement on a type argument that the call does not show";
+  return check("requirements on type arguments", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Box<T> { public: T v; Box(T v) : v(v) {} };
+void need<T>() requires outlives<T, static> {}
+void given<T>(T x) requires outlives<T, static> {}
+void order<lifetime a, lifetime b>() requires outlives<a, b> {}
+void below<T, lifetime a>(int&<a> x) requires outlives<T, a> {}
+class Tool { public: Tool() {} void ask<T>() requires outlives<T, static> {} static void say<T>() requires outlives<T, static> {} };
+class Kept<T> { public: int k; Kept() requires outlives<T, static> : k(1) {} };
+void u_free<T>(T x) { need<T>(); }
+void u_nested<T>(T x) { need<Box<T>>(); }
+void u_method<T>(T x) { Tool t{}; t.ask<T>(); }
+void u_static<T>(T x) { Tool::say<T>(); }
+void u_made<T>(T x) { Kept<T> k{}; }
+void u_said<T>(T x) requires outlives<T, static> { need<T>(); }
+void n_given<T>(T x) { given<T>(x); }
+void w_named<lifetime a>(V<a> v) { need<V<a>>(); }
+void w_order<lifetime a, lifetime b>(V<a> v, V<b> w) { order<a, b>(); }
+void w_made<lifetime a>(V<a> v) { Kept<V<a>> k = Kept<V<a>>(); }
+void u_below<T>(T x) { int k = 1; below<T>(k); }
+void v_order<lifetime a, lifetime b>(V<a> v, V<b> w) requires outlives<a, b> { order<a, b>(); }
+void v_named() { need<V<static>>(); need<int>(); Kept<int> k{}; }
+int seven = 7;
+void user() { V<static> v = V<static>(seven); u_free(v); u_nested(v); u_method(v); u_static(v); u_made(v); u_said(v); n_given(v); u_below(v); w_named(v); w_order(v, v); w_made(v); v_order(v, v); }
+int main() { user(); return 0; }
+)",
+               {{"u_free", unsupported, hidden},
+                {"u_nested", unsupported, hidden},
+                {"u_method", unsupported, hidden},
+                {"u_static", unsupported, hidden},
+                {"u_made", unsupported, hidden},
+                {"u_said", unsupported, hidden},
+                {"n_given", accepted},
+                {"w_named", rejected, "must outlive"},
+                {"w_order", rejected, "must outlive"},
+                {"w_made", rejected, "must outlive"},
+                {"u_below", unsupported, hidden},
+                {"v_order", accepted},
+                {"v_named", accepted},
+                {"user", unsupported}},
+               {}, {}, true) != 0;
+}
+
 // Whoever calls through a callable sees only its signature. A function whose
 // body or signature asks for more is not accepted where it becomes one, also
 // if nothing in sight calls it. Each has a twin that asks for nothing.

@@ -224,6 +224,10 @@ struct RegionScheme {
   // belong to one erased instance and relate individual slots, which can lie
   // inside type arguments, so the checker keeps them beside its instances.
   std::vector<SchemeOutlives> declared;
+  // How many of them the declaration writes. They come first. The types show
+  // the others wherever they are used, but a written one can be about a type
+  // argument that nothing in the call has.
+  std::size_t written = 0;
 
   // Functions, constructors, destructors and lambdas. For a constructor the
   // receiver is the object being built. A class or enum publishes its own open

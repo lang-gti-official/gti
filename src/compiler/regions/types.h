@@ -81,6 +81,9 @@ struct SignatureShape {
   // The scheme's own come first, with the names they are written with.
   std::vector<std::string> names;
   std::vector<std::pair<Region, Region>> declared;
+  // The slots of type arguments that something in `declared` is about and that
+  // no input has. Only what the call writes says what they are.
+  std::vector<Region> hidden;
   // The parameters that come from a pack: the first, and how many.
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
