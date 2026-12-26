@@ -1,11 +1,13 @@
 // Global output records use each invocation's actual fresh signature slots,
 // including two calls of the same callee in one caller.
-#include "../../src/compiler/regions/body.h"
+#include "../../src/compiler/mir_invocation_queries.h"
+#include "../../src/compiler/regions/globals.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
 #include "gti/region_global_effects.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <iostream>
 #include <set>
 
@@ -19,6 +21,7 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
   bool inputMapped = false;
   bool immutableInput = true;
   bool pointsMapped = true;
+  bool invocationsMapped = true;
   std::vector<std::set<LoanIndex>> origins;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
@@ -53,6 +56,10 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
           }
         continue;
       }
+      const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
+      mir_detail::MirInvocationQueries queries(mir);
+      const auto invocations =
+          bodyGlobalInvocations(*body, mir, types, queries);
       regionCount = generated.problem.regions.size();
       const auto solution = solve(generated.problem);
       verified = !verifySolution(generated.problem, solution);
@@ -61,6 +68,12 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
           pointsMapped &=
               generated.instructionPoints.contains(call.instruction) &&
               generated.instructionPoints.at(call.instruction) == call.at;
+          const auto invocation = std::ranges::find(
+              invocations, call.instruction, &GlobalInvocation::instruction);
+          invocationsMapped &=
+              invocation != invocations.end() && invocation->direct.known &&
+              std::ranges::find(invocation->invokes, call.callee) !=
+                  invocation->invokes.end();
           std::set<LoanIndex> held;
           if (!call.regions.empty())
             for (const auto &batch : solution.batches) {
@@ -93,7 +106,8 @@ int main() { int first = 1; int second = 2;
       std::cerr << diagnostic.message << '\n';
     return 1;
   }
-  if (!outputMapped || !inputMapped || !pointsMapped || !immutableInput)
+  if (!outputMapped || !inputMapped || !pointsMapped || !immutableInput ||
+      !invocationsMapped)
     return 8;
   if (!verified || calls.size() != 2 || calls[0].regions.empty() ||
       calls[1].regions.size() != calls[0].regions.size() ||

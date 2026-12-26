@@ -2,6 +2,10 @@
 
 #include "body.h"
 
+namespace lang::mir_detail {
+class MirInvocationQueries;
+}
+
 namespace lang::regions {
 // Intern one complete set of ambient places into fresh ordinary solver roots.
 // Mixed selector kinds at a common prefix widen there, preserving the effect
@@ -47,6 +51,16 @@ struct GlobalAccessOrigins {
                                                     TypeTable &,
                                                     const HirProgram &);
 using GlobalEffectsTable = std::map<CalleeKey, RegionGlobalEffects>;
+struct GlobalInvocation {
+  MirInstructionId instruction = 0;
+  RegionGlobalEffects direct{.known = true};
+  std::vector<CalleeKey> invokes;
+};
+// Actual invocation points and their sealed ambient effects. A missing boundary
+// is an explicit unknown event; pure formation contributes no invocation.
+[[nodiscard]] std::vector<GlobalInvocation>
+bodyGlobalInvocations(const MirBody &, const MirProgram &, TypeTable &,
+                      mir_detail::MirInvocationQueries &);
 // Least fixed point of the actual invocation graph, separate from conversions
 // used by lifetime inference. No old borrow/storage summary is proof here.
 [[nodiscard]] GlobalEffectsTable

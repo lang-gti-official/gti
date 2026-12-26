@@ -403,6 +403,141 @@ bool nativeCleanup(const MirDropType &type) {
 }
 } // namespace
 
+std::vector<GlobalInvocation>
+bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
+                      TypeTable &types,
+                      mir_detail::MirInvocationQueries &queries) {
+  std::vector<GlobalInvocation> result;
+  for (const MirBlock &block : body.blocks) {
+    if (!block.reachable && block.id != body.entry)
+      continue;
+    for (const MirInstruction &instruction : block.instructions) {
+      if (instruction.tombstone)
+        continue;
+      GlobalInvocation node{.instruction = instruction.id};
+      const auto all = [&] {
+        node.direct.accesses.readsAll = node.direct.accesses.writesAll = true;
+      };
+      // Conversions are not calls. The owning MIR invocation query knows
+      // construction, reached TLS initializers and exact cleanup schedules.
+      const auto targets = queries.targets(body, instruction);
+      for (const auto target : targets.addresses)
+        node.invokes.emplace_back(target.kind, target.owner);
+      bool boundary = targets.boundary;
+      if (instruction.rawMemoryAccess)
+        all();
+      switch (instruction.kind) {
+      case MirInstructionKind::Call: {
+        const auto *callee =
+            instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (instruction.dispatch != CallDispatch::Static) {
+          all();
+          boundary = false;
+          if (unknownGlobalAcquisition(callee, program, types))
+            node.direct.known = false;
+        } else if (instruction.nativeCalleeType ||
+                   instruction.nativeCallbackAdapter ||
+                   (callee && callee->linkage == LanguageLinkage::C) ||
+                   instruction.intrinsic ==
+                       IntrinsicKind::FunctionPointerInvoke) {
+          // Requires the complete linked conversion family, even when a
+          // native function's lifetime contract is closed. Local MIR cannot
+          // certify an empty callback family for a separate compilation.
+          node.direct.known = false;
+        } else if (instruction.intrinsic != IntrinsicKind::None ||
+                   instruction.synchronization.kind !=
+                       SynchronizationOperationKind::None) {
+          // Consult the sealed operation definitions, never an inferred
+          // legacy body/storage summary. Pure representation operations
+          // (notably function-pointer formation) do not invoke a target.
+          const auto ambient = [](const MirEffectTraits &effect) {
+            return effect.readsUnknownMemory || effect.writesUnknownMemory ||
+                   effect.allocates || effect.invokesRuntime ||
+                   effect.invokesUserCode || effect.maySynchronize ||
+                   effect.mayTrap;
+          };
+          if (ambient(effects(instruction.intrinsic)) ||
+              ambient(effects(instruction.synchronization.kind)))
+            all();
+        }
+        break;
+      }
+      case MirInstructionKind::Drop: {
+        bool represented = false;
+        for (const MirLifecycleEvent &event : instruction.lifecycle) {
+          if (event.kind != MirLifecycleEventKind::Drop)
+            continue;
+          const auto *obligation = body.findDropObligation(event.source);
+          if (!obligation) {
+            node.direct.known = false;
+            continue;
+          }
+          represented = true;
+          if (nativeCleanup(obligation->dropType) ||
+              mirDropHasPolymorphicCleanup(obligation->dropType))
+            all();
+        }
+        // Empty passive cleanup is a checked empty source-call set, not an
+        // absent body. Its exact lifetime schedule still comes from MIR.
+        if (represented)
+          boundary = false;
+        break;
+      }
+      case MirInstructionKind::CleanupBeforeAssign:
+        if (instruction.replacementCleanup &&
+            (nativeCleanup(*instruction.replacementCleanup) ||
+             mirDropHasPolymorphicCleanup(*instruction.replacementCleanup))) {
+          all();
+          boundary = false;
+        }
+        break;
+      case MirInstructionKind::AllocateObject:
+      case MirInstructionKind::DrainThreadLocals:
+      case MirInstructionKind::CleanupProgramStorage:
+      case MirInstructionKind::AsyncCurrentWaker:
+      case MirInstructionKind::AsyncLoadState:
+      case MirInstructionKind::AsyncStoreState:
+      case MirInstructionKind::AsyncComplete:
+        all();
+        break;
+      case MirInstructionKind::Count:
+        node.direct.known = false;
+        break;
+      case MirInstructionKind::Compute:
+      case MirInstructionKind::Load:
+      case MirInstructionKind::Initialize:
+      case MirInstructionKind::Assign:
+      case MirInstructionKind::Modify:
+      case MirInstructionKind::Move:
+      case MirInstructionKind::Borrow:
+      case MirInstructionKind::ActivateBorrow:
+      case MirInstructionKind::CallInput:
+      case MirInstructionKind::Construct:
+      case MirInstructionKind::EndBorrow:
+      case MirInstructionKind::Lifecycle:
+      case MirInstructionKind::CallBody:
+      case MirInstructionKind::InitializeBase:
+      case MirInstructionKind::ParkRangeCursor:
+      case MirInstructionKind::RestoreRangeCursor:
+      case MirInstructionKind::EnsureThreadLocal:
+      case MirInstructionKind::BeginThreadLocals:
+      case MirInstructionKind::RetireProgramStorage:
+        break;
+      }
+      if (boundary)
+        node.direct.known = false;
+      if (!node.direct.known)
+        node.direct = {};
+      if (!node.invokes.empty() ||
+          node.direct != RegionGlobalEffects{.known = true})
+        result.push_back(std::move(node));
+    }
+  }
+  return result;
+}
+
 GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
                                         const MirProgram &program,
                                         TypeTable &types,
@@ -425,126 +560,11 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
       node.direct.known = emptyGlobalBody(hir, program, address, *body);
     if (!node.direct.known)
       continue;
-    const auto all = [&] {
-      node.direct.accesses.readsAll = node.direct.accesses.writesAll = true;
-    };
-    for (const MirBlock &block : body->blocks) {
-      if (!block.reachable && block.id != body->entry)
-        continue;
-      for (const MirInstruction &instruction : block.instructions) {
-        if (instruction.tombstone)
-          continue;
-        // Conversions are not calls. The owning MIR invocation query knows
-        // construction, reached TLS initializers and exact cleanup schedules.
-        const auto targets = queries.targets(*body, instruction);
-        for (const auto target : targets.addresses)
-          node.invokes.emplace(target.kind, target.owner);
-        bool boundary = targets.boundary;
-        if (instruction.rawMemoryAccess)
-          all();
-        switch (instruction.kind) {
-        case MirInstructionKind::Call: {
-          const auto *callee =
-              instruction.functionTarget
-                  ? program.findFunctionInstance(*instruction.functionTarget)
-                  : nullptr;
-          if (instruction.dispatch != CallDispatch::Static) {
-            all();
-            boundary = false;
-            if (unknownGlobalAcquisition(callee, program, types))
-              node.direct.known = false;
-          } else if (instruction.nativeCalleeType ||
-                     instruction.nativeCallbackAdapter ||
-                     (callee && callee->linkage == LanguageLinkage::C) ||
-                     instruction.intrinsic ==
-                         IntrinsicKind::FunctionPointerInvoke) {
-            // Requires the complete linked conversion family, even when a
-            // native function's lifetime contract is closed. Local MIR cannot
-            // certify an empty callback family for a separate compilation.
-            node.direct.known = false;
-          } else if (instruction.intrinsic != IntrinsicKind::None ||
-                     instruction.synchronization.kind !=
-                         SynchronizationOperationKind::None) {
-            // Consult the sealed operation definitions, never an inferred
-            // legacy body/storage summary. Pure representation operations
-            // (notably function-pointer formation) do not invoke a target.
-            const auto ambient = [](const MirEffectTraits &effect) {
-              return effect.readsUnknownMemory || effect.writesUnknownMemory ||
-                     effect.allocates || effect.invokesRuntime ||
-                     effect.invokesUserCode || effect.maySynchronize ||
-                     effect.mayTrap;
-            };
-            if (ambient(effects(instruction.intrinsic)) ||
-                ambient(effects(instruction.synchronization.kind)))
-              all();
-          }
-          break;
-        }
-        case MirInstructionKind::Drop: {
-          bool represented = false;
-          for (const MirLifecycleEvent &event : instruction.lifecycle) {
-            if (event.kind != MirLifecycleEventKind::Drop)
-              continue;
-            const auto *obligation = body->findDropObligation(event.source);
-            if (!obligation) {
-              node.direct.known = false;
-              continue;
-            }
-            represented = true;
-            if (nativeCleanup(obligation->dropType) ||
-                mirDropHasPolymorphicCleanup(obligation->dropType))
-              all();
-          }
-          // Empty passive cleanup is a checked empty source-call set, not an
-          // absent body. Its exact lifetime schedule still comes from MIR.
-          if (represented)
-            boundary = false;
-          break;
-        }
-        case MirInstructionKind::CleanupBeforeAssign:
-          if (instruction.replacementCleanup &&
-              (nativeCleanup(*instruction.replacementCleanup) ||
-               mirDropHasPolymorphicCleanup(*instruction.replacementCleanup))) {
-            all();
-            boundary = false;
-          }
-          break;
-        case MirInstructionKind::AllocateObject:
-        case MirInstructionKind::DrainThreadLocals:
-        case MirInstructionKind::CleanupProgramStorage:
-        case MirInstructionKind::AsyncCurrentWaker:
-        case MirInstructionKind::AsyncLoadState:
-        case MirInstructionKind::AsyncStoreState:
-        case MirInstructionKind::AsyncComplete:
-          all();
-          break;
-        case MirInstructionKind::Count:
-          node.direct.known = false;
-          break;
-        case MirInstructionKind::Compute:
-        case MirInstructionKind::Load:
-        case MirInstructionKind::Initialize:
-        case MirInstructionKind::Assign:
-        case MirInstructionKind::Modify:
-        case MirInstructionKind::Move:
-        case MirInstructionKind::Borrow:
-        case MirInstructionKind::ActivateBorrow:
-        case MirInstructionKind::CallInput:
-        case MirInstructionKind::Construct:
-        case MirInstructionKind::EndBorrow:
-        case MirInstructionKind::Lifecycle:
-        case MirInstructionKind::CallBody:
-        case MirInstructionKind::InitializeBase:
-        case MirInstructionKind::ParkRangeCursor:
-        case MirInstructionKind::RestoreRangeCursor:
-        case MirInstructionKind::EnsureThreadLocal:
-        case MirInstructionKind::BeginThreadLocals:
-        case MirInstructionKind::RetireProgramStorage:
-          break;
-        }
-        if (boundary)
-          node.direct.known = false;
-      }
+    for (const auto &invocation :
+         bodyGlobalInvocations(*body, program, types, queries)) {
+      node.direct.known &= invocation.direct.known;
+      mergeAccesses(node.direct.accesses, invocation.direct.accesses);
+      node.invokes.insert(invocation.invokes.begin(), invocation.invokes.end());
     }
     if (!node.direct.known)
       node.direct = {};
