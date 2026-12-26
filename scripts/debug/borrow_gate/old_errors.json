@@ -1,5 +1,5 @@
 {
- "about": "Each message that today's compiler reports with one of nine codes about borrows and ownership, see `borrow_old_errors.py`. A `|` stands for a part that isn't fixed. `verdicts` counts the errors of tests/ui by what the new checker of 248f13f5b says once these codes are overlooked: `rejected` is at the same line or function, `accepted` and `rejected elsewhere` were read one by one. `pair` is in `rules_that_stay/`, `test` in tests/ui, `program` in `old_errors/`. `wrong` is a twin of `program` that the new checker has to reject. `unreachable`: no program gets this message; `about` says why. The programs that were judged by reading alone are in `old_errors_read.json`.",
+ "about": "Each message that today's compiler reports with one of ten codes about borrows and ownership, see `borrow_old_errors.py`. A `|` stands for a part that isn't fixed. `verdicts` counts the errors of tests/ui by what the new checker of 248f13f5b says once these codes are overlooked: `rejected` is at the same line or function, `accepted` and `rejected elsewhere` were read one by one. `pair` is in `rules_that_stay/`, `test` in tests/ui, `program` in `old_errors/`. `wrong` is a twin of `program` that the new checker has to reject. `unreachable`: no program gets this message; `about` says why. The programs that were judged by reading alone are in `old_errors_read.json`. The checker doesn't replace GTI-S2093, so no verdict was counted for it.",
  "messages": [
   {
    "code": "GTI-S2017",
@@ -1894,7 +1894,9 @@
    "verdicts": {
     "internal error": 4
    },
-   "test": "ownership/text_provenance/ownerless/invocation_pointer_text_targets_2.gti"
+   "test": "ownership/text_provenance/ownerless/invocation_pointer_text_targets_2.gti",
+   "pair": "pointer_result_text",
+   "about": "Stays until the checker judges what a call through a pointer returns. Overlooked today, it ends in an internal error."
   },
   {
    "code": "GTI-S2045",
@@ -3253,6 +3255,123 @@
    "rule": "threads and tasks",
    "about": "The checker has no rule for a task that a group keeps (part D).",
    "pair": "group_keeps_task_with_text"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "checkLambda",
+   "text": "A lambda cannot return a function signature; return an owning value instead.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "GTI invocation pointers require one unqualified function signature and an exact stateless target.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "A signature-erased borrowed-state result needs a result-origin contract; this slice carries one for reference results only.",
+   "class": "unclear",
+   "rule": "borrows",
+   "pair": "pointer_result_class",
+   "about": "Stays until the checker judges what a call through a pointer returns. Without the error there is no MIR, so no verdict on a wrong program either."
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "A signature-erased mutable reference result must borrow exactly one mutable reference parameter.|A signature-erased mutable reference result's origin is ambiguous; exactly one mutable reference parameter may own it.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "A rule for which argument the result borrows. It has to stay as long as a call through a pointer has no verdict."
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "A signature-erased reference result's origin is ambiguous; exactly one read-only reference parameter may own it.|A signature-erased reference result must be read-only and borrow exactly one read-only reference parameter.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "A rule for which argument the result borrows. It has to stay as long as a call through a pointer has no verdict."
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "A GTI invocation pointer cannot return an owning class value in this slice; return a reference, a view or a scalar.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "A safe GTI invocation pointer requires an ordinary defined namespace function without unsafe or caller-location effects.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "GTI invocation pointer construction requires an exact-signature namespace function item or a lambda with no captures.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "analyzeFunctionPointerCall",
+   "text": "GTI invocation pointer construction requires a target whose reference result borrows the signature's origin parameter |.",
+   "class": "unclear",
+   "rule": "borrows",
+   "about": "A rule for which argument the result borrows. It has to stay as long as a call through a pointer has no verdict."
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateType",
+   "text": "Malformed function signature type.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateType",
+   "text": "A function signature has no object storage; use it as an alias target or a generic type argument.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateType",
+   "text": "A mutable signature parameter must be a reference; use 'mut T&'.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateType",
+   "text": "Function signature parameter packs must expand to value or reference types, not void or function signatures.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateType",
+   "text": "Function signature parameters must be value or reference types; use '()' for an empty parameter list.|A function signature result must be void, a value, or a reference, not an array or another function signature.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateType",
+   "text": "A function signature has no object storage; pointers, references, and arrays of signatures are not supported.",
+   "class": "stays",
+   "rule": "types"
+  },
+  {
+   "code": "GTI-S2093",
+   "function": "validateReferencePlacement",
+   "text": "A function signature cannot be used as a |; use it as an alias target or a generic type argument.",
+   "class": "stays",
+   "rule": "types"
   }
  ]
 }

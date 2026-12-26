@@ -55,19 +55,28 @@ class RulesThatStay(unittest.TestCase):
         self.assertIn("not by GTI-S2061 alone", fails("GTI-S2061", (1, {"GTI-S2061", "GTI-S2068"}), (0, set()))[0])
         self.assertIn("no error", fails("GTI-S2061", (139, set()), (0, set()))[0])
         self.assertIn("twin", fails("GTI-S2061", (1, {"GTI-S2061"}), (1, {"GTI-S2061"}))[0])
+        self.assertEqual(fails("GTI-S2045", (1, {"GTI-S2045"}), (1, {"GTI-S2045"}), True), [])
+        self.assertIn("compiles", fails("GTI-S2045", (1, {"GTI-S2045"}), (0, set()), True)[0])
+
+    def test_a_wrong_program_is_accepted_only_by_the_second_summary(self):
+        refused = "region-check NOT JUDGED: refused today: x\n"
+        summary = "past-refusal summary: mir=yes checked=3 accepted=%d rejected=%d unsupported=0 errors=0 time-us=5\n"
+        self.assertTrue(gate.accepts_past_refusals(refused + summary % (3, 0)))
+        self.assertFalse(gate.accepts_past_refusals(refused + summary % (2, 1)))
+        self.assertFalse(gate.accepts_past_refusals(refused))
 
     def test_no_rule_that_stays_is_one_that_the_checker_replaces(self):
         listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
         replaced = gate.replaced_errors(gate.ROOT / "src/compiler/regions/check.cpp")
         self.assertIn("GTI-S2017", replaced)
         self.assertFalse(replaced & {one["code"] for one in listed["stay"]})
-        self.assertLessEqual({one["code"] for one in listed["split"] + listed["until"]}, replaced)
+        self.assertLessEqual({one["code"] for one in listed["split"] + listed["until"] if "valid_twin" not in one}, replaced)
 
     def test_each_pair_that_a_message_names_exists(self):
         messages = json.loads((gate.DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
         named = {one["pair"] for site in messages for one in site.get("messages") or [site] if "pair" in one}
         listed = json.loads((gate.DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
-        self.assertLessEqual(named, {one["program"] for group in ("stay", "split", "until") for one in listed[group]})
+        self.assertLessEqual(named, {one["program"] for group in ("stay", "split", "until", "lost") for one in listed[group]})
 
 
 class OldErrors(unittest.TestCase):

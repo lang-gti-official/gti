@@ -1,0 +1,11 @@
+// Valid.
+import std.functional;
+import std.string;
+
+std::string_view same(std::string_view text) { return text; }
+int main() {
+  std::string s{"abcdefghijklmnopqrstuvwxyz"};
+  std::function_ptr<std::string_view(std::string_view)> f{same};
+  std::string_view kept = f(s.view());
+  return int(kept.size());
+}

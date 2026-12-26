@@ -168,16 +168,26 @@ def replaced_errors(source: Path) -> set[str]:
     return set(re.findall(r"GTI-\w+", found[1])) if found else set()
 
 
-def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]]) -> list[str]:
+def rule_fails(code: str, bad: tuple[int, set[str]], good: tuple[int, set[str]], refused: bool = False) -> list[str]:
     """What is wrong with a rule that has to stay. Another error beside it would hide that it is gone."""
     wrong = []
     if bad[0] == 0:
         wrong.append(f"compiles, so {code} is gone")
     elif bad[1] != {code}:
         wrong.append(f"stopped by {', '.join(sorted(bad[1])) or 'no error'}, not by {code} alone")
-    if good[0]:
+    if refused:
+        if not good[0]:
+            wrong.append("its valid twin compiles, but is listed as refused")
+        elif good[1] != {code}:
+            wrong.append(f"its valid twin is refused by {', '.join(sorted(good[1])) or 'no error'}, not by {code} alone")
+    elif good[0]:
         wrong.append(f"its valid twin is refused: {', '.join(sorted(good[1])) or f'status {good[0]}'}")
     return wrong
+
+
+def accepts_past_refusals(output: str) -> bool:
+    """The report's first line only repeats today's error, so just the second check's own summary counts."""
+    return bool(re.search(r"^(past-refusal|region-check) summary: .*\brejected=0 unsupported=0 errors=0\b", output, re.M))
 
 
 def outcome(expected: dict, shared: list[str], found: Found) -> str:
@@ -380,15 +390,18 @@ class Gate:
                 status, output = self.compile(file, profile(file.read_text(encoding="utf-8")), self.args.default_setting or "")
                 said.append((status, set(re.findall(r"error\[(GTI-\w+)\]", output))))
                 message = message or output
-            wrong = rule_fails(one["code"], *said)
+            wrong = rule_fails(one["code"], *said, one.get("valid_twin") == "refused")
             if not wrong and one.get("message", "") not in message:
                 wrong.append(f"{one['code']} doesn't say {one['message']!r}")
             if one in listed["stay"] and one["code"] in replaced:
                 wrong.append(f"the checker takes {one['code']} for an error that it replaces")
+            if "valid_twin" in one and self.accepted_without_errors(folder / f"{one['program']}_bad.gti"):
+                wrong.append("the new checker accepts the wrong program")
             problems += [f"{one['program']}: {what}" for what in wrong]
             right += not wrong
         self.problems += [f"rules that stay: {problem}" for problem in problems]
-        print(f"rules that stay: {right} of {len(rules)} stop a program that nothing else stops, and let its valid twin compile")
+        print(f"rules that stay: {right} of {len(rules)} stop a program that nothing else stops, and let its valid twin compile "
+              f"({sum('valid_twin' in one for one in rules)} refuse the twin too)")
         messages = json.loads((DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
         changed = borrow_old_errors.differences(
             borrow_old_errors.reported(ROOT / "src/compiler", borrow_old_errors.catalogue(ROOT / "diagnostics")), messages)
@@ -403,6 +416,12 @@ class Gate:
             print(f"  {one['code']} ({one['program']}) stays until there is {one['needs']}")
         for one in listed["lost"]:
             print(f"  {one['code']} ({one['program']}) is lost at the switch without {one['needs']}")
+
+    def accepted_without_errors(self, program: Path) -> bool:
+        """Does the new checker accept a program once today's errors about borrows are overlooked?"""
+        words = f"{region_check.ENVIRONMENT},past-refusals"
+        return accepts_past_refusals(invoke(["/usr/bin/env", words, self.compiler, program.name, *profile(program.read_text(encoding="utf-8")),
+                         "--emit-mir", "-o", os.devnull], program.parent)[1])
 
     def programs_of_old_errors(self, messages: list[dict]) -> list[str]:
         """Is each message reported for its program, and the wrong twin rejected by the new checker?"""

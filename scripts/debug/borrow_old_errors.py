@@ -23,7 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST = Path(__file__).resolve().parent / "borrow_gate/old_errors.json"
-CODES = ("GTI-S2017", "GTI-S2018", "GTI-S2019", "GTI-S2022", "GTI-S2045", "GTI-S2067", "GTI-S2081", "GTI-S2127", "GTI-S2140")
+CODES = ("GTI-S2017", "GTI-S2018", "GTI-S2019", "GTI-S2022", "GTI-S2045", "GTI-S2067", "GTI-S2081", "GTI-S2093",
+         "GTI-S2127", "GTI-S2140")
 TEXT = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 FUNCTION = re.compile(r"^[A-Za-z_][^\n;{}]*?(\w+)\((?:[^;{}]*?)\)[^;{}]*\{\s*$", re.M)
 
