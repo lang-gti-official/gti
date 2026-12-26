@@ -17,7 +17,38 @@ struct Slots {
 void fill<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) {}
 void pass<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) { fill(into, x, y); }
 
+class Pair<lifetime a, lifetime b> {
+  View<a> held;
+  int&<b> other;
+
+public:
+  Pair(View<a> held, int&<b> other) : held(held), other(other) {}
+  int first() { return this.held.read(); }
+};
+using Both<lifetime a, lifetime b> = Pair<a, b>;
+class Base { public: Base() {} };
+class Leaf { public: Leaf() {} };
+
+
 int one = 1;
+constexpr bool strict() { return false; }
+View<a> choose<lifetime a, lifetime b>(View<a> x, View<b> y, int64_t z) { return x; }
+
+int by_alias(Both<static, _> pair) { return pair.first(); }
+int by_default(int v = 1) { return v; }
+int uses_default() { return by_default(); }
+int by_constant() {
+  int local = 2;
+  mut View<static> held{one};
+  if constexpr (strict()) { held = View(local); }
+  return held.read();
+}
+int by_overload() {
+  int local = 2;
+  mut View<static> held{one};
+  held = choose(View(one), View(local), 1);
+  return 1;
+}
 int near() {
   int short_lived = 2;
   mut View<static> held{one};
@@ -26,4 +57,8 @@ int near() {
 }
 int slots() { Slots s{}; return s.used + View(one).read(); }
 int other(int v) { return v + 1; }
-int main() { return slots() + near() + other(3); }
+int main() {
+  int local = 2;
+  int first = slots() + near() + other(3);
+  return first + by_alias(Pair(View(one), local)) + uses_default() + by_constant() + by_overload();
+}
