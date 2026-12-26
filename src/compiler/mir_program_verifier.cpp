@@ -8049,6 +8049,84 @@ using CompleteBorrowValueLookup = std::function<const MirBorrowDependencySet *(
                                  canonical(actualSources.front().source)))
             continue;
         }
+        // A reference that a function returns into the storage of an object it
+        // takes by reference, as `own.n` of an object that also stores several
+        // references, borrows that object. The owners those references name
+        // stay in the one group the object holds, which the loan keeps as its
+        // stored dependency: that group must name every one of them. A call
+        // that maps its result field by field, as a static method's does, names
+        // the object itself and those owners without a path, because a plain
+        // reference has no field to hold them in. It may lend an owner
+        // read-only that the object's group holds exclusively.
+        const bool mapsPlainReference =
+            !instruction.borrowFields.empty() &&
+            std::all_of(instruction.borrowFields.begin(),
+                        instruction.borrowFields.end(),
+                        [&](const auto &mapping) {
+                          return mapping.origin == BorrowOriginKind::Argument &&
+                                 mapping.parameter ==
+                                     instruction.borrowArgument &&
+                                 mapping.resultFields.empty();
+                        }) &&
+            std::any_of(instruction.borrowFields.begin(),
+                        instruction.borrowFields.end(),
+                        [](const auto &mapping) {
+                          return mapping.sourceFields.empty() &&
+                                 mapping.sourceConditions.empty();
+                        });
+        if (loan->kind == MirLoanKind::CallResult &&
+            loan->storedDependency != 0 &&
+            instruction.kind == MirInstructionKind::Call &&
+            instruction.info.category == ValueCategory::Place &&
+            instruction.borrowOrigin == BorrowOriginKind::Argument &&
+            instruction.borrowArguments.empty() && !inlineSources &&
+            (mappedCallSources.empty() || mapsPlainReference) &&
+            expectedSources.size() > 1 && actualSources.size() == 1 &&
+            instruction.borrowArgument < instruction.operands.size() &&
+            instruction.borrowArgument < instruction.parameterTypes.size() &&
+            instruction.parameterTypes[instruction.borrowArgument].kind ==
+                SemanticType::Reference) {
+          const auto *storage = body.findPlace(
+              stagedOperand(instruction.operands[instruction.borrowArgument])
+                  .place);
+          const auto *group = body.findLoan(loan->storedDependency);
+          if (storage != nullptr && group != nullptr &&
+              group->kind == MirLoanKind::Stored &&
+              storage->root == MirPlaceRootKind::Binding &&
+              storage->type.kind == SemanticType::Class &&
+              std::none_of(
+                  storage->projections.begin(), storage->projections.end(),
+                  [](const MirPlaceProjection &projection) {
+                    return projection.kind == MirProjectionKind::Dereference;
+                  }) &&
+              std::find(group->carriers.begin(), group->carriers.end(),
+                        storage->binding) != group->carriers.end() &&
+              sameCanonicalPlace(canonical(storage->id),
+                                 canonical(actualSources.front().source))) {
+            const auto held = concreteDependencies(*group);
+            if (std::all_of(
+                    expectedSources.begin(), expectedSources.end(),
+                    [&](const auto &expected) {
+                      if (mapsPlainReference &&
+                          expected.source == storage->id &&
+                          expected.designatedFields.empty())
+                        return expected.access == actualSources.front().access;
+                      return std::any_of(
+                          held.begin(), held.end(), [&](const auto &owned) {
+                            const bool names =
+                                mapsPlainReference
+                                    ? (owned.access == AccessMode::Mutable ||
+                                       owned.access == expected.access) &&
+                                          expected.designatedFields.empty()
+                                    : owned.access == expected.access &&
+                                          owned.designatedFields ==
+                                              expected.designatedFields;
+                            return names && owned.source == expected.source;
+                          });
+                    }))
+              continue;
+          }
+        }
         const auto resultPaths =
             findStoredCarrierReferences(program, instruction.info.type);
         const bool mappedConstruction =

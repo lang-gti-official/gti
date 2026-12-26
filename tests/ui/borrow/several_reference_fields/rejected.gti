@@ -1,0 +1,728 @@
+// An object with several reference fields stays borrowed by a reference into its own
+// storage (rustc: E0506, E0505, E0597, and E0502 for the list).
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+class Two<lifetime a, lifetime b> {
+public:
+  mut int n = 1;
+  mut std::vector<int> list{};
+  int&<a> first;
+  int&<b> second;
+  Two(int&<a> first, int&<b> second) : first(first), second(second) { this.list.push_back(1); }
+};
+class Same<lifetime a> {
+public:
+  mut int n = 1;
+  int&<a> first;
+  int&<a> second;
+  Same(int&<a> first, int&<a> second) : first(first), second(second) {}
+};
+class Writers<lifetime a, lifetime b> {
+public:
+  mut int n = 1;
+  mut int&<a> first;
+  mut int&<b> second;
+  Writers(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+};
+class Three<lifetime a, lifetime b, lifetime c> {
+public:
+  mut int n = 1;
+  mut int&<a> first;
+  int&<b> second;
+  mut int&<c> third;
+  Three(mut int&<a> first, int&<b> second, mut int&<c> third) : first(first), second(second), third(third) {}
+};
+class Base<lifetime a> {
+public:
+  int&<a> base;
+  Base(int&<a> base) : base(base) {}
+};
+class Derived<lifetime a, lifetime b> : public Base<a> {
+public:
+  mut int n = 1;
+  int&<b> second;
+  Derived(int&<a> first, int&<b> second) : Base<a>(first), second(second) {}
+};
+class Outer<lifetime a, lifetime b> {
+public:
+  mut int n = 1;
+  View<a> held;
+  int&<b> second;
+  Outer(int&<a> first, int&<b> second) : held(View<_>(first)), second(second) {}
+};
+
+int& two(Two<_, _>& own) { return own.n; }
+int& element(Two<_, _>& own) { return own.list[0u64]; }
+mut int& two_writable(mut Two<_, _>& own) { return own.n; }
+int&<s> written<lifetime a, lifetime b, lifetime s>(Two<a, b>&<s> own) { return own.n; }
+int& one_lifetime<lifetime a>(Two<a, a>& own) { return own.n; }
+int& generic<T>(Two<_, _>& own, T pick) { return own.n; }
+int& same(Same<_>& own) { return own.n; }
+int& writers(Writers<_, _>& own) { return own.n; }
+mut int& writers_writable(mut Writers<_, _>& own) { return own.n; }
+int& three(Three<_, _, _>& own) { return own.n; }
+int& derived(Derived<_, _>& own) { return own.n; }
+int& outer(Outer<_, _>& own) { return own.n; }
+int& relayed(Two<_, _>& own) { return two(own); }
+int& relayed_twice(Two<_, _>& own) { return relayed(own); }
+
+int two_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{two(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int two_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{two(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int two_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = two(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int two_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = two(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int two_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = two(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int two_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = two(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int element_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{element(own)};
+  own.list.clear();  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int element_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{element(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int element_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = element(own);
+  own.list.clear();  //~ ERROR GTI-S2017
+  return r;
+}
+int element_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = element(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int element_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = element(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int element_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = element(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int two_writable_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  mut int& r = two_writable(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int two_writable_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  mut int& r = two_writable(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int two_writable_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  mut int& r = two_writable(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int two_writable_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    mut int& r = two_writable(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int written_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{written(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int written_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{written(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int written_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = written(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int written_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = written(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int written_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = written(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int written_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = written(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int one_lifetime_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{one_lifetime(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int one_lifetime_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{one_lifetime(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int one_lifetime_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = one_lifetime(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int one_lifetime_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = one_lifetime(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int one_lifetime_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = one_lifetime(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int one_lifetime_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = one_lifetime(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int generic_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{generic(own, 0)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int generic_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{generic(own, 0)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int generic_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = generic(own, 0);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int generic_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = generic(own, 0);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int generic_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = generic(own, 0);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int generic_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = generic(own, 0);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int same_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  View<_> keep{same(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int same_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  View<_> keep{same(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int same_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  int& r = same(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int same_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  int& r = same(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int same_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Same<_> own{a, b};
+  int& r = same(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int same_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Same<_> own{a, b};
+    int& r = same(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int writers_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{writers(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int writers_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  View<_> keep{writers(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int writers_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = writers(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int writers_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = writers(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int writers_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  int& r = writers(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int writers_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Writers<_, _> own{a, b};
+    int& r = writers(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int writers_writable_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  mut int& r = writers_writable(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int writers_writable_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  mut int& r = writers_writable(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int writers_writable_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Writers<_, _> own{a, b};
+  mut int& r = writers_writable(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int writers_writable_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Writers<_, _> own{a, b};
+    mut int& r = writers_writable(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int three_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  View<_> keep{three(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int three_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  View<_> keep{three(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int three_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  int& r = three(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int three_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  int& r = three(own);
+  c = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int three_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut Three<_, _, _> own{a, b, c};
+  int& r = three(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int three_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut int c = 7;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Three<_, _, _> own{a, b, c};
+    int& r = three(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int derived_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  View<_> keep{derived(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int derived_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  View<_> keep{derived(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int derived_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  int& r = derived(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int derived_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  int& r = derived(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int derived_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Derived<_, _> own{a, b};
+  int& r = derived(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int derived_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Derived<_, _> own{a, b};
+    int& r = derived(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int outer_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  View<_> keep{outer(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int outer_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  View<_> keep{outer(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int outer_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  int& r = outer(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int outer_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  int& r = outer(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int outer_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Outer<_, _> own{a, b};
+  int& r = outer(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int outer_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Outer<_, _> own{a, b};
+    int& r = outer(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int relayed_twice_stored_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{relayed_twice(own)};
+  own.n = 2;  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int relayed_twice_stored_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  View<_> keep{relayed_twice(own)};
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return keep.at;
+}
+int relayed_twice_changed() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = relayed_twice(own);
+  own.n = 2;  //~ ERROR GTI-S2017
+  return r;
+}
+int relayed_twice_source() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = relayed_twice(own);
+  b = 9;  //~ ERROR GTI-S2017
+  return r + own.n;
+}
+int relayed_twice_moved() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Two<_, _> own{a, b};
+  int& r = relayed_twice(own);
+  auto other = std::move(own);  //~ ERROR GTI-S2017
+  return r;
+}
+int relayed_twice_ended() {
+  int zero = 0;
+  mut int a = 5;
+  mut int b = 6;
+  mut View<_> seen = View<_>(zero);
+  {
+    mut Two<_, _> own{a, b};
+    int& r = relayed_twice(own);
+    seen = View<_>(r);
+  }
+  return seen.at;  //~ ERROR GTI-S2017
+}
+int main() {
+  return 0;
+}
