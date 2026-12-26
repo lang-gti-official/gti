@@ -107,10 +107,6 @@ struct FrontendOptions {
   // only the inspection needs are lowered apart, and no key of a cache that
   // outlives the process knows about it.
   bool inspectionOnly = true;
-  // For the same inspection: each program that a constant is evaluated from.
-  // `entry` stands for an expression of its own and is not in the source.
-  std::function<void(const HirProgram &, const FunctionDecl *entry)>
-      onConstantProgram;
   // For the same inspection only: an error for which this is true does not end
   // the analysis and is not in its result, which therefore says nothing about
   // the program. The errors that the RFC 0021 check replaces hide what it says

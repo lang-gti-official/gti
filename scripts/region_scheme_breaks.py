@@ -38,7 +38,7 @@ SELECT = """#include <cstdlib>
   return selected;
 }
 """
-CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:scheme|choice|intrinsic)_\w+)\)")
+CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:algebra|scheme|choice|intrinsic)_\w+)\)")
 
 breaks = []  # (name, file, anchor, replacement)
 source = PRODUCER
@@ -205,13 +205,13 @@ brk('destructor: object swapped','  scheme.destructor = open.destructor;\n','  s
 brk('destructor: object fresh','  scheme.destructor = open.destructor;\n','  scheme.destructor = open.destructor;\n  if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
 # --- lambdas
 brk("closure: a by-value capture's region not shown",'    self.arguments.push_back(type);\n','    self.arguments.push_back(BROKEN ? skeleton(capture.type, frame) : type);\n')
-brk('closure result: captures ignored','''      for (const SchemeMember &capture : scheme.members)
-        freeTerms(capture.type, suppliers);''','''      if (!BROKEN) for (const SchemeMember &capture : scheme.members)
-        freeTerms(capture.type, suppliers);''')
+brk('closure result: captures ignored','''    for (const SchemeMember &capture : scheme.members)
+      freeTerms(capture.type, suppliers);''','''    if (!BROKEN) for (const SchemeMember &capture : scheme.members)
+      freeTerms(capture.type, suppliers);''')
 brk('closure result: parameters ignored','''    Suppliers suppliers = resultSuppliers(inputs);
-    // A returned''','''    if (BROKEN) inputs.clear();
+    // A result can also''','''    if (BROKEN) inputs.clear();
     Suppliers suppliers = resultSuppliers(inputs);
-    // A returned''')
+    // A result can also''')
 brk('closure task: closure borrow missing','    inputs.regions.push_back(closure);\n','    if (!BROKEN) inputs.regions.push_back(closure);\n')
 brk("closure's signature: bounds missing",'contentsOf(self.binder).bounds.push_back(std::move(mapped));','if (!BROKEN) contentsOf(self.binder).bounds.push_back(std::move(mapped));')
 brk("closure's signature: parameters unbound",'    if (region < firstCall || region >= lastCall)\n      return region;','    if (region < firstCall || region >= lastCall || BROKEN)\n      return region;')
@@ -374,17 +374,37 @@ def build(directory, jobs, scratch):
     return binary
 
 
-def caught_by(binary, cases, number):
+def fails(binary, case, number, timeout=30):
+    # Give each case its own process. In --no-fork mode the unit runner
+    # prints its final marker only after the case has returned normally.
+    # A timeout, signal, early exit, skip or missing case proves nothing.
     environment = dict(os.environ, GTI_REGION_BREAK=str(number))
-    caught = []
+    environment.pop("GTI_UNIT_TEST_CASE", None)
+    try:
+        result = subprocess.run([binary, "--no-fork", "--test", case], cwd=ROOT, env=environment,
+                                capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"break {number}, {case}: {error}") from error
+    status = result.returncode
+    marker = result.stdout.splitlines()[-1:]  # empty when the runner never started
+    if status == 0 and marker == [f"PASS {case}".encode()]:
+        return False
+    if status > 0 and status != 77 and marker == [f"FAIL {case}".encode()]:
+        return True
+    detail = (result.stderr or result.stdout)[-600:].decode(errors="replace")
+    raise RuntimeError(f"break {number}, {case}: incomplete unit result (status {status}): {detail}")
+
+
+def caught_by(binary, cases, number):
+    # Check the complete baseline. Then a single normal failing assertion
+    # proves a break was detected, just as in region_check_breaks. Direct
+    # algebra tests sort before programs whose fixed points need those laws.
+    if not number:
+        return [case for case in cases if fails(binary, case, number)]
     for case in cases:
-        # A break can make a case endless. The runner then stops the child that it runs it in.
-        result = subprocess.run([binary, "--test", case, "--timeout", "30"], cwd=ROOT, env=environment,
-                                capture_output=True)
-        failed = result.returncode != 0
-        if failed:
-            caught.append(case)
-    return caught
+        if fails(binary, case, number):
+            return [case]
+    return []
 
 
 NOTHING_YET = "nothing yet: "
@@ -399,7 +419,10 @@ def main():
     parser.add_argument("--jobs", type=int, default=4, help="tests at a time (default 4)")
     parser.add_argument("--build-jobs", type=int, default=6)
     parser.add_argument("--check", action="store_true", help="only check that every break still applies")
+    parser.add_argument("--strict", action="store_true", help="also fail on known undetected breaks")
     options = parser.parse_args()
+    if options.only and any(n < 1 or n > len(breaks) for n in options.only):
+        parser.error(f"break numbers must be between 1 and {len(breaks)}")
     if options.check:
         broken_sources()
         print(f"{len(breaks)} breaks apply")
@@ -408,6 +431,8 @@ def main():
         parser.error("--build is required")
     cases = sorted(case for path in (ROOT / "tests/unit").glob("region_*.cpp")
                    for case in CASE.findall(path.read_text()))
+    if not cases:
+        sys.exit("error: found no region unit cases")
     with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
         binary = build(options.build.resolve(), options.build_jobs, Path(scratch))
         if failing := caught_by(binary, cases, 0):
@@ -423,7 +448,7 @@ def main():
     print(f"{len(numbers)} breaks: {len(numbers) - missed - unnoticed} caught, "
           f"{coverage} of all can cost coverage only, "
           f"{unnoticed} that nothing can catch yet, {missed} not caught")
-    return 1 if missed else 0
+    return int(bool(missed or (options.strict and unnoticed)))
 
 
 if __name__ == "__main__":
