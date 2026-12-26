@@ -11648,7 +11648,7 @@ private:
                                    callee->storedOnlyResultParameters.end(),
                                    value.borrowArgument) ==
                              callee->storedOnlyResultParameters.end() ||
-                         carrierTypes.opaqueBorrows(selected->type)))) &&
+                         opaqueBorrowsOnly(selected->type)))) &&
            output.findLoan(loanForValue(arguments[value.borrowArgument])) !=
                nullptr;
   }
@@ -12194,8 +12194,10 @@ private:
         // group) borrows other owners, however it was made, and is not the
         // formal's referent. Only a result written in a region that the
         // formal's type stores (`int&<a>` for `View<a>& v`) names what that
-        // group refers to. A container of carriers, whose elements no stored
-        // reference path reaches, is kept borrowed for that result too.
+        // group refers to; the function's own check proves that such a result
+        // does not lie in the formal's storage. A container of carriers,
+        // whose elements no stored reference path reaches, has no group to
+        // name, so it is kept borrowed for that result too.
         if (argumentLendsStorage(value))
           return canonicalBorrowSource(selectedArgument);
         // A text view relayed from a reference formal's text field holds the
