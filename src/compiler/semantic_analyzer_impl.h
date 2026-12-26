@@ -7544,6 +7544,10 @@ private:
   [[nodiscard]] std::optional<ResolvedTypeAlias>
   resolveMemberTypeAlias(ClassId owner, const std::string &name) const;
 
+  // `type` with each alias replaced by the type it names, given the lifetimes
+  // and types that the use supplies.
+  [[nodiscard]] TypeRef withoutTypeAliases(TypeRef type) const;
+
   [[nodiscard]] std::optional<ResolvedTypeAlias>
   resolveTypeAliasPath(const TypeRef &type,
                        const std::vector<std::string> &fromScope) const;
