@@ -1,0 +1,60 @@
+// A carrier or reference made from the receiver's own storage in a method or constructor of a class with a region does not live for that region, wherever it meets it (accepted before, and a use after free where a caller trusted the method's signature).
+import std.vector;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+T gid<T>(T x) { return x; }
+int& relay(int& r) { return r; }
+int&<a> first<lifetime a>(View<a> v) { return v.value; }
+class Base {
+public:
+  mut std::unique_ptr<int> base_box;
+  Base() : base_box(std::make_unique<int>(77)) {}
+  int& base_own() { return *this.base_box; }
+};
+class Holder<lifetime a> : public Base {
+public:
+  int&<a> anchor;
+  mut std::unique_ptr<int> box;
+  mut std::vector<int> vals;
+  mut int count = 77;
+  mut View<a> held;
+  Holder(int&<a> r) : Base(), anchor(r), box(std::make_unique<int>(77)), held(View<a>(r)) {
+    this.vals.push_back(77);
+    this.held = mk(own());  //~ ERROR GTI-S2127
+  }
+  int& own() { return *this.box; }
+  int& vown() { return this.vals[0u64]; }
+  View<a> implicit_call() { return mk(own()); }  //~ ERROR GTI-S2127
+  View<a> this_call() { return mk(this.own()); }  //~ ERROR GTI-S2127
+  View<a> element() { return mk(vown()); }  //~ ERROR GTI-S2127
+  View<a> dereference() { return View<a>(*this.box); }  //~ ERROR GTI-S2127
+  View<a> base_method() { return mk(base_own()); }  //~ ERROR GTI-S2127
+  View<a> generic_identity() { return gid(mk(own())); }  //~ ERROR GTI-S2127
+  View<a> relayed() { return mk(relay(own())); }  //~ ERROR GTI-S2127
+  int&<a> through_carrier() { return first(mk(own())); }  //~ ERROR GTI-S2127
+  View<a> through_local_reference() {
+    int& t = own();
+    return mk(t);  //~ ERROR GTI-S2127
+  }
+  View<a> reassigned_local() {
+    mut View<a> t = View<a>(this.anchor);
+    t = mk(own());  //~ ERROR GTI-S2127
+    return t;
+  }
+  void store() mut { this.held = mk(own()); }  //~ ERROR GTI-S2127
+  void store_value_field() mut { this.held = View<a>(this.count); }  //~ ERROR GTI-S2127
+  void out_parameter(mut View<a>& out) { out = mk(own()); }  //~ ERROR GTI-S2127
+  void pushed(mut std::vector<View<a>>& out) { out.push_back(mk(own())); }  //~ ERROR GTI-S2127
+};
+class Derived<lifetime a> : public Holder<a> {
+public:
+  Derived(int&<a> r) : Holder<a>(r) {}
+  View<a> inherited() { return mk(own()); }  //~ ERROR GTI-S2127
+};
+int main() { return 0; }

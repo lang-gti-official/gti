@@ -2370,24 +2370,37 @@ private:
   // another such call. Its address is already selected. Only the lifetime
   // still refers to the outer hierarchy object. Each parent is checked
   // independently in the loan inventory, so no recursive proof is needed.
+  // The receiver is that result itself or the local reference it initialized.
   bool plainReceiverChain(const MirBody &body, const MirInstruction &call,
                           const MirLoan &loan) const {
     if (!call.receiver || call.borrowOrigin != BorrowOriginKind::Receiver ||
         !loan.parent || loan.parent == loan.id)
       return false;
+    // A receiver whose arguments can't fail or change it has no input stage.
     const auto *input = stagedBorrow(body, *call.receiver);
-    if (!input || input->callInputRole != MirCallInputRole::Receiver)
+    if (input ? input->callInputRole != MirCallInputRole::Receiver
+              : call.receiver->kind == MirOperandKind::Value)
       return false;
-    const auto &operand = input->operands.front();
+    const auto &operand = input ? input->operands.front() : *call.receiver;
     if (operand.kind != MirOperandKind::BorrowRead &&
         operand.kind != MirOperandKind::BorrowWrite)
       return false;
     const auto *place = body.findPlace(operand.place);
     const auto *parent = body.findLoan(loan.parent);
-    if (!place || place->root != MirPlaceRootKind::Loan ||
-        !place->projections.empty() || place->loan != loan.parent || !parent ||
-        parent->source != loan.source || place->access != parent->access ||
-        related(place->type) || place->type != unreference(operand.type))
+    if (!place || !parent)
+      return false;
+    const bool direct = place->root == MirPlaceRootKind::Loan &&
+                        place->projections.empty() &&
+                        place->loan == loan.parent;
+    const bool named =
+        place->root == MirPlaceRootKind::Binding &&
+        place->projections.size() == 1 &&
+        place->projections.front().kind == MirProjectionKind::Dereference &&
+        std::find(parent->carriers.begin(), parent->carriers.end(),
+                  place->binding) != parent->carriers.end();
+    if ((!direct && !named) || parent->source != loan.source ||
+        place->access != parent->access || related(place->type) ||
+        place->type != unreference(operand.type))
       return false;
     if (loan.access == AccessMode::Mutable &&
         (parent->access != AccessMode::Mutable ||
@@ -2641,10 +2654,10 @@ private:
           return true;
       }
     // A reserved two-phase store's address is its accessor's checked result,
-    // activated before the store and ended with it.
+    // activated before the store and ended with it. A stored dependency has no
+    // representation, as for a call result below.
     if (loan.twoPhase)
-      return !loan.escapes && !loan.storedDependency &&
-             callResult(body, loan) &&
+      return !loan.escapes && callResult(body, loan) &&
              reservedStore(body, *callResult(body, loan));
     // A call result's address is the callee's checked result. A stored
     // dependency only protects the external owners a borrow carrier inherited

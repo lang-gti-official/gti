@@ -1392,6 +1392,14 @@ public:
             // generated relocation; the spawn takes over its obligation.
             result.publication = &stage;
             result.publishes = FreshHierarchyPublication::Task;
+          } else if (result.kind == ConstructorKind::Move && index == 2 &&
+                     mir_detail::objectInitializeOwned(program, stage) &&
+                     stage.parameterTypes[2] == owner.type) {
+            // The moved object waits in its own value storage until the
+            // initialization relocates it to the address its new owner
+            // supplies; the initialization takes over its obligation.
+            result.publication = &stage;
+            result.publishes = FreshHierarchyPublication::ObjectConstruction;
           } else if (result.kind == ConstructorKind::Move &&
                      stage.kind == MirInstructionKind::Call &&
                      stage.intrinsic == IntrinsicKind::RestoringExchange &&
@@ -1604,6 +1612,12 @@ public:
             !handedObligation(result.valueDrop, result.publication))
           unsupported("LLVM thread task transfer must hand its value "
                       "obligation to the spawn");
+      } else if (result.publishes ==
+                 FreshHierarchyPublication::ObjectConstruction) {
+        if (result.valueDrop &&
+            !handedObligation(result.valueDrop, result.publication))
+          unsupported("LLVM owned initialization must take over its value "
+                      "obligation");
       } else if (result.publishes == FreshHierarchyPublication::Exchange) {
         if (result.valueDrop &&
             !handedObligation(result.valueDrop, result.publication))
@@ -1978,6 +1992,11 @@ private:
             task = true;
           // Object construction takes the moved value's cleanup and
           // relocates it from its own temporary into the supplied address.
+          else if (type.kind == SemanticType::Enum && !extraction &&
+                   index == 2 &&
+                   mir_detail::objectInitializeOwned(program, stage) &&
+                   stage.parameterTypes[2] == type)
+            construct = true;
           else if (type.kind == SemanticType::Enum && !extraction &&
                    stage.kind == MirInstructionKind::Call &&
                    stage.intrinsic == IntrinsicKind::ObjectConstruct &&

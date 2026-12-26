@@ -1,0 +1,80 @@
+// A dereference meets a region its storage lives for: an elided result, a reference written in the result's region, a stored reference's region, or a lambda or generic identity relaying what the argument stores; callers keep trusting those signatures.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.optional;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Inner {
+public:
+  mut int n = 77;
+  Inner() = default;
+  int& get() { return this.n; }
+};
+class VPair<lifetime a> {
+public:
+  mut View<a> v;
+  mut std::unique_ptr<int> box;
+  mut std::shared_ptr<int> sp;
+  mut std::unique_ptr<Inner> inner;
+  VPair(int&<a> r)
+      : v(View<a>(r)), box(std::make_unique<int>(77)), sp(std::make_shared<int>(77)),
+        inner(std::make_unique<Inner>()) {}
+};
+class Outer<lifetime a> {
+public:
+  mut VPair<a> in;
+  Outer(int&<a> r) : in(VPair<a>(r)) {}
+};
+int&<a> pick<lifetime a>(VPair<a>& p) { return p.v.value; }
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+T gid<T>(T t) { return t; }
+T& gref<T>(T& t) { return t; }
+
+int& elided<lifetime a>(VPair<a>& p) { return *p.box; }
+int&<b> written<lifetime a, lifetime b>(VPair<a>&<b> p) { return *p.box; }
+int&<b> shared<lifetime a, lifetime b>(VPair<a>&<b> p) { return *p.sp; }
+int&<b> arrow<lifetime a, lifetime b>(VPair<a>&<b> p) { return p.inner->n; }
+int&<b> arrow_method<lifetime a, lifetime b>(VPair<a>&<b> p) { return p.inner->get(); }
+int&<b> nested<lifetime a, lifetime b>(Outer<a>&<b> o) { return *o.in.box; }
+int&<a> owner<lifetime a>(std::unique_ptr<Inner>&<a> b) { return b->n; }
+int&<a> optional<lifetime a>(std::optional<int>&<a> o) { return *o; }
+int&<a> iterated<lifetime a>(std::vector<int>&<a> v) {
+  auto it = v.begin();
+  return *it;
+}
+View<b> view<lifetime a, lifetime b>(VPair<a>&<b> p) { return View<b>(*p.box); }
+int&<a> invoked<lifetime a>(VPair<a>& p) { return [](VPair<a>& q) -> int&<a> { return pick(q); }(p); }
+View<a> identity<lifetime a>(VPair<a>& p) { return gid(View(pick(p))); }
+View<a> explicit_type<lifetime a>(VPair<a>& p) { return gid<View<a>>(View(pick(p))); }
+View<a> identity_local<lifetime a>(VPair<a>& p) {
+  View<a> w = gid(mk(pick(p)));
+  return w;
+}
+int&<a> generic_ref<lifetime a>(VPair<a>& p) { return gref(pick(p)); }
+// A caller trusts the region each signature writes.
+int&<a> through<lifetime a>(int&<a> x) {
+  VPair<a> p = VPair<a>(x);
+  return pick(p);
+}
+
+int main() {
+  int x = 5;
+  VPair<_> p = VPair<_>(x);
+  Outer<_> o = Outer<_>(x);
+  std::unique_ptr<Inner> b = std::make_unique<Inner>();
+  std::optional<int> opt = std::optional<int>(77);
+  mut std::vector<int> values{};
+  values.push_back(77);
+  int sum = elided(p) + written(p) + shared(p) + arrow(p) + arrow_method(p) +
+            nested(o) + owner(b) + optional(opt) + iterated(values) +
+            view(p).get();
+  int relayed = invoked(p) + identity(p).get() + explicit_type(p).get() +
+                identity_local(p).get() + generic_ref(p) + through(x);
+  return sum - 770 + relayed - 30;
+}

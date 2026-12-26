@@ -1,0 +1,63 @@
+// A virtual method's elided result borrows its receiver, so an override may
+// elide the `this` its base writes, or write the `this` its base elides.
+// Rust accepts the same impls.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Named {
+  std::vector<View<this>> all();
+};
+interface Elided {
+  std::vector<View> all();
+};
+
+class Own : public Named {
+public:
+  mut int n = 41;
+  Own() = default;
+  std::vector<View> all() override { return views(this.n); }
+};
+class Written : public Elided {
+public:
+  mut int n = 41;
+  Written() = default;
+  std::vector<View<this>> all() override { return views(this.n); }
+};
+// The object holds a borrow of its own; the result still borrows the object.
+class Held : public Named {
+  int& r;
+public:
+  Held(int& r) : r(r) {}
+  std::vector<View> all() override { return views(this.r); }
+};
+
+int named(Named& source) {
+  std::vector<View> all = source.all();
+  return all[0u64].get();
+}
+int elided(Elided& source) {
+  std::vector<View> all = source.all();
+  return all[0u64].get();
+}
+
+int main() {
+  Own own{};
+  Written written{};
+  int x = 41;
+  Held held{x};
+  return named(own) + elided(written) + named(held) - 123;
+}

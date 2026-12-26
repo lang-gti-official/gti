@@ -1,0 +1,25 @@
+// A container relayed through a by-value parameter keeps the original supplier borrowed.
+import std.vector;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() {}
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+std::vector<Guard> pass(std::vector<Guard> items) { return items; }
+
+int main() {
+  mut int n = 41;
+  auto items = pass(guards(n));
+  n = 2;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}

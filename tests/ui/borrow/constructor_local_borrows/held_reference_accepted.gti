@@ -1,0 +1,158 @@
+// A constructor can store a reference the object already holds, what a
+// by-value parameter still carries after an unrelated change, a reference
+// to immutable static data, and what a call returns from a parameter's
+// stored references.
+//@ run-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut View<a> item;
+  Holder(View<a> item) : item(item) {}
+  int get() { return this.item.get(); }
+};
+
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  void bump() mut { this.count += 1; }
+};
+
+// The result is written in the stored region, which the parameter's own
+// elided region is not declared to outlive.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+
+int SEVEN = 7;
+
+// A reference one field holds, copied into another.
+class FieldToField<lifetime a> {
+public:
+  mut View<a> first;
+  mut View<a> second;
+  FieldToField(int&<a> x) : first(View<a>(x)), second(View<a>(x)) {
+    this.second = View<a>(this.first.value);
+  }
+};
+
+// So is one a nested field holds.
+class NestedField<lifetime a> {
+public:
+  mut View<a> second;
+  mut Holder<a> holder;
+  NestedField(int&<a> x) : second(View<a>(x)), holder(Holder<a>(View<a>(x))) {
+    this.second = View<a>(this.holder.item.value);
+  }
+};
+
+// Copying it on only one path.
+class OnBranch<lifetime a> {
+public:
+  mut View<a> first;
+  mut View<a> second;
+  OnBranch(int&<a> x, bool flag) : first(View<a>(x)), second(View<a>(x)) {
+    if (flag) {
+      this.second = View<a>(this.first.value);
+    }
+  }
+};
+
+// A field's view passed on by value.
+class HolderFromField<lifetime a> {
+public:
+  mut View<a> first;
+  mut Holder<a> holder;
+  HolderFromField(int&<a> x) : first(View<a>(x)), holder(Holder<a>(View<a>(x))) {
+    this.holder = Holder<a>(this.first);
+  }
+};
+
+// A change to a field that holds no borrow leaves the parameter's
+// references its caller's, before or after the read.
+class BumpThenGetter<lifetime a> {
+public:
+  mut Pair<a> held;
+  BumpThenGetter(mut Pair<a> p) : held(p) {
+    p.bump();
+    this.held = Pair<a>(p.ref());
+    p.bump();
+  }
+};
+
+class BumpThenField<lifetime a> {
+public:
+  mut Pair<a> held;
+  BumpThenField(mut Pair<a> p) : held(p) {
+    p.bump();
+    this.held = Pair<a>(p.v.value);
+    p.bump();
+  }
+};
+
+// So does a closure that only makes that change.
+class ClosureBump<lifetime a> {
+public:
+  mut Pair<a> held;
+  ClosureBump(mut Pair<a> p) : held(p) {
+    mut auto bump = [mut &p]() -> void { p.bump(); };
+    bump();
+    this.held = Pair<a>(p.ref());
+  }
+};
+
+// Picking from the parameter keeps what it stores, not the parameter.
+class Picked<lifetime a> {
+public:
+  mut Pair<a> held;
+  Picked(mut Pair<a> p) : held(p) {
+    p.bump();
+    this.held = Pair<a>(pick(p));
+    this.held.v = View<a>(pick(p));
+  }
+};
+
+// Immutable static data outlives every object.
+class Global<lifetime a> {
+public:
+  mut View<a> item;
+  Global(int&<a> x) : item(View<a>(x)) { this.item = View<a>(SEVEN); }
+};
+
+// Reading another parameter without storing it is fine.
+class ReadsOther<lifetime a> {
+public:
+  mut View<a> item;
+  ReadsOther(int&<a> x, int& other, View<_> second) : item(View<a>(x)) {
+    int k = other + second.get();
+    this.item = View<a>(x);
+  }
+};
+
+int main() {
+  int x = 3;
+  int y = 4;
+  FieldToField<_> fields{x};
+  NestedField<_> nested{x};
+  OnBranch<_> branch{x, true};
+  HolderFromField<_> fromField{x};
+  BumpThenGetter<_> getter{Pair<_>(x)};
+  BumpThenField<_> field{Pair<_>(x)};
+  ClosureBump<_> closure{Pair<_>(x)};
+  Picked<_> picked{Pair<_>(x)};
+  Global<_> global{x};
+  ReadsOther<_> other{x, y, View<_>(y)};
+  if (fields.second.get() != 3 || nested.second.get() != 3 ||
+      branch.second.get() != 3 || fromField.holder.get() != 3 ||
+      getter.held.v.get() != 3 || field.held.v.get() != 3 ||
+      closure.held.v.get() != 3 || picked.held.v.get() != 3 ||
+      global.item.get() != 7 || other.item.get() != 3)
+    return 1;
+  return 0;
+}

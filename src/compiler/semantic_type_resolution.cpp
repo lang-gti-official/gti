@@ -1190,7 +1190,7 @@ auto SemanticVisitor::Impl::ephemeralBorrowResultSupported(
     const auto summary = functionReturnBorrowSummary(
         function.returnType, function.parameterTypes, function.ownerClass,
         function.staticMember, function.record().intrinsic,
-        exactMovedReturnParameter(*declaration));
+        exactMovedReturnParameter(*declaration), false, function.declaration);
     if (summary.origin == BorrowOriginKind::None)
       return false;
     CallableCandidate concrete = function;
