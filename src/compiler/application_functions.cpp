@@ -999,9 +999,12 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     auto contract = applicationContract(keys, hir, f);
     if (storage && storage->requiresClassInventory && !result.inventory)
       continue;
+    const auto *relations = mir.regionRelations({MirBodyKind::Function, f.id});
     // Nothing calls the entry.
     if (f.entryKind != ProgramEntryKind::None) {
       auto &row = result.functions[f.id];
+      if (relations)
+        row.relations = *relations;
       row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
       row.contract = std::move(contract);
       continue;
@@ -1011,8 +1014,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     auto &row = result.functions[f.id];
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
-    if (const auto *relations =
-            mir.regionRelations({MirBodyKind::Function, f.id}))
+    if (relations)
       row.relations = *relations;
     row.facts =
         facts(mir, *function, effects,

@@ -126,17 +126,18 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     suggestionOptions.preambleCache.reset();
     suggestionOptions.inspectMir = {};
     suggestionOptions.inspectionOnly = true;
-    suggestionOptions.onConstantProgram = {};
     addIncludeSuggestions(result, suggestionOptions, request.entry(),
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},
                           request.packageSources());
     result.hadSuppressedDiagnostics =
-        std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
-          return request.warnings().suppresses(diagnostic) ||
-                 request.packageWarnings().suppresses(diagnostic,
-                                                      result.sourceGraph);
-        }) != 0;
+        std::erase_if(result.diagnostics,
+                      [&](const Diagnostic &diagnostic) {
+                        return request.warnings().suppresses(diagnostic) ||
+                               request.packageWarnings().suppresses(
+                                   diagnostic, result.sourceGraph);
+                      }) != 0 ||
+        result.hadSuppressedDiagnostics;
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
@@ -165,6 +166,11 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
           request.entry(), inputs.sourceGraph, inputs.sources,
           inputs.diagnostics, inputs.sourceValid);
     });
+  // What a package or an earlier build defines is judged above, with everything
+  // else. Here its rows stand in for it.
+  const bool recordsPart = artifact && !judgesBuild &&
+                           regionRecordMode() != RegionRecordMode::Disabled &&
+                           buildCheck.attach(options);
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -243,11 +249,16 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   if (judgesBuild)
     judged = buildCheck.print(result);
-  if (judged && artifact && result.canGenerateCode())
-    std::cerr << formatLinkedBodies(result, *judged);
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
-  return finish(std::move(result));
+  // Admission must see the diagnostics of the final build, including warnings
+  // suppressed by the package or project after MIR inspection.
+  result = finish(std::move(result));
+  if (judgesBuild || recordsPart)
+    buildCheck.record(result, recordsPart);
+  if (judged && artifact && result.canGenerateCode())
+    std::cerr << formatLinkedBodies(result, *judged);
+  return result;
 }
 
 LoweredProgramBuild sealBackendInput(const CompilationRequest &request,

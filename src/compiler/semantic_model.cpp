@@ -1,5 +1,7 @@
 #include "gti/semantic_model.h"
 
+#include "gti/region_scheme.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -1571,6 +1573,50 @@ SemanticModel::registeredSignatures(SourceUnitId unit) const {
   collect(typeAliases, result.aliases);
   collect(enumTypes, result.enums);
   return result;
+}
+
+void SemanticModel::collectGenericBodies(
+    SourceUnitId unit, std::vector<GenericBody> &found) const {
+  // A class inside a generic one shares its parameters.
+  const auto isGeneric = [&](const ClassTypeInfo *owner) {
+    for (; owner; owner = owner->enclosingClass == 0
+                              ? nullptr
+                              : findClassType(owner->enclosingClass))
+      if (!owner->genericParameters.empty())
+        return true;
+    return false;
+  };
+  for (const auto &[_, info] : functions) {
+    const FunctionDecl *const written = info.bodyDeclaration();
+    if (info.sourceUnit != unit || !written || !written->body())
+      continue;
+    if (!info.genericParameters.empty() ||
+        isGeneric(info.ownerClass == 0 ? nullptr
+                                       : findClassType(info.ownerClass)))
+      found.push_back({info.qualifiedName,
+                       &written->name(),
+                       {info.declaration, info.definition}});
+  }
+  for (const auto &[declaration, info] : classTypes) {
+    if (info.sourceUnit != unit)
+      continue;
+    const bool generic = isGeneric(&info);
+    for (const StmtPtr &member : declaration->members())
+      if (const auto *constructor = stmtAs<ConstructorDecl>(member.get())) {
+        const ConstructorInfo *const known = findConstructor(*constructor);
+        if (constructor->body() &&
+            (generic || (known && !known->genericParameters.empty())))
+          found.push_back({info.qualifiedName + "::constructor",
+                           &constructor->name(),
+                           {constructor}});
+      } else if (const auto *destructor =
+                     stmtAs<DestructorDecl>(member.get())) {
+        if (generic && destructor->body())
+          found.push_back({info.qualifiedName + "::destructor",
+                           &destructor->name(),
+                           {destructor}});
+      }
+  }
 }
 
 [[nodiscard]] const FunctionInfo *
