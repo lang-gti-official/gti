@@ -2562,6 +2562,143 @@ int main() { return 0; }
                {}, {}, true) != 0;
 }
 
+// What a callee keeps is known before its caller is accepted, whichever of them
+// comes first, and also if they call each other or the callee has an error.
+GTI_UNIT_TEST(region_check_needs_before_callers) {
+  return check("needs before callers", R"(
+import std.string;
+struct Named { mut std::string_view name = ""; Named() {} };
+int chainEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    first(h, s.view());
+  }
+  return int(h.name.size());
+}
+void first(mut Named& h, std::string_view t) { second(h, t); }
+void second(mut Named& h, std::string_view t) { third(h, t); }
+void third(mut Named& h, std::string_view t) { h.name = t; }
+void even(mut Named& h, std::string_view t, int d) {
+  if (d > 0) { odd(t, h, d - 1); }
+}
+void odd(std::string_view t, mut Named& h, int d) {
+  if (d == 0) { h.name = t; } else { even(h, t, d - 1); }
+}
+int mutualEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    even(h, s.view(), 3);
+  }
+  return int(h.name.size());
+}
+int mutualUsed() {
+  mut Named h{};
+  std::string s{"a text"};
+  even(h, s.view(), 3);
+  return int(h.name.size());
+}
+void again(mut Named& h, std::string_view t, int d) {
+  if (d > 0) { again(h, t, d - 1); } else { h.name = t; }
+}
+int selfEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    again(h, s.view(), 3);
+  }
+  return int(h.name.size());
+}
+void evenOf<T>(mut Named& h, std::string_view t, T d, int n) {
+  if (n > 0) { oddOf<T>(h, t, d, n - 1); }
+}
+void oddOf<T>(mut Named& h, std::string_view t, T d, int n) {
+  if (n == 0) { h.name = t; } else { evenOf<T>(h, t, d, n - 1); }
+}
+int genericEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    evenOf<int>(h, s.view(), 1, 3);
+  }
+  return int(h.name.size());
+}
+int genericUsed() {
+  mut Named h{};
+  std::string s{"a text"};
+  evenOf<int>(h, s.view(), 1, 3);
+  return int(h.name.size());
+}
+class Keeper {
+public:
+  Keeper() = default;
+  void a(mut Named& h, std::string_view t, int d) {
+    if (d > 0) { this.b(h, t, d - 1); }
+  }
+  void b(mut Named& h, std::string_view t, int d) {
+    if (d == 0) { h.name = t; } else { this.a(h, t, d - 1); }
+  }
+};
+int methodEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    Keeper().a(h, s.view(), 3);
+  }
+  return int(h.name.size());
+}
+void wrong(mut Named& h, std::string_view t) {
+  h.name = t;
+  mut std::string own{"x"};
+  std::string_view v = own.view();
+  own = std::string("y");
+  int n = int(v.size());
+}
+int rejectedEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    wrong(h, s.view());
+  }
+  return int(h.name.size());
+}
+mut int counter = 0;
+void open(mut Named& h, std::string_view t) {
+  int& c = counter;
+  counter = c + 1;
+  h.name = t;
+}
+int openEnded() {
+  mut Named h{};
+  {
+    std::string s{"a text"};
+    open(h, s.view());
+  }
+  return int(h.name.size());
+}
+int openUsed() {
+  mut Named h{};
+  std::string s{"a text"};
+  open(h, s.view());
+  return int(h.name.size());
+}
+int main() { return 0; }
+)",
+               {{"chainEnded", rejected, "the end of its value"},
+                {"mutualEnded", rejected, "the end of its value"},
+                {"mutualUsed", accepted},
+                {"selfEnded", rejected, "the end of its value"},
+                {"genericEnded", rejected, "the end of its value"},
+                {"genericUsed", accepted},
+                {"methodEnded", rejected, "the end of its value"},
+                {"wrong", rejected},
+                {"rejectedEnded", rejected, "the end of its value"},
+                {"open", unsupported},
+                {"openEnded", unsupported},
+                {"openUsed", unsupported}}) != 0;
+}
+
 // What a global holds counts as `static`. A parameter, a local and a captured
 // variable have a symbol too, and none of them may pass for a global.
 GTI_UNIT_TEST(region_check_local_is_no_global) {

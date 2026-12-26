@@ -1150,6 +1150,8 @@ private:
     const auto found = storageIndex.find({Root::Value, id});
     if (found != storageIndex.end())
       return found->second;
+    if (!body.findValue(id))
+      unsupported("a value that the body does not list");
     auto [type, implicit] = valueType(id);
     // A use can be listed before its definition; the definition's
     // instruction decides when the temporary ends.
@@ -1352,8 +1354,10 @@ private:
           if (other.root == MirPlaceRootKind::Symbol &&
               other.symbol == place.symbol && other.projections.empty())
             return other.type;
-        return scheme && scheme->variable ? scheme->variable->erased
-                                          : SemanticType(Kind::Unknown);
+        if (scheme && scheme->variable)
+          return scheme->variable->erased;
+        unsupported("a global without a type");
+        return SemanticType(Kind::Unknown);
       });
     case MirPlaceRootKind::This:
       // A closure's receiver is the closure, not a captured `this`.
@@ -1365,7 +1369,8 @@ private:
     case MirPlaceRootKind::Loan:
       return loanStorage(place.loan);
     }
-    return 0;
+    unsupported("a place with an unknown root");
+    return receiverStorage(place);
   }
 
   // ---- Places ----
@@ -2034,6 +2039,7 @@ private:
       return borrow(at, place, mode, reserve);
     }
     }
+    unsupported("an operand of an unknown kind");
     return {};
   }
 
@@ -2791,14 +2797,16 @@ private:
   }
   std::unordered_map<MirInstructionId, MirLoanId> storedAfter;
 
+  static constexpr std::string_view fieldWithoutObject =
+      "a field initializer without its object";
   void storeParameter(const MirLoan &loan, Point at) {
     const auto receiver = storageIndex.find({Root::This, 0});
     if (receiver == storageIndex.end())
-      return;
+      return unsupported(std::string(fieldWithoutObject));
     const Typed field = types.field(
         types.referent(storages[receiver->second].typed), loan.storedField);
     if (field.type.kind != Kind::Reference)
-      return;
+      return unsupported("a borrow kept in a field that holds none");
     Resolved place = resolve(loan.source);
     if (place.typed.type.kind == Kind::Reference)
       stepThrough(place);
@@ -2981,8 +2989,10 @@ private:
   [[nodiscard]] const InferredRelations *needsOf(const CalleeKey &callee) {
     if (const auto known = recorded.find(callee); known != recorded.end())
       return &known->second;
-    const auto found = inferred.find(callee);
-    return found == inferred.end() ? nullptr : &found->second;
+    if (const auto found = inferred.find(callee); found != inferred.end())
+      return &found->second;
+    output.withoutNeeds.insert(callee);
+    return nullptr;
   }
   [[nodiscard]] bool lends(const CalleeKey &callee) const {
     return lending.contains(callee) || recordedLending.contains(callee);
@@ -3955,15 +3965,16 @@ private:
       define(storage, at);
       assign(at, storages[storage].typed, value, "a borrow");
     }
-    if (constructorField)
-      if (const auto receiver = storageIndex.find({Root::This, 0});
-          receiver != storageIndex.end()) {
-        const Typed object = types.referent(storages[receiver->second].typed);
-        initializedFields.insert(loan->storedField);
-        use(receiver->second, at);
-        assign(at, types.field(object, loan->storedField), value,
-               "a field initializer");
-      }
+    if (constructorField) {
+      const auto receiver = storageIndex.find({Root::This, 0});
+      if (receiver == storageIndex.end())
+        return unsupported(std::string(fieldWithoutObject));
+      const Typed object = types.referent(storages[receiver->second].typed);
+      initializedFields.insert(loan->storedField);
+      use(receiver->second, at);
+      assign(at, types.field(object, loan->storedField), value,
+             "a field initializer");
+    }
   }
 
   void generate(const MirInstruction &instruction, Point at) {
@@ -4164,7 +4175,7 @@ private:
                           MirValueId value, Point at) {
     const auto receiver = storageIndex.find({Root::This, 0});
     if (receiver == storageIndex.end())
-      return;
+      return unsupported(std::string(fieldWithoutObject));
     initializedFields.insert(initializer.field);
     const Typed object = types.referent(storages[receiver->second].typed);
     use(receiver->second, at);

@@ -419,6 +419,10 @@ brk("a closure's result cannot come from what it owns", 'src/compiler/semantic_r
     '    if (lambda.returnType.kind == SemanticType::Reference &&\n        std::ranges::any_of(lambda.captures',
     '    if (!BROKEN && lambda.returnType.kind == SemanticType::Reference &&\n        std::ranges::any_of(lambda.captures')
 
+brk('a body does not know every function that it calls', CHECKED,
+    '          if (instruction.functionTarget)\n            list.emplace_back(MirBodyKind::Function,',
+    '          if (!BROKEN && instruction.functionTarget)\n            list.emplace_back(MirBodyKind::Function,')
+
 
 def broken_sources():
     texts = {}
