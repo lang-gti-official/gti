@@ -411,7 +411,7 @@ brk('a captured variable without its closure is a variable of its own', BODY,
     '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
     unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
 brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
-    '  if (!impl.isPersistentStorageSymbol(id))', '  if (!BROKEN && !impl.isPersistentStorageSymbol(id))')
+    '  if (symbol->kind != SymbolKind::Enumerator &&', '  if (!BROKEN && symbol->kind != SymbolKind::Enumerator &&')
 brk("a closure's result cannot come from a capture", 'src/compiler/semantic_region_schemes.cpp',
     '    for (const SchemeMember &capture : scheme.members)\n      freeTerms(capture.type, suppliers);\n    if (lambda.returnType',
     '    for (const SchemeMember &capture : scheme.members)\n      if (!BROKEN)\n        freeTerms(capture.type, suppliers);\n    if (lambda.returnType')

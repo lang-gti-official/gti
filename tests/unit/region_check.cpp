@@ -2465,8 +2465,10 @@ public:
   mut int own = 4;
   Box() = default;
   int& via() { auto l = [&this]() -> int& { return this.own; }; return l(); }
+  int read() { auto l = [&this]() -> int& { return this.own; }; return l(); }
 };
 int alive() { Box b{}; return b.via() - 4; }
+int readAlive() { Box b{}; return b.read() - 4; }
 int gone() {
   int g = 1;
   mut V<_> keep{g};
@@ -2487,6 +2489,8 @@ int main() { return 0; }
                 {"ownedEnded", rejected, "the end of its storage"},
                 {"Box::via", accepted},
                 {"alive", accepted},
+                {"Box::read", accepted},
+                {"readAlive", accepted},
                 {"gone", rejected, "the end of its"}},
                {}, {}, true) != 0;
 }
@@ -2743,6 +2747,30 @@ int main() { return sum(1); }
     return 1;
   }
   return 0;
+}
+
+// The program keeps a constant for each name in an enum, so a borrow of one can
+// be kept forever. A local of the enum's type is a variable like any other.
+GTI_UNIT_TEST(region_check_borrowed_enumerator) {
+  return check("borrowed enumerators", R"(
+enum class Mode { ready, stopped };
+Mode& same(Mode& mode) { return mode; }
+bool ready(Mode& mode) { return mode == Mode::ready; }
+bool passed() { return ready(Mode::ready); }
+bool kept() { Mode& mode = same(Mode::stopped); return ready(mode); }
+Mode& returned() { return Mode::ready; }
+Mode& through() { return same(Mode::ready); }
+Mode& local() { Mode mode = Mode::ready; return mode; }
+Mode& localThrough() { Mode mode = Mode::ready; return same(mode); }
+int main() { return 0; }
+)",
+               {{"passed", accepted},
+                {"kept", accepted},
+                {"returned", accepted},
+                {"through", accepted},
+                {"local", rejected, "the end of its storage"},
+                {"localThrough", rejected, "the end of its storage"}},
+               {}, {}, true) != 0;
 }
 
 // A temporary without a destructor ends where its own full expression does: on

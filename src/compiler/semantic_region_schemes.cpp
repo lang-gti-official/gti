@@ -2690,9 +2690,11 @@ void SemanticVisitor::Impl::RegionSchemes::buildVariable(SymbolId id,
   const SymbolRecord *symbol = impl.semanticModel.database().findSymbol(id);
   if (symbol == nullptr)
     throw Incomplete{"the variable is unknown"};
-  // Whatever a global holds counts as `static`. A local is described where its
-  // function is, so nobody may take it for one.
-  if (!impl.isPersistentStorageSymbol(id))
+  // Whatever a global holds counts as `static`, and so does a constant with a
+  // name in an enum, which has storage of its own. A local is described where
+  // its function is, so nobody may take it for one.
+  if (symbol->kind != SymbolKind::Enumerator &&
+      !impl.isPersistentStorageSymbol(id))
     throw Incomplete{"it is a local variable"};
   Frame frame = ownerFrame(scheme, 0);
   current = &scheme.regions;
