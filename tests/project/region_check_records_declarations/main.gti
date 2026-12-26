@@ -1,0 +1,29 @@
+concept mark<T> { int of(T& value); };
+struct Plain { int n; };
+for concept mark<Plain> { int of(Plain& value) { return value.n; } };
+class View<lifetime a> {
+  int&<a> x;
+
+public:
+  View(int&<a> x) : x(x) {}
+  int read() { return this.x; }
+};
+struct Slots {
+  mut int used;
+  Slots() : used(0) {}
+  ~Slots() {}
+};
+
+void fill<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) {}
+void pass<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) { fill(into, x, y); }
+
+int one = 1;
+int near() {
+  int short_lived = 2;
+  mut View<static> held{one};
+  pass(held, View(one), View(short_lived));
+  return 1;
+}
+int slots() { Slots s{}; return s.used + View(one).read(); }
+int other(int v) { return v + 1; }
+int main() { return slots() + near() + other(3); }

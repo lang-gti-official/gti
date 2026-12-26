@@ -1,0 +1,34 @@
+// The records of tests/project/region_check_records, after edits of
+// declarations.
+env GTI_REGION_CHECK=all,records
+$ gti build
+stderr: region-check record: accepted slots (
+$ python3 edit.py "v + 1" "v + 2"
+$ gti build
+stderr: region-check reused: main (
+// Only the lifetimes of a signature change. Whoever names the function is
+// compiled again, and the callers of those are not.
+$ python3 edit.py "pass<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) { fill(into, x, y); }" "pass<lifetime a, lifetime b>(mut View<a>& into, View<b> x, View<a> y) { fill(into, y, x); }"
+$ gti build
+stderr: region-check record: rejected near (
+stderr: region-check part record: rejected near (
+stderr: region-check part record: accepted pass (
+stderr: region-check reused: slots (
+$ python3 edit.py "pass<lifetime a, lifetime b>(mut View<a>& into, View<b> x, View<a> y) { fill(into, y, x); }" "pass<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) { fill(into, x, y); }"
+$ gti build
+stderr: region-check record: accepted near (
+!stderr: record: rejected
+// An edit of any other declaration that the check reads brings all bodies back:
+// an attribute, a destructor, a conformance.
+$ python3 edit.py "struct Slots" "[[unsafe_drop_unobserved]] struct Slots"
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused
+$ python3 edit.py "{ int n; }" "{ int n; ~Plain() {} }"
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused
+$ python3 edit.py "for concept mark<Plain> { int of(Plain& value) { return value.n; } };" ""
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused

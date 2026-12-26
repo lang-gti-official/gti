@@ -1,10 +1,6 @@
-import std.format;
 import std.functional;
 import std.vector;
 
-concept mark<T> { int of(T& value); };
-struct Plain { int n; };
-for concept mark<Plain> { int of(Plain& value) { return value.n; } };
 class View<lifetime a> {
   int&<a> x;
 
@@ -45,7 +41,7 @@ struct Slots {
 };
 
 void keep(mut std::vector<View>& all, View one) {
-  if (all.size() == 9) { std::println("{}", one.read()); }
+  if (all.size() == 9) { int seen = one.read(); }
 }
 void relay(mut std::vector<View>& all, View one) { keep(all, one); }
 void store(mut std::vector<View>& all, View one) { all.push_back(one); }
@@ -87,6 +83,5 @@ int calls() {
 }
 int other(int v) { return v + 1; }
 int main() {
-  std::println("{} {} {} {} {}", pick()(one) + calls(), near(1) + lent(), far(2), slots(), other(3));
-  return 0;
+  return pick()(one) + calls() + near(1) + lent() + far(2) + slots() + other(3);
 }
