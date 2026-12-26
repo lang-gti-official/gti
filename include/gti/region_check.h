@@ -255,6 +255,14 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // cache does not say whether this check judged what it holds.
 [[nodiscard]] bool regionCheckRequested();
 
+// GTI_REQUIRE_REGIONS=1 adds the RFC 0021 check to normal verification.
+// Neither a diagnostic-only run nor a qualification build can use an old
+// executable as evidence that the current checker visited all of its bodies.
+[[nodiscard]] bool regionCheckRequired();
+[[nodiscard]] inline bool needsFreshRegionAnalysis() {
+  return regionCheckRequested() || regionCheckRequired();
+}
+
 // Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
 // a row for each accepted body, uses the rows for what an edit leaves alone,
 // and prints both, so that they can be compared with a check of everything.

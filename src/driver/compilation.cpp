@@ -75,7 +75,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
   options.lowerExecutableRootsOnly = reachedCodeOnly;
-  const bool sourceBodies = !artifact || request.program().testSuite ||
+  const bool sourceBodies = !artifact || regionCheckRequired() ||
+                            request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
   // Imported package tables have source IDs scoped to this graph. Detach
   // them before include-fix trials and on exceptional exit. Producers use
@@ -193,7 +194,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   // Test artifacts clear imported receipts before installing the proof for
   // this edit. A complete application-body request or audit still uses source.
-  if (application && !request.applicationBodies() &&
+  if (application && !regionCheckRequired() && !request.applicationBodies() &&
       request.rawPointerAudit() == RawPointerAuditMode::Off)
     inputs.sourceGraph.attachApplicationEntries(std::move(application));
   // If a previous complete verification required package sources, try

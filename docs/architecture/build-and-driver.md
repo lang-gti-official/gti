@@ -63,10 +63,26 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
+For pre-switch qualification, `GTI_REQUIRE_REGIONS=1` makes a full frontend
+request require both the existing checks and a complete RFC 0021 judgment.
+It checks the widest diagnostic program before executable trimming, including
+otherwise unused constructors and constant instances. A gap in that lowering
+is an error. The compiler keeps structural, publication and await checks in
+force. Only the final lowering attempt contributes diagnostics. The editor
+uses this path for full verification. Partial editor queries provide no
+evidence that a program passed.
+
+Qualification forces a source check until imported and incremental records
+can prove the same judgment. Both modes below and qualification use
+`needsFreshRegionAnalysis()` to rule out an old executable, object or build
+script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
+machine-readable hint to a region error without changing the verdict.
+Reporting alone leaves normal checking in charge.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
-saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
+saved is used**. A new cache or shortcut asks `needsFreshRegionAnalysis()` before it
 takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.

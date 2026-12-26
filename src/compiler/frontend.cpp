@@ -13,6 +13,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/parser.h"
 #include "gti/project_template.h"
+#include "gti/region_check.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/source_loader.h"
 #include "gti/source_owner.h"
@@ -2440,7 +2441,20 @@ bool Frontend::appendTestDispatcher(
   }
 }
 
-Frontend::Frontend(FrontendOptions options) : options(std::move(options)) {}
+Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
+  options.requireRegions |= regionCheckRequired();
+  if (options.requireRegions) {
+    // Qualification must see the original errors and the full definitions.
+    // A saved analysis without a checked region row cannot certify a body.
+    options.overlook = {};
+    options.reuseApplicationBodies = false;
+    options.lowerLibraryOnlyInstanceBodies = true;
+    options.instanceCache = nullptr;
+    options.hirExpressions = nullptr;
+    options.mirVerificationCache = nullptr;
+    options.bodyStore = nullptr;
+  }
+}
 
 FrontendResult Frontend::analyze(
     const std::filesystem::path &entryPath,
@@ -2949,7 +2963,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.inspectSemantics ||
-               (options.inspectMir && options.inspectionOnly)
+               (options.requireRegions ||
+                (options.inspectMir && options.inspectionOnly))
            ? "\nlambda-schemes"
            : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
@@ -3008,7 +3023,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     key.context = frontendCacheContext + "\npreamble:" +
                   (options.toolingOccurrences ? "tooling" : "plain") +
                   (requireDefinitions ? ":definitions" : ":fragments") +
-                  (options.inspectMir ? "\nlambda-schemes" : "");
+                  (options.needsRegionFacts() ? "\nlambda-schemes" : "");
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
     reuseImports = options.lowerEntryUnitOnly &&
@@ -3073,7 +3088,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
                     .recordsLambdaSchemes =
-                        options.inspectSemantics || options.inspectMir,
+                        options.inspectSemantics || options.needsRegionFacts(),
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3207,11 +3222,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setLambdaSchemeRecording(options.inspectSemantics ||
-                                      options.inspectMir);
+                                      options.needsRegionFacts());
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
-    semantic.setConstantInstanceRecording(
-        static_cast<bool>(options.inspectMir));
+    semantic.setConstantInstanceRecording(options.needsRegionFacts());
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);
@@ -3743,20 +3757,21 @@ HirLoweringResult Frontend::lowerHir(
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
         !options.lowerEntryUnitOnly && bindPackages &&
-        !(options.inspectMir && options.inspectionOnly))
+        !(options.requireRegions ||
+          (options.inspectMir && options.inspectionOnly)))
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
     // The RFC 0021 check judges what nothing calls (gti#1187) and what only
     // constants run.
-    scope.inspectsApart = static_cast<bool>(options.inspectMir);
+    scope.inspectsApart = options.needsRegionFacts();
     scope.beforeInspected = [&] {
       ownDiagnostics = semantic.errors().size();
       hirEnd = std::chrono::steady_clock::now();
       if (options.workMetrics)
         ownWork = *options.workMetrics;
     };
-    scope.retainMadeSyntax = static_cast<bool>(options.inspectMir);
+    scope.retainMadeSyntax = options.needsRegionFacts();
     scope.overlook = options.overlook;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
@@ -4130,7 +4145,7 @@ void Frontend::verifyLowering(
   verification.bodyJobs = options.mirLoweringJobs;
   verification.producesPackage = options.retainApplicationBodies;
   lowerer.functionJobs = options.mirLoweringJobs;
-  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);
+  lowerer.recordScopeEnds = options.needsRegionFacts();
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
@@ -4177,9 +4192,32 @@ void Frontend::verifyLowering(
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
+  // There can be three views of a lowering. Judge the widest one exactly
+  // once, before trimming the executable prefix. Retain just its diagnostics
+  // until structural validation, the existing borrow checks and await checks
+  // have succeeded. A retry gets a new judgment.
+  std::optional<std::vector<Diagnostic>> regionErrors;
   bool inspected = false;
+  const auto inspect = [&](const HirProgram &source,
+                           const MirLoweringResult &lowered) {
+    if (inspected || !options.needsRegionFacts())
+      return;
+    inspected = true;
+    if (options.requireRegions && lowered.valid() && lowered.errors.empty() &&
+        lowered.diagnostics.empty() && result.inspectionGap.empty()) {
+      const PhaseTimeScope timeScope("region-check-required");
+      auto report = checkRegions(source, lowered.program, semantics);
+      settleRegionBodies(source, lowered.program, semantics, report);
+      const char *proof = std::getenv("GTI_REGION_PROOF");
+      regionErrors = regionCheckDiagnostics(
+          report, source, lowered.program, result.sources, entryPath.string(),
+          proof && std::string_view(proof) == "1");
+    }
+    if (options.inspectMir)
+      options.inspectMir(semantics, source, lowered.program);
+  };
   result.inspectionGap = std::move(hir.inspectionGap);
-  if (options.inspectMir && hir.inspected) {
+  if (options.needsRegionFacts() && hir.inspected) {
     const PhaseTimeScope timeScope("region-check-extra-mir");
     const UncountedWork uncounted;
     // Apart from the lowerer of the build, whose proofs and caches must not
@@ -4193,8 +4231,7 @@ void Frontend::verifyLowering(
       // As for the MIR below, the check also judges what another check refuses.
       const MirLoweringResult made =
           apart.lowerForDiagnostics(*hir.inspected, metadata.metadata);
-      options.inspectMir(semantics, *hir.inspected, made.program);
-      inspected = true;
+      inspect(*hir.inspected, made);
     } else {
       result.inspectionGap = "their failure metadata is not valid";
     }
@@ -4214,10 +4251,7 @@ void Frontend::verifyLowering(
                                              completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
-      if (options.inspectMir && !inspected) {
-        options.inspectMir(semantics, checked, complete.program);
-        inspected = true;
-      }
+      inspect(checked, complete);
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))
@@ -4326,8 +4360,7 @@ void Frontend::verifyLowering(
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();
-  if (options.inspectMir && !inspected)
-    options.inspectMir(semantics, result.hir, mir.program);
+  inspect(result.hir, mir);
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :
          mirRawAuditDiagnostics(mir.program, result.hir, entryPath.string()))
@@ -4420,6 +4453,18 @@ void Frontend::verifyLowering(
   }
   if (!awaitsAudited && rejectedAwaitHolds(result.mir, result.hir))
     return;
+  if (options.requireRegions && (!regionErrors || !regionErrors->empty())) {
+    if (regionErrors)
+      append(result.diagnostics, *regionErrors);
+    else
+      result.diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::RegionProofIncomplete,
+          SourceSpan{entryPath.string(), 0, 0, 1}, {"the complete program"}));
+    result.semanticValid = false;
+    result.mirBorrowRejected = true;
+    result.mirValid = false;
+    return;
+  }
   if (capturePointers && !checksDiagnosticPrefix &&
       (partialApplication || hasPointerLambda(pointers(result.mir))))
     result.diagnosticPointers = captureDiagnosticPointers(

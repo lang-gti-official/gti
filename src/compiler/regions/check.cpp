@@ -1477,6 +1477,11 @@ std::string formatRegionCheck(const FrontendResult &result,
   return formatRegionReport(*report, everyBody, &result.sources, compilation);
 }
 
+bool regionCheckRequired() {
+  const char *value = std::getenv("GTI_REQUIRE_REGIONS");
+  return value && std::string_view(value) == "1";
+}
+
 bool regionCheckRequested() {
   return std::getenv("GTI_REGION_CHECK") != nullptr;
 }

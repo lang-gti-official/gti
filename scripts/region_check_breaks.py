@@ -346,7 +346,7 @@ brk('the statistics count what only the check needs', HIR,
 brk('the apart MIR has no scopes', FRONTEND,
     '    apart.recordScopeEnds = true;', '    apart.recordScopeEnds = !BROKEN;')
 brk('the MIR of the build has no scopes', FRONTEND,
-    '  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);', '  lowerer.recordScopeEnds = !BROKEN && options.inspectMir;')
+    '  lowerer.recordScopeEnds = options.needsRegionFacts();', '  lowerer.recordScopeEnds = !BROKEN && options.needsRegionFacts();')
 brk('only one variable of a scope ends with it', LOWERING,
     '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
 

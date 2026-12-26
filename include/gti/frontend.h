@@ -107,6 +107,13 @@ struct FrontendOptions {
   // only the inspection needs are lowered apart, and no key of a cache that
   // outlives the process knows about it.
   bool inspectionOnly = true;
+  // Qualification is additive. A full compilation must also have a complete
+  // RFC 0021 judgment before it can produce an artifact. A reporting hook
+  // cannot supply that judgment or suppress a diagnostic.
+  bool requireRegions = false;
+  [[nodiscard]] bool needsRegionFacts() const {
+    return requireRegions || inspectMir;
+  }
   // For the same inspection only: an error for which this is true does not end
   // the analysis and is not in its result, which therefore says nothing about
   // the program. The errors that the RFC 0021 check replaces hide what it says
