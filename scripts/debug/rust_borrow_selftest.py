@@ -138,6 +138,26 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.rust(1, "error[E0597]: `x`", "error[E0308]: mismatched"), "other")
         self.assertEqual(self.rust(1), "other")
 
+    def test_body_header_suffixes(self) -> None:
+        accepted = (
+            "int f()", "int f() mut override const &&", "int f() &",
+            "[](int x) -> int", "int f() requires Trait<T>",
+            "int f() -> Result<T> requires (Trait<T>) && Other<T>",
+            "A(int v) : v(v)", "int f() mutconst", "int f()\nconst",
+        )
+        rejected = ("class A", "int f() unrelated", "int f() ->",
+                    "int f() requires", "int f() mut trailing",
+                    "int f() -> Type(unclosed")
+        for header in accepted:
+            with self.subTest(header=header):
+                self.assertTrue(model._body_header_suffix(header))
+        for header in rejected:
+            with self.subTest(header=header):
+                self.assertFalse(model._body_header_suffix(header))
+        # Control-flow blocks remain excluded by the complete transformation.
+        text = model.beside_unsafe("int f() { if (true) { } while (false) { } }")
+        self.assertEqual(text.count(model.UNRELATED), 1)
+
     def test_an_unsafe_block_must_not_change_a_verdict(self) -> None:
         text = model.beside_unsafe(
             "import std.vector;\nclass A { public: A(int v) : v(v) {} int get() && { return 1; } };\n"
