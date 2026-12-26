@@ -1213,9 +1213,9 @@ public:
   [[nodiscard]] const std::vector<HirValueId> &
   valueIdsForSource(const Expr &source) const;
 
-  // Reached synthetic statement roots whose descendants HIR references.
-  // Concrete semantic deltas and the HirLowerer may die before MIR lowering.
-  // With HirLoweringScope::retainMadeSyntax, all syntax that those deltas own.
+  // Everything that a source pointer of this program can name beside the
+  // parsed files: the syntax that its instances' analyses made. Those
+  // analyses and the HirLowerer may die before MIR lowering.
   [[nodiscard]] const std::vector<std::shared_ptr<const void>> &
   sourceStatementOwners() const {
     return sourceStatementOwners_;
@@ -1474,9 +1474,6 @@ struct HirLoweringScope {
   // the provider reports from then on.
   bool inspectsApart = false;
   std::function<void()> beforeInspected;
-  // Keep the syntax that the analysis of an instance makes as long as the
-  // program, for an inspection that reads the sources of values.
-  bool retainMadeSyntax = false;
   // Drops an error that the analysis of an instance found, as
   // FrontendOptions::overlook does for the others.
   std::function<bool(const Diagnostic &)> overlook;

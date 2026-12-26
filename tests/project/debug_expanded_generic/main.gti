@@ -1,0 +1,20 @@
+import "markup.gti";
+import std.string;
+
+std::string_view shown<F>(F f, std::string_view text) {
+  bool long_enough = f(text);
+  return text;
+}
+
+node empty<T>(T value) { return line!({"-"}); }
+
+node card<T>(T value, std::string_view name) {
+  return line!({
+    shown([value](std::string_view text) -> bool { return text.size() > 1u64; }, name)
+  });
+}
+
+int main() {
+  if (empty<int>(7).text() != "-") { return 1; }
+  return card<int>(7, "Ada").text() == "Ada" ? 0 : 2;
+}
