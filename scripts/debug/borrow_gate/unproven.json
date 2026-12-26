@@ -125,6 +125,16 @@
     "operands of one step that conflict",
     "the analysis ended before the check"
    ]
+  },
+  {
+   "why": "A guard on the conversion of a function or closure to a callable. Today's compiler lets only a target with exactly the callable's signature through (GTI-S2093, and GTI-S2076 for native callbacks), so the two signatures always have the same form and the same types. Tried on 5602f0016: 60 programs with other parameters, results, `mut`, defaults, generic targets, closures, nested pointers and native callbacks.",
+   "reasons": [
+    "a callable without its signature",
+    "a conversion to a callable whose signature has another form",
+    "a conversion to a callable whose types are not its own",
+    "a conversion to a callable without its signature",
+    "a signature with a lifetime that it does not bind"
+   ]
   }
  ],
  "before_the_switch": [

@@ -308,9 +308,9 @@ class Gate:
         print(f"without a verdict: {reached} of {len(listed['reasons'])} reasons have a program that reaches them"
               + (f", not: {'; '.join(gone)}" if gone else ""))
         # Every reason needs a program or a unit test: each one has to stop the compiler later.
-        source = source_reasons(ROOT / "src/compiler/regions")
+        source = source_reasons(self.args.source / "src/compiler/regions")
         tests = "".join(re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8"))
-                        for file in sorted((ROOT / "tests/unit").glob("region_*.cpp")))
+                        for file in sorted((self.args.source / "tests/unit").glob("region_*.cpp")))
         programs = [one["reason"] for one in listed["reasons"]]
         open_ = {text: file for text, file in source.items()
                  if text not in tests and not any(text in reason or reason in text for reason in programs)}
@@ -392,7 +392,7 @@ class Gate:
             return
         listed = json.loads((DATA / "rules_that_stay.json").read_text(encoding="utf-8"))
         folder, right = DATA / "rules_that_stay", 0
-        replaced = replaced_errors(ROOT / "src/compiler/regions/check.cpp")
+        replaced = replaced_errors(self.args.source / "src/compiler/regions/check.cpp")
         rules = [*listed["stay"], *listed["split"], *listed["until"], *listed["lost"]]
         problems = [f"{file.name} is not listed" for file in sorted(folder.glob("*.gti"))
                     if file.stem.removesuffix("_bad").removesuffix("_ok") not in {one["program"] for one in rules}]
@@ -417,7 +417,7 @@ class Gate:
               f"({sum('valid_twin' in one for one in rules)} refuse the twin too)")
         messages = json.loads((DATA / "old_errors.json").read_text(encoding="utf-8"))["messages"]
         changed = borrow_old_errors.differences(
-            borrow_old_errors.reported(ROOT / "src/compiler", borrow_old_errors.catalogue(ROOT / "diagnostics")), messages)
+            borrow_old_errors.reported(self.args.source / "src/compiler", borrow_old_errors.catalogue(self.args.source / "diagnostics")), messages)
         self.problems += [f"old errors: {one}" for one in changed]
         every = [{**site, **one} for site in messages for one in site.get("messages") or [site]]
         self.problems += self.programs_of_old_errors(every)
@@ -610,6 +610,7 @@ class Gate:
             found = {r["key"]: (still_valid(r) if stays else pair_outcome(r, one.get("caller_blamed", False)),
                                 r["new"]["message"][:200] or " ".join(r["new"]["codes"])) for r in results}
             self.report(name, {r["key"]: r["rust"]["kind"] for r in results}, found)
+            self.problems += without_judged(name, {r["key"]: r["rust"]["kind"] for r in results}, {key: what for key, (what, _) in found.items()})
             if stays:
                 # Users compile these programs today. A record must not make it right that they no longer can.
                 self.problems += [f"{name}: {key}: {what}, and it compiles before the switch"
@@ -702,6 +703,13 @@ def pair_outcome(result: dict, caller_blamed: bool) -> str:
     return RIGHT if said_so else ELSEWHERE
 
 
+def without_judged(name: str, kinds: dict[str, str], outcomes: dict[str, str]) -> list[str]:
+    """A group in which no wrong program has a verdict shows nothing about the checker, whatever is recorded."""
+    wrong = [outcomes[key] for key, kind in kinds.items() if kind == "reject"]
+    judged = sum(outcome not in (UNSUPPORTED, NOT_JUDGED, CRASH) for outcome in wrong)
+    return [f"coverage: {name}: 0 of {len(wrong)} wrong programs are judged"] if wrong and not judged else []
+
+
 def still_valid(result: dict) -> str:
     """The outcome of a program that compiles today, also when today's compiler no longer builds it."""
     new = result["new"]
@@ -715,6 +723,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--rust-verdicts", type=Path, help="made by `rust_borrow_comparison.py rustc FILE`")
     parser.add_argument("--only", action="append", help="glob over set names, `examples`, `projects`, `pairs *`, `past bugs`, `unproven`, `rules that stay`, `library`")
     parser.add_argument("--library", type=Path, default=ROOT / "stdlib", help="the standard library that the compiler was built with")
+    parser.add_argument("--source", type=Path, default=ROOT, help="the source that the compiler was built from, for its reasons and messages")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--output", type=Path, help="write the outcome of every program to this directory")
     parser.add_argument("--prepare", action="store_true", help="download the native sources that a project needs")

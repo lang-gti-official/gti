@@ -19,5 +19,6 @@
  {"name": "own_beside", "match": "*/own_beside.*", "pairs": 420},
  {"name": "block_end", "match": "*/block_end.*", "pairs": 160},
  {"name": "call_form", "match": "*/call_form.*/once/none/*", "pairs": 80},
+ {"name": "global_writer", "match": "*/global_writer.*", "pairs": 144},
  {"name": "must_compile", "keys": "must_compile.keys", "pairs": 379, "stays_valid": true}
 ]

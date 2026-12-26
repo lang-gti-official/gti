@@ -254,6 +254,19 @@ class Judge(unittest.TestCase):
                 self.assertEqual(gate.pair_outcome(given, blamed), said)
 
 
+class Coverage(unittest.TestCase):
+    KINDS = {"a": "reject", "b": "reject", "c": "accept"}
+
+    def test_a_group_without_a_verdict_on_a_wrong_program_is_a_failure(self):
+        for wrong in (UNSUPPORTED, NOT_JUDGED, CRASH):
+            self.assertEqual(["coverage: g: 0 of 2 wrong programs are judged"],
+                             gate.without_judged("g", self.KINDS, {"a": wrong, "b": UNSUPPORTED, "c": RIGHT}))
+
+    def test_one_verdict_is_enough_and_a_group_of_valid_programs_needs_none(self):
+        self.assertEqual([], gate.without_judged("g", self.KINDS, {"a": ACCEPTED, "b": UNSUPPORTED, "c": UNSUPPORTED}))
+        self.assertEqual([], gate.without_judged("g", {"c": "accept"}, {"c": UNSUPPORTED}))
+
+
 class Run(unittest.TestCase):
     def gate(self, root: Path, files: list[str], listed: dict, known: dict, answers: dict[str, tuple[int, str]],
              *more: str) -> tuple[int, str]:

@@ -1859,19 +1859,27 @@
    "code": "GTI-S2045",
    "function": "analyze",
    "text": "This call returns a reference into a value holding dynamic text from a local owner, but not to a field of it, so the text it reaches cannot be tracked.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {},
-   "about": "No program reaches it, and that none can is not proven. Tried: recursion, a loop, a local reference and a virtual method in the function that returns the reference."
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "reference_from_a_local_of_the_method",
+   "wrong": "wrong_reference_from_a_local_of_the_method",
+   "about": "Reported when the function that returns the reference doesn't return a field of its receiver or parameter directly, but for example a local reference to one. The program is valid."
   },
   {
    "code": "GTI-S2045",
    "function": "analyze",
    "text": "This reference result needs a field lifetime that connects the argument's stored view to its owner.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {},
-   "about": "No program reaches it, and that none can is not proven. Tried: one or two parameters, and one to three fields on the way to the text."
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "reference_from_a_static_method",
+   "wrong": "wrong_reference_from_a_static_method",
+   "about": "Reported when a function returns a reference to its parameter, or to a field of it, and the argument holds dynamic text. The program is valid."
   },
   {
    "code": "GTI-S2045",
@@ -1912,10 +1920,14 @@
    "code": "GTI-S2045",
    "function": "analyzeInferredVariable",
    "text": "This field holds dynamic text from a local owner; a switch on the field can observe it, but it cannot yet be copied or moved out of its value.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {},
-   "about": "No program reaches it, and that none can is not proven. Tried: a copy and a move, with the type written and with `auto`, from a field, a nested field, a reference and a call."
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "copied_field_with_text_inferred",
+   "wrong": "wrong_copied_field_with_text_inferred",
+   "about": "Reported for `auto` and a copy of a field whose text belongs to a local owner. The program is valid."
   },
   {
    "code": "GTI-S2045",
@@ -2117,10 +2129,14 @@
    "code": "GTI-S2045",
    "function": "retainDependentTextInitializer",
    "text": "This field holds dynamic text from a local owner; a switch on the field can observe it, but it cannot yet be copied or moved out of its value.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {},
-   "about": "No program reaches it, and that none can is not proven. Tried: a copy and a move, with the type written and with `auto`, from a field, a nested field, a reference and a call."
+   "verdicts": {
+    "accepted": 1
+   },
+   "program": "copied_field_with_text_typed",
+   "wrong": "wrong_copied_field_with_text_typed",
+   "about": "Reported for a written type and a copy of a field whose text belongs to a local owner. The program is valid."
   },
   {
    "code": "GTI-S2045",
@@ -2230,10 +2246,14 @@
    "code": "GTI-S2045",
    "function": "validateCurrentReturnBorrowSource",
    "text": "Every returned borrowed field must derive from its declared owner dependency; local or unrelated storage cannot escape.",
-   "class": "unclear",
+   "class": "goes",
    "rule": "borrows",
-   "verdicts": {},
-   "about": "No program reaches it, and that none can is not proven. Tried: a local value, a global, a copy, a base class and a relayed parameter as the origin."
+   "verdicts": {
+    "internal error": 1
+   },
+   "program": "reference_from_a_copied_holder",
+   "wrong": "wrong_reference_from_a_copied_holder",
+   "about": "Reported when a function takes a holder of a reference to a class with two borrows by value, and returns such a reference that doesn't come from the parameter itself. The program is valid. Without this message the check of the MIR stops it (`stored dependency loan is ended before its carrier-shell loan`); next to that error the new checker accepts it and rejects the wrong twin. So it is lost at the switch unless that check goes too."
   },
   {
    "code": "GTI-S2045",
@@ -2267,10 +2287,9 @@
    "code": "GTI-S2045",
    "function": "validateStoredBorrowInitialization",
    "text": "A composed borrowed value cannot retain temporary owner storage.",
-   "class": "unclear",
+   "class": "unreachable",
    "rule": "borrows",
-   "verdicts": {},
-   "about": "No program reaches it, and that none can is not proven. Tried: a temporary string, vector and object as the owner, directly, through a function and through a method."
+   "about": "By reading: it needs an owner without a name among the dependencies. `storedBorrowDependencies` ends with an empty list if the place has no root, and everything else that adds a dependency copies one from an argument or tests the place first. The empty list gets the message before this one, `A composed borrowed value requires a checked owner for every stored dependency.` 60 programs with temporaries, globals, pointers and elements agree."
   },
   {
    "code": "GTI-S2045",
