@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -76,4 +77,48 @@ regionRelationsForCall(const RegionRelations *row, std::string_view positions,
 [[nodiscard]] std::string encodeRegionRelations(const RegionRelations &);
 [[nodiscard]] RegionRelations decodeRegionRelations(std::string_view);
 
+// Final-link inputs only. The driver independently selects the expected
+// inventories from authenticated artifact identities (including dependencies,
+// checker, target and profile). Unit and body keys are persistent, never MIR
+// ordinals. Include private, initializer, cleanup and runtime bodies.
+struct RegionConversion {
+  RegionGlobalObligation::Family family =
+      static_cast<RegionGlobalObligation::Family>(255);
+  std::string targetUnit;
+  std::string targetBody;
+  bool operator==(const RegionConversion &) const = default;
+};
+struct RegionLinkInventory {
+  // Body -> checked signature digest. Each site is unique within its owner.
+  std::map<std::string, std::string> positions;
+  std::map<std::pair<std::string, std::string>, RegionConversion> conversions;
+  bool operator==(const RegionLinkInventory &) const = default;
+};
+struct RegionLinkUnit {
+  std::string identity;
+  const RegionLinkInventory *inventory = nullptr;
+  const PackageRelations *rows = nullptr;
+};
+struct RegionLinkProof {
+  enum class Status { Incomplete, Conflict, Satisfied };
+  Status status = Status::Incomplete;
+  std::string unit;
+  std::string body;
+  RegionGlobalObligation obligation;
+  struct Site {
+    std::string unit;
+    std::string owner;
+    std::string site;
+  };
+  std::vector<Site> conversions;
+};
+
+// Require authenticated rows and storage, all live loan obligations, and
+// duplicate rejection before map insertion. This only checks global effects.
+// Closed links only. Each row already includes its direct and transitive
+// ordinary callees. A missing inventory is distinct from an empty one.
+// The proof belongs to this exact link and must never replace a stored row.
+[[nodiscard]] RegionLinkProof checkRegionGlobalLink(
+    const std::map<std::string, RegionLinkInventory> &expected,
+    std::span<const RegionLinkUnit> units, const RegionGlobalStorageKinds &storage);
 } // namespace lang

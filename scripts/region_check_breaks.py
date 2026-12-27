@@ -479,6 +479,29 @@ brk('global: a missing foreign declaration counts as resolved', GLOBALS,
     '                   foreignDeclaration(*callee, hir) &&',
     '                   (BROKEN || foreignDeclaration(*callee, hir)) &&')
 
+LINK = 'src/compiler/region_relations.cpp'
+brk('link: trust a stale conversion inventory', LINK,
+    '        *unit.inventory != found->second ||',
+    '        (!BROKEN && *unit.inventory != found->second) ||')
+brk('link: drop transitive callback effects', LINK,
+    '        if (first.crossing) {',
+    '        if (!BROKEN && first.crossing) {')
+brk('link: ignore a converted target acquisition', LINK,
+    '          !target->second.globals.outputs.empty())',
+    '          (!BROKEN && !target->second.globals.outputs.empty()))')
+brk('link: confuse the two target families', LINK,
+    '        const auto &first = isNative ? native : pointers;',
+    '        const auto &first = (isNative || BROKEN) ? native : pointers;')
+brk('link: forget obligations of converted targets', LINK,
+    '        if (!checked.emplace(o.family, o.place, o.exclusive).second)',
+    '        if ((BROKEN && (native.seen.contains({unit, body}) || pointers.seen.contains({unit, body}))) || !checked.emplace(o.family, o.place, o.exclusive).second)')
+brk('link: reuse a shared check for an exclusive loan', LINK,
+    'checked.emplace(o.family, o.place, o.exclusive)',
+    'checked.emplace(o.family, o.place, o.exclusive && !BROKEN)')
+brk('link: reuse a check across target families', LINK,
+    'checked.emplace(o.family, o.place,',
+    'checked.emplace(BROKEN ? Family::NativeCallbacks : o.family, o.place,')
+
 
 def broken_sources():
     texts = {}

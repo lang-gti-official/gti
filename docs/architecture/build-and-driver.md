@@ -121,6 +121,17 @@ containing prefix. Projection and slot remapping preserve that distinction;
 reborrowing from a widened origin cannot append a narrower suffix. Earlier `G1`
 and `G2` records are rejected because they lack widening or family/domain facts.
 
+The comparison-only `checkRegionGlobalLink` checks global loan obligations
+against a closed set of units. Its caller must authenticate the rows, storage
+domains and expected conversion sites independently, including private and
+runtime bodies. Each site belongs to a body in a specific unit. Ordinary call
+effects must already be transitively complete. A conversion adds a possible
+target. If that target invokes the other family, its targets also contribute.
+With two families a return edge adds no further targets. Missing evidence or
+an acquisition through a converted target leaves the proof incomplete.
+A satisfied result covers only global conflicts. The driver does not yet use
+it to admit programs or authorize reuse.
+
 The opt-in check collects direct ambient accesses from its generated places and
 solved loan holdings. Declaration metadata supplies mutability and thread-local
 status; a body that only reads a declaration does not make it immutable. Dynamic
