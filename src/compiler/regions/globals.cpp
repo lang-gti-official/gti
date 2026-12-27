@@ -108,13 +108,14 @@ class Origins {
     }
     const auto &source = body.problem.loans[index];
     auto result = place(source.place, body.loanReferences[index], source.issued,
-                        body.loanWidenAt[index]);
+                        body.loanWidenAt[index], index);
     expanding.erase(index);
     return result;
   }
 
   std::vector<Origin> place(const Place &source, References references,
-                            Point at, std::optional<std::size_t> widenAt) {
+                            Point at, std::optional<std::size_t> widenAt,
+                            std::optional<LoanIndex> issuing = std::nullopt) {
     if (!references.empty()) {
       const auto [projection, region] = references.back();
       if (projection >= source.projections.size()) {
@@ -123,6 +124,7 @@ class Origins {
       }
       std::vector<Origin> result;
       bool found = false;
+      bool self = false;
       for (const Batch &batch : solution.batches)
         for (const Holding &holding : batch.holdings) {
           if (holding.region != region || at < holding.range.first ||
@@ -131,6 +133,15 @@ class Origins {
           for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
             if (!(holding.loans & (std::uint64_t{1} << bit)))
               continue;
+            // Invariant flow can feed a reborrow back into its own
+            // source at issuance. With no projection suffix this is the
+            // identity term in X = X union inputs. Require an independent
+            // input, and retain every such input, including ambient ones.
+            if (!batch.callers && issuing == batch.sources[bit] &&
+                projection + 1 == source.projections.size()) {
+              self = true;
+              continue;
+            }
             found = true;
             // An input's referent is the caller's obligation, not an ambient
             // global effect. A global loan that also reaches it is separate.
@@ -154,7 +165,7 @@ class Origins {
       // A caller region can have no loan batch when no value has reached it.
       // Static, unlike an ordinary caller lifetime, may hide a global origin.
       if (!found &&
-          (region == staticRegion || body.globalSources.contains(region) ||
+          (self || region == staticRegion || body.globalSources.contains(region) ||
            region >= body.problem.regions.size() ||
            !body.problem.regions[region].universal))
         complete = false;

@@ -101,9 +101,17 @@ public:
             stagedInitializers.insert(instruction.constructorInitializer);
           stagedAt = output.problem.pointCount;
           output.problem.pointCount += stagedOperands(instruction);
-          const Point at = nextPoint();
+          // Argument evaluation and activation happen before the invoked
+          // body can observe storage. A loan has no effect at its issue point,
+          // so the invocation must have a distinct following point.
+          stagedEnd = nextPoint();
+          const bool invokes = instruction.kind == MirInstructionKind::Call ||
+                               instruction.kind == MirInstructionKind::Construct ||
+                               instruction.kind == MirInstructionKind::InitializeBase;
+          const Point at = invokes ? nextPoint() : stagedEnd;
           output.instructionPoints.emplace(instruction.id, at);
-          stagedEnd = at;
+          if (invokes)
+            output.invocationPreparationPoints.emplace(instruction.id, stagedEnd);
           receiverOperand =
               instruction.receiver ? &*instruction.receiver : nullptr;
           generate(instruction, at);
@@ -287,6 +295,7 @@ private:
     owed.clear();
     evaluated = 0;
     whole.reset();
+    argumentPreparations.clear();
     firstLoan = output.problem.loans.size();
     firstAccess = output.problem.accesses.size();
   }
@@ -326,6 +335,20 @@ private:
   // there already.
   Point stagedAt = 0;
   Point stagedEnd = 0;
+  struct OperandPreparation {
+    Point at;
+    std::size_t evaluation;
+  };
+  std::map<const MirOperand *, OperandPreparation> argumentPreparations;
+  const OperandPreparation *preparedOperand(const MirOperand &operand,
+                                             Point invocation) {
+    const auto found = argumentPreparations.find(&operand);
+    if (found == argumentPreparations.end() || found->second.at >= invocation) {
+      unsupported("an invocation input without its operand preparation");
+      return nullptr;
+    }
+    return &found->second;
+  }
   const MirOperand *receiverOperand = nullptr;
   static bool usesPlace(const MirOperand &operand) {
     return operand.kind != MirOperandKind::Value &&
@@ -1960,18 +1983,19 @@ private:
   // `slot` is the type of what the value goes into, where that is known.
   Typed evaluate(const MirOperand &operand, Point at,
                  std::optional<Reservation> *reserve = nullptr,
-                 const SemanticType *slot = nullptr) {
+                 const SemanticType *slot = nullptr,
+                 std::optional<Point> holdUntil = std::nullopt) {
     ++evaluated;
     evaluation = ++evaluations;
     const bool staged = stagedAt < stagedEnd && usesPlace(operand) &&
                         &operand != receiverOperand;
-    Typed value = evaluateFor(operand, staged ? stagedAt : at, reserve, slot);
+    const Point evaluatedAt = staged ? stagedAt++ : at;
+    Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);
     evaluation = 0;
     owe(value);
-    if (staged) {
-      value = park(std::move(value), stagedAt++, at);
-      owe(value);
-    }
+    const Point until = holdUntil.value_or(at);
+    if (evaluatedAt < until)
+      value = park(std::move(value), evaluatedAt, until);
     return value;
   }
   Typed evaluate(const MirOperand &operand, Point at,
@@ -2106,6 +2130,13 @@ private:
     relate(at, value, storages[storage].typed, "a value");
     define(storage, at);
     use(storage, until);
+    // Transport accounts for the incoming value, not the operation's use of
+    // its fresh destination. Keep the latter obligation independent: a missing
+    // pass/assignment must not be justified by this parking flow itself.
+    for (const Region region : storages[storage].typed.regions)
+      if (region < related.size())
+        related[region] = 0;
+    owe(storages[storage].typed);
     return storages[storage].typed;
   }
 
@@ -3036,10 +3067,23 @@ private:
             std::optional<Reservation> *reserve,
             const std::vector<SemanticType> *parameters = nullptr) {
     std::vector<Typed> result;
+    if (stagedEnd >= at) {
+      unsupported("an invocation without a preceding operand boundary");
+    }
+    // Continue generating conservative facts after reporting malformed phase
+    // evidence; consumers must not admit a body with that unsupported reason.
+    const Point prepared = std::min(stagedEnd, at);
     const auto add = [&](const MirOperand &operand,
                          std::optional<Reservation> *reserved,
                          const SemanticType *slot) {
-      result.push_back(evaluate(operand, at, reserved, slot));
+      const Point actual = stagedAt < stagedEnd && usesPlace(operand) &&
+                                   &operand != receiverOperand
+                               ? stagedAt : prepared;
+      argumentPreparations.emplace(&operand,
+                                   OperandPreparation{actual, evaluations + 1});
+      // Park once, from the actual operand point through invocation. Value
+      // operands (including CallInput) can activate at preparation too.
+      result.push_back(evaluate(operand, prepared, reserved, slot, at));
     };
     if (instruction.receiver)
       add(*instruction.receiver, reserve, nullptr);
@@ -3250,8 +3294,15 @@ private:
       return;
     if (!stepToBase(*object, declared.type))
       return unsupported("a consumed object of another type");
+    const auto *prepared = preparedOperand(receiver, at);
+    if (!prepared)
+      return;
     const std::size_t before = output.problem.loans.size();
-    keepBorrowed(*object, declared, at);
+    const auto previousEvaluation = evaluation;
+    evaluation = prepared->evaluation;
+    use(object->storage, prepared->at);
+    keepBorrowed(*object, declared, prepared->at, at);
+    evaluation = previousEvaluation;
     if (output.problem.loans.size() != before &&
         storages[object->storage].root != Root::This &&
         !destroyed(object->storage))
@@ -3275,7 +3326,8 @@ private:
   }
   // Borrows what each `mut` reference in the object refers to, for as long as
   // something with that reference's lifetime is needed.
-  void keepBorrowed(const Resolved &object, const Typed &declared, Point at) {
+  void keepBorrowed(const Resolved &object, const Typed &declared, Point at,
+                    Point invocation) {
     if (declared.regions.empty())
       return;
     if (declared.type.kind == Kind::Reference) {
@@ -3283,22 +3335,40 @@ private:
         return;
       Resolved target = object;
       stepThrough(target);
+      // The argument loan starts during preparation. The callee's renamed
+      // region exists only at invocation, so carry the loan across the
+      // boundary in its own live variable before relating it to the result.
       const Region own = temporaryRegion();
+      output.problem.regions[own].variable =
+          static_cast<VariableIndex>(output.problem.variables.size());
+      output.problem.variables.push_back(
+          {.regions = {own}, .uses = {invocation}, .definitions = {at}});
       addLoan(at, target, own, true);
-      flow(at, own, declared.regions.front(), "a borrow through it");
+      flow(invocation, own, declared.regions.front(), "a borrow through it");
       return;
     }
     if (declared.type.kind == Kind::TypePack)
       return unsupported("a consumed object with a pack");
     if (declared.type.kind != Kind::Class)
       return;
-    for (const auto &[member, inner] : types.members(declared)) {
+    // Resolve the projection in the caller's storage. The signature's
+    // renamed lifetimes only begin at invocation, after preparation.
+    const auto actual = types.members(object.typed);
+    const auto formal = types.members(declared);
+    if (actual.size() != formal.size())
+      return unsupported("a consumed object with different members");
+    for (std::size_t i = 0; i < formal.size(); ++i) {
+      const auto &[member, inner] = formal[i];
+      if (actual[i].first.kind != member.kind ||
+          actual[i].first.selection != member.selection ||
+          !sameShape(actual[i].second.type, inner.type))
+        return unsupported("a consumed object with a different member");
       Resolved part = object;
-      part.typed = inner;
+      part.typed = actual[i].second;
       part.place.projections.push_back(member.kind == SchemeMember::Kind::Base
                                            ? basePart(member.selection)
                                            : fieldPart(member.selection));
-      keepBorrowed(part, inner, at);
+      keepBorrowed(part, inner, at, invocation);
     }
   }
   std::optional<std::unordered_set<std::uint32_t>> destroyedStorages;
@@ -3449,9 +3519,16 @@ private:
       const Resolved object{.storage = storage,
                             .place = {.root = storage},
                             .typed = storages[storage].typed};
+      const auto *prepared = preparedOperand(operand, at);
+      if (!prepared)
+        return;
       leave(argument, Unrelated::Place);
-      assign(at, parameter, borrow(at, object, parameter.type.referenceAccess),
-             "an argument");
+      const auto previousEvaluation = evaluation;
+      evaluation = prepared->evaluation;
+      Typed reference = borrow(prepared->at, object, parameter.type.referenceAccess);
+      evaluation = previousEvaluation;
+      reference = park(std::move(reference), prepared->at, at);
+      assign(at, parameter, reference, "an argument");
       return;
     }
     assign(at, parameter, argument, "an argument");
@@ -3653,7 +3730,17 @@ private:
                                    temporaryRegion());
           values[i].type = declared.type;
         } else {
-          values[i] = borrow(at, *holder, declared.type.referenceAccess);
+          const auto *prepared = preparedOperand(operandOf(i), at);
+          if (!prepared)
+            continue;
+          // Reconstruct the reference at that operand's actual point and
+          // identity, so sibling aliases retain their ordering/conflict checks.
+          leave(values[i], Unrelated::Place);
+          const auto previousEvaluation = evaluation;
+          evaluation = prepared->evaluation;
+          values[i] = borrow(prepared->at, *holder, declared.type.referenceAccess);
+          evaluation = previousEvaluation;
+          values[i] = park(std::move(values[i]), prepared->at, at);
         }
       }
     if (borrowsNothing(values, instruction))
@@ -3706,6 +3793,14 @@ private:
       std::vector<MirOperand> operands;
       for (std::size_t i = shape.firstArgument; i < values.size(); ++i)
         operands.push_back(operandOf(i));
+      // The intrinsic forwards a slice as constructor operands. Preserve each
+      // occurrence's preparation evidence, not a lookup by equal operand value
+      // (the same value can occur in two separately evaluated arguments).
+      for (std::size_t i = 0; i < operands.size(); ++i) {
+        const auto *prepared = preparedOperand(operandOf(shape.firstArgument + i), at);
+        if (prepared)
+          argumentPreparations.emplace(&operands[i], *prepared);
+      }
       if (const auto made = make(instruction,
                                  {values.begin() + static_cast<std::ptrdiff_t>(
                                                        shape.firstArgument),

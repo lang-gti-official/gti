@@ -375,6 +375,37 @@ GTI_UNIT_TEST(region_global_origins) {
   if (!inputOrigins.known || inputOrigins.loans[0].size() != 1 ||
       inputOrigins.loans[0][0] != GlobalOrigin{field, true})
     return 13;
+  // An identity reborrow must have another source. When present, that
+  // source's global path (including widening) survives the feedback edge.
+  Solution feedback;
+  feedback.batches.push_back({{0}, false, {{2, {0, 2}, 1}}});
+  if (bodyGlobalLoanOrigins(caller, feedback, types, hir).known)
+    return 30;
+  feedback.batches.push_back(input.batches.front());
+  const auto grounded = bodyGlobalLoanOrigins(caller, feedback, types, hir);
+  if (!grounded.known || grounded.loans != inputOrigins.loans)
+    return 31;
+  // Ordinary caller inputs cannot hide either ambient path, regardless
+  // of whether the feedback edge occurs before or after them.
+  auto mixed = caller;
+  mixed.problem.regions.push_back({.universal = true});
+  mixed.problem.regions.push_back({.universal = true});
+  const GlobalOrigin other{{"root2", {}}, false};
+  mixed.globalSources.emplace(3, AmbientGlobalSource{other, 0});
+  Solution many = feedback;
+  many.batches.back().sources = {3, 4, 2};
+  many.batches.back().holdings.front().loans = 7;
+  for (int order = 0; order != 2; ++order) {
+    const auto origins = bodyGlobalLoanOrigins(mixed, many, types, hir);
+    if (!origins.known || origins.loans.size() != 1 ||
+        origins.loans.front() != std::vector{other, GlobalOrigin{field, true}})
+      return 33;
+    std::swap(many.batches.front(), many.batches.back());
+  }
+  auto projected = caller;
+  projected.problem.loans[0].place.projections.push_back(fieldPart(4));
+  if (bodyGlobalLoanOrigins(projected, feedback, types, hir).known)
+    return 32;
   auto invalidSource = caller;
   invalidSource.globalSources.emplace(staticRegion,
                                       AmbientGlobalSource{{field, true}, 0});

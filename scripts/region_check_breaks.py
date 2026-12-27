@@ -103,8 +103,8 @@ brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive
 brk('no steps back to earlier relations', BODY, '.writable = layout.variance[i] != RegionVariance::Covariant',
     '.writable = !BROKEN && layout.variance[i] != RegionVariance::Covariant')
 brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    checkEnded', '    if (!BROKEN) checkRegained();\n    checkEnded')
-brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(at, *holder, declared.type.referenceAccess);',
-    '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(at, *holder, declared.type.referenceAccess);')
+brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(prepared->at, *holder, declared.type.referenceAccess);',
+    '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(prepared->at, *holder, declared.type.referenceAccess);')
 
 # --- what is reported instead of guessed
 brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrowed value that nothing makes");', '        if (!BROKEN) unsupported("a borrowed value that nothing makes");')
@@ -299,8 +299,8 @@ brk('a temporary ends with a statement that a macro runs inside', BODY,
 brk('what a consumed object lent is lost to its destructor', BODY,
     '    if (!types.destroys(object->typed.type))\n      return;\n    if (!stepToBase', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (!stepToBase')
 brk('a consumed object lends only what its own fields refer to', BODY,
-    '    if (declared.type.kind != Kind::Class)\n      return;\n    for (const auto &[member, inner] : types.members(declared)) {\n      Resolved part',
-    '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    for (const auto &[member, inner] : types.members(declared)) {\n      Resolved part')
+    '    if (declared.type.kind != Kind::Class)\n      return;\n    // Resolve the projection in the caller',
+    '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    // Resolve the projection in the caller')
 brk('a consumed object is destroyed as the class that declares the method', BODY,
     '    std::optional<Resolved> object = holderPlace(receiver);\n    if (!object)\n      return unsupported("a consumed object without a place");\n',
     '    std::optional<Resolved> object = holderPlace(receiver);\n    if (!object)\n      return unsupported("a consumed object without a place");\n    if (BROKEN && object->typed.type != declared.type)\n      return;\n')
@@ -519,6 +519,12 @@ brk('inventory: allow swapped scoped lanes', GLOBALS,
 brk('inventory: use a local owner as an imported target', GLOBALS,
     'found->unit == unit ||',
     '(!BROKEN && found->unit == unit) ||')
+brk('invocation: omit the final transfer of a parked argument', BODY,
+    '    assign(at, parameter, argument, "an argument");',
+    '    if (!BROKEN) assign(at, parameter, argument, "an argument");')
+brk('invocation: observe global effects before activation', BODY,
+    'output.instructionPoints.emplace(instruction.id, at);',
+    'output.instructionPoints.emplace(instruction.id, BROKEN ? stagedEnd : at);')
 
 
 def broken_sources():

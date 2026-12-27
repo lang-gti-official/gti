@@ -140,6 +140,14 @@ an acquisition through a converted target leaves the proof incomplete.
 A satisfied result covers only global conflicts. The driver does not yet use
 it to admit programs or authorize reuse.
 
+The opt-in checker separates argument preparation from invocation. It keeps
+prepared loans live through the call and observes callee effects after activation.
+A consuming receiver borrows its fields using the caller's storage lifetimes
+before transferring those loans to the callee's signature at invocation.
+An identity reborrow that reaches its own source at issuance retains all other
+origins. A cycle without an independent source or with a projected suffix
+remains unsupported.
+
 The opt-in check collects direct ambient accesses from its generated places and
 solved loan holdings. Declaration metadata supplies mutability and thread-local
 status; a body that only reads a declaration does not make it immutable. Dynamic

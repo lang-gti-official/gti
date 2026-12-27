@@ -8684,3 +8684,151 @@ int main() { return 0; }
 )",
                {{"right", accepted}});
 }
+
+// An ambient read during invocation meets the already activated receiver.
+// The same read while evaluating another argument still meets only reservation.
+GTI_UNIT_TEST(region_check_global_invocation_after_activation) {
+  return check("global invocation after activation", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  int read() { return this.n; }
+  int during() mut { return readGlobal(); }
+  void set(int value) mut { this.n = value; }
+};
+mut State state{};
+int readGlobal() { return state.n; }
+int badReceiver() { return state.during(); }
+int goodLocalReceiver() { mut State local{}; return local.during(); }
+int goodNestedRead() { state.set(readGlobal()); return state.n; }
+int goodSharedReceiver() { return state.read(); }
+int badAlias() { mut State& alias = state; return alias.during(); }
+int freeDuring(mut State& value) { return readGlobal(); }
+int badArgument() { return freeDuring(state); }
+class Reader {
+public:
+  Reader(mut State& value) { int observed = readGlobal(); }
+};
+int badConstructor() { Reader reader{state}; return 0; }
+int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(); }
+)",
+               {{"badReceiver", rejected}, {"badAlias", rejected},
+                {"badArgument", rejected}, {"badConstructor", rejected},
+                {"goodLocalReceiver", accepted}, {"goodNestedRead", accepted},
+                {"goodSharedReceiver", accepted}}, {}, {}, true);
+}
+
+// Parking is transport, not proof that the callee received the argument.
+// The staged mutation removes only pass()'s final assignment. Parking and
+// liveness remain, and this accepted case must then become unsupported.
+GTI_UNIT_TEST(region_check_parked_arguments_require_consumption) {
+  return check("parked arguments need a final relation", R"(
+void put(mut int& value) { value = 2; }
+int ordinary() { mut int value = 1; put(value); return value; }
+int branch(bool first) {
+  mut int value = 1;
+  if (first) { put(value); } else { put(value); }
+  return value;
+}
+class ReadOnDrop<lifetime a> {
+  int&<a> value;
+public:
+  ReadOnDrop(int&<a> value) : value(value) {}
+  ~ReadOnDrop() { int observed = this.value; }
+};
+int badCleanup() { mut int value = 1; ReadOnDrop<_> held{value}; put(value); return 0; }
+int goodCleanup() { mut int value = 1; { ReadOnDrop<_> held{value}; } put(value); return value; }
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+void replace(mut View<_>& out, View<_> next) { out = next; }
+int goodFlowBack() {
+  int first = 1; int second = 2; mut View<_> out{first};
+  replace(out, View(second)); return out.value;
+}
+int badFlowBack() {
+  int first = 1; mut View<_> out{first};
+  { int second = 2; replace(out, View(second)); }
+  return out.value;
+}
+int main() { return ordinary() + branch(true) + goodCleanup() + goodFlowBack(); }
+)", {{"ordinary", accepted}, {"branch", accepted},
+      {"goodCleanup", accepted}, {"badCleanup", rejected},
+      {"goodFlowBack", accepted}, {"badFlowBack", rejected}}, {}, {}, true);
+}
+
+// SSA temporary receivers and references retained for a consuming object's
+// destructor are input borrows. They must precede the invocation too.
+GTI_UNIT_TEST(region_check_late_input_borrows_before_invocation) {
+  return check("late input borrows precede invocation", R"(
+struct State {
+  mut int value = 1;
+  State() = default;
+  int during() mut { return readGlobal(); }
+};
+mut State state{};
+int readGlobal() { return state.value; }
+class Holder<lifetime a> {
+  mut int&<a> value;
+public:
+  Holder(mut int&<a> value) : value(value) {}
+  ~Holder() { this.value = 3; }
+  int during() && { return readGlobal(); }
+};
+int temporaryReceiver() { return State().during(); }
+int badConsumed() { return Holder(state.value).during(); }
+int goodConsumed() { mut int local = 1; return Holder(local).during(); }
+int main() { return temporaryReceiver() + goodConsumed(); }
+)", {{"temporaryReceiver", accepted}, {"badConsumed", rejected},
+      {"goodConsumed", accepted}}, {}, {}, true);
+}
+
+// InitializeBase keeps its prepared reference through construction.
+GTI_UNIT_TEST(region_check_invocation_base_preparation) {
+  return check("base constructor operand preparation", R"(
+class Base { public: int e; Base(int& e, int n) : e(e + n) {} };
+class Derived : public Base {
+public:
+  Derived(int& e, int n) : Base(e, n) {}
+};
+int main() { int value = 3; Derived base{value, 2}; return base.e; }
+)", {{"main", accepted}}, {}, {}, true);
+}
+
+GTI_UNIT_TEST(region_check_unstaged_base_preparation) {
+  return check("unstaged base operand remains uncovered", R"(
+struct Shelf {
+  mut int value = 3;
+  Shelf() = default;
+  int& get() { return this.value; }
+  mut int& get() mut { return this.value; }
+  int read() { return this.value; }
+};
+class Base { public: int e; Base(int& e, int n) : e(e + n) {} };
+class Derived : public Base {
+public:
+  Derived(mut Shelf& shelf) : Base(shelf.get(), shelf.read()) {}
+};
+int main() { mut Shelf shelf{}; Derived base{shelf}; return base.e; }
+)", {{"main", unsupported}}, {}, {}, true);
+}
+
+// Delaying an indexed result does not delay protection of the receiver
+// while the accessor itself is executing.
+GTI_UNIT_TEST(region_check_index_invocation_activation) {
+  return check("index invocation before result activation", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  mut int& operator[](int i) mut { int observed = readGlobal(); return this.n; }
+  int& operator[](int i) { return this.n; }
+};
+mut State state{};
+int readGlobal() { return state.n; }
+int badAccessor() { state[0] = 3; return state.n; }
+int goodAccessor() { mut State local{}; local[0] = readGlobal(); return local.n; }
+int main() { return goodAccessor(); }
+)", {{"badAccessor", rejected, "a called body"}, {"goodAccessor", accepted}}, {}, {}, true);
+}

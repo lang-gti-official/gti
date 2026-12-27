@@ -804,3 +804,91 @@ int main() { if (!std::parallel_invoke(worker, worker)) return 1; return 0; }
         return failures + !inspected;
       });
 }
+
+// Proves that an ambient read is checked after the same call's activation,
+// and that parking keeps the new exclusive loan live through the read.
+GTI_UNIT_TEST(region_global_activation_invocation_point) {
+  using namespace lang;
+  using namespace lang::regions;
+  bool inspected = false, earlier = false, conflict = false, verified = false;
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+           error.code == "GTI-S2045";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    TypeTable types(mir, schemes);
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source || function.source->name().lexeme != "badReceiver")
+        continue;
+      inspected = true;
+      auto generated = generateBody(hir, mir, types,
+          {MirBodyKind::Function, function.id}, {}, {}, &function.body, {});
+      const auto solved = solve(generated.problem);
+      if (verifySolution(generated.problem, solved))
+        return;
+      const auto origins = bodyGlobalLoanOrigins(generated, solved, types, hir);
+      if (!origins.known)
+        return;
+      const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions) {
+          if (instruction.kind != MirInstructionKind::Call ||
+              !instruction.functionTarget)
+            continue;
+          const auto *callee = hir.findFunctionInstance(*instruction.functionTarget);
+          if (!callee || !callee->source || callee->source->name().lexeme != "during")
+            continue;
+          const auto preparation = generated.invocationPreparationPoints.find(instruction.id);
+          const auto invocation = generated.instructionPoints.find(instruction.id);
+          if (preparation == generated.invocationPreparationPoints.end() ||
+              invocation == generated.instructionPoints.end() ||
+              preparation->second >= invocation->second)
+            return;
+          RegionGlobalEffects reads{.known = true};
+          for (LoanIndex i = 0; i < generated.problem.loans.size(); ++i) {
+            const auto &loan = generated.problem.loans[i];
+            if (!loan.exclusive || loan.issued != preparation->second ||
+                generated.loans[i] != instruction.id)
+              continue;
+            earlier = true;
+            for (const auto &origin : origins.loans[i])
+              reads.accesses.reads.push_back(origin.place);
+          }
+          if (reads.accesses.reads.empty())
+            return;
+          const Point at = invocation->second;
+          if (!constrainGlobalBody(generated, solved, {{instruction.id, reads}}, types, hir))
+            return;
+          const auto augmented = solve(generated.problem);
+          verified = !verifySolution(generated.problem, augmented);
+          for (const auto &found : augmented.conflicts) {
+            const auto &access = generated.problem.accesses[found.access];
+            const auto &loan = generated.problem.loans[found.loan];
+            conflict |= access.at == at && access.kind == AccessKind::Read &&
+                        loan.exclusive && loan.issued == preparation->second;
+          }
+          return;
+        }
+    }
+  };
+  (void)Frontend(options).analyze("activation-invocation.gti", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  int read() { return this.n; }
+  int during() mut { return readGlobal(); }
+  void set(int value) mut { this.n = value; }
+};
+mut State state{};
+int readGlobal() { return state.n; }
+int badReceiver() { return state.during(); }
+int goodLocalReceiver() { mut State local{}; return local.during(); }
+int goodNestedRead() { state.set(readGlobal()); return state.n; }
+int goodSharedReceiver() { return state.read(); }
+int badAlias() { mut State& alias = state; return alias.during(); }
+int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(); }
+)");
+  return !inspected || !earlier || !conflict || !verified;
+}
