@@ -2886,9 +2886,29 @@ auto SemanticVisitor::Impl::validateRegionFlow(
         return untraced(place);
       // A static member lives for the program; a reference member's
       // referent lives for the region the reference holds.
-      if (member->symbol.staticMember ||
-          member->symbol.type.kind == SemanticType::Reference)
+      if (member->symbol.staticMember)
         return std::nullopt;
+      if (member->symbol.type.kind == SemanticType::Reference) {
+        // Direct returns have their own written-result and receiver
+        // checks, which also identify the first borrowed field.
+        if (!demand)
+          return std::nullopt;
+        // A nested reference field names a region of its own. Substitute
+        // each enclosing carrier's binders before checking the destination.
+        // Another field of the same parameter may have a different region.
+        WrittenRegionContext context;
+        for (const auto &parameter : syntax.parameters())
+          context.parameters.push_back(&parameter);
+        for (const auto &name : bodyRegionNames(syntax))
+          context.scope.emplace_back(name, std::vector<std::string>{name});
+        const auto field =
+            writtenFieldRegions(context, *get->object(), get->name(), 0);
+        for (const auto &region : field.reference)
+          if (!outlivesTarget(region))
+            return region;
+        // Unwritten slots remain the borrow checker's responsibility.
+        return std::nullopt;
+      }
       if (get->access().kind == TokenKind::ARROW)
         return arrowTarget(*get);
       return failingPlace(get->object().get());
@@ -4694,6 +4714,12 @@ auto SemanticVisitor::Impl::writtenFieldRegions(
   bindReceiverRegions(context, object, type.classId, lifetimes, types, depth);
   WrittenRegionTree tree =
       writtenTypeRegions(declaration->type(), lifetimes, types);
+  // As for a direct parameter field, an elided reference in a class
+  // with a single lifetime binder uses that binder.
+  if (declaration->type().reference && !declaration->type().referenceLifetime &&
+      classInfo(type.classId).declaration->lifetimeParameters().size() == 1 &&
+      lifetimes.size() == 1)
+    tree.reference = lifetimes.front().second;
   // A field stored by value lives where its object does: borrowing it
   // borrows what a reference to the object borrows. (A type parameter bound
   // to a reference keeps its referent's region.)
