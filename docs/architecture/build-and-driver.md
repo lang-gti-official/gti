@@ -129,6 +129,24 @@ Omitted bodies, unresolved targets or mismatched adapter tables leave the
 contribution unknown. A known-empty contribution covers only the selected
 MIR. Runtime and imported units still need their own inventories.
 
+The `L1` link inventory format records each body’s signature digest and each
+conversion’s owner, site, callback family and target unit and body. The codec
+rejects duplicate or unordered keys, unknown owners, malformed identities and
+inventories over 16 MiB. An empty inventory has an explicit encoding. Missing
+evidence stays unknown. Decoding alone cannot establish that a unit is complete.
+
+The `R1` record pairs that inventory with one checked effects row per owner,
+including private bodies. Only a full recording pass can supply it. A partial
+or later unsuccessful analysis invalidates the previous observations.
+The package D format carries this optional record inside its checked section.
+Format C retains its previous native eligibility and supplies no link evidence.
+Detached objects lose the record if their native closure changes. Application
+records (schema 21) retain it only when each source unit matches the full
+producer in bytes, selected syntax, procedural input grammar and package
+identity. This includes dependencies. An edit withholds the entire contribution.
+These are observations of producer MIR. Final-link use still requires matching
+the selected native bodies, rebuilt entry point, and runtime independently.
+
 The comparison-only `checkRegionGlobalLink` checks global loan obligations
 against a closed set of units. Its caller must authenticate the rows, storage
 domains and expected conversion sites independently, including private and

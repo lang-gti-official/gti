@@ -527,6 +527,16 @@ brk('invocation: observe global effects before activation', BODY,
     'output.instructionPoints.emplace(instruction.id, BROKEN ? stagedEnd : at);')
 
 
+brk('inventory: allow a partial pass to publish whole-unit judgments', LINKED,
+    'if (store && !part)', 'if (store && (BROKEN || !part))')
+brk('inventory: ignore a private owner mismatch', GLOBAL_RECORDS,
+    'if (field() != body)', 'if (field() != body && !BROKEN)')
+brk('inventory: let an invalid source slot reach the archive', GLOBAL_RECORDS,
+    'return pair.first == staticRelationPosition;', 'return !BROKEN && pair.first == staticRelationPosition;')
+brk('inventory: trust an old row after a second analysis', LINKED,
+    'result.regionLinkJudgments.reset();', 'if (!BROKEN) result.regionLinkJudgments.reset();')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

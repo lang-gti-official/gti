@@ -1,4 +1,5 @@
 #include "gti/region_global_effects.h"
+#include "gti/region_link_records.h"
 
 #include <algorithm>
 #include <charconv>
@@ -315,5 +316,170 @@ bool regionGlobalObligationsSatisfied(
       return false;
   }
   return true;
+}
+
+namespace {
+constexpr std::size_t linkInventoryWireLimit = 16U * 1024U * 1024U;
+constexpr std::string_view linkInventoryMagic = "L1;";
+
+void linkInventoryPosition(std::string_view digest) {
+  if (digest.size() != 64 ||
+      digest.find_first_not_of("0123456789abcdef") != digest.npos)
+    invalid();
+}
+
+void linkInventoryConversion(
+    const RegionLinkInventory &inventory,
+    const std::pair<std::string, std::string> &key,
+    const RegionConversion &conversion) {
+  identity(key.first);
+  identity(key.second);
+  identity(conversion.targetUnit);
+  identity(conversion.targetBody);
+  if (!inventory.positions.contains(key.first) ||
+      conversion.family > RegionGlobalObligation::Family::FunctionPointers)
+    invalid();
+}
+} // namespace
+
+std::string encodeRegionLinkInventory(const RegionLinkInventory &inventory) {
+  if (inventory.positions.size() > limit || inventory.conversions.size() > limit)
+    invalid();
+  Writer writer;
+  writer.text = linkInventoryMagic;
+  writer.number(inventory.positions.size());
+  for (const auto &[body, positions] : inventory.positions) {
+    identity(body);
+    linkInventoryPosition(positions);
+    writer.string(body);
+    writer.string(positions);
+    if (writer.text.size() > linkInventoryWireLimit)
+      invalid();
+  }
+  writer.number(inventory.conversions.size());
+  for (const auto &[key, conversion] : inventory.conversions) {
+    linkInventoryConversion(inventory, key, conversion);
+    writer.string(key.first);
+    writer.string(key.second);
+    writer.number(static_cast<unsigned>(conversion.family));
+    writer.string(conversion.targetUnit);
+    writer.string(conversion.targetBody);
+    if (writer.text.size() > linkInventoryWireLimit)
+      invalid();
+  }
+  if (writer.text.size() > linkInventoryWireLimit)
+    invalid();
+  return writer.text;
+}
+
+RegionLinkInventory decodeRegionLinkInventory(std::string_view text) {
+  if (text.size() > linkInventoryWireLimit ||
+      !text.starts_with(linkInventoryMagic))
+    invalid();
+  Reader reader{text.substr(linkInventoryMagic.size())};
+  RegionLinkInventory inventory;
+  const auto bodies = reader.count();
+  for (std::size_t i = 0; i < bodies; ++i) {
+    auto body = reader.string();
+    auto positions = reader.string();
+    identity(body);
+    linkInventoryPosition(positions);
+    // Reject before insertion: neither equal nor conflicting repeats are valid.
+    if (!inventory.positions.emplace(std::move(body), std::move(positions)).second)
+      invalid();
+  }
+  const auto conversions = reader.count();
+  for (std::size_t i = 0; i < conversions; ++i) {
+    auto owner = reader.string();
+    auto site = reader.string();
+    RegionConversion conversion;
+    conversion.family = static_cast<RegionGlobalObligation::Family>(reader.count(
+        static_cast<unsigned>(RegionGlobalObligation::Family::FunctionPointers)));
+    conversion.targetUnit = reader.string();
+    conversion.targetBody = reader.string();
+    auto key = std::pair{std::move(owner), std::move(site)};
+    linkInventoryConversion(inventory, key, conversion);
+    if (!inventory.conversions.emplace(std::move(key), std::move(conversion)).second)
+      invalid();
+  }
+  if (!reader.rest.empty() || encodeRegionLinkInventory(inventory) != text)
+    invalid();
+  return inventory;
+}
+
+namespace {
+constexpr std::string_view linkRecordsMagic = "R1;";
+
+void checkLinkRow(const RegionRelations &row, std::string_view positions) {
+  if (!row.determined || !row.globals.known || row.positions != positions ||
+      std::ranges::any_of(row.pairs, [](const auto &pair) {
+        return pair.first == staticRelationPosition;
+      }))
+    invalid();
+  for (const auto &obligation : row.globals.obligations)
+    if (!(obligation.family == RegionGlobalObligation::Family::NativeCallbacks
+              ? row.globals.invokesNativeCallbacks
+              : row.globals.invokesFunctionPointers))
+      invalid();
+}
+} // namespace
+
+std::string
+encodeRegionLinkRecords(const std::optional<RegionLinkInventory> &inventory,
+                        const PackageRelations &rows) {
+  if (!inventory && rows.empty())
+    return {};
+  if (!inventory || inventory->positions.size() != rows.size())
+    invalid();
+  Writer writer;
+  writer.text = linkRecordsMagic;
+  const auto append = [&](std::string_view field) {
+    writer.number(field.size());
+    if (writer.text.size() > regionLinkRecordsLimit ||
+        field.size() > regionLinkRecordsLimit - writer.text.size())
+      invalid();
+    writer.text.append(field);
+  };
+  append(encodeRegionLinkInventory(*inventory));
+  // Use the inventory's canonical order, but repeat each owner explicitly.
+  // Equal signatures do not make two bodies' effects interchangeable.
+  for (const auto &[body, positions] : inventory->positions) {
+    const auto found = rows.find(body);
+    if (found == rows.end())
+      invalid();
+    checkLinkRow(found->second, positions);
+    append(body);
+    append(encodeRegionRelations(found->second));
+  }
+  return writer.text;
+}
+
+RegionLinkRecords decodeRegionLinkRecords(std::string_view text) {
+  if (text.empty())
+    return {};
+  if (text.size() > regionLinkRecordsLimit || !text.starts_with(linkRecordsMagic))
+    invalid();
+  Reader reader{text.substr(linkRecordsMagic.size())};
+  const auto field = [&]() {
+    const auto size = reader.number();
+    if (size > reader.rest.size())
+      invalid();
+    const auto result = reader.rest.substr(0, size);
+    reader.rest.remove_prefix(size);
+    return result;
+  };
+  RegionLinkRecords records;
+  auto &[inventory, rows] = records;
+  inventory = decodeRegionLinkInventory(field());
+  for (const auto &[body, positions] : inventory->positions) {
+    if (field() != body)
+      invalid();
+    auto row = decodeRegionRelations(field());
+    checkLinkRow(row, positions);
+    rows.emplace(body, std::move(row));
+  }
+  if (!reader.rest.empty())
+    invalid();
+  return records;
 }
 } // namespace lang

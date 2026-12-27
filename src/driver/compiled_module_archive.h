@@ -6,6 +6,7 @@
 #include "gti/mir_verification_cache.h"
 #include "gti/source_loader.h"
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 
@@ -21,7 +22,9 @@ void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
 // All of one length: the reader takes the magic off by its size.
-inline constexpr std::string_view packageMagic = "gti.package-code.C\n";
+inline constexpr std::string_view packageMagic = "gti.package-code.D\n";
+inline constexpr std::string_view completeStoresPackageMagic =
+    "gti.package-code.C\n";
 inline constexpr std::string_view relationPackageMagic = "gti.package-code.B\n";
 inline constexpr std::string_view namedStoresPackageMagic =
     "gti.package-code.A\n";
@@ -43,6 +46,12 @@ struct PackageArchive {
   PackageStorageEffects storage;
   PackageRetentions retentions;
   PackageRelations relations;
+  // Authenticated producer inventory, not a final-link verdict. Absence is
+  // unknown, distinct from a present inventory with no bodies or conversions.
+  std::optional<RegionLinkInventory> regionLinkInventory;
+  // Exact rows for all inventory bodies, including private/structural bodies.
+  // Separate from the exported-symbol relations used by ordinary native calls.
+  PackageRelations regionLinkRows;
   std::set<std::string> checkedUnits;
   std::map<std::string, CheckedPackageFunctions> checkedFunctions;
   std::map<std::string, CheckedPackageTypes> checkedTypes;

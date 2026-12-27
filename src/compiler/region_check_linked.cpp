@@ -5,6 +5,8 @@
 #include "gti/instance_identities.h"
 #include "gti/region_check.h"
 #include "gti/semantic_model.h"
+#include "gti/region_link_records.h"
+#include "regions/globals.h"
 #include "regions/types.h"
 
 #include <llvm/ADT/StringExtras.h>
@@ -439,6 +441,7 @@ std::string formatLinkedBodies(const FrontendResult &built,
 std::string recordRegionRows(FrontendResult &result,
                              const RegionCheckReport &report, bool part,
                              RegionRecordMode mode) {
+  result.regionLinkJudgments.reset();
   if (mode == RegionRecordMode::Disabled)
     return {};
   // An inspection may have succeeded before a later step failed. Even then
@@ -453,6 +456,8 @@ std::string recordRegionRows(FrontendResult &result,
       });
   const BodyNames names(
       result.hir, persistentInstanceIdentities(result.semantics, result.hir));
+  if (store && !part)
+    result.regionLinkJudgments.emplace();
   // Match by persistent instance, never by declaration or by the order of
   // lowering. Count even bodies without a verdict on both sides. A duplicate
   // makes all uses of the name ambiguous, including the first.
@@ -512,11 +517,14 @@ std::string recordRegionRows(FrontendResult &result,
     const RegionBodyReport &body = *match.judgment;
     if (store && body.verdict == RegionVerdict::Accepted &&
         body.errors.empty() && body.unsupported.empty() && !body.verification &&
-        body.row.determined &&
-        (address.kind == MirBodyKind::Function ||
-         address.kind == MirBodyKind::Constructor ||
-         address.kind == MirBodyKind::Destructor))
-      result.mir.recordRegionRelations(address, body.row);
+        body.row.determined) {
+      if (result.regionLinkJudgments)
+        result.regionLinkJudgments->emplace(name, body.row);
+      if (address.kind == MirBodyKind::Function ||
+          address.kind == MirBodyKind::Constructor ||
+          address.kind == MirBodyKind::Destructor)
+        result.mir.recordRegionRelations(address, body.row);
+    }
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
         << names.declaration(address)
@@ -525,6 +533,85 @@ std::string recordRegionRows(FrontendResult &result,
         << " name=" << name << '\n';
   }
   return out.str();
+}
+
+// A source-unit contribution only. Hosted startup and runtime bindings must be
+// supplied by the runtime inventory at final link. Scan their MIR as well:
+// a conversion in a body without a checked owner must invalidate the unit.
+RegionLinkRecords regionLinkRecordsForUnit(const FrontendResult &built,
+                                           std::string_view unit) {
+  if (!built.canGenerateCode() || !built.mirValid || built.cancelled ||
+      built.hadSuppressedDiagnostics || built.mirBorrowRejected ||
+      !built.inspectionGap.empty() || unit.empty() ||
+      unit.find('\0') != unit.npos)
+    return {};
+  if (!built.regionLinkJudgments)
+    return {};
+  const auto addresses = enumerateMirBodyAddresses(built.mir);
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
+  std::map<regions::CalleeKey, std::string> owners;
+  RegionLinkRecords records;
+  auto &[inventory, rows] = records;
+  inventory.emplace();
+  for (const auto address : addresses) {
+    const auto *body = findMirBody(built.mir, address);
+    if (!body || omitted(built.hir, address))
+      return {};
+    const auto external = [](const auto *instance) {
+      return instance && instance->definitionKind != MirDefinitionKind::Source;
+    };
+    if ((address.kind == MirBodyKind::Function &&
+         external(built.mir.findFunctionInstance(address.owner))) ||
+        (address.kind == MirBodyKind::Constructor &&
+         external(built.mir.findConstructorInstance(address.owner))) ||
+        (address.kind == MirBodyKind::Destructor &&
+         external(built.mir.findDestructorInstance(address.owner))))
+      continue;
+    const bool startup = address.kind == MirBodyKind::HostedStartup;
+    const auto name = startup ? std::string("hosted-startup") : names.instance(address);
+    if (name.empty() ||
+        !owners.emplace(regions::CalleeKey{address.kind, address.owner}, name).second)
+      return {};
+    if (startup)
+      continue;
+    const auto found = built.regionLinkJudgments->find(name);
+    if (found == built.regionLinkJudgments->end()) {
+      // Empty structural initializer tables have no callable target or
+      // conversion of their own. Never infer a function contract from silence.
+      if ((address.kind == MirBodyKind::Module ||
+           address.kind == MirBodyKind::FieldInitializers ||
+           address.kind == MirBodyKind::StaticFieldInitializers) &&
+          body->instructionCount() == 0 && !hasCode(*body))
+        continue;
+      return {};
+    }
+    const auto *row = &found->second;
+    if (address.kind == MirBodyKind::Function ||
+        address.kind == MirBodyKind::Constructor ||
+        address.kind == MirBodyKind::Destructor) {
+      const auto *published = built.mir.regionRelations(address);
+      if (!published || *published != *row)
+        return {};
+    }
+    if (!row->determined || !row->globals.known ||
+        !inventory->positions.emplace(name, row->positions).second)
+      return {};
+    rows.emplace(name, *row);
+  }
+  if (rows.size() != built.regionLinkJudgments->size())
+    return {};
+  auto conversions = regions::collectMirRegionConversions(
+      built.hir, built.mir, unit, owners);
+  if (!conversions)
+    return {};
+  inventory->conversions = std::move(*conversions);
+  try {
+    (void)encodeRegionLinkRecords(inventory, rows);
+  } catch (const std::invalid_argument &) {
+    return {};
+  }
+  return records;
 }
 
 std::optional<std::string> settleRegionCheckSetting() {

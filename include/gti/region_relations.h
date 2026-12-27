@@ -94,6 +94,14 @@ struct RegionLinkInventory {
   std::map<std::pair<std::string, std::string>, RegionConversion> conversions;
   bool operator==(const RegionLinkInventory &) const = default;
 };
+
+// A present empty inventory is encoded; absence is represented by the owning
+// artifact's optional field, never by this codec. Canonical input only; malformed
+// identities, digests, duplicate keys and noncanonical order throw invalid_argument.
+[[nodiscard]] std::string
+encodeRegionLinkInventory(const RegionLinkInventory &);
+[[nodiscard]] RegionLinkInventory decodeRegionLinkInventory(std::string_view);
+
 struct RegionLinkUnit {
   std::string identity;
   const RegionLinkInventory *inventory = nullptr;

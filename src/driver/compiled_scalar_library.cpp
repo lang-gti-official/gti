@@ -3,6 +3,7 @@
 #include "build_source_identity.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
+#include "gti/region_link_records.h"
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
 #include "gti/build_inputs.h"
@@ -27,6 +28,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <utility>
 namespace lang::driver {
 // A distinct row in the same bounded, authenticated package section as
@@ -564,6 +566,8 @@ toolchainPackage(const CompilationRequest &request,
       entries->symbols = std::move(package.symbols);
       entries->retentions = std::move(package.retentions);
       entries->relations = std::move(package.relations);
+      entries->regionLinkInventory = std::move(package.regionLinkInventory);
+      entries->regionLinkRows = std::move(package.regionLinkRows);
       entries->toolchain = true;
       result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
           std::move(digest), std::move(entries),
@@ -1252,6 +1256,11 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
                                                code);
       if (code.allowBindings && !nativeClosure.digest.empty()) {
         archive.nativeClosure = nativeClosure.digest;
+        // Keep the complete verified source-unit contribution. The native
+        // entry set below can be smaller (private helpers, inlining). It is
+        // not an independent proof that every linked unit has been seen.
+        std::tie(code.regionLinkInventory, code.regionLinkRows) =
+            regionLinkRecordsForUnit(frontend, id.library + archive.nativeClosure);
         auto entries = projectPackageEntries(
             frontend.sourceGraph, frontend.semantics, frontend.hir,
             frontend.mir, id.library + nativeClosure.digest,
@@ -1289,6 +1298,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     archive.storage = std::move(code.storageEffects);
     archive.retentions = std::move(code.retentions);
     archive.relations = std::move(code.relations);
+    archive.regionLinkInventory = std::move(code.regionLinkInventory);
+    archive.regionLinkRows = std::move(code.regionLinkRows);
     const auto unbound = [&](const auto &row) {
       return !archive.symbols.contains(row.first);
     };
@@ -1982,6 +1993,9 @@ CompiledLibraryInputs prepareScalarConsumer(
     PackageStorageEffects storage;
     PackageRetentions retentions;
     PackageRelations relations;
+    std::optional<RegionLinkInventory> regionLinkInventory;
+    PackageRelations regionLinkRows;
+    std::string recordedClosure;
   };
   std::vector<LocalObject> localObjects;
   std::vector<LibraryBundleMember> packageObjects;
@@ -2067,7 +2081,8 @@ CompiledLibraryInputs prepareScalarConsumer(
                : std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                      expected.library + package.nativeClosure, package.symbols,
                      std::move(package.storage), package.retentions,
-                     package.relations})});
+                     package.relations, std::move(package.regionLinkInventory),
+                     std::move(package.regionLinkRows)})});
     auto packageImports = system.runtimeSymbols;
     packageImports.insert(packageImports.end(), package.foreignImports.begin(),
                           package.foreignImports.end());
@@ -2083,7 +2098,9 @@ CompiledLibraryInputs prepareScalarConsumer(
         localObjects.push_back(
             {root / package.modules.at(package.module), expected.library,
              std::move(package.symbols), std::move(package.storage),
-             std::move(package.retentions), std::move(package.relations)});
+             std::move(package.retentions), std::move(package.relations),
+             std::move(package.regionLinkInventory),
+             std::move(package.regionLinkRows), package.nativeClosure});
       packageObjects.push_back(std::move(bundle.objects.front()));
     }
     if (selected.directDependency)
@@ -2278,11 +2295,19 @@ CompiledLibraryInputs prepareScalarConsumer(
           if (native.digest.empty() ||
               native.closure.contains(graph.entryUnit()))
             continue;
+          // Relocation may change the source closure. Never rebind a
+          // conversion site to a different unit by relabelling its key.
+          if (native.digest != object.recordedClosure) {
+            object.regionLinkInventory.reset();
+            object.regionLinkRows.clear();
+          }
           auto entries =
               std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                   object.library + native.digest, std::move(object.symbols),
                   std::move(object.storage), std::move(object.retentions),
-                  std::move(object.relations)});
+                  std::move(object.relations),
+                  std::move(object.regionLinkInventory),
+                  std::move(object.regionLinkRows)});
           attach(native.closure, object.library, entries);
         }
     }
@@ -2727,6 +2752,8 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     if (target.packageCode || upgraded) {
       if (!bundle.packageCode ||
           (!bundle.interfaceMetadata.starts_with(packageMagic) &&
+           !bundle.interfaceMetadata.starts_with(
+               compiled_module::completeStoresPackageMagic) &&
            !bundle.interfaceMetadata.starts_with(
                compiled_module::entryPackageMagic) &&
            !bundle.interfaceMetadata.starts_with(

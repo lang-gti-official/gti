@@ -283,6 +283,9 @@ struct FrontendResult {
   HirProgram hir;
   FailureMetadata failureMetadata;
   MirProgram mir;
+  // Only judgments matched in the latest full comparison pass. Imported or
+  // retained MIR rows cannot certify the source unit's complete inventory.
+  std::optional<PackageRelations> regionLinkJudgments;
   SourceGraph sourceGraph;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;

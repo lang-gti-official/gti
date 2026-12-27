@@ -88,6 +88,12 @@ struct LlvmPackageCode {
   PackageStorageEffects storageEffects;
   PackageRetentions retentions;
   PackageRelations relations;
+  // Authenticated producer inventory, not a final-link verdict. Absence is
+  // unknown, distinct from a present inventory with no bodies or conversions.
+  std::optional<RegionLinkInventory> regionLinkInventory;
+  // Exact rows for all inventory bodies, including private/structural bodies.
+  // Separate from the exported-symbol relations used by ordinary native calls.
+  PackageRelations regionLinkRows;
   std::map<std::size_t, std::string> storageSymbols;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.

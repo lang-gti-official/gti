@@ -5,6 +5,7 @@
 #include "gti/instance_identities.h"
 #include "gti/llvm_backend.h"
 #include "gti/module_name.h"
+#include "gti/region_link_records.h"
 #include "sha256.h"
 #include <algorithm>
 #include <charconv>
@@ -278,6 +279,13 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, "");
   }
   field(bytes, "");
+  // This field is covered by the enclosing bundle integrity check and travels
+  // with its native closure. A missing field in older formats remains unknown.
+  if (archive.regionLinkInventory &&
+      (archive.checkedClosure.empty() || archive.nativeClosure.empty()))
+    throw std::invalid_argument("region inventory without a native package closure");
+  field(bytes, encodeRegionLinkRecords(archive.regionLinkInventory,
+                                       archive.regionLinkRows));
   const auto checkedEnd = bytes.size();
   for (const auto &symbol : archive.symbols)
     field(bytes, symbol);
@@ -297,7 +305,11 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool current = bytes.starts_with(packageMagic);
+  const bool linkInventory = bytes.starts_with(packageMagic);
+  // C already supplies complete named-store/retention facts. Adding optional
+  // inventory transport must not change their native-binding eligibility.
+  const bool current =
+      linkInventory || bytes.starts_with(completeStoresPackageMagic);
   const bool relations = current || bytes.starts_with(relationPackageMagic);
   const bool retentions = relations ||
                           bytes.starts_with(namedStoresPackageMagic) ||
@@ -569,6 +581,16 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
           throw std::invalid_argument("duplicate compiled package type traits");
       }
     }
+  }
+  if (linkInventory) {
+    const auto encoded = takeField(bytes, regionLinkRecordsLimit);
+    auto [inventory, rows] = decodeRegionLinkRecords(encoded);
+    if (inventory &&
+        (result.checkedClosure.empty() || result.nativeClosure.empty()))
+      throw std::invalid_argument(
+          "region inventory without a native package closure");
+    result.regionLinkInventory = std::move(inventory);
+    result.regionLinkRows = std::move(rows);
   }
   while (!bytes.empty()) {
     auto symbol = takeField(bytes);
