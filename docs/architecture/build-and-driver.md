@@ -81,8 +81,11 @@ come from each class type argument before callable lifetimes are numbered.
 The record retains both the original identity and each final position.
 Each pack records the number of lifetime slots in every argument, including
 zero for an argument such as an integer. The scheme also distinguishes
-stored arguments from those mentioned only by a signature. This mapping
-supplies no lifetime assumptions to an implementation.
+stored arguments from those mentioned only by a signature. For comparison,
+the checker can project ordinary argument slots onto result slots and
+invariant parameter slots of the same interface instance. Invariance is
+only an estimate of where a write might occur. This projection supplies
+no assumptions to implementations and imposes no obligations on callers.
 
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A

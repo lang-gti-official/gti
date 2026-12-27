@@ -1625,6 +1625,117 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   return shape;
 }
 
+std::optional<InferredRelations>
+TypeTable::interfaceRelations(std::size_t instance) {
+  const auto *method = program.findFunctionInstance(instance);
+  if (!method || !method->owner)
+    return std::nullopt;
+  const auto *owner = program.findClassInstance(*method->owner);
+  if (!owner || owner->kind != ClassKind::Interface)
+    return std::nullopt;
+  const auto *scheme = declaration(owner->type);
+  const auto *shape = signature(
+      {SchemeOwner::Kind::Function, method->declaration}, MirBodyKind::Function,
+      instance, &owner->type, method->typeArguments, method->parameterTypes,
+      &method->returnType);
+  if (!scheme || !shape || !shape->interfaceOriginsComplete ||
+      shape->interfaceDeclaration != owner->type.classId ||
+      shape->interfaceLanes.size() != scheme->typeParameters.size())
+    return std::nullopt;
+
+  // Reconcile the original identities with the numbered substitution.
+  // A missing pack lane, even one with no regions, changes the projection.
+  std::unordered_map<Region, std::size_t> origins;
+  for (std::size_t i = 0; i < shape->interfaceLanes.size(); ++i) {
+    const auto &parameter = scheme->typeParameters[i];
+    const auto &lane = shape->interfaceLanes[i];
+    const auto &types = shape->substitution.types;
+    const auto supplied = types.find(parameter.id);
+    if (supplied == types.end() || lane.ordinal != i ||
+        lane.held != parameter.held || lane.signature != parameter.signature)
+      return std::nullopt;
+    const auto &type = supplied->second;
+    const bool pack =
+        type.erased.kind == Kind::TypePack && type.erased.concretePack;
+    if (lane.pack != pack ||
+        lane.widths.size() != (pack ? type.arguments.size() : 1))
+      return std::nullopt;
+    std::size_t slot = 0;
+    for (std::size_t j = 0; j < lane.widths.size(); ++j) {
+      std::vector<Region> positions;
+      flatten(pack ? type.arguments[j] : type, positions, true);
+      if (positions.size() != lane.widths[j])
+        return std::nullopt;
+      for (const auto position : positions) {
+        const auto index = origins.size();
+        if (index >= shape->interfaceArguments.size())
+          return std::nullopt;
+        const auto &origin = shape->interfaceArguments[index];
+        if (origin.parameter != parameter.id || origin.argument != i ||
+            origin.slot != slot++ || origin.locallyBound || origin.written ||
+            origin.identity >= shape->sourcePositions.size() ||
+            shape->sourcePositions[origin.identity] != position ||
+            position == staticRegion || position == boundRegion ||
+            position > shape->unwritten.size() ||
+            !shape->unwritten[position - 1] ||
+            !origins.emplace(position, index).second)
+          return std::nullopt;
+      }
+    }
+  }
+  if (origins.size() != shape->interfaceArguments.size())
+    return std::nullopt;
+
+  using Occurrence = SignatureShape::InterfaceOccurrence;
+  using Place = Occurrence::Place;
+  std::size_t next = 0;
+  std::set<std::size_t> inputs, outputs;
+  const auto collect = [&](const Typed &value, Place place,
+                           std::size_t parameter) {
+    const auto &slots = layout(value.type);
+    if (slots.count != value.regions.size())
+      return false;
+    for (std::size_t i = 0; i < value.regions.size(); ++i) {
+      const Region position = value.regions[i];
+      const auto found = origins.find(position);
+      if (found == origins.end())
+        continue;
+      if (next >= shape->interfaceOccurrences.size() ||
+          shape->interfaceOccurrences[next++] !=
+              Occurrence{place, parameter, i, found->second, position})
+        return false;
+      if (place == Place::Receiver)
+        continue;
+      if (slots.kinds[i] != SlotKind::Value ||
+          (slots.variance[i] != RegionVariance::Covariant &&
+           slots.variance[i] != RegionVariance::Invariant))
+        return false;
+      if (place == Place::Parameter)
+        inputs.insert(position - 1);
+      // Invariance approximates possible writes. It cannot prove that
+      // storage is reachable or that the implementation may write it.
+      if (place == Place::Result ||
+          slots.variance[i] == RegionVariance::Invariant)
+        outputs.insert(position - 1);
+    }
+    return true;
+  };
+  if (shape->receiver && !collect(*shape->receiver, Place::Receiver, 0))
+    return std::nullopt;
+  for (std::size_t i = 0; i < shape->parameters.size(); ++i)
+    if (!collect(shape->parameters[i], Place::Parameter, i))
+      return std::nullopt;
+  if ((shape->result && !collect(*shape->result, Place::Result, 0)) ||
+      next != shape->interfaceOccurrences.size())
+    return std::nullopt;
+  InferredRelations relations;
+  for (const auto input : inputs)
+    for (const auto output : outputs)
+      if (input != output)
+        relations.emplace_back(input, output);
+  return relations;
+}
+
 const SignatureShape *TypeTable::callable(const SemanticType &signature) {
   const std::optional<SignatureShape> &known =
       remember(callables, callableFailures, signature,

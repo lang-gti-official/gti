@@ -586,6 +586,14 @@ brk('interface: ignore lane order in the recorded contract', TYPES,
     "      if (!BROKEN) part(lanes.widths, 'w');")
 
 
+brk('interface: a mutable referent loses its incoming obligations', TYPES,
+    '          slots.variance[i] == RegionVariance::Invariant)\n        outputs.insert(position - 1);',
+    '          (!BROKEN && slots.variance[i] == RegionVariance::Invariant))\n        outputs.insert(position - 1);')
+brk('interface: later pack arguments cannot flow to the result', TYPES,
+    '        inputs.insert(position - 1);',
+    '        if (!BROKEN || parameter == 0) inputs.insert(position - 1);')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

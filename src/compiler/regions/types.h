@@ -358,6 +358,11 @@ public:
             const std::vector<SemanticType> &parameters,
             const SemanticType *result);
 
+  // Comparison only. No value means the ordinary interface projection is
+  // unavailable. An empty relation set means a successful, empty projection.
+  [[nodiscard]] std::optional<InferredRelations>
+  interfaceRelations(std::size_t instance);
+
   // Construct an isolated proof context. Each bit names one rankInputs
   // occurrence: true binds it, false keeps it outside. Named/static and local
   // quantified binders cannot be selected. No production caller uses this

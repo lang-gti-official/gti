@@ -82,6 +82,8 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
       if (!owner)
         continue;
       if (owner->kind != ClassKind::Interface) {
+        require(!types.interfaceRelations(function->id),
+                "concrete implementations have no interface premises");
         ++implementations;
         require(function->overrideMethod && !function->virtualRoots.empty(),
                 "concrete control really implements an interface method");
@@ -156,6 +158,15 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
       for (std::size_t lane = 0; lane < lanes; ++lane)
         expected.push_back({Place::Parameter, 1, lane, lane,
                             shape->parameters[1].regions[lane]});
+      InferredRelations relations;
+      if (lanes == 2) {
+        const auto a = shape->parameters[1].regions[0] - 1;
+        const auto b = shape->parameters[1].regions[1] - 1;
+        relations = {{a, b}, {b, a}};
+        std::ranges::sort(relations);
+      }
+      require(types.interfaceRelations(function->id) == relations,
+              "mutable referent slots retain both directions within one root");
       require(shape->interfaceOccurrences == expected,
               "exact occurrence bijection; no outer-borrow/result/extra rows");
       require(
@@ -309,6 +320,21 @@ GTI_UNIT_TEST(region_check_interface_pack_lanes) {
                         use.origin == origin && use.slot == 0;
                }) == 1;
       };
+      const auto projection = types.interfaceRelations(method.id);
+      InferredRelations expectedRelations;
+      if (name == "invoke" && shape->result &&
+          shape->result->regions.size() == 1 && shape->parameters.size() == 3 &&
+          shape->parameters[0].regions.size() == 1 &&
+          shape->parameters[2].regions.size() == 1) {
+        for (const auto i : {0, 2})
+          expectedRelations.emplace_back(shape->parameters[i].regions[0] - 1,
+                                         shape->result->regions[0] - 1);
+        std::ranges::sort(expectedRelations);
+      }
+      if (projection != expectedRelations) {
+        std::cerr << "unexpected interface relations for " << name << "\n";
+        ++failures;
+      }
       if (name == "invoke") {
         if (lanes.size() != 2 || lanes[0].pack || !lanes[1].pack ||
             lanes[0].widths != std::vector<std::size_t>{1} ||
