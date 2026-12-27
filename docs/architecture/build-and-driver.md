@@ -179,6 +179,9 @@ bodies as the first.
 Add `dispatch` to compare calls through virtual methods. The separate
 `region-dispatch` lines cover GTI functions, constructors and lambdas that can reach a
 virtual method. Each caller starts from the same settled inference state.
+A thread-local initializer or managed thread task can also reach a virtual
+method. The comparison traces these dependencies back to their callers and
+reports them as unavailable until it can verify the runtime transfer.
 A missing or unavailable result proves nothing. Errors count occurrences
 at each pair of use and borrow spans. This comparison can repeat work per
 caller. It contributes no verdicts to the ordinary totals or saved rows.

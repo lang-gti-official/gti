@@ -1613,13 +1613,21 @@ int main() {
                                   source, {root / "prelude.gti"}, {}, {root});
   };
   const auto ordinary = analyze({});
-  if (ordinary.diagnostics.size() != 1 ||
-      ordinary.diagnostics.front().code != "GTI-S2018")
+  const auto initializer = source.find("{\n      Retainer(View(global))}");
+  if (initializer == std::string::npos || ordinary.diagnostics.size() != 1 ||
+      ordinary.diagnostics.front().code != "GTI-S2018" ||
+      ordinary.diagnostics.front().severity != DiagnosticSeverity::Error ||
+      ordinary.diagnostics.front().primary.start != initializer)
     return 1;
+  // With the allocation refusal overlooked, MIR reports the retention
+  // contract at the initializer itself. Neither path proves forwarding.
   const auto result = analyze(options);
-  return inspected != 1 || !observed || result.diagnostics.size() != 2 ||
-         result.diagnostics[0].code != "GTI-S2045" ||
-         result.diagnostics[1].code != "GTI-S2045";
+  return inspected != 1 || !observed || result.diagnostics.size() != 1 ||
+         result.diagnostics.front().code != "GTI-S2017" ||
+         result.diagnostics.front().severity != DiagnosticSeverity::Error ||
+         result.diagnostics.front().primary.start != initializer ||
+         result.diagnostics.front().primary.end !=
+             source.find('}', initializer) + 1;
 }
 
 GTI_UNIT_TEST(region_check_written_invocation_evidence) {

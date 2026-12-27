@@ -56,3 +56,20 @@ stderr: region-dispatch caller closure 2: accepted
 stderr: region-dispatch caller nested: unavailable
 stderr: region-dispatch error destroyed-while-borrowed function=Expired::constructor
 stderr: region-dispatch error destroyed-while-borrowed function=closure 1
+// Runtime entry edges are dependencies even without a normal call witness.
+$ gti runtime.gti --execution-profile concurrent --emit-mir -o out.mir
+? 65
+stderr: GTI-S2017
+stderr: region-dispatch caller live: accepted
+stderr: region-dispatch caller read_lazy: unavailable
+stderr: region-dispatch caller relay_lazy: unavailable
+stderr: region-dispatch caller thread::start: unavailable
+stderr: region-dispatch caller launch: unavailable
+stderr: region-dispatch caller closure 1: accepted
+stderr: region-dispatch caller main: unavailable
+// A covered direct call cannot mask a second runtime route.
+stderr: region-dispatch caller mixed: unavailable
+!stderr: region-dispatch caller mixed: accepted
+stderr: region-dispatch caller task: accepted
+stderr: region-dispatch caller parallel_invoke: unavailable
+stderr: region-dispatch caller scoped: unavailable

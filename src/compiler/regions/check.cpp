@@ -254,10 +254,14 @@ public:
   std::string compareDispatch();
 
 private:
-  std::set<Key> dispatchClosure() const;
-  std::optional<DispatchContracts> deriveSettled(RegionBodyReport *caller,
-                                                 const std::vector<Key> &order,
-                                                 const std::set<Key> &affected);
+  struct DispatchInventory {
+    std::set<Key> affected;
+    std::set<Key> unprovedBoundary;
+  };
+  DispatchInventory dispatchClosure() const;
+  std::optional<DispatchContracts>
+  deriveSettled(RegionBodyReport *caller, const std::vector<Key> &order,
+                const DispatchInventory &inventory);
   // A stored relation row has no proof of the dispatch inventory its body
   // used. Even ordinary helpers in this comparison need their dependencies.
   bool sourceDependency(const Key &key) const {
@@ -2493,8 +2497,45 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
   return deriveSettled(caller, order, dispatchClosure());
 }
 
-std::set<Key> ProgramCheck::dispatchClosure() const {
-  std::set<Key> affected;
+ProgramCheck::DispatchInventory ProgramCheck::dispatchClosure() const {
+  // The ordinary relation graph omits runtime body calls and worker
+  // invocations. Inventory these separately: their obligations cannot
+  // be imported as if they were synchronous argument transfers.
+  DispatchInventory result;
+  auto &affected = result.affected;
+  std::map<Key, std::set<Key>> runtimeCallers;
+  for (const auto &address : enumerateMirBodyAddresses(program)) {
+    const auto *body = findMirBody(program, address);
+    if (!body)
+      continue;
+    const Key source{address.kind, address.owner};
+    const auto worker = [&](MirThreadTaskAdapterId id) {
+      const auto *task = program.findThreadTaskAdapter(id);
+      if (!task || task->id != id ||
+          task->functionTarget.has_value() == task->lambdaTarget.has_value()) {
+        result.unprovedBoundary.insert(source);
+        return;
+      }
+      if (task->functionTarget)
+        runtimeCallers[{MirBodyKind::Function, *task->functionTarget}].insert(
+            source);
+      else
+        runtimeCallers[{MirBodyKind::Lambda, *task->lambdaTarget}].insert(
+            source);
+    };
+    for (const auto &block : body->blocks)
+      for (const auto &op : block.instructions) {
+        if (op.tombstone)
+          continue;
+        if (op.bodyTarget)
+          runtimeCallers[{op.bodyTarget->kind, op.bodyTarget->owner}].insert(
+              source);
+        if (op.threadTaskAdapter)
+          worker(*op.threadTaskAdapter);
+        for (const auto &task : op.scopedThreadTasks)
+          worker(task.adapter);
+      }
+  }
   std::vector<Key> pending;
   for (const auto &method : program.functionInstances()) {
     if (!method.virtualMethod && !method.overrideMethod && !method.pureVirtual)
@@ -2510,18 +2551,25 @@ std::set<Key> ProgramCheck::dispatchClosure() const {
       for (const auto &caller : found->second)
         if (affected.insert(caller).second)
           pending.push_back(caller);
+    if (const auto found = runtimeCallers.find(key);
+        found != runtimeCallers.end())
+      for (const auto &caller : found->second) {
+        result.unprovedBoundary.insert(caller);
+        if (affected.insert(caller).second)
+          pending.push_back(caller);
+      }
   }
-  return affected;
+  return result;
 }
 
 // Opt-in observation only. Never supply rows or verdicts to ordinary checking.
 std::string ProgramCheck::compareDispatch() {
   std::vector<Key> listed;
   const auto order = settleOrdinary(listed);
-  const auto affected = dispatchClosure();
+  const auto inventory = dispatchClosure();
   std::ostringstream out;
   for (const auto &key : order) {
-    if (!publishes(key) || !affected.contains(key))
+    if (!publishes(key) || !inventory.affected.contains(key))
       continue;
     // Signatures refer to this settled table, which outlives every trial.
     // No contextual needs or proofs can flow from one caller to the next.
@@ -2529,7 +2577,7 @@ std::string ProgramCheck::compareDispatch() {
     RegionBodyReport caller;
     caller.address = {key.first, key.second};
     const bool available =
-        trial.deriveSettled(&caller, order, affected).has_value();
+        trial.deriveSettled(&caller, order, inventory).has_value();
     const auto verdict =
         available ? caller.verdict : RegionVerdict::Unsupported;
     out << "region-dispatch caller " << describe(key) << ": "
@@ -2569,7 +2617,8 @@ std::string ProgramCheck::compareDispatch() {
 std::optional<DispatchContracts>
 ProgramCheck::deriveSettled(RegionBodyReport *caller,
                             const std::vector<Key> &order,
-                            const std::set<Key> &affected) {
+                            const DispatchInventory &inventory) {
+  const auto &affected = inventory.affected;
   if (!uncovered.empty())
     return std::nullopt;
   DispatchContracts implementations;
@@ -2599,7 +2648,8 @@ ProgramCheck::deriveSettled(RegionBodyReport *caller,
     if (!visited.insert(key).second)
       continue;
     const auto *body = findMirBody(program, {key.first, key.second});
-    if (!body || body->blocks.empty() || incomplete.contains(body) ||
+    if (inventory.unprovedBoundary.contains(key) || !body ||
+        body->blocks.empty() || incomplete.contains(body) ||
         !sourceDependency(key) || written(key) ||
         (!dispatched(key) && !publishes(key)))
       return std::nullopt;
