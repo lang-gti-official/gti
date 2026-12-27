@@ -128,6 +128,13 @@ A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make
 the slot an outside lifetime retain the supplier requirement.
 
+Before comparing overrides, the checker verifies that receiver positions,
+projected base positions and declared lifetime relations refer to numbered
+slots in their own signatures or to static storage. A callable lifetime
+bound at invocation has no ordinary receiver slot. If an override requires
+that mapping or a base signature is unavailable, the checker reports
+incomplete coverage and withholds the judgment.
+
 Receiver evaluation keeps the place selected before the arguments. A staged
 method receiver rooted in a local/reference binding or `this`, with only stable
 fields or fixed-array elements after that root, is borrowed when the call

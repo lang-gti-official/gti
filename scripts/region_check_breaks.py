@@ -523,6 +523,17 @@ brk('suggestion: a discarded relation still changes the signature', CHECK,
     '      if (!BROKEN && uncertainEdits.contains(key)) {')
 
 
+brk('override: a failed slot check silently approves the comparison', OVERRIDE,
+    '      return fail(\n          "an override without ordinary receiver and relation positions");',
+    '      return BROKEN ? void() : fail(\n          "an override without ordinary receiver and relation positions");')
+brk('override: a missing base signature closes every remaining root', OVERRIDE,
+    '            result.unsupported.push_back(\n                "an override without the signature of its base method");',
+    '            if (BROKEN) open.clear(); else result.unsupported.push_back(\n                "an override without the signature of its base method");')
+brk('override: drop an unbound value relation', OVERRIDE,
+    '      return fail("an override relation without its callable binder context");',
+    '      return BROKEN ? void() : fail("an override relation without its callable binder context");')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
