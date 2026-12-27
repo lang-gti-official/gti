@@ -76,12 +76,36 @@ compareOverride(const MirProgram &program, TypeTable &types,
 deriveDispatchRequirements(const HirProgram &hir, const MirProgram &program,
                            RegionSchemeProvider &schemes);
 
+// Comparison-only structural evidence, never authority for a judgment.
+// Currently direct staged calls of non-generic, constructed local storage with
+// one closed written nested signature. Does not certify erased forwarding,
+// target selection, initialization dominance or lifetime validity.
+struct WrittenInvocation {
+  HirBindingId binding = 0;
+  MirPlaceId storage = 0;
+  MirInstructionId initialization = 0, construction = 0, invocation = 0;
+  HirValueId site = 0;
+  HirFunctionInstanceId target = 0;
+  MirInstructionId receiver = 0;
+  std::vector<MirInstructionId> arguments;
+  std::vector<std::size_t> signaturePath;
+  RegionType signature;
+  SignatureShape shape;
+};
+// Refusal clears all partial sites. Empty success means no written nested
+// signature was found, not that the caller has no other callable operations.
+struct WrittenInvocations {
+  std::vector<WrittenInvocation> sites;
+  std::optional<std::string> unsupported;
+};
+
 // Inspect an ordinary caller against the settled dispatch table. Never
 // publish a row or use a previously stored caller verdict.
 [[nodiscard]] std::optional<RegionBodyReport>
 inspectDispatchCaller(const HirProgram &hir, const MirProgram &program,
                       RegionSchemeProvider &schemes,
-                      HirFunctionInstanceId caller);
+                      HirFunctionInstanceId caller,
+                      WrittenInvocations *written = nullptr);
 
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`

@@ -281,6 +281,9 @@ private:
   std::map<RankKey, bool> rankProofs;
   std::set<RankKey> rankChecking;
   std::set<HirFunctionInstanceId> independentTargets;
+  // Direct invocations and every source body that can reach one.
+  // A fallback anywhere on that path cannot certify a caller.
+  std::set<Key> invocationRoutes;
   bool witnessedCaller = false;
 
   void freezeOrdinaryProofs() {
@@ -331,16 +334,31 @@ private:
     if (!body || !generated.signature || !generated.missingNeeds.empty() ||
         !generated.withoutNeeds.empty() || generated.problem.blocks.empty())
       return false;
+    std::unordered_map<MirInstructionId, const MirInstruction *> stages;
+    for (const auto &block : body->blocks)
+      for (const auto &op : block.instructions)
+        if (!op.tombstone && !stages.emplace(op.id, &op).second)
+          return false;
     bool witnessed = false;
     for (const auto &block : body->blocks)
       for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone || !instruction.functionTarget)
+        if (instruction.tombstone)
+          continue;
+        bool indirect = false;
+        indirectCallees(instruction, [&](MirBodyKind kind, std::size_t id) {
+          indirect |= invocationRoutes.contains({kind, id});
+        });
+        if (indirect)
+          return false;
+        if (!instruction.functionTarget)
           continue;
         const Key callee{MirBodyKind::Function, *instruction.functionTarget};
         const auto found = signatures.find(callee);
-        if (found == signatures.end() || !found->second ||
-            found->second->invocationInputs.empty())
+        if (!invocationRoutes.contains(callee))
           continue;
+        if (found == signatures.end() || !found->second ||
+            instruction.kind != MirInstructionKind::Call)
+          return false;
         // Final MIR operands must still be staged at this site in their
         // original roles. Source-level permutation is fine: it produces a
         // new set of correctly ordered argument stages.
@@ -351,18 +369,19 @@ private:
           const auto *value = body->findValue(arg.value);
           if (!value)
             return false;
-          for (const auto &b : body->blocks)
-            for (const auto &op : b.instructions)
-              if (op.id == value->definition)
-                return !op.tombstone &&
-                       op.kind == MirInstructionKind::CallInput &&
-                       op.callSite == instruction.hirValue &&
-                       op.callInputRole == role && op.callInputIndex == index &&
-                       op.result == arg.value;
-          return false;
+          const auto stage = stages.find(value->definition);
+          if (stage == stages.end())
+            return false;
+          const auto &op = *stage->second;
+          return op.kind == MirInstructionKind::CallInput &&
+                 op.callSite == instruction.hirValue &&
+                 op.callInputRole == role && op.callInputIndex == index &&
+                 op.result == arg.value;
         };
-        if (!instruction.receiver ||
-            !staged(*instruction.receiver, MirCallInputRole::Receiver, 0))
+        if (instruction.receiver.has_value() !=
+                found->second->receiver.has_value() ||
+            (instruction.receiver &&
+             !staged(*instruction.receiver, MirCallInputRole::Receiver, 0)))
           return false;
         for (std::size_t i = 0; i < instruction.operands.size(); ++i)
           if (!staged(instruction.operands[i], MirCallInputRole::Argument, i))
@@ -377,7 +396,11 @@ private:
           return false;
         witnessed = true;
       }
-    return !root || witnessed;
+    if (root)
+      return witnessed;
+    if (!generated.signature->invocationInputs.empty())
+      return generated.forwardedInvocation;
+    return witnessed || !invocationRoutes.contains(key);
   }
 
   GeneratedBody generateRanked(const Key &key,
@@ -839,6 +862,27 @@ private:
                        });
   }
 
+  // Edges that cannot carry a direct ranked function-call witness.
+  template <class Visit>
+  void indirectCallees(const MirInstruction &instruction, Visit visit) const {
+    if (instruction.constructorTarget)
+      visit(MirBodyKind::Constructor, *instruction.constructorTarget);
+    // What a function needs also counts where it becomes a callable.
+    if (instruction.functionPointerFunctionTarget)
+      visit(MirBodyKind::Function,
+            *instruction.functionPointerFunctionTarget);
+    if (instruction.functionPointerLambdaTarget)
+      visit(MirBodyKind::Lambda, *instruction.functionPointerLambdaTarget);
+    if (instruction.nativeCallbackAdapter)
+      if (const auto *adapter = program.findNativeCallbackAdapter(
+              *instruction.nativeCallbackAdapter))
+        visit(MirBodyKind::Function, adapter->target);
+    // Making a closure does not run it.
+    if (instruction.lambdaTarget &&
+        instruction.kind == MirInstructionKind::Call)
+      visit(MirBodyKind::Lambda, *instruction.lambdaTarget);
+  }
+
   std::vector<Key> calleesFirst() {
     std::vector<Key> all;
     for (const MirBodyAddress &address : enumerateMirBodyAddresses(program)) {
@@ -856,25 +900,11 @@ private:
           if (instruction.functionTarget)
             list.emplace_back(MirBodyKind::Function,
                               *instruction.functionTarget);
-          if (instruction.constructorTarget)
-            list.emplace_back(MirBodyKind::Constructor,
-                              *instruction.constructorTarget);
-          // What a function needs also counts where it becomes a callable.
-          if (instruction.functionPointerFunctionTarget)
-            list.emplace_back(MirBodyKind::Function,
-                              *instruction.functionPointerFunctionTarget);
-          if (instruction.functionPointerLambdaTarget)
-            list.emplace_back(MirBodyKind::Lambda,
-                              *instruction.functionPointerLambdaTarget);
-          if (instruction.nativeCallbackAdapter)
-            if (const auto *adapter = program.findNativeCallbackAdapter(
-                    *instruction.nativeCallbackAdapter))
-              list.emplace_back(MirBodyKind::Function, adapter->target);
-          // Making a closure does not run it.
+          indirectCallees(instruction, [&](MirBodyKind kind, std::size_t id) {
+            list.emplace_back(kind, id);
+          });
           if (instruction.lambdaTarget &&
-              instruction.kind == MirInstructionKind::Call)
-            list.emplace_back(MirBodyKind::Lambda, *instruction.lambdaTarget);
-          else if (instruction.lambdaTarget)
+              instruction.kind != MirInstructionKind::Call)
             makers[*instruction.lambdaTarget].push_back(key);
         }
       std::sort(list.begin(), list.end());
@@ -1775,6 +1805,21 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
           if (method && method->pureVirtual)
             independentTargets.insert(id);
         }
+        std::vector<Key> routes;
+        for (const auto &key : visited) {
+          const auto found = signatures.find(key);
+          if (found != signatures.end() && found->second &&
+              !found->second->invocationInputs.empty())
+            routes.push_back(key);
+        }
+        while (!routes.empty()) {
+          const auto key = routes.back();
+          routes.pop_back();
+          if (invocationRoutes.insert(key).second)
+            for (const auto &parent : callers[key])
+              if (visited.contains(parent))
+                routes.push_back(parent);
+        }
         check(root, *caller, true);
         if (!witnessedCaller || caller->verification ||
             !caller->unsupported.empty() || !caller->inferred.empty())
@@ -1799,10 +1844,219 @@ regions::deriveDispatchRequirements(const HirProgram &hir,
   return ProgramCheck(hir, program, schemes, false).deriveDispatch();
 }
 
+namespace {
+// Evidence only; this does not establish conversion or target correctness.
+regions::WrittenInvocations
+observeWrittenInvocations(const HirProgram &hir, const MirProgram &program,
+                          RegionSchemeProvider &schemes,
+                          HirFunctionInstanceId caller) {
+  using namespace regions;
+  WrittenInvocations result;
+  const auto refuse = [&](std::string why) {
+    result.sites.clear();
+    result.unsupported = std::move(why);
+    return result;
+  };
+  const auto *h = hir.findFunctionInstance(caller);
+  const auto *m = program.findFunctionInstance(caller);
+  if (!h || !m || h->declaration != m->declaration ||
+      !h->typeArguments.empty() || h->owner || !h->source)
+    return refuse("written invocation without a concrete source body");
+  const auto writes = findWrites(
+      h->body, {SchemeOwner::Kind::Function, h->declaration}, hir, schemes);
+  TypeTable types(program, schemes);
+  std::map<MirInstructionId, const MirInstruction *> ops;
+  for (const auto &block : m->body.blocks)
+    for (const auto &op : block.instructions)
+      if (!op.tombstone && !ops.emplace(op.id, &op).second)
+        return refuse("written invocation with duplicate instructions");
+  const auto definition = [&](const MirOperand &arg) -> const MirInstruction * {
+    const auto *v = arg.kind == MirOperandKind::Value
+                        ? m->body.findValue(arg.value)
+                        : nullptr;
+    const auto found = v ? ops.find(v->definition) : ops.end();
+    return found != ops.end() && found->second->result == arg.value
+               ? found->second
+               : nullptr;
+  };
+  for (const auto &binding : h->body.bindings) {
+    const auto written = writes.locals.find(binding.variable);
+    if (written == writes.locals.end())
+      continue;
+    const auto &whole = written->second;
+    const RegionType *signature = nullptr;
+    std::vector<std::size_t> path, selected;
+    bool ambiguous = false;
+    const auto find = [&](auto &&self, const RegionType &part) -> void {
+      if (part.erased.kind == SemanticType::FunctionSignature &&
+          part.binder.printable().written.value_or(0)) {
+        ambiguous |= signature != nullptr;
+        signature = &part;
+        selected = path;
+      }
+      for (std::size_t i = 0; i < part.arguments.size(); ++i) {
+        path.push_back(i);
+        self(self, part.arguments[i]);
+        path.pop_back();
+      }
+    };
+    find(find, whole);
+    if (!signature)
+      continue;
+    if (ambiguous)
+      return refuse("multiple written nested signatures");
+    const auto &binder = signature->binder.printable();
+    std::set<SchemeRegion> bound(binder.regions.begin(), binder.regions.end());
+    bool closed = bound.size() == binder.regions.size() &&
+                  !bound.contains(staticRegion) && !bound.contains(boundRegion);
+    const auto check = [&](auto &&self, const RegionType &part,
+                           bool inside) -> void {
+      inside |= &part == signature;
+      for (auto q : part.regions)
+        closed &= inside ? q == staticRegion || bound.contains(q)
+                         : !bound.contains(q);
+      for (const auto &edge : part.binder.printable().bounds) {
+        const auto *q = std::get_if<SchemeRegion>(&edge.longer);
+        closed &=
+            inside
+                ? q && bound.contains(*q) && bound.contains(edge.shorter)
+                : (!q || !bound.contains(*q)) && !bound.contains(edge.shorter);
+      }
+      if (inside && &part != signature && !part.binder.empty())
+        closed = false;
+      for (const auto &arg : part.arguments)
+        self(self, arg, inside);
+    };
+    check(check, whole, false);
+    auto shape = closed ? types.boundCallable(*signature) : std::nullopt;
+    if (!shape)
+      return refuse("written invocation without a closed lexical binder");
+    const MirPlace *storage = nullptr;
+    for (const auto &place : m->body.places)
+      if (place.root == MirPlaceRootKind::Binding &&
+          place.binding == binding.id && place.projections.empty()) {
+        if (storage || place.type != whole.erased ||
+            place.symbol != binding.info.symbol)
+          return refuse("nonunique written storage");
+        storage = &place;
+      }
+    if (!storage)
+      return refuse("missing written storage");
+    const MirInstruction *init = nullptr, *construct = nullptr;
+    for (const auto &[id, op] : ops)
+      if (op->destination == storage->id &&
+          op->kind == MirInstructionKind::Initialize) {
+        if (init || op->operands.size() != 1)
+          return refuse("nonunique written initialization");
+        init = op;
+        construct = definition(op->operands.front());
+      }
+    const auto *initializer =
+        binding.variable && binding.variable->initializer()
+            ? h->body.initializerValueForSource(
+                  *binding.variable->initializer())
+            : nullptr;
+    if (!init || !construct || !initializer ||
+        construct->hirValue != initializer->id ||
+        construct->constructorTarget != initializer->constructorTarget ||
+        construct->kind != MirInstructionKind::Construct ||
+        !construct->constructorTarget || !construct->result ||
+        m->body.findValue(*construct->result)->info.type != whole.erased)
+      return refuse("missing written constructor result");
+    const auto before = result.sites.size();
+    for (const auto &sourceCall : h->body.values) {
+      if (!sourceCall.callPlan || !sourceCall.callPlan->receiver)
+        continue;
+      const auto *owner =
+          h->body.findValue(sourceCall.callPlan->receiver->value);
+      if (!owner || owner->symbol != binding.info.symbol)
+        continue;
+      const MirInstruction *call = nullptr;
+      for (const auto &[id, candidate] : ops)
+        if (candidate->kind == MirInstructionKind::Call &&
+            candidate->hirValue == sourceCall.id) {
+          if (call)
+            return refuse("duplicated written invocation");
+          call = candidate;
+        }
+      if (!call || !call->receiver)
+        return refuse("missing written invocation");
+      const auto *receiver = definition(*call->receiver);
+      if (!receiver || receiver->operands.size() != 1 ||
+          receiver->operands.front().place != storage->id)
+        return refuse("written receiver no longer names its storage");
+      const auto *source = &sourceCall;
+      const auto *target =
+          call->functionTarget
+              ? program.findFunctionInstance(*call->functionTarget)
+              : nullptr;
+      if (!source || !source->callPlan || !source->callPlan->receiver ||
+          source->functionTarget != call->functionTarget || !target ||
+          target->parameterTypes.size() != shape->parameters.size() ||
+          call->operands.size() != source->callPlan->arguments.size() ||
+          call->operands.size() != shape->parameters.size() || !shape->result ||
+          target->returnType != shape->result->type)
+        return refuse("written invocation without its HIR call plan");
+      const auto staged = [&](const MirInstruction *stage,
+                              MirCallInputRole role, std::size_t index,
+                              HirValueId value, HirCallInputKind kind) {
+        const auto *expression = h->body.findValue(value);
+        const auto *place =
+            stage && stage->operands.size() == 1
+                ? m->body.findPlace(stage->operands.front().place)
+                : nullptr;
+        return expression && expression->place && place && place->key &&
+               *expression->place == *place->key &&
+               place->type == expression->info.type && stage &&
+               stage->kind == MirInstructionKind::CallInput &&
+               stage->callSite == call->hirValue &&
+               stage->callInputRole == role && stage->callInputIndex == index &&
+               stage->hirValue == value && stage->callInputKind == kind &&
+               stage->operands.size() == 1;
+      };
+      const auto &plan = *source->callPlan;
+      if (!staged(receiver, MirCallInputRole::Receiver, 0, plan.receiver->value,
+                  plan.receiver->kind))
+        return refuse("changed written receiver stage");
+      WrittenInvocation evidence;
+      evidence.binding = binding.id;
+      evidence.storage = storage->id;
+      evidence.initialization = init->id;
+      evidence.construction = construct->id;
+      evidence.invocation = call->id;
+      evidence.site = call->hirValue;
+      evidence.target = *call->functionTarget;
+      evidence.receiver = receiver->id;
+      evidence.signaturePath = selected;
+      evidence.signature = *signature;
+      evidence.shape = *shape;
+      for (std::size_t i = 0; i < call->operands.size(); ++i) {
+        const auto *stage = definition(call->operands[i]);
+        const auto &arg = plan.arguments[i];
+        if (arg.parameterIndex != i ||
+            target->parameterTypes[i] != shape->parameters[i].type ||
+            arg.parameterType != shape->parameters[i].type ||
+            call->operands[i].type != arg.parameterType ||
+            !staged(stage, MirCallInputRole::Argument, i, arg.value, arg.kind))
+          return refuse("changed written argument stage");
+        evidence.arguments.push_back(stage->id);
+      }
+      result.sites.push_back(std::move(evidence));
+    }
+    if (result.sites.size() == before)
+      return refuse("written storage without a supported direct invocation");
+  }
+  return result;
+}
+} // namespace
+
 std::optional<RegionBodyReport>
 regions::inspectDispatchCaller(const HirProgram &hir, const MirProgram &program,
                                RegionSchemeProvider &schemes,
-                               HirFunctionInstanceId caller) {
+                               HirFunctionInstanceId caller,
+                               WrittenInvocations *written) {
+  if (written)
+    *written = observeWrittenInvocations(hir, program, schemes, caller);
   RegionBodyReport report;
   report.address = {MirBodyKind::Function, caller};
   if (!ProgramCheck(hir, program, schemes, false, true).deriveDispatch(&report))

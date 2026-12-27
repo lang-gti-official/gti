@@ -281,11 +281,11 @@ brk('a native callback hides what its function needs', BODY,
 brk('a callable hides what the body of its function needs', BODY,
     '    const InferredRelations *const needs = needsOf(key);', '    const InferredRelations *const needs = BROKEN ? nullptr : needsOf(key);')
 brk('a converted function is not followed', CHECK,
-    '          if (instruction.functionPointerFunctionTarget)', '          if (instruction.functionPointerFunctionTarget && !BROKEN)')
+    '    if (instruction.functionPointerFunctionTarget)', '    if (instruction.functionPointerFunctionTarget && !BROKEN)')
 brk('a converted closure is not followed', CHECK,
-    '          if (instruction.functionPointerLambdaTarget)', '          if (instruction.functionPointerLambdaTarget && !BROKEN)')
+    '    if (instruction.functionPointerLambdaTarget)', '    if (instruction.functionPointerLambdaTarget && !BROKEN)')
 brk('a native callback is not followed', CHECK,
-    '          if (instruction.nativeCallbackAdapter)', '          if (instruction.nativeCallbackAdapter && !BROKEN)')
+    '    if (instruction.nativeCallbackAdapter)', '    if (instruction.nativeCallbackAdapter && !BROKEN)')
 
 brk('a temporary ends only with the first end of its expression', BODY,
     '          endStorage(storage, end.at);\n', '          endStorage(storage, end.at);\n          if (BROKEN)\n            break;\n')
@@ -716,6 +716,16 @@ brk('dispatch: drop inferred obligations at the caller', CHECK,
     '        rankNeeds.erase(root);',
     '        rankNeeds.erase(root);\n'
     '        if (BROKEN) for (auto &[key, needs] : rankNeeds) needs.clear();')
+
+brk('dispatch: overlook an indirect invocation path', CHECK,
+    '        if (indirect)\n          return false;',
+    '        if (indirect && !BROKEN)\n          return false;')
+brk('dispatch: skip the forwarding edge when a direct call exists', CHECK,
+    '        if (!invocationRoutes.contains(callee))',
+    '        if (!invocationRoutes.contains(callee) || (BROKEN && found != signatures.end() && found->second && found->second->invocationInputs.empty()))')
+brk('dispatch: trust a mismatched written argument place', CHECK,
+    '*expression->place == *place->key &&',
+    '(BROKEN || *expression->place == *place->key) &&')
 
 
 def broken_sources():

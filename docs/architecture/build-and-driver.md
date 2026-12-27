@@ -142,6 +142,14 @@ with independent receiver storage lifetimes. A forwarding method must
 trace every accessor return to a checked borrow of the same ordered
 storage lifetimes. The final call plan must prove each invocation with
 the actual staged arguments. Incomplete evidence yields no judgment.
+The probe follows direct function and method calls through generic helpers.
+Every edge leading to an invocation needs its own staged argument checks
+and a proof for the selected lifetime pattern. An indirect edge on that path
+leaves the result unknown, even if another path calls the wrapper directly.
+An optional observation records closed lifetime binders on local callable
+values, including repeated positions and bounds, alongside the constructor
+and invocation sites. It cannot establish that a particular target is stored
+or supply a missing call proof.
 The probe publishes no rows and cannot change compiler acceptance.
 
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.

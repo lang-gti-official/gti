@@ -1621,3 +1621,294 @@ int main() {
          result.diagnostics[0].code != "GTI-S2045" ||
          result.diagnostics[1].code != "GTI-S2045";
 }
+
+GTI_UNIT_TEST(region_check_written_invocation_evidence) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, hooks = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << "written invocation: " << why << '\n';
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  for (bool split : {false, true}) {
+    std::string source = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  mut std::move_only_function<for<lifetime a> void(mut List<a>&, mut List<a>&) mut> exchange{
+      [](mut List& a, mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+  std::string owner{"text"};
+  mut List out{};
+  { mut List in{}; in.push_back(owner.view()); exchange(out, in); }
+  return out[0u64] == "text" ? 0 : 1;
+}
+)";
+    if (split) {
+      auto at = source.find("for<lifetime a>");
+      source.replace(at, std::string("for<lifetime a>").size(),
+                     "for<lifetime a, lifetime b>");
+      at = source.find("List<a>&) mut");
+      source.replace(at, std::string("List<a>").size(), "List<b>");
+    }
+    FrontendOptions options;
+    options.overlook = [](const Diagnostic &d) {
+      return d.code == "GTI-S2017";
+    };
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      ++hooks;
+      unsigned mains = 0;
+      for (const auto &f : hir.functionInstances()) {
+        if (!f.source || f.source->name().lexeme != "main")
+          continue;
+        ++mains;
+        WrittenInvocations evidence;
+        const auto ordinary = inspectDispatchCaller(hir, mir, schemes, f.id);
+        const auto observed =
+            inspectDispatchCaller(hir, mir, schemes, f.id, &evidence);
+        require(bool(ordinary) == bool(observed),
+                "observation preserves report availability");
+        if (ordinary && observed) {
+          const auto sameError = [](const RegionCheckError &a,
+                                    const RegionCheckError &b) {
+            return a.kind == b.kind && a.message == b.message &&
+                   a.instruction == b.instruction && a.source == b.source &&
+                   a.borrow == b.borrow && a.path == b.path;
+          };
+          require(ordinary->verdict == observed->verdict &&
+                      ordinary->inferred == observed->inferred &&
+                      ordinary->unsupported == observed->unsupported &&
+                      ordinary->verification == observed->verification &&
+                      std::ranges::equal(ordinary->errors, observed->errors,
+                                         sameError),
+                  "observation preserves judgment and reasons");
+        }
+        if (evidence.unsupported)
+          std::cerr << "written invocation: " << *evidence.unsupported << '\n';
+        require(!evidence.unsupported && evidence.sites.size() == 1,
+                "one exact written invocation");
+        if (evidence.sites.size() != 1)
+          continue;
+        const auto &site = evidence.sites.front();
+        require(site.arguments.size() == 2 &&
+                    site.arguments[0] != site.arguments[1],
+                "ordered distinct stages");
+        require(site.shape.parameters.size() == 2 &&
+                    site.shape.parameters[0].regions.size() == 2 &&
+                    site.shape.parameters[1].regions.size() == 2,
+                "actual list slot shapes");
+        if (site.arguments.size() != 2 || site.shape.parameters.size() != 2 ||
+            site.shape.parameters[0].regions.size() != 2 ||
+            site.shape.parameters[1].regions.size() != 2)
+          continue;
+        require((site.shape.parameters[0].regions[1] ==
+                 site.shape.parameters[1].regions[1]) == !split,
+                "shared identity retained, split identities distinct");
+        std::vector<SchemeOutlives> required;
+        (void)instantiateSignature(
+            site.signature, [](SchemeRegion q) { return q; }, required);
+        require(required == site.signature.binder.printable().bounds,
+                "complete binder bounds retained together");
+        WrittenInvocations warm;
+        (void)inspectDispatchCaller(hir, mir, schemes, f.id, &warm);
+        require(!warm.unsupported && warm.sites.size() == 1 &&
+                    warm.sites.front().signature == site.signature &&
+                    warm.sites.front().shape.parameters.size() == 2 &&
+                    warm.sites.front().shape.parameters[0].regions ==
+                        site.shape.parameters[0].regions &&
+                    warm.sites.front().shape.parameters[1].regions ==
+                        site.shape.parameters[1].regions,
+                "repeat evidence stable");
+        for (unsigned mutation = 0; mutation != 8; ++mutation) {
+          auto copy = mir;
+          auto *body = const_cast<MirFunctionInstance *>(
+              copy.findFunctionInstance(f.id));
+          for (auto &block : body->body.blocks)
+            for (auto &op : block.instructions) {
+              if (mutation == 0 && op.id == site.invocation)
+                std::swap(op.operands[0], op.operands[1]);
+              if (mutation == 1 && op.id == site.receiver)
+                op.callSite = 0;
+              if (mutation == 2 && op.id == site.arguments[0])
+                op.hirValue = 0;
+              if (mutation == 3 && op.id == site.invocation)
+                op.receiver = op.operands[0];
+              if (mutation == 4 && op.id == site.invocation)
+                op.tombstone = true;
+              if (mutation == 5 && op.id == site.arguments[0])
+                op.operands.front().place = site.storage;
+              if (mutation == 6 && op.id == site.construction)
+                op.constructorTarget.reset();
+            }
+          if (mutation == 7) {
+            MirOperand *first = nullptr, *second = nullptr;
+            for (auto &block : body->body.blocks)
+              for (auto &op : block.instructions) {
+                if (op.id == site.arguments[0])
+                  first = &op.operands.at(0);
+                if (op.id == site.arguments[1])
+                  second = &op.operands.at(0);
+              }
+            if (first && second)
+              std::swap(first->place, second->place);
+          }
+          WrittenInvocations damaged;
+          (void)inspectDispatchCaller(hir, copy, schemes, f.id, &damaged);
+          require(damaged.unsupported.has_value() && damaged.sites.empty(),
+                  "damaged staging supplies no evidence");
+        }
+      }
+      require(mains == 1, "one main per named fixture");
+    };
+    const auto result = Frontend(options).analyze(
+        std::filesystem::current_path() / "written-invocation.gti", source,
+        {root / "prelude.gti"}, {}, {root});
+    for (const auto &d : result.diagnostics)
+      require(d.severity != DiagnosticSeverity::Error || d.code == "GTI-S2017",
+              d.message.c_str());
+  }
+  require(hooks == 2, "both actual named fixtures inspected");
+  return static_cast<int>(failures);
+}
+
+// Each forwarding edge must preserve the final argument staging and the
+// obligations of the complete erased dispatch family.
+namespace {
+int forwardingCaller(bool member, bool expired) {
+  using namespace lang;
+  using namespace lang::regions;
+  const std::string source =
+      std::string(R"(
+import std.functional;
+import std.string;
+import std.vector;
+using List = std::vector<std::string_view>;
+void swap(mut List& a, mut List& b) { a.swap(b); }
+)") +
+      (member ? R"(
+class Runner<X> {
+  std::function<void(mut X&, mut X&)> exchange;
+public:
+  Runner(std::function<void(mut X&, mut X&)> f) : exchange(std::move(f)) {}
+  void run(mut X& a, mut X& b) { this.exchange(a, b); }
+};
+)"
+              : R"(
+void forward<X>(std::function<void(mut X&, mut X&)>& f,
+                mut X& a, mut X& b) { f(a, b); }
+void outer<X>(std::function<void(mut X&, mut X&)>& f,
+              mut X& a, mut X& b) { forward(f, a, b); }
+)") + R"(
+int main() {
+  std::function<void(mut List&, mut List&)> exchange{swap};
+)" + (expired ? "" : "  std::string owner{\"text\"};\n") +
+      (member ? "  Runner<List> runner{std::move(exchange)};\n"
+              : "  mut List a{}; mut List b{}; exchange(a, b);\n") +
+      "  mut List out{};\n  {\n" +
+      (expired ? "    std::string owner{\"text\"};\n" : "") +
+      "    mut List in{};\n    in.push_back(owner.view());\n" +
+      (member ? "    runner.run(out, in);" : "    outer(exchange, out, in);") +
+      "\n  }\n  return out[0u64] == \"text\" ? 0 : 1;\n}\n";
+  int failures = 0, inspected = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      std::cerr << (member ? "member" : "free")
+                << (expired ? " expired " : " live ") << why << '\n';
+      ++failures;
+    }
+  };
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &d) { return d.code == "GTI-S2017"; };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const auto &main : hir.functionInstances()) {
+      if (!main.source || main.source->name().lexeme != "main")
+        continue;
+      ++inspected;
+      const auto report = inspectDispatchCaller(hir, mir, schemes, main.id);
+      require(report && !report->row.determined &&
+                  report->verdict == (expired ? RegionVerdict::Rejected
+                                              : RegionVerdict::Accepted),
+              "missing or incorrect comparison verdict");
+      if (expired) {
+        const auto use = source.find("owner.view()");
+        require(report && std::ranges::any_of(
+                              report->errors,
+                              [&](const auto &e) {
+                                return e.kind == "destroyed-while-borrowed" &&
+                                       e.borrow && e.borrow->start >= use &&
+                                       e.borrow->start < use + 12;
+                              }),
+                "lost the conflict at the borrowed owner");
+        continue;
+      }
+      for (const std::string_view name : {"main", "run", "outer", "forward"}) {
+        if (name != "main" && (name == "run") != member)
+          continue;
+        for (bool indirect : {false, true}) {
+          auto damaged = mir;
+          unsigned changes = 0;
+          for (const auto &fn : hir.functionInstances()) {
+            if (!fn.source || fn.source->name().lexeme != name)
+              continue;
+            auto *copy = const_cast<MirFunctionInstance *>(
+                damaged.findFunctionInstance(fn.id));
+            for (auto &block : copy->body.blocks)
+              for (auto &call : block.instructions) {
+                auto &args = call.operands;
+                if (!call.tombstone && call.kind == MirInstructionKind::Call &&
+                    args.size() == (member || name == "forward" ? 2u : 3u) &&
+                    args.back().type == args[args.size() - 2].type) {
+                  if (indirect)
+                    call.functionPointerFunctionTarget = call.functionTarget;
+                  else
+                    std::swap(args.back(), args[args.size() - 2]);
+                  ++changes;
+                }
+              }
+          }
+          require(changes == 1, "one forwarding call must be changed");
+          require(
+              !inspectDispatchCaller(hir, damaged, schemes, main.id),
+              "an indirect edge or permuted argument stage certified a caller");
+        }
+      }
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result =
+      Frontend(options).analyze(std::filesystem::current_path() / "forward.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  require(inspected == 1, "expected one main body");
+  unsigned errors = 0;
+  for (const auto &d : result.diagnostics)
+    if (d.severity == DiagnosticSeverity::Error) {
+      ++errors;
+      require(d.code == "GTI-S2017", "unexpected ordinary diagnostic");
+    }
+  require(errors == 1, "preserve the original refusal");
+  return failures;
+}
+} // namespace
+
+GTI_UNIT_TEST(region_check_dispatch_forwarding_chain) {
+  return forwardingCaller(false, false) + forwardingCaller(false, true);
+}
+
+GTI_UNIT_TEST(region_check_dispatch_forwarding_member) {
+  return forwardingCaller(true, false) + forwardingCaller(true, true);
+}
