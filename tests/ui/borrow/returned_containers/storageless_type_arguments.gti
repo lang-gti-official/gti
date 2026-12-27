@@ -1,0 +1,37 @@
+// A class with no storage keeps no value of its type arguments, so it borrows nothing.
+//@ run-pass
+import std.functional;
+import std.vector;
+
+using Callback = std::move_only_function<void(mut int&)>;
+
+void increment(mut int& value) { value++; }
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+};
+
+class Tag<T> {
+public:
+  Tag() = default;
+  int k() { return 0; }
+};
+
+std::vector<Callback> callbacks(int& unused) {
+  mut std::vector<Callback> out{};
+  out.push_back(Callback(increment));
+  return out;
+}
+
+Tag<Guard> tag(int& unused) { return Tag<Guard>(); }
+
+int main() {
+  mut int n = 1;
+  mut std::vector<Callback> handlers = callbacks(n);
+  auto marker = tag(n);
+  n = 5;
+  handlers[0u64](n);
+  return n - 6 + marker.k();
+}

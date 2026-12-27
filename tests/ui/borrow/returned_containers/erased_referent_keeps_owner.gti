@@ -1,0 +1,66 @@
+// A returned container holding spans or erased references keeps what its reference parameter names borrowed.
+import std.memory;
+import std.span;
+import std.vector;
+
+class Inspection {
+  std::erased_object& object;
+public:
+  Inspection(int& object) : object(std::erase_ref(object)) {}
+  int read() {
+    unsafe {
+      int& value = std::restore_ref<int>(this.object);
+      return value;
+    }
+  }
+};
+
+std::vector<std::span<int>> spans(std::vector<int>& x) {
+  mut std::vector<std::span<int>> v{};
+  v.push_back(x.as_span());
+  return v;
+}
+
+std::vector<Inspection> inspections(int& x) {
+  mut std::vector<Inspection> v{};
+  v.push_back(Inspection(x));
+  return v;
+}
+
+int span_cleared() {
+  mut std::vector<int> o{};
+  o.push_back(7);
+  auto v = spans(o);
+  o.clear();  //~ ERROR GTI-S2017
+  return v[0u64][0u64] - 7;
+}
+
+int span_scoped() {
+  mut std::vector<std::span<int>> v{};
+  {
+    mut std::vector<int> o{};
+    o.push_back(7);
+    v = spans(o);
+  }
+  return v[0u64][0u64] - 7;  //~ ERROR GTI-S2017
+}
+
+int erased_written() {
+  mut int n = 7;
+  auto v = inspections(n);
+  n = 8;  //~ ERROR GTI-S2017
+  return v[0u64].read() - 8;
+}
+
+int erased_scoped() {
+  mut std::vector<Inspection> v{};
+  {
+    int n = 7;
+    v = inspections(n);
+  }
+  return v[0u64].read() - 7;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  return span_cleared() + span_scoped() + erased_written() + erased_scoped();
+}

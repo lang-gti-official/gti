@@ -3254,6 +3254,7 @@ private:
              output.positionOf.at(region) >= shape->names.size()))
           continue;
         const Region copy = callerRegion();
+        output.resultSlots.emplace(copy, i);
         if (region == staticRegion)
           output.staticResults.insert(copy);
         if (layout.variance[i] != RegionVariance::Contravariant)
@@ -3536,8 +3537,10 @@ private:
                                      const RankSignature *rank = nullptr) {
     const auto firstFormal = output.problem.regions.size();
     std::vector<Region> positions;
-    for (std::size_t i = 0; i < shape.unwritten.size(); ++i)
+    for (std::size_t i = 0; i < shape.unwritten.size(); ++i) {
       positions.push_back(temporaryRegion());
+      output.callPositions.emplace(positions.back(), i);
+    }
     if (rank && rankCalls &&
         rankCalls->needs.contains({callee, rank->pattern})) {
       if (formalRange)
@@ -4478,6 +4481,18 @@ private:
 
   void finishResult(const MirInstruction &instruction, const Typed &value,
                     Point at) {
+    const auto receive = [&](const Typed &into) {
+      if (into.regions.size() == value.regions.size())
+        for (std::size_t i = 0; i < into.regions.size(); ++i)
+          output.receivedSlots.emplace(
+              std::pair(instruction.id, into.regions[i]), i);
+    };
+    if (instruction.result)
+      receive(storages[valueStorage(*instruction.result)].typed);
+    if (instruction.destination)
+      receive(resolve(*instruction.destination).typed);
+    else if (instruction.successResultDestination)
+      receive(resolve(*instruction.successResultDestination).typed);
     defineResult(instruction, at, value, "the result of a call");
     if (!instruction.result)
       writeType(instruction, at, value);
@@ -5312,8 +5327,6 @@ private:
     case MirInstructionKind::EnsureThreadLocal:
     case MirInstructionKind::DrainThreadLocals:
     case MirInstructionKind::BeginThreadLocals:
-    case MirInstructionKind::RetireProgramStorage:
-    case MirInstructionKind::CleanupProgramStorage:
       break;
     case MirInstructionKind::ParkRangeCursor:
     case MirInstructionKind::RestoreRangeCursor:

@@ -1,0 +1,25 @@
+// Elements read or copied out of a returned temporary vector keep the vector's suppliers.
+//@ run-pass
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> plains(int& x) {
+  mut std::vector<Plain> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+int main() {
+  mut int n = 41;
+  int read = plains(n)[0u64].get();
+  Plain copied = plains(n)[0u64];
+  int both = read + copied.get();
+  n = 1;
+  return both - 82 + n - 1;
+}

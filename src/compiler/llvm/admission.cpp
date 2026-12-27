@@ -689,17 +689,12 @@ public:
     }
   }
   // A hierarchy object in program storage that its program initialization
-  // step constructs in place: a complete object, never thread-local. Owning
-  // roots carry the exact cleanup recipe admitted separately by cleanup().
+  // step constructs in place: a complete object, never thread-local.
   bool programStep(const MirProgramInitializationStep &step) const {
     const MirBodyAddress module{MirBodyKind::Module, 0};
     const auto *body = findMirBody(program, module);
     const auto *place = body ? body->findPlace(step.storagePlace) : nullptr;
     if (!place || place->type.kind != SemanticType::Class ||
-        step.nativeRetirement ||
-        step.requiresActiveCleanup != step.sourceCleanup.has_value() ||
-        (step.sourceCleanup &&
-         mirUniqueCleanupType(program, place->type) != step.sourceCleanup) ||
         program.findThreadLocalStorage(step.symbol) ||
         step.role != ProgramInitializationStepRole::Initializer)
       return false;
@@ -2370,24 +2365,37 @@ private:
   // another such call. Its address is already selected. Only the lifetime
   // still refers to the outer hierarchy object. Each parent is checked
   // independently in the loan inventory, so no recursive proof is needed.
+  // The receiver is that result itself or the local reference it initialized.
   bool plainReceiverChain(const MirBody &body, const MirInstruction &call,
                           const MirLoan &loan) const {
     if (!call.receiver || call.borrowOrigin != BorrowOriginKind::Receiver ||
         !loan.parent || loan.parent == loan.id)
       return false;
+    // A receiver whose arguments can't fail or change it has no input stage.
     const auto *input = stagedBorrow(body, *call.receiver);
-    if (!input || input->callInputRole != MirCallInputRole::Receiver)
+    if (input ? input->callInputRole != MirCallInputRole::Receiver
+              : call.receiver->kind == MirOperandKind::Value)
       return false;
-    const auto &operand = input->operands.front();
+    const auto &operand = input ? input->operands.front() : *call.receiver;
     if (operand.kind != MirOperandKind::BorrowRead &&
         operand.kind != MirOperandKind::BorrowWrite)
       return false;
     const auto *place = body.findPlace(operand.place);
     const auto *parent = body.findLoan(loan.parent);
-    if (!place || place->root != MirPlaceRootKind::Loan ||
-        !place->projections.empty() || place->loan != loan.parent || !parent ||
-        parent->source != loan.source || place->access != parent->access ||
-        related(place->type) || place->type != unreference(operand.type))
+    if (!place || !parent)
+      return false;
+    const bool direct = place->root == MirPlaceRootKind::Loan &&
+                        place->projections.empty() &&
+                        place->loan == loan.parent;
+    const bool named =
+        place->root == MirPlaceRootKind::Binding &&
+        place->projections.size() == 1 &&
+        place->projections.front().kind == MirProjectionKind::Dereference &&
+        std::find(parent->carriers.begin(), parent->carriers.end(),
+                  place->binding) != parent->carriers.end();
+    if ((!direct && !named) || parent->source != loan.source ||
+        place->access != parent->access || related(place->type) ||
+        place->type != unreference(operand.type))
       return false;
     if (loan.access == AccessMode::Mutable &&
         (parent->access != AccessMode::Mutable ||
@@ -2641,10 +2649,10 @@ private:
           return true;
       }
     // A reserved two-phase store's address is its accessor's checked result,
-    // activated before the store and ended with it.
+    // activated before the store and ended with it. A stored dependency has no
+    // representation, as for a call result below.
     if (loan.twoPhase)
-      return !loan.escapes && !loan.storedDependency &&
-             callResult(body, loan) &&
+      return !loan.escapes && callResult(body, loan) &&
              reservedStore(body, *callResult(body, loan));
     // A call result's address is the callee's checked result. A stored
     // dependency only protects the external owners a borrow carrier inherited
@@ -4467,69 +4475,6 @@ public:
     return dispatchProofs.related(type) ? dispatchProofs.metadata(type)
                                         : classShape(type);
   }
-  bool nativeRetirement(const MirHostedStartupOperation &operation) const {
-    const auto &plan = program.hostedStartupPlan();
-    if (!plan ||
-        operation.kind != MirHostedStartupOperationKind::RetireProgramStorage ||
-        operation.failureBehavior != MirHostedStartupFailureBehavior::None ||
-        operation.terminator || operation.place || operation.value ||
-        operation.dropObligation || operation.failureRecord ||
-        operation.cleanupBoundary)
-      return false;
-    const auto *startup =
-        findMirBody(program, {MirBodyKind::HostedStartup, plan->entry});
-    const auto *owner = startup ? startup->findBlock(operation.block) : nullptr;
-    const MirInstruction *stage = nullptr;
-    if (owner)
-      for (const auto &candidate : owner->instructions)
-        if (candidate.id == operation.instruction)
-          stage = &candidate;
-    if (!stage || stage->hostedStartupOperation != operation.id ||
-        stage->kind != MirInstructionKind::RetireProgramStorage)
-      return false;
-    bool found = false;
-    for (const auto &step : program.programInitializationPlan().steps)
-      if (step.nativeRetirement) {
-        if (!mirDropIsNativeRetirement(program, *step.nativeRetirement) ||
-            !mutexShape(step.nativeRetirement->type))
-          return false;
-        found = true;
-      }
-    return found;
-  }
-  bool sourceProgramCleanup(const MirHostedStartupOperation &operation) const {
-    const auto &plan = program.hostedStartupPlan();
-    if (!plan ||
-        (operation.kind !=
-             MirHostedStartupOperationKind::CleanupProgramStorage &&
-         operation.kind != MirHostedStartupOperationKind::DrainThreadLocals) ||
-        operation.terminator || operation.place || operation.value ||
-        operation.dropObligation || operation.failureRecord ||
-        operation.cleanupBoundary)
-      return false;
-    const auto *startup =
-        findMirBody(program, {MirBodyKind::HostedStartup, plan->entry});
-    const auto *owner = startup ? startup->findBlock(operation.block) : nullptr;
-    if (!owner)
-      return false;
-    const auto found = std::find_if(
-        owner->instructions.begin(), owner->instructions.end(),
-        [&](const auto &stage) {
-          return stage.id == operation.instruction &&
-                 stage.hostedStartupOperation == operation.id &&
-                 stage.kind ==
-                     (operation.kind ==
-                              MirHostedStartupOperationKind::DrainThreadLocals
-                          ? MirInstructionKind::DrainThreadLocals
-                          : MirInstructionKind::CleanupProgramStorage);
-        });
-    if (found == owner->instructions.end())
-      return false;
-    return std::any_of(
-        program.programInitializationPlan().steps.begin(),
-        program.programInitializationPlan().steps.end(),
-        [](const auto &step) { return step.sourceCleanup.has_value(); });
-  }
   const MirClassInstance *bodyClass() const {
     if (!body)
       return nullptr;
@@ -6111,23 +6056,6 @@ public:
                 native_llvm::cThreadOperationSynchronization(
                     nativeCallee->cThreadOperation) &&
             !stage.synchronization.order && !stage.synchronization.failureOrder;
-        if (stage.kind == MirInstructionKind::RetireProgramStorage &&
-            body->kind == MirBodyKind::HostedStartup &&
-            program.hostedStartupPlan())
-          for (const auto &operation : program.hostedStartupPlan()->operations)
-            if (operation.id == stage.hostedStartupOperation &&
-                operation.block == block && operation.instruction == stage.id &&
-                nativeRetirement(operation))
-              storageShape = Shape::NativeProgramRetirement;
-        if ((stage.kind == MirInstructionKind::CleanupProgramStorage ||
-             stage.kind == MirInstructionKind::DrainThreadLocals) &&
-            body->kind == MirBodyKind::HostedStartup &&
-            program.hostedStartupPlan())
-          for (const auto &operation : program.hostedStartupPlan()->operations)
-            if (operation.id == stage.hostedStartupOperation &&
-                operation.block == block && operation.instruction == stage.id &&
-                sourceProgramCleanup(operation))
-              storageShape = Shape::NativeProgramCleanup;
         if (stage.kind == MirInstructionKind::EnsureThreadLocal)
           if (const auto *storage =
                   program.findThreadLocalStorage(stage.threadLocalStorage)) {
@@ -7114,8 +7042,6 @@ LlvmAdmissionPlan planLlvmAdmission(VerifiedLoweredProgram program,
     inventory.add(step.dataInitialization);
     inventory.add(step.storageKind);
     inventory.add(step.role);
-    if (step.sourceCleanup)
-      inventory.cleanup(*step.sourceCleanup);
     if (const auto *module = findMirBody(mir, {MirBodyKind::Module, 0}))
       if (const auto *place = module->findPlace(step.storagePlace))
         if (dispatchProofs.contains(place->type))
@@ -7133,10 +7059,6 @@ LlvmAdmissionPlan planLlvmAdmission(VerifiedLoweredProgram program,
       inventory.add(operation.kind,
                     native_llvm::nativeCThreadLifecycleOperation(mir, operation)
                         ? std::optional(Shape::NativeCThreadLifecycle)
-                    : inventory.sourceProgramCleanup(operation)
-                        ? std::optional(Shape::NativeProgramCleanup)
-                    : inventory.nativeRetirement(operation)
-                        ? std::optional(Shape::NativeProgramRetirement)
                         : std::nullopt);
       inventory.add(operation.failureBehavior);
     }

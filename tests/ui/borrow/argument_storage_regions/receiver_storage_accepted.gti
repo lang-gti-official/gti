@@ -1,0 +1,52 @@
+// A method of a class with a region may relay what the receiver stores in that region, and may make carriers of its own storage for its own use or for an elided or `this`-region result.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+T gid<T>(T x) { return x; }
+int& relay(int& r) { return r; }
+class Holder<lifetime a> {
+public:
+  int&<a> anchor;
+  mut std::unique_ptr<int> box;
+  mut View<a> v;
+  mut View<a> held;
+  mut int count = 77;
+  Holder(int&<a> r) : anchor(r), box(std::make_unique<int>(77)), v(View<a>(r)), held(View<a>(r)) {
+    this.held = mk(this.anchor);
+  }
+  int& own() { return *this.box; }
+  View<a> anchored() { return mk(this.anchor); }
+  View<a> constructed() { return View<a>(this.anchor); }
+  View<a> stored_view() { return mk(this.v.value); }
+  View<a> relayed() { return mk(relay(this.anchor)); }
+  View<a> identity() { return gid(this.v); }
+  View elided() { return mk(own()); }
+  View<this> this_region() { return mk(own()); }
+  int local_use() { View<_> t = mk(this.count); return t.get(); }
+  void out_parameter(mut View<a>& out) { out = this.v; }
+};
+int main() {
+  int x = 5;
+  Holder<_> h = Holder<_>(x);
+  if (h.anchored().get() != 5) { return 1; }
+  if (h.constructed().get() != 5) { return 2; }
+  if (h.stored_view().get() != 5) { return 3; }
+  if (h.relayed().get() != 5) { return 4; }
+  if (h.identity().get() != 5) { return 5; }
+  if (h.elided().get() != 77) { return 6; }
+  if (h.this_region().get() != 77) { return 7; }
+  if (h.local_use() != 77) { return 8; }
+  if (h.held.get() != 5) { return 9; }
+  mut View<_> out = View<_>(x);
+  h.out_parameter(out);
+  if (out.get() != 5) { return 10; }
+  return 0;
+}

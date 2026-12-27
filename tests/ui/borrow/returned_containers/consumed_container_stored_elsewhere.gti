@@ -1,0 +1,43 @@
+// A callee that stores a consumed container in another argument keeps its elements' owners borrowed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+void absorb(std::vector<Guard> from, mut std::vector<std::vector<Guard>>& into) {
+  into.push_back(std::move(from));
+}
+int set(mut int& value) {
+  value = 0;
+  return 0;
+}
+
+int from_a_temporary() {
+  mut int n = 41;
+  mut std::vector<std::vector<Guard>> kept{};
+  absorb(guards(n), kept);
+  int written = set(n);  //~ ERROR GTI-S2017
+  return int(kept.size()) + written;
+}
+int from_a_moved_local() {
+  mut int n = 41;
+  mut std::vector<std::vector<Guard>> kept{};
+  std::vector<Guard> items = guards(n);
+  absorb(std::move(items), kept);
+  int written = set(n);  //~ ERROR GTI-S2017
+  return int(kept.size()) + written;
+}
+
+int main() { return from_a_temporary() + from_a_moved_local(); }

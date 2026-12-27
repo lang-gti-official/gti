@@ -1,0 +1,92 @@
+// Views of part of an owner, returned in a container, keep that owner borrowed.
+import std.memory;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class Store {
+public:
+  mut int whole = 1;
+  mut std::vector<int> items;
+  mut std::unique_ptr<Cell> boxed;
+  Store()
+      : items(std::vector<int>()), boxed(std::make_unique<Cell>(8)) {
+    this.items.push_back(4);
+  }
+  std::vector<Guard> element() { return guards(this.items[0u64]); }
+  std::vector<Guard> exclusive() mut { return guards(this.whole); }
+  std::vector<Guard> replaced() mut {
+    std::vector<Guard> found = guards(this.items[0u64]);
+    this.items.clear();  //~ ERROR GTI-S2017
+    return found;
+  }
+  int clear() mut {
+    this.items.clear();
+    this.boxed = std::make_unique<Cell>(0);
+    return 0;
+  }
+};
+
+std::vector<Guard> pointee(Store& store) { return guards(store.boxed->value); }
+std::vector<Guard> weakened(mut int& value) { return guards(value); }
+std::vector<Guard> written(mut int& value) {
+  std::vector<Guard> found = guards(value);
+  value = 5;  //~ ERROR GTI-S2017
+  return found;
+}
+std::vector<Guard> local(Store& store) {
+  Store own{};
+  return guards(own.whole);  //~ ERROR GTI-S2017
+}
+
+int size(std::vector<Guard>& items) { return int(items.size()); }
+
+int cleared() {
+  mut Store store{};
+  std::vector<Guard> elements = store.element();
+  int count = store.clear();  //~ ERROR GTI-S2017
+  return count + size(elements);
+}
+int replaced_pointee() {
+  mut Store store{};
+  std::vector<Guard> pointees = pointee(store);
+  store.boxed = std::make_unique<Cell>(1);  //~ ERROR GTI-S2017
+  return size(pointees);
+}
+int read_while_exclusive() {
+  mut Store store{};
+  std::vector<Guard> held = store.exclusive();
+  int read = store.whole;  //~ ERROR GTI-S2017
+  return read + size(held);
+}
+int read_while_weakened() {
+  mut int value = 1;
+  std::vector<Guard> views = weakened(value);
+  int seen = value;  //~ ERROR GTI-S2017
+  return seen + size(views);
+}
+
+int main() {
+  return cleared() + replaced_pointee() + read_while_exclusive() +
+         read_while_weakened();
+}

@@ -1,0 +1,58 @@
+// An interface call may store what its object holds wherever the object's references lead, so that view cannot outlive its owner.
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+interface Sink {
+  int poll() mut;
+};
+class Keeper<lifetime a> : public Sink {
+  mut std::vector<View<a>>&<a> out;
+  View<a> view;
+public:
+  Keeper(mut std::vector<View<a>>&<a> out, View<a> view) : out(out), view(view) {}
+  int poll() mut override {
+    this.out.push_back(this.view);
+    return 0;
+  }
+};
+
+int run(mut Sink& sink) { return sink.poll(); }
+
+int direct() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut Keeper<_> keeper{out, View<_>(x)};
+    int polled = keeper.poll();
+  }
+  return out[0u64].get();  //~ ERROR GTI-S2017
+}
+
+int through_interface() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut Keeper<_> keeper{out, View<_>(x)};
+    mut Sink& sink = keeper;
+    int polled = sink.poll();
+  }
+  return out[0u64].get();  //~ ERROR GTI-S2017
+}
+
+int through_helper() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut Keeper<_> keeper{out, View<_>(x)};
+    int polled = run(keeper);
+  }
+  return out[0u64].get();  //~ ERROR GTI-S2017
+}
+
+int main() { return direct() + through_interface() + through_helper(); }

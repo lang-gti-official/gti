@@ -1,0 +1,59 @@
+// A result naming several regions returned through an interface keeps each
+// region's supplier borrowed while it lives (Rust: E0506).
+import std.format;
+import std.vector;
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() { std::println("guard reads {}", this.value); }
+};
+interface Factory {
+  Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y);
+  std::vector<Guard<b>> guards<lifetime a, lifetime b>(int&<a> x, int&<b> y);
+};
+class Direct : public Factory {
+public:
+  Direct() = default;
+  Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {
+    return Pair<a, b>(x, y);
+  }
+  std::vector<Guard<b>> guards<lifetime a, lifetime b>(int&<a> x,
+                                                       int&<b> y) override {
+    mut std::vector<Guard<b>> v{};
+    v.push_back(Guard<b>(y));
+    return v;
+  }
+};
+int first_owner(Factory& factory) {
+  mut int x = 1;
+  int y = 2;
+  Pair<_, _> pair = factory.make(x, y);
+  x = 3;  //~ ERROR GTI-S2017
+  return pair.sum();
+}
+int second_owner(Factory& factory) {
+  int x = 1;
+  mut int y = 2;
+  Pair<_, _> pair = factory.make(x, y);
+  y = 3;  //~ ERROR GTI-S2017
+  return pair.sum();
+}
+int guarded_owner(Factory& factory) {
+  int x = 1;
+  mut int y = 2;
+  std::vector<Guard<_>> guards = factory.guards(x, y);
+  y = 3;  //~ ERROR GTI-S2017
+  return 0;
+}
+int main() {
+  Direct direct{};
+  return first_owner(direct) + second_owner(direct) + guarded_owner(direct);
+}

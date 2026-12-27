@@ -1,0 +1,17 @@
+// The constructor keeps a parameter whose region the object does not name.
+export module holder;
+import std.vector;
+export namespace holder {
+  class View<lifetime a> {
+    int&<a> value;
+  public:
+    View(int&<a> value) : value(value) {}
+    int get() { return this.value; }
+  };
+  class Idx<lifetime a> {
+  public:
+    mut std::vector<View<a>> items;
+    Idx<lifetime b>(int&<a> x, int&<b> y) { this.items.push_back(View<a>(y)); }
+    int at(uint64_t index) { return this.items[index].get(); }
+  };
+}

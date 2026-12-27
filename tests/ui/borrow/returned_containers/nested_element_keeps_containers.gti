@@ -1,0 +1,33 @@
+// An element of an inner vector keeps the outer one unchanged, and what it
+// refers to must live as long as it is read (#1394).
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+int cleared() {
+  int o = 1;
+  mut std::vector<std::vector<View<_>>> out{};
+  mut std::vector<View<_>> part{};
+  part.push_back(View<_>(o));
+  out.push_back(std::move(part));
+  View<_>& first = out[0u64][0u64];
+  out.clear();  //~ ERROR GTI-S2017
+  return first.value;
+}
+
+int ended() {
+  mut std::vector<std::vector<View<_>>> out{};
+  {
+    int o = 1;
+    mut std::vector<View<_>> part{};
+    part.push_back(View<_>(o));
+    out.push_back(std::move(part));
+  }
+  return out[0u64][0u64].value;  //~ ERROR GTI-S2017
+}
+
+int main() { return cleared() + ended(); }

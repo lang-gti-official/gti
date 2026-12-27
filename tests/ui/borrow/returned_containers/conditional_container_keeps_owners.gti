@@ -1,0 +1,61 @@
+// A container chosen by a conditional expression keeps the owners of both arms borrowed.
+import std.memory;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int size(std::vector<Guard>& items) { return int(items.size()); }
+int set(mut int& value) {
+  value = 0;
+  return 0;
+}
+
+class Owner {
+public:
+  mut int n = 1;
+  Owner() = default;
+};
+
+int owner_replaced(bool first) {
+  mut auto owner = std::make_unique<Owner>();
+  int other = 2;
+  std::vector<Guard> chosen = first ? guards(owner->n) : guards(other);
+  owner = std::make_unique<Owner>();  //~ ERROR GTI-S2017
+  return size(chosen);
+}
+int first_arm_changed(bool first) {
+  mut int a = 1;
+  int b = 2;
+  std::vector<Guard> chosen = first ? guards(a) : guards(b);
+  int written = set(a);  //~ ERROR GTI-S2017
+  return size(chosen) + written;
+}
+int second_arm_changed(bool first) {
+  int a = 1;
+  mut int b = 2;
+  std::vector<Guard> chosen = first ? guards(a) : guards(b);
+  int written = set(b);  //~ ERROR GTI-S2017
+  return size(chosen) + written;
+}
+int changed_before_cleanup(bool first) {
+  mut int a = 1;
+  int b = 2;
+  return size(first ? guards(a) : guards(b)) + set(a);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  return owner_replaced(true) + first_arm_changed(true) +
+         second_arm_changed(true) + changed_before_cleanup(true);
+}

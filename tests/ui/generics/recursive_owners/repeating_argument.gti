@@ -1,0 +1,38 @@
+// Classes that own themselves with the same arguments are legal and keep only the borrows their elements hold.
+//@ run-pass
+import std.memory;
+import std.vector;
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+
+class Node<T> {
+public:
+  T item;
+  mut std::unique_ptr<Node<T>> next;
+  Node(T item) : item(item), next(nullptr) {}
+};
+
+class Tree<std::vector_element T> {
+public:
+  T item;
+  mut std::vector<std::unique_ptr<Tree<T>>> children{};
+  Tree(T item) : item(item) {}
+};
+
+Node<int> plain(int& start) { return Node<int>(start); }
+Node<View> viewing(int& start) { return Node<View>(View(start)); }
+
+int main() {
+  mut int start = 3;
+  mut Node<int> numbers = plain(start);
+  start = 9;
+  numbers.next = std::make_unique<Node<int>>(4);
+  mut Tree<int> tree = Tree<int>(5);
+  tree.children.push_back(std::make_unique<Tree<int>>(6));
+  int kept = 2;
+  Node<View> views = viewing(kept);
+  return numbers.item + tree.item - 4 * views.item.value;
+}

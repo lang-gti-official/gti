@@ -27,7 +27,7 @@ def run(engine, limit, steps):
             if line.startswith("macro-execution ") or ": error[" in line or ": note:" in line]
 
 
-for limit, steps in [(10212, 10094), (11621, 11503), (None, 11564)]:
+for limit, steps in [(10222, 10094), (11631, 11503), (None, 11564)]:
     reference = run("interpreter", limit, steps)
     native = run("aot", limit, steps)
     assert reference == native, (reference, native)

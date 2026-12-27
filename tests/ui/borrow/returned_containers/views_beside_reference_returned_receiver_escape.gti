@@ -1,0 +1,39 @@
+// A returned object cannot hold views beside its reference field of its receiver when its region does not name the receiver.
+//@ check-fail
+import std.vector;
+import std.utility;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Mixed<lifetime a, lifetime b> {
+  int&<a> r;
+  mut std::vector<Plain<b>> v;
+  Mixed(int&<a> r, std::vector<Plain<b>> v) : r(r), v(std::move(v)) {}
+};
+
+class Source {
+public:
+  mut int n = 5;
+  Source() = default;
+  Mixed<a, a> receiver_view<lifetime a>(int&<a> x) {
+    mut std::vector<Plain<_>> v{};
+    v.push_back(Plain<_>(this.n));
+    return Mixed<a, a>(x, std::move(v)); //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  int x = 1;
+  mut int r = 0;
+  {
+    Source s{};
+    Mixed<_, _> d = s.receiver_view(x);
+    r = d.v[0u64].get();
+  }
+  return r - 5;
+}

@@ -1,0 +1,49 @@
+// Views moved into an older local keep their owner borrowed until that local is destroyed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+int written() {
+  mut int value = 2;
+  mut std::vector<std::vector<Guard>> outer{};
+  mut std::vector<Guard> inner{};
+  inner.push_back(Guard(value));
+  outer.push_back(std::move(inner));
+  value = 3;  //~ ERROR GTI-S2017
+  return int(outer.size());
+}
+int written_after_block() {
+  mut int value = 2;
+  mut std::vector<Guard> items{};
+  {
+    Guard guard{value};
+    items.push_back(std::move(guard));
+  }
+  value = 3;  //~ ERROR GTI-S2017
+  return int(items.size());
+}
+int outlived() {  //~ ERROR GTI-S2017
+  mut std::vector<std::vector<Guard>> outer{};
+  int value = 2;
+  mut std::vector<Guard> inner{};
+  inner.push_back(Guard(value));
+  outer.push_back(std::move(inner));
+  return int(outer.size());
+}
+
+int main() { return written() + written_after_block() + outlived(); }

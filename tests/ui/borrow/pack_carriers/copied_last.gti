@@ -1,0 +1,20 @@
+// Forwarding a copied pack preserves the last view across a scalar separator.
+//@ run-pass
+//@ stderr-empty
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+View<b> select<lifetime a, lifetime b>(View<a> first, int separator, View<b> last) { return last; }
+
+int read<Args...>(Args... args) {
+  View result = select(args...);
+  return result.get();
+}
+int main() {
+  int a = 1;
+  int b = 2;
+  return read(View(a), 0, View(b)) - 2;
+}

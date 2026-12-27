@@ -360,9 +360,9 @@ MIR_RECEIPT_FIELDS(MirConstructorInstance, codegenAttributes, id, owner,
                    constexprConstructor, requiresUnsafe, generatedDefault,
                    typeArguments, valueArguments, parameterTypes,
                    parameterBindings, borrowOrigin, borrowParameter,
-                   borrowAccess, borrowParameters, completeBorrow,
-                   definitionKind, mayRaiseDefinedFailure, effectSummary,
-                   initializers, dispatchState, body)
+                   borrowAccess, borrowParameters, declaredStores,
+                   completeBorrow, definitionKind, mayRaiseDefinedFailure,
+                   effectSummary, initializers, dispatchState, body)
 MIR_RECEIPT_FIELDS(MirDestructorDispatchState, activeClass)
 MIR_RECEIPT_FIELDS(MirDestructorInstance, codegenAttributes, id, owner,
                    definitionKind, mayRaiseDefinedFailure, effectSummary,
@@ -384,7 +384,8 @@ MIR_LABELED_RECORD(MirFieldDrop, MIR_FIELD_DROP_MEMBERS)
 #define MIR_FUNCTION_CONTRACT_MEMBERS(idOf) \
   id, idOf(HostFunction, declaration), typeArguments, valueArguments, \
       owner, returnType, parameterTypes, publishedTextFields, \
-      declaredStores, dependentTextReturn, parameterBindings, entryKind, \
+      declaredStores, storedOnlyResultParameters, dependentTextReturn, \
+      parameterBindings, entryKind, \
       entryArgumentAppendTarget, staticMember, receiverMutability, \
       overloadedOperator, constexprFunction, proceduralFunction, \
       requiresUnsafe, neverReturns, tracksCaller, codegenAttributes, \
@@ -442,7 +443,7 @@ MIR_LABELED_RECORD(MirProgramInitializationLocal, MIR_PROGRAM_INITIALIZATION_LOC
 MIR_RECEIPT_FIELDS(MirProgramInitializationPlan, units, steps, terminalStep)
 #define MIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
   id, idOf(HostSource, sourceUnit), storageKind, role, idOf(Symbol, symbol), ownerClass, \
-      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      requiresActiveCleanup, binding, \
       storagePlace, entryBlock, storageInitialization, dataInitialization, \
       dataConstant, statement, initializer, fullExpression, locals, \
       nestedFullExpressions

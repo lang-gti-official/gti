@@ -11,8 +11,8 @@ public:
 
 View<a> assigned<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
   mut View<_> view = View<_>(x);
-  view = View<_>(y);
-  return view;  //~ ERROR GTI-S2017
+  view = View<_>(y);  //~ ERROR GTI-S2127
+  return view;
 }
 
 int main() { return 0; }

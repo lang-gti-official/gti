@@ -775,8 +775,6 @@ struct ProgramInitializationStep {
   SymbolId symbol = 0;
   ClassId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  bool requiresNativeRetirement = false;
-  bool requiresSourceCleanup = false;
   bool threadLocal = false;
   FunctionId ownerFunction = 0;
   DefinedFailureOperation ensureFailure;
@@ -790,8 +788,6 @@ struct ProgramInitializationStep {
            left.declaration == right.declaration &&
            left.symbol == right.symbol && left.ownerClass == right.ownerClass &&
            left.requiresActiveCleanup == right.requiresActiveCleanup &&
-           left.requiresNativeRetirement == right.requiresNativeRetirement &&
-           left.requiresSourceCleanup == right.requiresSourceCleanup &&
            left.threadLocal == right.threadLocal &&
            left.ownerFunction == right.ownerFunction &&
            left.ensureFailure == right.ensureFailure &&
@@ -1063,6 +1059,11 @@ struct FunctionInfo {
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // Reference parameters, by position, whose referent the result never
+  // borrows itself: the result is written in a region the reference's own
+  // region is not declared to outlive, so only references the referent
+  // stores can supply it, as in `int&<a> pick(Pair<a>& p)` (RFC 0004).
+  std::vector<std::size_t> storedOnlyResultParameters;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;
@@ -2995,7 +2996,11 @@ public:
   shareMacroExpansion(const ExpressionStmt &statement) const;
   [[nodiscard]] std::shared_ptr<const Stmt>
   shareMacroExpansion(const Call &call) const;
-  // Everything that this snapshot made and that a source pointer can name.
+  // Everything that this snapshot made and that a source pointer can name. HIR
+  // keeps it after the snapshot is gone. Nothing notices a member that owns
+  // made syntax and is missing here, except a crash: in a generic instance or
+  // a constructor's initializer list. scripts/debug/made_syntax_sweep.py looks
+  // for one.
   [[nodiscard]] std::vector<std::shared_ptr<const void>> madeSyntax() const;
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *
@@ -3808,6 +3813,7 @@ private:
   // Each concrete function instance owns its checked, specialized body.
   std::unordered_map<const FunctionDecl *, std::shared_ptr<BlockStmt>>
       reflectedBodies;
+  // Whatever owns made syntax, here or below, belongs in madeSyntax().
   std::unordered_map<const ExpressionStmt *, StmtPtr> macroExpansions;
   std::unordered_map<const Call *, StmtPtr> macroValueExpansions;
   std::unordered_map<const Call *, const FunctionDecl *> macroValueDeclarations;

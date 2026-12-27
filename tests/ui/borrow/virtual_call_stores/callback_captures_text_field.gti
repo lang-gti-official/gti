@@ -1,0 +1,39 @@
+// A stored callback captures an object with a text field. The callback's call
+// on another object cannot put that text anywhere.
+//@ run-pass
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Canvas {
+public:
+  mut std::vector<int> cells{};
+  Canvas() = default;
+  void draw(int value) mut { this.cells.push_back(value); }
+};
+
+class Label {
+public:
+  mut std::string_view text = "label";
+  mut int hits = 0;
+  Label() = default;
+  void paint(mut Canvas& canvas) mut {
+    this.hits += 1;
+    canvas.draw(this.hits);
+  }
+};
+
+int main() {
+  auto label = std::make_shared<std::ref_cell<Label>>(Label());
+  mut Canvas canvas{};
+  mut auto paint = std::move_only_function<void(mut Canvas&)>(
+      [target = label.clone()](mut Canvas& canvas) -> void {
+        mut auto view = target->borrow_mut();
+        view->paint(canvas);
+      });
+  paint(canvas);
+  return canvas.cells[0u64] == 1 ? 0 : 1;
+}

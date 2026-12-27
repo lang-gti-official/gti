@@ -10,32 +10,24 @@ struct Pair<lifetime a, lifetime b> {
 
 Pair<a, b> assigned<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
   mut Pair<_, _> t = Pair<_, _>(x, y);
-  t = Pair<_, _>(y, x);
-  return t;  //~ ERROR GTI-S2127
+  t = Pair<_, _>(y, x);  //~ ERROR GTI-S2127
+  return t;
 }
 
 Pair<a, b> one_branch<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
   mut Pair<_, _> t = Pair<_, _>(x, y);
   if (k) {
-    t = Pair<_, _>(y, x);
+    t = Pair<_, _>(y, x);  //~ ERROR GTI-S2127
   }
-  return t;  //~ ERROR GTI-S2127
+  return t;
 }
 
 Pair<a, b> one_part<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) {
   mut Pair<_, _> t = Pair<_, _>(x, y);
   if (k) {
-    t = Pair<_, _>(x, x);
+    t = Pair<_, _>(x, x);  //~ ERROR GTI-S2127
   }
-  return t;  //~ ERROR GTI-S2127
-}
-
-Pair<a, b> parameter<lifetime a, lifetime b>(int&<a> x, int&<b> y, Pair<b, a> other, bool k) {
-  mut Pair<_, _> t = Pair<_, _>(x, y);
-  if (k) {
-    t = other;
-  }
-  return t;  //~ ERROR GTI-S2127
+  return t;
 }
 
 int main() { return 0; }

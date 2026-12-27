@@ -1,0 +1,20 @@
+// Storing the two parameters under each other's lifetime is refused where the
+// row is written with its lifetimes.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+struct Two<lifetime a, lifetime b> {
+  int&<a> left;
+  int&<b> right;
+  Two(int&<a> left, int&<b> right) : left(left), right(right) {}
+};
+
+void swapped<lifetime a, lifetime b>(
+    mut std::vector<std::vector<Two<a, b>>>& out, int&<a> x, int&<b> y) {
+  mut std::vector<Two<a, b>> row{};
+  row.push_back(Two<_, _>(y, x));  //~ ERROR GTI-S2127
+  out.push_back(std::move(row));
+}
+
+int main() { return 0; }

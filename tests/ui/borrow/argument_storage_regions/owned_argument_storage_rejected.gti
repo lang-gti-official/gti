@@ -1,0 +1,43 @@
+// A result tied to a by-value argument's or a local's own storage dies with the function, whatever region its type carries (accepted before).
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+
+int&<a> by_value<lifetime a>(Pair<a> p) { return own_of(p); }  //~ ERROR GTI-S2017
+int&<a> by_value_written<lifetime a>(Pair<a> p) { return own_in(p); }  //~ ERROR GTI-S2017
+int&<a> nested_by_value<lifetime a>(Outer<a> o) { return own_of(o.inner); }  //~ ERROR GTI-S2017
+int&<a> local<lifetime a>(int&<a> x) {
+  Pair<a> p = Pair<a>(x);
+  return own_of(p);  //~ ERROR GTI-S2017
+}
+View<a> carrier<lifetime a>(int&<a> x) {
+  Pair<a> p = Pair<a>(x);
+  return View<a>(own_of(p));  //~ ERROR GTI-S2017
+}
+View<a> carrier_by_value<lifetime a>(Pair<a> p) { return View<a>(own_of(p)); }  //~ ERROR GTI-S2017
+int main() { return 0; }

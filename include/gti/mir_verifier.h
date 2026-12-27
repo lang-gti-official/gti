@@ -89,6 +89,8 @@ struct MirBorrowRejection {
   // Conflict: the access is a destructor's, which may write what an exclusive
   // reference in its object reaches.
   bool cleanupWrite = false;
+  // The function returns a value that depends on the loan.
+  bool returned = false;
   MirLoanId loan = 0;
   // Conflict: the rejected instruction's kind (a Borrow creates a loan).
   MirInstructionKind instruction = MirInstructionKind::Compute;

@@ -1,0 +1,16 @@
+// Constructs a compiled package's objects whose constructors keep borrows.
+import holder;
+int main() {
+  mut int x = 40;
+  int y = 2;
+  mut int total = 0;
+  {
+    holder::Idx<_> one{x};
+    holder::Idx<_> two = holder::Idx<_>(x, y);
+    holder::ViaMethod<_> three{y};
+    holder::ViaField<_> four{y};
+    total = one.at(0u64) + two.at(0u64) + two.at(1u64) + three.at(0u64) + four.at(0u64) - 4;
+  }
+  x = 1;
+  return total == 82 && x == 1 ? 0 : 1;
+}

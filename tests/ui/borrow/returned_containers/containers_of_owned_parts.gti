@@ -1,0 +1,94 @@
+// A function or method may return views of any part of the storage it was lent.
+//@ run-pass
+import std.memory;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class Store {
+public:
+  mut int whole = 1;
+  mut Cell part;
+  mut std::vector<int> items;
+  mut std::unique_ptr<Cell> boxed;
+  Store()
+      : part(Cell(2)), items(std::vector<int>()),
+        boxed(std::make_unique<Cell>(8)) {
+    this.items.push_back(4);
+  }
+  int& first() mut { return this.items[0u64]; }
+
+  std::vector<Guard> field() { return guards(this.whole); }
+  std::vector<Guard> nested() {
+    std::vector<Guard> found = guards(this.part.value);
+    return found;
+  }
+  std::vector<Guard<this>> element() { return guards(this.items[0u64]); }
+  std::vector<Guard> through_a_mut_method() mut {
+    return guards(this.first());
+  }
+  void clear() mut {
+    this.whole = 0;
+    this.items.clear();
+    this.boxed = std::make_unique<Cell>(0);
+  }
+};
+
+std::vector<Guard> pointee(Store& store) { return guards(store.boxed->value); }
+std::vector<Guard> either(Store& store, bool first) {
+  if (first) {
+    return guards(store.whole);
+  }
+  return guards(store.part.value);
+}
+std::vector<Guard> weakened(mut int& value) {
+  value += 1;
+  return guards(value);
+}
+std::vector<Guard<a>> named<lifetime a>(mut Store&<a> store) {
+  mut int& part = store.part.value;
+  return guards(part);
+}
+
+int sum(std::vector<Guard>& items) {
+  mut int total = 0;
+  for (Guard& item : items) {
+    total += item.get();
+  }
+  return total;
+}
+
+int main() {
+  mut Store store{};
+  mut int read = sum(store.field()) + sum(store.nested()) +
+                 sum(store.element()) + sum(pointee(store)) +
+                 sum(either(store, true)) + sum(either(store, false));
+  read += sum(store.through_a_mut_method());
+  read += sum(weakened(store.whole));
+  read += sum(named(store));
+  store.clear();
+  return read == 1 + 2 + 4 + 4 + 8 + 1 + 2 + 2 + 2 && observed == read &&
+                 store.whole == 0
+             ? 0
+             : 1;
+}

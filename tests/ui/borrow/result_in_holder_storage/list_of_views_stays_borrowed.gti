@@ -1,0 +1,50 @@
+// A reference returned from a list of views keeps the list borrowed, also when
+// its lifetime is written. rustc accepts `cleared` and `moved`; they are refused
+// until RFC 0021's checker takes over. `item_changed` is wrong (rustc: E0506).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+int&<a> first<lifetime a>(std::vector<View<a>>& views) {
+  return views[0u64].value;
+}
+
+void take(std::vector<View> views) {}
+
+int cleared() {
+  int item = 1;
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(item));
+  int& result = first(views);
+  views.clear();  //~ ERROR GTI-S2017
+  return result;
+}
+
+int moved() {
+  int item = 1;
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(item));
+  int& result = first(views);
+  take(std::move(views));  //~ ERROR GTI-S2017
+  return result;
+}
+
+int item_changed() {
+  mut int item = 1;
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(item));
+  int& result = first(views);
+  item = 7;  //~ ERROR GTI-S2017
+  return result;
+}
+
+int main() {
+  return cleared() + moved() + item_changed();
+}

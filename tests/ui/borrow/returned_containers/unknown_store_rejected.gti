@@ -1,0 +1,66 @@
+// A call whose stores cannot be determined may not keep a container that borrows.
+import std.deque;
+import std.forward_list;
+import std.list;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int queued() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  mut std::deque<std::vector<View>> queue{};
+  queue.push_back(std::move(inner));  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  for (auto& views : queue) {
+    for (auto& view : views) {
+      return view.get() - 41;
+    }
+  }
+  return 1;
+}
+
+int listed() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  mut std::list<std::vector<View>> items{};
+  items.push_back(std::move(inner));  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  for (auto& views : items) {
+    for (auto& view : views) {
+      return view.get() - 41;
+    }
+  }
+  return 1;
+}
+
+int linked() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  mut std::forward_list<std::vector<View>> items{};
+  items.push_front(std::move(inner));  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  for (auto& views : items) {
+    for (auto& view : views) {
+      return view.get() - 41;
+    }
+  }
+  return 1;
+}
+
+int main() { return queued() + listed() + linked(); }

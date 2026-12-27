@@ -48,7 +48,6 @@ public:
         packageConstructors(scope.packageConstructors),
         inspectsApart(scope.inspectsApart),
         beforeInspected(std::move(scope.beforeInspected)),
-        retainMadeSyntax(scope.retainMadeSyntax),
         overlook(std::move(scope.overlook)),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
@@ -1192,6 +1191,7 @@ private:
          .parameterTypes = std::move(parameterTypes),
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
+         .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -2082,6 +2082,7 @@ private:
     } else if (!referents.empty()) {
       construction.borrowOrigin = BorrowOriginKind::Argument;
       construction.borrowArgument = referents.front();
+      construction.borrowAccess = AccessMode::ReadOnly;
       if (referents.size() > 1)
         construction.borrowArguments = std::move(referents);
     }
@@ -2299,12 +2300,6 @@ private:
            .symbol = step.symbol,
            .ownerClass = ownerClass,
            .requiresActiveCleanup = step.requiresActiveCleanup,
-           .nativeRetirement = step.requiresNativeRetirement
-                                   ? std::optional{dropTypeFor(info->type)}
-                                   : std::nullopt,
-           .sourceCleanup = step.requiresSourceCleanup
-                                ? std::optional{dropTypeFor(info->type)}
-                                : std::nullopt,
            .binding = binding,
            .initializer = initializer,
            .statement = statement,
@@ -3028,10 +3023,9 @@ private:
     const auto &symbols = model.database().symbols();
     output.program.concreteSymbols.insert(output.program.concreteSymbols.end(),
                                           symbols.begin(), symbols.end());
-    if (retainMadeSyntax)
-      std::ranges::move(
-          model.madeSyntax(),
-          std::back_inserter(output.program.sourceStatementOwners_));
+    std::ranges::move(
+        model.madeSyntax(),
+        std::back_inserter(output.program.sourceStatementOwners_));
   }
 
   [[nodiscard]] SemanticInstanceAnalysis *
@@ -9646,7 +9640,6 @@ private:
   bool inspectsEveryBody = false;
   bool inspectsApart = false;
   std::function<void()> beforeInspected;
-  bool retainMadeSyntax = false;
   std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;

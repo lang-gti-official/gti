@@ -1,0 +1,134 @@
+// Each parameter a stored object refers to needs its own tie to the place that
+// keeps it, and callers keep each of them borrowed.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+struct Two<lifetime a, lifetime b> {
+  int&<a> left;
+  int&<b> right;
+  Two(int&<a> left, int&<b> right) : left(left), right(right) {}
+};
+
+struct Same<lifetime a> {
+  int&<a> left;
+  int&<a> right;
+  Same(int&<a> left, int&<a> right) : left(left), right(right) {}
+};
+
+void separate<lifetime a, lifetime b>(
+    mut std::vector<std::vector<Two<a, b>>>& out, int&<a> x, int&<b> y) {
+  mut std::vector<Two<a, b>> row{};
+  row.push_back(Two<_, _>(x, y));
+  out.push_back(std::move(row));
+}
+
+void shared<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
+                        int&<a> x, int&<a> y) {
+  mut std::vector<Same<a>> row{};
+  row.push_back(Same<_>(x, y));
+  out.push_back(std::move(row));
+}
+
+void flat<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& out, int&<a> x,
+                                  int&<b> y) {
+  out.push_back(Two<_, _>(x, y));
+}
+
+void second_untied<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
+                            int&<a> x, int& y) {
+  mut std::vector<Same<_>> row{};
+  row.push_back(Same<_>(x, y));
+  out.push_back(std::move(row));  //~ ERROR GTI-S2045
+}
+
+void first_untied<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
+                            int& x, int&<a> y) {
+  mut std::vector<Same<_>> row{};
+  row.push_back(Same<_>(x, y));
+  out.push_back(std::move(row));  //~ ERROR GTI-S2045
+}
+
+void local_part<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
+                            int&<a> x) {
+  int local = 1;
+  mut std::vector<Same<_>> row{};
+  row.push_back(Same<_>(x, local));
+  out.push_back(std::move(row));  //~ ERROR GTI-S2045
+}
+
+int separate_left_changed() {
+  mut int x = 1;
+  mut int y = 2;  //~ WARN GTI-S2096
+  mut std::vector<std::vector<Two<_, _>>> out{};
+  separate(out, x, y);
+  x = 5;  //~ ERROR GTI-S2017
+  return out[0u64][0u64].left;
+}
+
+int separate_right_changed() {
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 2;
+  mut std::vector<std::vector<Two<_, _>>> out{};
+  separate(out, x, y);
+  y = 5;  //~ ERROR GTI-S2017
+  return out[0u64][0u64].right;
+}
+
+int shared_left_changed() {
+  mut int x = 1;
+  mut int y = 2;  //~ WARN GTI-S2096
+  mut std::vector<std::vector<Same<_>>> out{};
+  shared(out, x, y);
+  x = 5;  //~ ERROR GTI-S2017
+  return out[0u64][0u64].left;
+}
+
+int shared_right_changed() {
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 2;
+  mut std::vector<std::vector<Same<_>>> out{};
+  shared(out, x, y);
+  y = 5;  //~ ERROR GTI-S2017
+  return out[0u64][0u64].right;
+}
+
+int flat_left_changed() {
+  mut int x = 1;
+  mut int y = 2;  //~ WARN GTI-S2096
+  mut std::vector<Two<_, _>> out{};
+  flat(out, x, y);
+  x = 5;  //~ ERROR GTI-S2017
+  return out[0u64].left;
+}
+
+int flat_right_changed() {
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 2;
+  mut std::vector<Two<_, _>> out{};
+  flat(out, x, y);
+  y = 5;  //~ ERROR GTI-S2017
+  return out[0u64].right;
+}
+
+int separate_left_ended() {
+  int outer = 1;
+  mut std::vector<std::vector<Two<_, _>>> out{};
+  {
+    int inner = 2;
+    separate(out, inner, outer);
+  }
+  return out[0u64][0u64].left;  //~ ERROR GTI-S2017
+}
+
+int separate_right_ended() {
+  int outer = 1;
+  mut std::vector<std::vector<Two<_, _>>> out{};
+  {
+    int inner = 2;
+    separate(out, outer, inner);
+  }
+  return out[0u64][0u64].right;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

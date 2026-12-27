@@ -2,8 +2,8 @@
 //@ check-fail
 import std.vector;
 class Point { public: int y; Point(int y) : y(y) {} };
-class Holder { public: Point& p; Holder(Point& p) : p(p) {} };
-Point& get(Holder& s) { return s.p; }
+class Holder<lifetime a> { public: Point&<a> p; Holder(Point&<a> p) : p(p) {} };
+Point&<a> get<lifetime a>(Holder<a>& s) { return s.p; }
 void put(mut Holder& h, Holder src) { h = Holder(get(src)); }
 int main() {
   mut std::vector<Point> owners{};

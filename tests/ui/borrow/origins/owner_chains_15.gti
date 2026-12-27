@@ -1,4 +1,4 @@
-// Owner chains: unrelated-owner is rejected by ownership checking.
+// Owner chains: a result borrowed from an unrelated owner does not supply the result's region.
 import std.memory;
 struct Node {
   mut int value;
@@ -15,5 +15,5 @@ mut int& element_mut(mut Node& node, int position) {
   return element_mut(*node.next, position - 1);
 }
 
-int&<a> wrong<lifetime a>(Node&<a> retained, Node& other) { return element(other, 0); }  //~ ERROR GTI-S2017
+int&<a> wrong<lifetime a>(Node&<a> retained, Node& other) { return element(other, 0); }  //~ ERROR GTI-S2127
 int main() { return 0; }

@@ -1,0 +1,30 @@
+// The returned list holds a view of the owner only on one path. The destructor of
+// the by-value parameter may write that owner on every path (rustc: E0713).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Growing(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Growing() { this.owner.reserve(4096u64); }
+};
+
+std::vector<View<a>> underCondition<lifetime a>(Growing<a> growing, bool some) {
+  mut std::vector<View<a>> views{};
+  if (some) {
+    int& at = growing.owner[0u64];
+    views.push_back(View<a>(at));
+  }
+  return views;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

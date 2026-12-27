@@ -165,7 +165,7 @@ void addReason(std::vector<MirPlaceEscapeFact> &facts, MirPlaceId place,
 void addLoanOrigins(const MirBody &body, const MirOperand &operand,
                     std::set<MirPlaceId> &origins) {
   const auto retain = [&](MirLoanId id) {
-    const auto sources = mirLoanProtectedSources(body, id);
+    const auto sources = mirPossibleLoanSources(body, id);
     origins.insert(sources.begin(), sources.end());
   };
   if (operand.loan != 0)
@@ -340,7 +340,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
 
   for (const MirLoan &loan : body->loans) {
     if (loan.escapes) {
-      for (const MirPlaceId source : mirLoanProtectedSources(*body, loan.id)) {
+      for (const MirPlaceId source : mirPossibleLoanSources(*body, loan.id)) {
         addReason(result.escapes, source, MirPlaceEscapeReason::RetainedBorrow);
       }
     }
@@ -447,7 +447,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
       reference(place.id);
   for (const MirLoan &loan : body->loans) {
     reference(loan.source);
-    for (const MirPlaceId source : mirLoanProtectedSources(*body, loan.id))
+    for (const MirPlaceId source : mirPossibleLoanSources(*body, loan.id))
       reference(source);
   }
   for (const MirBlock &block : body->blocks)
@@ -617,7 +617,7 @@ public:
     loanKeys.reserve(body.loans.size());
     for (const MirLoan &loan : body.loans) {
       KeySet sources = empty();
-      for (const MirPlaceId source : mirLoanProtectedSources(body, loan.id))
+      for (const MirPlaceId source : mirPossibleLoanSources(body, loan.id))
         if (const MirPlace *place = body.findPlace(source))
           if (const auto key = captureKey(*place))
             sources.insert(keyIndex.at(*key));

@@ -903,6 +903,68 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
   expect(false, "#1273 the fixture contains the named two-region payload");
 }
 
+// A reference into an object that stores several references borrows the object.
+// The object's group names the owners of those references, so the loan has to
+// keep that group, and the group has to name each of them.
+void checkResultInObjectWithSeveralReferences(const std::string &callee) {
+  const auto frontend = analyze("several-references.gti", R"(
+class Two<lifetime a, lifetime b> { public: mut int n = 1; int&<a> first; int&<b> second;
+  Two(int&<a> first, int&<b> second) : first(first), second(second) {}
+  static int& of(Two<_, _>& own) { return own.n; } };
+int& own_of(Two<_, _>& own) { return own.n; }
+int main() { int x=3; int y=4; int z=5; Two<_, _> own{x, y}; Two<_, _> other{y, z};
+  int& r = )" + callee + R"((own); return r + other.n - 2; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1496 a reference into an object with two references verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  bool checked = false;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    const auto rejects =
+        [&](const std::function<void(lang::MirBody &)> &change) {
+          auto malformed = frontend.mir;
+          change(writable(malformed.functionInstances()[function]).body);
+          return !lang::verifyMirProgram(malformed).valid();
+        };
+    for (const auto &loan : body.loans) {
+      if (loan.kind != lang::MirLoanKind::CallResult)
+        continue;
+      const auto *group = body.findLoan(loan.storedDependency);
+      if (group == nullptr || group->additionalDependencies.empty())
+        continue;
+      checked = true;
+      const auto index = loan.id - 1;
+      const auto held = group->id - 1;
+      const auto other = std::find_if(
+          body.loans.begin(), body.loans.end(), [&](const auto &candidate) {
+            return candidate.kind == lang::MirLoanKind::Stored &&
+                   candidate.id != group->id;
+          });
+      expect(other != body.loans.end(), "#1496 the fixture has another group");
+      expect(
+          rejects([&](auto &copy) { copy.loans[index].storedDependency = 0; }),
+          "#1496 the result cannot lose the object's group");
+      if (other != body.loans.end())
+        expect(rejects([&](auto &copy) {
+                 copy.loans[index].storedDependency = other->id;
+               }),
+               "#1496 the result cannot name another object's group");
+      expect(rejects(
+                 [&](auto &copy) { copy.loans[index].source = group->source; }),
+             "#1496 the result cannot borrow only what the object refers to");
+      expect(rejects([&](auto &copy) {
+               copy.loans[held].additionalDependencies.clear();
+             }),
+             "#1496 the object's group cannot forget one of two owners");
+    }
+  }
+  expect(checked, "#1496 the fixture returns a reference into the object");
+}
+
 // A complete mixed enum result keeps the declaration's shared alternatives,
 // not just the mutable formal's primary permission or the attached claim.
 void checkMixedEnumResultContracts() {
@@ -2197,6 +2259,9 @@ int main() {
   checkFreshFactoryPayloadAncestry();
   checkNamedCarrierPayloadAncestry();
   checkOverwrittenTextStoreIsNotBlamed();
+  // A static method maps its result field by field, a free function does not.
+  checkResultInObjectWithSeveralReferences("own_of");
+  checkResultInObjectWithSeveralReferences("Two::of");
   checkMixedEnumResultContracts();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();

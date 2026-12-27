@@ -1,0 +1,134 @@
+// A result that names several regions may hold a container for each one, as
+// a field, a nested aggregate or a parameter relayed by value. Each owner
+// stays borrowed only through the parts its region reaches: once a result is
+// consumed or has ended, its owners are free again. Rust accepts the same
+// programs, e.g. `fn make<'a, 'b>(x: &'a i32, y: &'b i32) -> Both<'a, 'b>`.
+//@ run-pass
+//@ stdout: guard reads 2
+//@ stdout: guard reads 2
+//@ stdout: guard reads 40
+//@ stdout: guard reads 40
+//@ stdout: guard reads 40
+//@ stdout: guard reads 40
+//@ exit-code: 0
+import std.format;
+import std.vector;
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() { std::println("guard reads {}", this.value); }
+  int get() { return this.value; }
+};
+class Index<lifetime a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Index() = default;
+  void add(int&<a> x) mut { this.items.push_back(Plain<a>(x)); }
+  int sum() {
+    mut int total = 0;
+    for (auto& item : this.items) { total = total + item.get(); }
+    return total;
+  }
+};
+class Outer<lifetime a> {
+public:
+  mut Index<a> inner;
+  Outer() = default;
+};
+struct Both<lifetime a, lifetime b> {
+  mut std::vector<Plain<a>> plain;
+  mut std::vector<Guard<b>> guards;
+  Both() = default;
+};
+// The `Mixed<a, b>` shape: a reference to one owner and guards of another.
+struct Mixed<lifetime a, lifetime b> {
+  int&<a> r;
+  mut std::vector<Guard<b>> v;
+  Mixed(int&<a> r, std::vector<Guard<b>> v) : r(r), v(std::move(v)) {}
+};
+
+Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Both<a, b> m{};
+  m.plain.push_back(Plain<a>(x));
+  m.guards.push_back(Guard<b>(y));
+  return m;
+}
+Mixed<a, b> mixed<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut std::vector<Guard<b>> v{};
+  v.push_back(Guard<b>(y));
+  return Mixed<a, b>(x, std::move(v));
+}
+int consume<lifetime a, lifetime b>(Mixed<a, b> m) { return m.r; }
+// Only `a` reaches the result, so `y` is not borrowed by it.
+Index<a> first_only<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Index<a> ix{};
+  ix.add(x);
+  return ix;
+}
+Index<a> relay_add<lifetime a>(Index<a> ix, int&<a> y) {
+  mut Index<a> m = std::move(ix);
+  m.add(y);
+  return m;
+}
+Outer<a> relay_nested<lifetime a>(Outer<a> w, int&<a> y) {
+  mut Outer<a> m = std::move(w);
+  m.inner.add(y);
+  return m;
+}
+std::vector<Guard<a>> guards<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Guard<a>> v{};
+  v.push_back(Guard<a>(x));
+  v.push_back(Guard<a>(y));
+  return v;
+}
+int count<lifetime a>(std::vector<Guard<a>> v) { return int(v.size()); }
+
+int main() {
+  int x = 40;
+  mut int y = 2;
+  mut int total = 0;
+  {
+    Both<_, _> m = both(x, y);
+    total = total + m.plain[0].get() + m.guards[0].get();
+  }
+  y = 2;
+  Mixed<_, _> mixed_result = mixed(x, y);
+  total = total + consume(std::move(mixed_result));
+  y = 4;
+  {
+    Index<_> ix = first_only(x, y);
+    y = 5;
+    total = total + ix.sum();
+  }
+  {
+    mut Index<_> start{};
+    start.add(x);
+    Index<_> ix = relay_add(std::move(start), y);
+    total = total + ix.sum();
+  }
+  {
+    mut Outer<_> start{};
+    start.inner.add(x);
+    Outer<_> w = relay_nested(std::move(start), y);
+    total = total + w.inner.sum();
+  }
+  y = 40;
+  {
+    std::vector<Guard<_>> v = guards(x, y);
+    total = total + count(std::move(v));
+    y = 40;
+  }
+  {
+    std::vector<Guard<_>> v = guards(y, x);
+    total = total + v[1].get();
+  }
+  y = 2;
+  return total == 42 + 40 + 40 + 45 + 45 + 2 + 40 && x == 40 && y == 2 ? 0 : 1;
+}

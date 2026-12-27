@@ -1,0 +1,29 @@
+// An enum whose payload holds observing borrowing elements may be returned and dropped.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+
+enum Choice { Many(std::vector<Guard> items), Empty };
+
+Choice choose(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return Choice::Many(std::move(items));
+}
+
+int main() {
+  int n = 41;
+  {
+    auto choice = choose(n);
+  }
+  return observed - 41;
+}

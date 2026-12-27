@@ -1,0 +1,82 @@
+// Containers of views made in a loop stay valid in a local declared before the loop.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+class Owner {
+public:
+  mut std::vector<int> items;
+  Owner() : items(std::vector<int>()) { this.items.push_back(3); }
+};
+
+int pushed() {
+  int value = 2;
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 3; i += 1) {
+    outer.push_back(guards(value));
+  }
+  return int(outer.size());
+}
+int named() {
+  int value = 2;
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 2; i += 1) {
+    std::vector<Guard> inner = guards(value);
+    outer.push_back(std::move(inner));
+  }
+  return int(outer.size());
+}
+int assigned() {
+  int value = 2;
+  mut std::vector<Guard> last{};
+  mut int i = 0;
+  while (i < 2) {
+    last = guards(value);
+    i += 1;
+  }
+  return last[0u64].get();
+}
+int left_early(bool stop) {
+  int value = 2;
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 3; i += 1) {
+    if (stop && i == 1) {
+      return int(outer.size());
+    }
+    outer.push_back(guards(value));
+    if (i == 1) {
+      break;
+    }
+  }
+  return int(outer.size());
+}
+int owned_part() {
+  Owner owner{};
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 2; i += 1) {
+    outer.push_back(guards(owner.items[0u64]));
+  }
+  return int(outer.size());
+}
+
+int main() {
+  int read = pushed() + named() + assigned() + left_early(true) +
+             left_early(false) + owned_part();
+  return read == 12 && observed == 26 ? 0 : 1;
+}

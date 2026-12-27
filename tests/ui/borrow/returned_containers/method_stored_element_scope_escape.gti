@@ -1,0 +1,29 @@
+// An object whose method stored a borrowed element does not leave the scope of what it borrows.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Index<lifetime a> {
+  mut std::vector<View<a>> items;
+public:
+  Index() = default;
+  void add(int&<a> value) mut { this.items.push_back(View<a>(value)); }
+  int first() { return this.items[0].get(); }
+};
+
+int main() {
+  mut std::vector<Index<_>> kept{};
+  {
+    int local = 1;
+    mut Index<_> index{};
+    index.add(local);
+    kept.push_back(std::move(index));
+  }
+  return kept[0].first() - 1;  //~ ERROR GTI-S2017
+}

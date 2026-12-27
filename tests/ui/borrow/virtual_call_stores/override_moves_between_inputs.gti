@@ -1,0 +1,69 @@
+// A virtual call assumes that each input keeps what it holds only where that
+// input leads. An override that moves a borrow to another input is rejected
+// where it stores.
+import std.string_view;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+struct Views<lifetime a> {
+  mut std::vector<View<a>> items{};
+  Views() = default;
+};
+
+struct Texts {
+  mut std::vector<std::string_view> items{};
+  Texts() = default;
+};
+
+interface Move {
+  void give(mut Views<_>& to) mut;
+  void pass(mut Views<_>& from, mut Views<_>& to) mut;
+  void text(mut Texts& from, mut Texts& to) mut;
+};
+
+class Direct<lifetime a> : public Move {
+  mut std::vector<View<a>> own{};
+
+public:
+  Direct() = default;
+  void give(mut Views<_>& to) mut override {
+    to.items.push_back(this.own[0u64]); //~ ERROR GTI-S2017
+  }
+  void pass(mut Views<_>& from, mut Views<_>& to) mut override {
+    to.items.push_back(from.items[0u64]); //~ ERROR GTI-S2017
+  }
+  void text(mut Texts& from, mut Texts& to) mut override {
+    to.items.push_back(from.items[0u64]); //~ ERROR GTI-S2017
+  }
+};
+
+// The class that implements the interface two levels up is checked as well.
+class Middle<lifetime a> : public Direct<a> {
+public:
+  Middle() = default;
+};
+
+class Leaf<lifetime a> : public Middle<a> {
+public:
+  Leaf() = default;
+  void pass(mut Views<_>& from, mut Views<_>& to) mut override {
+    to.items.push_back(from.items[0u64]); //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  mut Leaf<_> leaf{};
+  mut Move& move = leaf;
+  mut Views<_> from{};
+  mut Views<_> to{};
+  move.give(to);
+  move.pass(from, to);
+  mut Texts first{};
+  mut Texts second{};
+  move.text(first, second);
+  return 0;
+}

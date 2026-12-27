@@ -1,0 +1,102 @@
+// A vector or an optional holding a result that names several regions keeps
+// every owner the result holds borrowed while it lives (Rust: E0506, E0597).
+import std.optional;
+import std.vector;
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+struct Both<lifetime a, lifetime b> {
+  mut std::vector<Plain<a>> plain;
+  mut std::vector<Plain<b>> other;
+  Both() = default;
+};
+Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Both<a, b> m{};
+  m.plain.push_back(Plain<a>(x));
+  m.other.push_back(Plain<b>(y));
+  return m;
+}
+Both<a, b>& firstof<lifetime a, lifetime b>(std::vector<Both<a, b>>& v) {
+  return v[0];
+}
+int first_owner_through_reference() {
+  mut int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  Both<_, _>& r = v[0];
+  x = 5;  //~ ERROR GTI-S2017
+  return r.plain[0].get();
+}
+int second_owner_through_reference() {
+  int x = 1;
+  mut int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  Both<_, _>& r = v[0];
+  y = 5;  //~ ERROR GTI-S2017
+  return r.other[0].get();
+}
+int second_owner_read_later() {
+  int x = 1;
+  mut int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  y = 5;  //~ ERROR GTI-S2017
+  return v[0].other[0].get();
+}
+int owner_through_returned_element() {
+  mut int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  Both<_, _>& r = firstof(v);
+  x = 5;  //~ ERROR GTI-S2017
+  return r.plain[0].get();
+}
+int container_cleared_under_element() {
+  int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  Both<_, _>& r = firstof(v);
+  v.clear();  //~ ERROR GTI-S2017
+  return r.plain[0].get();
+}
+int shorter_owner_written_into_element() {
+  int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  {
+    int z = 3;
+    v[0].plain.push_back(Plain<_>(z));
+  }
+  return v[0].plain[1].get();  //~ ERROR GTI-S2017
+}
+int optional_owner() {
+  mut int x = 1;
+  int y = 2;
+  std::optional<Both<_, _>> o = std::optional<Both<_, _>>(both(x, y));
+  x = 5;  //~ ERROR GTI-S2017
+  return o.value().plain[0].get();
+}
+int owner_out_of_scope() {
+  mut std::vector<Both<_, _>> v{};
+  {
+    int x = 1;
+    int y = 2;
+    v.push_back(both(x, y));
+  }
+  return v[0].plain[0].get();  //~ ERROR GTI-S2017
+}
+int main() {
+  return first_owner_through_reference() + second_owner_through_reference() +
+         second_owner_read_later() + owner_through_returned_element() +
+         container_cleared_under_element() +
+         shorter_owner_written_into_element() + optional_owner() +
+         owner_out_of_scope();
+}

@@ -1,0 +1,49 @@
+// One written lifetime for both parameters and the result.
+// Changing or clearing the owner first is refused.
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+View<a> make<lifetime a>(int&<a> x, int&<a> y) {
+  return View<_>(x);
+}
+
+int local_owner() {
+  mut int owner = 4;
+  int far = 3;
+  View<_> view = make(owner, far);
+  owner = 9;  //~ ERROR GTI-S2017
+  return view.value - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  int far = 3;
+  View<_> view = make(owner[0u64], far);
+  owner.clear();  //~ ERROR GTI-S2017
+  return view.value - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};
+  int far = 3;
+  View<_> view = make(owner.value, far);
+  owner.value = 9;  //~ ERROR GTI-S2017
+  return view.value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

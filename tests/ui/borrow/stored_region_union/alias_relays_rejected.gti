@@ -12,7 +12,7 @@ public:
   View(Table&<a> table) : table(table) {}
   int&<a> other_region<lifetime b>(int&<b> other) {
     int& local = other;
-    return pick(local);  //~ ERROR GTI-S2017
+    return pick(local);  //~ ERROR GTI-S2127
   }
   int&<a> local_storage(int&<a> fallback) {
     int value = 2;

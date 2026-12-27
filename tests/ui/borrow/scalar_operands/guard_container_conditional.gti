@@ -1,0 +1,36 @@
+// A call on a temporary container of guards keeps its borrow through the branches of a conditional expression that tests it.
+import std.vector;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+  mut Owner& get() mut { return this; }
+  Owner& peek() { return this; }
+  int set(int v) mut {
+    this.n = v;
+    return v;
+  }
+};
+class IntGuard {
+  int& value;
+public:
+  IntGuard(int& value) : value(value) {}
+  ~IntGuard() { int seen = this.value; }
+};
+std::vector<IntGuard> make_vec(int& x) {
+  mut std::vector<IntGuard> v{};
+  v.push_back(IntGuard(x));
+  return v;
+}
+int conditional_get(mut Owner& o) {
+  return make_vec(o.get().n).empty() ? 0 : o.set(4);  //~ ERROR GTI-S2017
+}
+int conditional_peek(mut Owner& o) {
+  return make_vec(o.peek().n).empty() ? 0 : o.set(4);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  mut Owner o{};
+  return conditional_get(o) + conditional_peek(o) == 8 ? 0 : 1;
+}

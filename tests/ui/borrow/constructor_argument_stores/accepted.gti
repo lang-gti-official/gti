@@ -1,0 +1,40 @@
+// A construction that keeps its arguments only in the new object, or reads
+// them without storing, leaves the caller's other storage as it was.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.string;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  int size() { return int(this.value.size()); }
+};
+class Sink<lifetime a> {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int length() { return int(this.s.size()); }
+};
+struct Reader { int n; Reader(Sink<_>& y) : n(y.length()) {} };
+struct Wrapper { Reader r; Wrapper(Sink<_>& y) : r(Reader(y)) {} };
+Reader read_of(Sink<_>& y) { return Reader(y); }
+struct Counter { int n; Counter(mut int& total, int add) : n(add) { total = total + add; } };
+int main() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("abc"));
+  mut std::vector<Guard<_>> out{};
+  mut int n = 0;
+  {
+    Sink<_> b{out, xs[0u64]};
+    Reader r{b};
+    Wrapper w{b};
+    Reader q = read_of(b);
+    n = r.n + w.r.n + q.n - 6;
+  }
+  xs.clear();
+  mut int total = 1;
+  Counter c{total, 2};
+  return n + total + c.n - 8;
+}

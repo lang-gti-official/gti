@@ -1,0 +1,29 @@
+// A container result may relay what a mutable reference parameter's referent holds, as Rust's mem::replace does.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+std::vector<Reading> readings(int& x) {
+  mut std::vector<Reading> items{};
+  items.push_back(Reading(x));
+  return items;
+}
+
+std::vector<Reading> take_all(mut std::vector<Reading>& items) {
+  return std::exchange(items, std::vector<Reading>());
+}
+
+int main() {
+  int n = 41;
+  mut std::vector<Reading> source = readings(n);
+  std::vector<Reading> taken = take_all(source);
+  source.push_back(Reading(n));
+  return taken[0u64].read() + source[0u64].read() - 82;
+}

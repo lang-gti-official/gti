@@ -1,0 +1,146 @@
+// An object with a reference field and a list of views can be captured by a
+// lambda and moved into another object (#1432).
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Obj<lifetime a> {
+public:
+  int&<a> limit;
+  mut std::vector<View<a>> held;
+  Obj(int&<a> limit, std::vector<View<a>> held)
+      : limit(limit), held(std::move(held)) {}
+  int first() { return this.held[0u64].value; }
+};
+class Wrap<lifetime a> {
+public:
+  mut Obj<a> obj;
+  Wrap(Obj<a> obj) : obj(std::move(obj)) {}
+};
+
+class Outer<lifetime a> {
+public:
+  mut Wrap<a> wrap;
+  Outer(Wrap<a> wrap) : wrap(std::move(wrap)) {}
+};
+
+Wrap<a> wrapped<lifetime a>(Obj<a> obj) { return Wrap<a>(std::move(obj)); }
+
+int capturedByReference() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  auto read = [&object]() -> int { return object.first(); };
+  return read();
+}
+
+int capturedByMove() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  auto read = [object = std::move(object)]() -> int {
+    return object.first();
+  };
+  return read();
+}
+
+int capturedWithoutRead() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  auto read = [&object]() -> int { return object.limit + 38; };
+  return read();
+}
+
+int movedIntoObject() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  Wrap<_> wrap{std::move(object)};
+  return wrap.obj.first();
+}
+
+int movedWithoutRead() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  Wrap<_> wrap{std::move(object)};
+  return wrap.obj.limit + 38;
+}
+
+int movedTwice() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  Wrap<_> wrap{std::move(object)};
+  Outer<_> outer{std::move(wrap)};
+  return outer.wrap.obj.first();
+}
+
+int movedAsTemporary() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  Outer<_> outer{Wrap<_>(std::move(object))};
+  return outer.wrap.obj.first();
+}
+
+int movedThroughCall() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  Wrap<_> wrap = wrapped(std::move(object));
+  return wrap.obj.first();
+}
+
+int reassigned() {
+  int limit = 3;
+  mut std::vector<int> x{};
+  x.push_back(41);
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  Obj<_> object{limit, std::move(held)};
+  mut std::vector<int> y{};
+  y.push_back(5);
+  mut std::vector<View<_>> other{};
+  other.push_back(View<_>(y[0u64]));
+  mut Obj<_> target{limit, std::move(other)};
+  target = std::move(object);
+  auto read = [&target]() -> int { return target.first(); };
+  return read();
+}
+
+int main() {
+  int sum = capturedByReference() + capturedByMove() + capturedWithoutRead() + movedIntoObject() + movedWithoutRead() + movedTwice() + movedAsTemporary() + movedThroughCall() + reassigned();
+  return sum == 9 * 41 ? 0 : 1;
+}

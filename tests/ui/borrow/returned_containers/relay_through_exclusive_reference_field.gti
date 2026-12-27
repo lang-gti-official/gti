@@ -1,0 +1,48 @@
+// A method may not return a container that keeps the region of the object's `mut` reference field, since a borrow made through that field ends with the method's borrow of the object.
+import std.vector;
+
+class IRef<lifetime a> {
+  int&<a> value;
+public:
+  IRef(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class MutRef<lifetime a> {
+  mut int&<a> value;
+public:
+  MutRef(mut int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int&<a> count;
+  Holder(mut std::vector<int>&<a> items, mut int&<a> count)
+      : items(items), count(count) {}
+  std::vector<IRef<a>> views() mut {
+    mut std::vector<IRef<a>> v{};
+    v.push_back(IRef<a>(this.items[0u64]));
+    return v;  //~ ERROR GTI-S2017
+  }
+  std::vector<IRef<a>> shared_views() {
+    mut std::vector<IRef<a>> v{};
+    v.push_back(IRef<a>(this.items[0u64]));
+    return v;  //~ ERROR GTI-S2017
+  }
+  std::vector<MutRef<a>> copies() mut {
+    mut std::vector<MutRef<a>> v{};
+    v.push_back(MutRef<a>(this.count));
+    return v;  //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  mut std::vector<int> items{};
+  items.push_back(41);
+  mut int count = 0;
+  mut Holder<_> holder{items, count};
+  return int(holder.views().size() + holder.shared_views().size() +
+             holder.copies().size()) - 3;
+}

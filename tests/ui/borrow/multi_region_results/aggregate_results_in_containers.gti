@@ -1,0 +1,49 @@
+// A result naming several regions may be stored in a vector or an optional
+// and read back through it. The container keeps each owner its elements
+// hold borrowed until it ends, as Rust's `Vec<Both<'a, 'b>>` does.
+//@ run-pass
+//@ exit-code: 0
+import std.optional;
+import std.vector;
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+struct Both<lifetime a, lifetime b> {
+  mut std::vector<Plain<a>> plain;
+  mut std::vector<Plain<b>> other;
+  Both() = default;
+};
+Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Both<a, b> m{};
+  m.plain.push_back(Plain<a>(x));
+  m.other.push_back(Plain<b>(y));
+  return m;
+}
+Both<a, b>& firstof<lifetime a, lifetime b>(std::vector<Both<a, b>>& v) {
+  return v[0];
+}
+int main() {
+  int x = 1;
+  mut int y = 2;
+  mut int total = 0;
+  {
+    mut std::vector<Both<_, _>> v{};
+    v.push_back(both(x, y));
+    Both<_, _> named = both(y, x);
+    v.push_back(std::move(named));
+    Both<_, _>& first = v[0];
+    Both<_, _>& again = firstof(v);
+    total = first.plain[0].get() + v[0].other[0].get() + v[1].plain[0].get() +
+            again.other[0].get() + v.back().other[0].get();
+  }
+  y = 3;
+  {
+    std::optional<Both<_, _>> o{both(x, y)};
+    total = total + o.value().plain[0].get() + o.value().other[0].get();
+  }
+  y = 4;
+  return total == 1 + 2 + 2 + 2 + 1 + 1 + 3 && y == 4 ? 0 : 1;
+}

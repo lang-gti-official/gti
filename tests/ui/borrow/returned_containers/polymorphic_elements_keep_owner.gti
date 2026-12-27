@@ -1,0 +1,46 @@
+// The vector keeps what its polymorphic elements borrow.
+//@ check-fail
+
+import std.memory;
+import std.utility;
+import std.vector;
+
+interface Counts {
+  int count();
+};
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Row<lifetime a> : public Counts {
+public:
+  mut std::vector<View<a>> held;
+  std::unique_ptr<int> extra;
+  Row(std::vector<View<a>> held)
+      : held(std::move(held)), extra(std::make_unique<int>(0)) {}
+  int count() override { return this.held[0u64].value + *this.extra; }
+};
+enum class Slot<lifetime a> { none, some(Row<a> row) };
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> out{};
+  out.push_back(View<a>(value));
+  return out;
+}
+int call(Counts& counts) { return counts.count(); }
+int total(std::vector<Row<_>>& rows) {
+  mut int sum = 0;
+  for (mut uint64_t i = 0u64; i < rows.size(); ++i) sum += call(rows[i]);
+  return sum;
+}
+
+int owner_changed() {
+  mut int one = 1;
+  mut std::vector<Row<_>> rows{};
+  rows.push_back(Row<_>(views(one)));
+  one = 5;  //~ ERROR GTI-S2017
+  return total(rows);
+}
+
+int main() { return owner_changed(); }

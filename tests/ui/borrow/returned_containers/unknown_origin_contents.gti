@@ -1,0 +1,63 @@
+// A container taken out of a nested element may move into other storage while its element owners live.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Index<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Index() = default;
+  int first() { return this.items[0u64].get(); }
+};
+
+std::vector<View<a>> take<lifetime a>(mut std::vector<std::vector<View<a>>>& v) {
+  return std::exchange(v[0u64], std::vector<View<a>>());
+}
+
+Index<a> take_index<lifetime a>(mut std::vector<Index<a>>& v) {
+  return std::exchange(v[0u64], Index<a>());
+}
+
+int temporary_route() {
+  int x = 1;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut std::vector<std::vector<View<_>>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<std::vector<View<_>>> w{};
+  w.push_back(take(v));
+  return w[0u64][0u64].get() - 1;
+}
+
+int named_route() {
+  int x = 1;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut std::vector<std::vector<View<_>>> v{};
+  v.push_back(std::move(t));
+  mut std::vector<std::vector<View<_>>> w{};
+  auto r = take(v);
+  w.push_back(std::move(r));
+  return w[0u64][0u64].get() - 1;
+}
+
+int record_route() {
+  int x = 1;
+  mut std::vector<Index<_>> v{};
+  v.push_back(Index<_>());
+  mut Index<_> t{};
+  t.items.push_back(View<_>(x));
+  v[0u64] = std::move(t);
+  mut std::vector<Index<_>> w{};
+  w.push_back(take_index(v));
+  return w[0u64].first() - 1;
+}
+
+int main() { return temporary_route() + named_route() + record_route(); }

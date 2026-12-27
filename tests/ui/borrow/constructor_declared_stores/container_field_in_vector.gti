@@ -1,0 +1,47 @@
+// An object holding a borrow its constructor stored may go into a container,
+// which keeps the borrow: reads through the container see the owner, and the
+// owner may change once the container has ended.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx() = default;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  void add(int&<a> v) mut { this.items.push_back(View<a>(v)); }
+  int first() { return this.items[0].get(); }
+};
+class Wrap<lifetime a> {
+public:
+  Idx<a> idx;
+  Wrap(Idx<a> idx) : idx(std::move(idx)) {}
+};
+int main() {
+  mut int x = 40;
+  int y = 2;
+  mut int total = 0;
+  {
+    mut std::vector<Idx<_>> v{};
+    v.push_back(Idx<_>(x));
+    Idx<_> moved{y};
+    v.push_back(std::move(moved));
+    Idx<_> inserted{x};
+    v.insert(0u64, std::move(inserted));
+    mut Idx<_> added{};
+    added.add(y);
+    v.push_back(std::move(added));
+    mut std::vector<Wrap<_>> w{};
+    w.push_back(Wrap<_>(Idx<_>(x)));
+    total = v[0].first() + v[1].first() + v[2].first() + v[3].first() +
+            w[0].idx.first();
+  }
+  x = 1;
+  return total == 124 && x == 1 ? 0 : 1;
+}

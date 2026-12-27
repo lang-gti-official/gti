@@ -1,0 +1,148 @@
+// An object can change the storage it refers to once no view made through it is still in use.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+  int&<a> ref() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int&<a> front() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+  int change_field() mut {
+    int other = 1;
+    mut View<_> view = View<_>(other);
+    view = View<_>(this.near());
+    int seen = view.get();
+    this.count = 1;
+    return seen - 41;
+  }
+  int change_storage() mut {
+    int other = 1;
+    mut View<_> view = View<_>(other);
+    view = View<_>(this.near());
+    int seen = view.get();
+    this.items[0u64] = 41;
+    return seen - 41;
+  }
+  int read_only() mut {
+    int other = 1;
+    mut View<_> view = View<_>(other);
+    view = View<_>(this.items[0u64]);
+    int seen = view.get();
+    this.count = this.size();
+    return seen - 41;
+  }
+};
+
+View<a> wrap<lifetime a>(int&<a> value) { return View<a>(value); }
+View<a> again<lifetime a>(View<a> view) { return view; }
+void reset<lifetime a>(mut Holder<a>& holder) { holder.drop_all(); }
+
+int used_before_the_change() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  view = View<_>(holder.near());
+  int seen = view.get();
+  holder.items.clear();
+  return seen - 41;
+}
+
+int used_before_a_function() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.near());
+  int seen = view.get();
+  reset(holder);
+  return seen - 41;
+}
+
+int another_field_changes(mut Holder<_>& holder) {
+  int other = 1;
+  mut View<_> view = View<_>(other);
+  view = View<_>(holder.items[0u64]);
+  holder.count = 2;
+  return view.get() - 41;
+}
+
+int view_moved_to_another_owner() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = wrap(other);
+  view = wrap(holder.near());
+  int seen = view.get();
+  view = wrap(other);
+  holder.items.clear();
+  return seen + view.get() - 42;
+}
+
+int object_only_read(mut Holder<_>& holder, bool replace) {
+  int other = 1;
+  mut View<_> view = View<_>(other);
+  if (replace) {
+    view = View<_>(holder.near());
+  }
+  int size = holder.size();
+  int first = holder.items[0u64];
+  return size + first + view.get() - 82;
+}
+
+int object_read_beside_a_relayed_view() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  view = again(wrap(holder.front()));
+  int size = holder.size();
+  return size + view.get() - 41;
+}
+
+int view_of_a_view_kept_by_a_loop() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  mut int sum = 0;
+  for (mut int i = 0; i < 2; i += 1) {
+    if (i > 0) {
+      sum += view.get();
+    }
+    View<_> inner = wrap(holder.near());
+    view = wrap(inner.ref());
+  }
+  return sum - 41;
+}
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  mut int wrong = used_before_the_change() + used_before_a_function();
+  wrong += view_moved_to_another_owner() + object_only_read(holder, true);
+  wrong += object_read_beside_a_relayed_view() + view_of_a_view_kept_by_a_loop();
+  wrong += another_field_changes(holder) + holder.change_field();
+  return wrong + holder.change_storage() + holder.read_only();
+}

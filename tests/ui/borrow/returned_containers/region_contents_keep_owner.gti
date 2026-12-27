@@ -1,0 +1,55 @@
+// A container result relaying a reference parameter's elements keeps their owner, and the parameter when its body returns none of them.
+import std.vector;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+};
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> copy<lifetime a>(std::vector<Plain<a>>& items) { return items.clone(); }
+
+std::vector<Guard<a>> fresh<lifetime a>(std::vector<Guard<a>>& items) {
+  std::vector<Guard<a>> out{};
+  return out;
+}
+
+int owner_written() {
+  mut Owner o{};
+  mut std::vector<Plain<_>> copied{};
+  {
+    mut std::vector<Plain<_>> source{};
+    source.push_back(Plain(o.n));
+    copied = copy(source);
+  }
+  o.n = 4;  //~ ERROR GTI-S2017
+  return copied[0u64].get() - 4;
+}
+
+int source_kept() {
+  mut std::vector<Guard<_>> kept{};
+  {
+    Owner o{};
+    mut std::vector<Guard<_>> source{};
+    source.push_back(Guard(o.n));
+    kept = fresh(source);
+  }
+  return int(kept.size());  //~ ERROR GTI-S2017
+}
+
+int main() { return owner_written() + source_kept(); }

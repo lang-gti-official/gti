@@ -7,6 +7,6 @@ int main() {
   mut std::vector<std::string_view> list{};
   mut auto push = [mut &list](std::string_view t) { list.push_back(t); };
   push(s.view());
-  s.append("x");
-  return list[0u64].size() == 2u64 ? 0 : 1;  //~ ERROR GTI-S2017
+  s.append("x");  //~ ERROR GTI-S2017
+  return list[0u64].size() == 2u64 ? 0 : 1;
 }

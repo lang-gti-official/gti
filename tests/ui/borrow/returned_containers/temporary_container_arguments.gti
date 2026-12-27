@@ -1,0 +1,91 @@
+// A returned container passed on as a temporary keeps its elements' owners for the full expression only.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+std::vector<Plain> plains(int& x) {
+  mut std::vector<Plain> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+class Bag {
+  std::vector<Guard> items;
+public:
+  Bag(std::vector<Guard> items) : items(std::move(items)) {}
+  int count() { return int(this.items.size()); }
+};
+class Pair {
+  std::vector<Guard> first;
+  std::vector<Guard> second;
+public:
+  Pair(std::vector<Guard> first, std::vector<Guard> second)
+      : first(std::move(first)), second(std::move(second)) {}
+  int count() { return int(this.first.size() + this.second.size()); }
+};
+
+int size(std::vector<Guard>& items) { return int(items.size()); }
+int sum(std::vector<Plain>& items) {
+  mut int total = 0;
+  for (Plain& item : items) { total += item.get(); }
+  return total;
+}
+int count(Bag& bag) { return bag.count(); }
+int both(std::vector<Guard> first, std::vector<Guard> second) {
+  return int(first.size() + second.size());
+}
+
+int as_an_argument(int& x) { return size(guards(x)) + sum(plains(x)); }
+int moved_into_an_object(int& x) {
+  return Bag(guards(x)).count() + count(Bag(guards(x)));
+}
+int two_in_one_call(int& x) {
+  return Pair(guards(x), guards(x)).count() + both(guards(x), guards(x)) +
+         Pair(guards(x), std::vector<Guard>()).count();
+}
+int on_one_path(int& x, bool taken) {
+  int chosen = taken ? size(guards(x)) : 0;
+  bool all = taken && size(guards(x)) == 1 && Bag(guards(x)).count() == 1;
+  bool any = !taken || count(Bag(guards(x))) == 1;
+  return chosen + (all ? 1 : 0) + (any ? 1 : 0);
+}
+int in_a_loop(int& x) {
+  mut int total = 0;
+  while (total < 2 && size(guards(x)) == 1) { total += Bag(guards(x)).count(); }
+  return total;
+}
+
+int main() {
+  mut int n = 1;
+  if (as_an_argument(n) != 2 || moved_into_an_object(n) != 2 ||
+      two_in_one_call(n) != 5 || on_one_path(n, true) != 3 ||
+      on_one_path(n, false) != 1 || in_a_loop(n) != 2) {
+    return 1;
+  }
+  int seen = size(guards(n)) + Pair(guards(n), guards(n)).count();
+  n = 5;
+  int after = observed;
+  int again = size(guards(n));
+  return observed - after == 5 && seen + again == 4 ? 0 : 2;
+}

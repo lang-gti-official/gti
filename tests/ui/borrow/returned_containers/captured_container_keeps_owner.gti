@@ -1,0 +1,58 @@
+// A container a lambda stores through a by-reference capture keeps its element owners borrowed.
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int cleared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0]));
+  mut std::vector<std::vector<Plain>> outer{};
+  mut int count = 0;
+  {
+    mut auto store = [mut &count, mut &outer](std::vector<Plain> in) -> void {
+      count = count + 1;
+      outer.push_back(std::move(in));
+    };
+    store(std::move(inner));
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return outer[0u64][0u64].get() - 41 + count - 1;
+}
+
+int scoped() {
+  mut std::vector<std::vector<Plain>> outer{};
+  {
+    mut std::vector<int> owner{};
+    owner.push_back(41);
+    mut std::vector<Plain> inner{};
+    inner.push_back(Plain(owner[0]));
+    mut auto store = [mut &outer](std::vector<Plain> in) -> void {
+      outer.push_back(std::move(in));
+    };
+    store(std::move(inner));
+  }
+  return outer[0u64][0u64].get() - 41;  //~ ERROR GTI-S2017
+}
+
+int local_in_lambda() {
+  mut std::vector<std::vector<Plain>> outer{};
+  {
+    mut auto store = [mut &outer]() -> void {
+      int x = 1;
+      mut std::vector<Plain> in{};
+      in.push_back(Plain(x));
+      outer.push_back(std::move(in));  //~ ERROR GTI-S2045
+    };
+    store();
+  }
+  return outer[0u64][0u64].get() - 1;
+}
+
+int main() { return cleared() + scoped() + local_in_lambda(); }

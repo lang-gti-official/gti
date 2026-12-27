@@ -1,0 +1,60 @@
+// Valid, and still rejected: an override called through an interface reference
+// may store any borrow it reaches, so the later read has no owner that is known
+// to be alive.
+//@ check-fail
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Source<lifetime a> {
+public:
+  Source() = default;
+  virtual std::vector<Plain<a>> all() { return std::vector<Plain<a>>(); }
+};
+class Items<lifetime a> : public Source<a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Items() = default;
+  std::vector<Plain<a>> all() override { return this.items.clone(); }
+  std::vector<Plain<a>> copy() { return this.items.clone(); }
+};
+
+interface Supply<lifetime a> {
+  std::vector<Plain<a>> all();
+};
+class Supplier<lifetime a> : public Supply<a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Supplier() = default;
+  std::vector<Plain<a>> all() override { return this.items.clone(); }
+};
+
+int throughClass(int& n) {
+  mut Items<_> i{};
+  i.items.push_back(Plain<_>(n));
+  Source<_>& s = i;
+  std::vector<Plain<_>> v = s.all();
+  i.items.clear();
+  return v[0u64].get();  //~ ERROR GTI-S2017
+}
+
+int throughInterface(int& n) {
+  mut std::vector<Plain<_>> v{};
+  {
+    mut Supplier<_> i{};
+    i.items.push_back(Plain<_>(n));
+    Supply<_>& s = i;
+    v = s.all();
+  }
+  return v[0u64].get();  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int n = 41;
+  return throughClass(n) + throughInterface(n) - 82;
+}

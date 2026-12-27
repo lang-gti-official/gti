@@ -1,0 +1,21 @@
+// #1217: A map keeps a list of borrows; the owner then changes.
+import std.unordered_map;
+import std.utility;
+import std.vector;
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(0);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0u64]));
+  mut std::unordered_map<int, std::vector<Plain>> outer{};
+  outer.insert(1, std::move(inner));  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  return outer.at(1)[0u64].get();
+}
