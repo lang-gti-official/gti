@@ -198,7 +198,15 @@ public:
   // `report` receives why a type or scheme is not supported (LC-10).
   using Report = std::function<void(std::string)>;
 
-  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes);
+  using BodyKey = std::pair<MirBodyKind, std::size_t>;
+  using ClassQueries = std::map<BodyKey, RegionClassQueries>;
+  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
+            bool trackClasses = false);
+
+  // Only enabled when comparing build records. The consumer is selected
+  // for each generation and override check, including repeated rounds.
+  void observeClasses(BodyKey key) { consumer = key; }
+  [[nodiscard]] ClassQueries classQueries() const;
 
   void setReport(Report value) { report = std::move(value); }
 
@@ -354,6 +362,7 @@ private:
 
   const MirProgram &program;
   RegionSchemeProvider &schemes;
+  const bool trackClasses;
   Report report;
   ByType<TypeLayout> layouts;
   // Members with slot numbers, counted from 1, for regions.
@@ -367,15 +376,23 @@ private:
   // Whether an object of such a class keeps what its signature names where
   // another holder of it could change it.
   [[nodiscard]] bool fixes(std::size_t carrier);
+  // The normal answer stays a bool. Store the supporting observations
+  // only when requested and only for carriers with something to report.
+  struct Lookup {
+    bool incomplete = false;
+    RegionClassQueries::Instances queries;
+  };
+  std::map<std::size_t, Lookup> lookups;
+  std::optional<BodyKey> consumer;
+  std::map<BodyKey, std::set<std::size_t>> consulted;
   std::map<std::size_t, bool> fixing;
   void findFixed(const Typed &value, bool base, std::vector<Typed> &met,
-                 const std::function<void(Region)> &mark);
+                 Lookup &result, const std::function<void(Region)> &mark);
   void findFixedBelow(const Typed &value, std::vector<Typed> &met,
-                      const std::function<void(Region)> &mark);
+                      Lookup &result, const std::function<void(Region)> &mark);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
-  using BodyKey = std::pair<MirBodyKind, std::size_t>;
   std::set<BodyKey> binding;
   // Also by whether the body is in `binding`.
   std::map<std::pair<BodyKey, bool>, std::optional<SignatureShape>> signatures;

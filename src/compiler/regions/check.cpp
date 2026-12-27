@@ -122,7 +122,7 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        types(program, schemes),
+        types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -165,6 +165,8 @@ public:
             report.inferred, lending.contains(key));
       }
     RegionCheckReport result;
+    if (digests)
+      result.classQueries = types.classQueries();
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
@@ -298,6 +300,7 @@ private:
       if (function.virtualRoots.empty())
         continue;
       const auto start = Clock::now();
+      types.observeClasses({MirBodyKind::Function, function.id});
       OverrideResult found = compareOverride(program, types, function);
       const double time = since(start);
       const Key key{MirBodyKind::Function, function.id};
@@ -702,6 +705,7 @@ private:
   }
 
   void check(const Key &key, RegionBodyReport &report) {
+    types.observeClasses(key);
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     const MirBody &body = *findMirBody(program, address);
     if (report.rounds++ == 0) {
@@ -891,6 +895,7 @@ private:
   // body that `needs` does not list could need everything.
   // Callees without a body need all they could.
   std::set<Relation> mostProvable(const Key &key, const InferredTable &needs) {
+    types.observeClasses(key);
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     GeneratedBody generated =
         generateBody(hir, program, types, address, needs, lending,
