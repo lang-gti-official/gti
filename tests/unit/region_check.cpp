@@ -9825,8 +9825,7 @@ int main() { return 0; }
 }
 
 GTI_UNIT_TEST(region_check_structural_reflected_identity) {
-  return check(
-      "structural reflected identity requires_8", R"(
+  return check("structural reflected identity requires_8", R"(
 // General requires: symbolic type identities preserve equality and outer distinctions.
 //@ check-pass
 import std.meta;
@@ -9848,43 +9847,45 @@ int main() {
 }
 
 )",
-      {{"identities", accepted},
-       {"is_same", accepted},
-       {"accepts", accepted},
-       {"forward", accepted},
-       {"equal", accepted},
-       {"main", accepted}},
-      [](const HirProgram &hir, MirProgram &mir) {
-        const auto symbolic = [&](const auto &self,
-                                  const SemanticType &type) -> bool {
-          if (type.kind == SemanticType::TypeParameter &&
-              type.genericParameterId)
-            return true;
-          return std::ranges::any_of(
-              type.arguments,
-              [&](const SemanticType &child) { return self(self, child); });
-        };
-        std::size_t comparisons = 0, callers = 0;
-        for (const auto &fn : hir.functionInstances()) {
-          if (!fn.source)
-            continue;
-          const auto *instance = mir.findFunctionInstance(fn.id);
-          if (!instance)
-            throw std::runtime_error("missing identity MIR instance");
-          if (!std::ranges::any_of(instance->typeArguments,
-                                   [&](const SemanticType &type) {
-                                     return symbolic(symbolic, type);
-                                   }))
-            continue;
-          if (fn.source->name().lexeme == "is_same")
-            ++comparisons;
-          if (fn.source->name().lexeme == "identities")
-            ++callers;
-        }
-        if (comparisons != 3 || callers != 1)
-          throw std::runtime_error("requires_8 lost its three symbolic "
-                                   "comparisons or symbolic caller");
-      });
+               {{"identities", accepted},
+                {"is_same", accepted},
+                {"accepts", accepted},
+                {"forward", accepted},
+                {"equal", accepted},
+                {"main", accepted}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 const auto symbolic = [&](const auto &self,
+                                           const SemanticType &type) -> bool {
+                   if (type.kind == SemanticType::TypeParameter &&
+                       type.genericParameterId)
+                     return true;
+                   return std::ranges::any_of(type.arguments,
+                                              [&](const SemanticType &child) {
+                                                return self(self, child);
+                                              });
+                 };
+                 std::size_t comparisons = 0, callers = 0;
+                 for (const auto &fn : hir.functionInstances()) {
+                   if (!fn.source)
+                     continue;
+                   const auto *instance = mir.findFunctionInstance(fn.id);
+                   if (!instance)
+                     throw std::runtime_error("missing identity MIR instance");
+                   if (!std::ranges::any_of(instance->typeArguments,
+                                            [&](const SemanticType &type) {
+                                              return symbolic(symbolic, type);
+                                            }))
+                     continue;
+                   if (fn.source->name().lexeme == "is_same")
+                     ++comparisons;
+                   if (fn.source->name().lexeme == "identities")
+                     ++callers;
+                 }
+                 if (comparisons != 3 || callers != 1)
+                   throw std::runtime_error(
+                       "requires_8 lost its three symbolic "
+                       "comparisons or symbolic caller");
+               });
 }
 
 GTI_UNIT_TEST(region_check_structural_reflected_identity_controls) {
