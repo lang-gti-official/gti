@@ -62,7 +62,19 @@ needsInstruction(const MirConstructorInitializer &initializer) {
          !initializer.generatedDefault || !initializer.arguments.empty();
 }
 
+// For the final, per-instruction check of a contextual store. The sites
+// share a proved pattern, never the actual region numbers of its uses.
+struct StoreSite {
+  Point point;
+  std::vector<Region> positions;
+  std::size_t first;
+  std::size_t end;
+};
+
 struct GeneratedBody {
+  std::map<MirInstructionId, StoreSite> stores;
+  [[nodiscard]] bool verifiesStore(MirInstructionId instruction,
+                                   const InferredRelations &needs) const;
   Problem problem;
   std::map<MirInstructionId, HirFunctionInstanceId> forwardedInvocations;
   std::map<MirInstructionId, RankCallRequest> rankCalls;

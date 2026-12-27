@@ -155,7 +155,9 @@ A forwarding helper used only on these paths can be checked at each
 caller's chosen lifetime pattern. The helper starts with no inferred
 requirements. It must prove each relation or infer it from visible
 argument positions under the ordinary inference rules. The caller is
-then checked again with those requirements for that exact pattern. A helper
+then checked again with those requirements for that exact pattern. Each call
+must supply its own solver edges at the correct instruction and point, with
+the source and destination selected by that call’s lifetime positions. A helper
 shared with an implementation still needs the ordinary fixed point.
 An optional observation records closed lifetime binders on local callable
 values, including repeated positions and bounds, alongside the constructor

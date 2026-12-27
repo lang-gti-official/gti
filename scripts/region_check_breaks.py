@@ -728,8 +728,8 @@ brk('dispatch: trust a mismatched written argument place', CHECK,
     '(BROKEN || *expression->place == *place->key) &&')
 
 brk('dispatch: omit the lifetime requirements of a contextual store', BODY,
-    '      if (found != rankCalls->needs.end())',
-    '      if (!BROKEN && found != rankCalls->needs.end())')
+    '      if (found != rankCalls->needs.end()) {',
+    '      if (!BROKEN && found != rankCalls->needs.end()) {')
 brk('dispatch: force ordinary inference on caller-specific helpers', CHECK,
     '      if (!required.contains(key) || contextualOnly.contains(key))',
     '      if (!required.contains(key) || (!BROKEN && contextualOnly.contains(key)))')
@@ -748,6 +748,14 @@ brk('dispatch: omit the terminal projection witness', BODY,
 brk('dispatch: use one terminal projection for every branch', BODY,
     'unsupported("a duplicate terminal invocation");',
     'unsupported("a duplicate terminal invocation");\n          if (BROKEN && output.forwardedInvocations.size() > 1) output.forwardedInvocations.erase(instruction.id);')
+
+
+brk('dispatch: keep only the first contextual store witness', BODY,
+    'if (!output.stores',
+    'if ((!BROKEN || output.stores.empty()) && !output.stores')
+brk('dispatch: ignore the actual source of a contextual store', CHECK,
+    'edge.longer != positions[longer] ||',
+    '(!BROKEN && edge.longer != positions[longer]) ||')
 
 
 def broken_sources():

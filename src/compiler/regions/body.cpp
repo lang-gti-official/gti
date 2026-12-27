@@ -3367,7 +3367,8 @@ private:
       }
     if (rank && rankCalls && !rankCalls->needs.empty()) {
       const auto found = rankCalls->needs.find({callee, rank->pattern});
-      if (found != rankCalls->needs.end())
+      if (found != rankCalls->needs.end()) {
+        const auto first = output.problem.flows.size();
         for (const auto &[longer, shorter] : found->second) {
           if (longer >= positions.size() ||
               (shorter != staticSlotPosition && shorter >= positions.size())) {
@@ -3379,6 +3380,12 @@ private:
                                              : positions[shorter],
                "a store in the contextual callee");
         }
+        if (!output.stores
+                 .emplace(current, StoreSite{at, positions, first,
+                                             output.problem.flows.size()})
+                 .second)
+          unsupported("duplicate contextual store site");
+      }
     }
     return positions;
   }

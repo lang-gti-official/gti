@@ -2169,3 +2169,40 @@ int main() {
 )fixture",
                                false, false, 1, true, false, 2);
 }
+
+// Identical helper patterns at two sites still need two independent stores.
+// Damage the edge after generation so the checker cannot rely on its producer.
+GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
+  using namespace lang;
+  using namespace lang::regions;
+  GeneratedBody body;
+  const InferredRelations needs{{0, 1}, {1, staticSlotPosition}};
+  body.stores.emplace(7, StoreSite{3, {1, 2}, 0, 2});
+  body.stores.emplace(9, StoreSite{5, {3, 4}, 2, 4});
+  body.problem.flows = {
+      {3, 1, 2}, {3, 2, staticRegion}, {5, 3, 4}, {5, 4, staticRegion}};
+  for (MirInstructionId id : {7u, 7u, 9u, 9u})
+    body.flows.push_back({id, "a store in the contextual callee"});
+  if (!body.verifiesStore(7, needs) || !body.verifiesStore(9, needs) ||
+      body.verifiesStore(8, needs) || body.verifiesStore(9, {{0, 1}}) ||
+      body.verifiesStore(9, {{0, 3}, {1, staticSlotPosition}}))
+    return 1;
+  int failures = 0;
+  const auto damage = [&](auto edit) {
+    auto copy = body;
+    edit(copy);
+    if (!copy.verifiesStore(7, needs) || copy.verifiesStore(9, needs))
+      ++failures;
+  };
+  damage([](auto &b) { b.stores.at(9) = b.stores.at(7); });
+  damage([](auto &b) { b.stores.at(9).positions = {1, 2}; });
+  damage([](auto &b) { b.stores.at(9).first = 5; });
+  damage([](auto &b) { b.problem.flows.pop_back(); });
+  damage([](auto &b) { b.flows.pop_back(); });
+  damage([](auto &b) { b.flows[2].instruction = 7; });
+  damage([](auto &b) { b.flows[2].what = "a store in the callee"; });
+  damage([](auto &b) { b.problem.flows[2].at = 3; });
+  damage([](auto &b) { b.problem.flows[2].longer = 1; });
+  damage([](auto &b) { b.problem.flows[3].shorter = 2; });
+  return failures;
+}

@@ -31,6 +31,32 @@
 #include <sstream>
 
 namespace lang {
+bool regions::GeneratedBody::verifiesStore(
+    MirInstructionId instruction, const InferredRelations &needs) const {
+  const auto site = stores.find(instruction);
+  if (site == stores.end())
+    return false;
+  const auto &[point, positions, first, end] = site->second;
+  if (first > end || end > problem.flows.size() || end > flows.size() ||
+      end - first != needs.size())
+    return false;
+  auto index = first;
+  for (const auto &[longer, shorter] : needs) {
+    if (longer >= positions.size() ||
+        (shorter != staticSlotPosition && shorter >= positions.size()))
+      return false;
+    const auto &edge = problem.flows[index];
+    if (flows[index].instruction != instruction ||
+        flows[index].what != "a store in the contextual callee" ||
+        edge.at != point || edge.longer != positions[longer] ||
+        edge.shorter !=
+            (shorter == staticSlotPosition ? staticRegion : positions[shorter]))
+      return false;
+    ++index;
+  }
+  return true;
+}
+
 namespace {
 
 // The CPU time of this thread, so other work on the machine does not count.
@@ -342,7 +368,7 @@ private:
         if (!op.tombstone && !stages.emplace(op.id, &op).second)
           return false;
     bool witnessed = false;
-    std::size_t terminals = 0;
+    std::size_t terminals = 0, stores = 0;
     for (const auto &block : body->blocks)
       for (const auto &instruction : block.instructions) {
         if (instruction.tombstone)
@@ -417,9 +443,18 @@ private:
         const auto proof = rankProofs.find({callee, call->second.used});
         if (proof == rankProofs.end() || !proof->second)
           return false;
+        // Independently replay the proved relation list against the solver
+        // input. A sibling with the same pattern cannot witness this call.
+        const auto needs = contextualNeeds.find(proof->first);
+        if (needs != contextualNeeds.end()) {
+          if (!generated.verifiesStore(instruction.id, needs->second))
+            return false;
+          ++stores;
+        }
         witnessed = true;
       }
-    if (terminals != generated.forwardedInvocations.size())
+    if (terminals != generated.forwardedInvocations.size() ||
+        stores != generated.stores.size())
       return false;
     if (root)
       return witnessed;
