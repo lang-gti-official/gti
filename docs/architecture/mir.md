@@ -6396,6 +6396,23 @@ suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
 instance's contract against its parameter types instead of its returns, which
 produce `T`, not the task.
 
+For a direct async function or lambda, `describeAsyncTaskContract` derives
+the retained receiver and parameter occurrences from the concrete signature
+and checks the frame result when present. It keeps each reference's access
+mode and distinguishes values that carry dependencies.
+A missing description leaves retention unknown.
+An empty input list means the verifier rule identifies no eligible retained inputs.
+Callers must still check argument binding, the recorded borrow summary,
+frame cleanup and the dependencies of the resumed result separately.
+
+On verified MIR, `observeDirectAsyncRampCall` matches retained inputs to
+the ordered receiver and argument stages of a direct call in one block.
+For a forwarded parameter loan, the runtime place must dereference the
+same input binding as the entry loan. `observeAsyncRampCallFromHir`
+also checks the source places and call plan in the same lowering snapshot.
+An unsupported operand or missing identity leaves the call unproved.
+These queries supply comparison evidence only and grant no borrow permission.
+
 A synchronous function that returns a task has the same form of contract, over
 the inputs its body ties the task to. Once its body is checked, semantics
 records the inputs its returned expressions may reach (`FunctionInfo::taskInputs`,
