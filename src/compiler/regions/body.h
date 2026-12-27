@@ -64,12 +64,18 @@ struct GeneratedBody {
   std::map<Region, std::size_t> positionOf;
   // The result's copies of `static`: what `return` needs is no store.
   std::set<Region> staticResults;
+  // The slot of the result that each of its copies stands for.
+  std::map<Region, std::size_t> resultSlots;
   // LC-5: whether the elements that this `operator*() mut` of a cursor returns
   // are made from what the cursor refers to, and never from the cursor itself.
   bool lends = false;
   // The one relation that the cursor's attribute then excuses: the element has
   // a written lifetime that the `mut` reference to the cursor doesn't outlive.
   std::optional<std::pair<Region, Region>> excused;
+  // The signature's position that each lifetime of a call stands for.
+  std::map<Region, std::size_t> callPositions;
+  // The slot of a call's result that a lifetime of this body receives there.
+  std::map<std::pair<MirInstructionId, Region>, std::size_t> receivedSlots;
 };
 
 // Where control can go after a block; 0 is nowhere.
