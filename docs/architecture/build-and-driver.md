@@ -118,6 +118,16 @@ it can be called. An empty set of requirements must be supplied explicitly.
 An absent row is never an empty contract. This calculation assumes verified
 body inputs. It does not authorize calls or publish saved proofs.
 
+The comparison can derive those inputs from the bodies in one frontend
+inspection. It follows calls and callable conversions through ordinary helpers
+and requires the source definitions used by the proof. A saved relation row
+alone cannot establish which virtual implementations an omitted body used.
+An empty definition still has an entry block. The checker infers each
+implementation's requirements separately, joins them at dispatch targets,
+then checks the affected dependencies again until the requirements stop
+growing. Any withdrawal, unresolved dependency or independent error stops
+the comparison. These requirements stay separate from ordinary inference.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing

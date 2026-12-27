@@ -672,6 +672,20 @@ brk('dispatch: accept proof for a non-body', OVERRIDE,
     '  if (!BROKEN && concrete != verifiedBodies.size())')
 
 
+brk('dispatch: assume an omitted lambda has no dependencies', CHECK,
+    '      pending.push_back(target);',
+    '      if (!(BROKEN && target.first == MirBodyKind::Lambda && !callees.contains(target))) pending.push_back(target);')
+brk('dispatch: trust an omitted helper with unchanged MIR', CHECK,
+    '        !sourceDependency(key) || written(key) ||',
+    '        (!BROKEN && !sourceDependency(key)) || written(key) ||')
+brk('dispatch: treat a hidden C body as a foreign declaration', CHECK,
+    '        if (source && function && source->source && !source->bodyOmitted &&',
+    '        if (source && function && source->source && (BROKEN || !source->bodyOmitted) &&')
+brk('dispatch: stop before nested callers learn the joined obligations', CHECK,
+    '      trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);',
+    '      if (!BROKEN) trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

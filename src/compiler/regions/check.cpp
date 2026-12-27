@@ -132,34 +132,8 @@ public:
   }
 
   RegionCheckReport run() {
-    const std::vector<Key> order = calleesFirst();
-    std::deque<Key> pending(order.begin(), order.end());
-    std::set<Key> queued(order.begin(), order.end());
-    while (!pending.empty()) {
-      const Key key = pending.front();
-      pending.pop_front();
-      queued.erase(key);
-      RegionBodyReport &report = reports[key];
-      const std::size_t before = report.inferred.size();
-      const bool lent = lending.contains(key);
-      check(key, report);
-      const bool binds = bindCallables(key, report);
-      if (binds)
-        check(key, report);
-      if (!binds && report.inferred.size() == before &&
-          lent == lending.contains(key))
-        continue;
-      inferred[key] = report.inferred;
-      for (const Key &caller : callers[key])
-        if (queued.insert(caller).second)
-          pending.push_back(caller);
-    }
-    std::vector<Key> listed = order;
-    checkOverrides(listed);
-    doubtCallers();
-    // Rank contracts are proved against the settled ordinary inference state.
-    // They never feed their substitutions or extra needs back into that state.
-    freezeOrdinaryProofs();
+    std::vector<Key> listed;
+    const auto order = settleOrdinary(listed);
     std::set<Key> ranked;
     for (const Key &key : order)
       if (hasRankCalls(key)) {
@@ -190,7 +164,88 @@ public:
     return result;
   }
 
+  std::optional<DispatchContracts> deriveDispatch();
+
 private:
+  // A stored relation row has no proof of the dispatch inventory its body
+  // used. Even ordinary helpers in this comparison need their dependencies.
+  bool sourceDependency(const Key &key) const {
+    const auto id = key.second;
+    if (key.first == MirBodyKind::Function) {
+      const auto *source = hir.findFunctionInstance(id);
+      const auto *body = program.findFunctionInstance(id);
+      return source && body && source->id == id && body->id == id &&
+             !source->bodyOmitted && source->declaration == body->declaration &&
+             source->owner == body->owner && source->linkage == body->linkage &&
+             source->parameterTypes == body->parameterTypes &&
+             source->returnType == body->returnType &&
+             source->typeArguments == body->typeArguments &&
+             source->valueArguments == body->valueArguments &&
+             body->definitionKind == MirDefinitionKind::Source;
+    }
+    if (key.first == MirBodyKind::Constructor) {
+      const auto *source = hir.findConstructorInstance(id);
+      const auto *body = program.findConstructorInstance(id);
+      return source && body && source->id == id && body->id == id &&
+             !source->bodyOmitted && source->owner == body->owner &&
+             source->generatedDefault == body->generatedDefault &&
+             source->parameterTypes == body->parameterTypes &&
+             source->typeArguments == body->typeArguments &&
+             source->valueArguments == body->valueArguments &&
+             body->definitionKind == MirDefinitionKind::Source;
+    }
+    if (key.first != MirBodyKind::Lambda)
+      return false;
+    const auto *source = hir.findLambda(id);
+    const auto *body = program.findLambda(id);
+    if (!source || !body || !source->source || source->id != id ||
+        body->id != id || source->declaration != body->declaration ||
+        source->type != body->type ||
+        source->parameterTypes != body->parameterTypes ||
+        source->returnType != body->returnType ||
+        source->capability != body->capability ||
+        source->captures.size() != body->captureTypes.size() ||
+        source->captures.size() != body->captureModes.size())
+      return false;
+    for (std::size_t i = 0; i < source->captures.size(); ++i)
+      if (source->captures[i].mode != body->captureModes[i] ||
+          source->captures[i].type != body->captureTypes[i])
+        return false;
+    return true;
+  }
+
+  std::vector<Key> settleOrdinary(std::vector<Key> &listed) {
+    std::vector<Key> order = calleesFirst();
+    std::deque<Key> pending(order.begin(), order.end());
+    std::set<Key> queued(order.begin(), order.end());
+    while (!pending.empty()) {
+      const Key key = pending.front();
+      pending.pop_front();
+      queued.erase(key);
+      RegionBodyReport &report = reports[key];
+      const std::size_t before = report.inferred.size();
+      const bool lent = lending.contains(key);
+      check(key, report);
+      const bool binds = bindCallables(key, report);
+      if (binds)
+        check(key, report);
+      if (!binds && report.inferred.size() == before &&
+          lent == lending.contains(key))
+        continue;
+      inferred[key] = report.inferred;
+      for (const Key &caller : callers[key])
+        if (queued.insert(caller).second)
+          pending.push_back(caller);
+    }
+    listed = order;
+    checkOverrides(listed);
+    doubtCallers();
+    // Rank contracts are proved against the settled ordinary inference state.
+    // They never feed their substitutions or extra needs back into that state.
+    freezeOrdinaryProofs();
+    return order;
+  }
+
   const HirProgram &hir;
   const MirProgram &program;
   RegionSchemeProvider &schemes;
@@ -1132,9 +1187,16 @@ private:
   // be `static`, which its own lifetime must say where it is written.
   void infer(const Key &key, const GeneratedBody &generated,
              const MissingRelation &missing, RegionBodyReport &report) {
+    if (publishes(key))
+      inferRequirement(generated, missing, report.inferred);
+  }
+
+  static void inferRequirement(const GeneratedBody &generated,
+                               const MissingRelation &missing,
+                               InferredRelations &requirements) {
     const auto longer = generated.positionOf.find(missing.longer);
     const auto shorter = generated.positionOf.find(missing.shorter);
-    if (longer == generated.positionOf.end() || !publishes(key))
+    if (longer == generated.positionOf.end())
       return;
     std::pair relation{longer->second, staticSlotPosition};
     if (missing.shorter == staticRegion) {
@@ -1147,9 +1209,8 @@ private:
         return;
       relation.second = shorter->second;
     }
-    if (std::find(report.inferred.begin(), report.inferred.end(), relation) ==
-        report.inferred.end())
-      report.inferred.push_back(relation);
+    if (std::ranges::find(requirements, relation) == requirements.end())
+      requirements.push_back(relation);
   }
 
   // The relations a body can count on if the functions it calls need `needs`,
@@ -1451,7 +1512,161 @@ private:
   }
 };
 
+// A comparison has a separate fixed point. An implementation never sees
+// promises from a sibling as assumptions about its own parameters. Only a
+// call uses the union of requirements for the implementations it may reach.
+std::optional<DispatchContracts> ProgramCheck::deriveDispatch() {
+  std::vector<Key> listed;
+  const auto order = settleOrdinary(listed);
+  if (!uncovered.empty())
+    return std::nullopt;
+
+  DispatchContracts implementations;
+  std::set<Key> affected;
+  std::vector<Key> pending;
+  for (const auto &method : program.functionInstances()) {
+    if (!method.virtualMethod && !method.overrideMethod && !method.pureVirtual)
+      continue;
+    const Key key{MirBodyKind::Function, method.id};
+    affected.insert(key);
+    pending.push_back(key);
+    if (!method.pureVirtual)
+      implementations.try_emplace(method.id);
+  }
+  // Validate inventory before treating a declaration as a dispatch target.
+  auto joined =
+      projectDispatchRequirements(hir, program, types, implementations);
+  if (!joined)
+    return std::nullopt;
+  while (!pending.empty()) {
+    const Key key = pending.back();
+    pending.pop_back();
+    for (const auto &caller : callers[key])
+      if (affected.insert(caller).second)
+        pending.push_back(caller);
+  }
+
+  // Only implementation dependencies need new proofs. Reuse settled ordinary
+  // proofs outside the reverse closure, never a prior contextual judgment.
+  std::set<Key> required, visited;
+  for (const auto &[id, _] : implementations)
+    pending.emplace_back(MirBodyKind::Function, id);
+  while (!pending.empty()) {
+    const Key key = pending.back();
+    pending.pop_back();
+    if (!visited.insert(key).second)
+      continue;
+    const auto *body = findMirBody(program, {key.first, key.second});
+    if (!body || body->blocks.empty() || incomplete.contains(body) ||
+        !sourceDependency(key) || written(key) ||
+        (!dispatched(key) && !publishes(key)))
+      return std::nullopt;
+    // A present empty definition has an entry block but no constraints.
+    // Use the ordinary rule, which includes constructor initializers.
+    if (!hasBody(*body))
+      continue;
+    if (!callees.contains(key))
+      return std::nullopt;
+    if (affected.contains(key))
+      required.insert(key);
+    else if (!rankEligible.contains(key))
+      return std::nullopt;
+    for (const auto &target : callees.at(key)) {
+      if (target.first == MirBodyKind::Function) {
+        if (joined->contains(target.second))
+          continue;
+        const auto *function = program.findFunctionInstance(target.second);
+        const auto *source = hir.findFunctionInstance(target.second);
+        // Omitted definitions also lower to Declaration. Only a real
+        // source-level foreign declaration stands for its own contract.
+        if (source && function && source->source && !source->bodyOmitted &&
+            !source->source->body() && !source->source->runtimeBinding() &&
+            source->id == target.second && function->id == target.second &&
+            source->linkage == LanguageLinkage::C &&
+            function->linkage == LanguageLinkage::C &&
+            source->externalSymbol == function->externalSymbol &&
+            source->parameterTypes == function->parameterTypes &&
+            source->returnType == function->returnType &&
+            source->declaration == function->declaration &&
+            function->definitionKind == MirDefinitionKind::Declaration)
+          continue;
+      }
+      pending.push_back(target);
+    }
+  }
+  InferredTable trial;
+  std::set<Key> lends;
+  for (const Key &key : visited) {
+    if (!affected.contains(key) && rankEligible.contains(key)) {
+      trial.emplace(key, rankNeeds.at(key));
+      if (lending.contains(key))
+        lends.insert(key);
+    } else {
+      trial.try_emplace(key);
+    }
+  }
+  for (const auto &[id, row] : *joined)
+    trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);
+
+  // Every changing round adds an ordered pair to a finite signature.
+  // Re-solve every contributor against the final table. A withdrawal or
+  // an unaccounted dependency makes the entire comparison unavailable.
+  for (;;) {
+    bool changed = false;
+    for (const Key &key : order) {
+      if (!required.contains(key))
+        continue;
+      const auto generated =
+          generateBody(hir, program, types, {key.first, key.second}, trial,
+                       lends, sourceBody(key), writesOf(key));
+      if (!generated.signature || generated.problem.blocks.empty() ||
+          !generated.unsupported.empty() || !generated.missingNeeds.empty() ||
+          !generated.withoutNeeds.empty())
+        return std::nullopt;
+      const auto solution = solve(generated.problem);
+      if (!solution.conflicts.empty() ||
+          verifySolution(generated.problem, solution))
+        return std::nullopt;
+      InferredRelations needs;
+      for (const auto &missing : solution.missing) {
+        if (dispatched(key) && (!isArgument(generated, missing.longer) ||
+                                (missing.shorter != staticRegion &&
+                                 !isArgument(generated, missing.shorter))))
+          continue;
+        inferRequirement(generated, missing, needs);
+      }
+      const auto proven = closure(generated, needs);
+      for (const auto &missing : solution.missing)
+        if (!proven.contains({missing.longer, missing.shorter}))
+          return std::nullopt;
+      std::ranges::sort(needs);
+      auto &old =
+          dispatched(key) ? implementations.at(key.second) : trial.at(key);
+      if (old != needs) {
+        if (!std::ranges::includes(needs, old))
+          return std::nullopt;
+        old = std::move(needs);
+        changed = true;
+      }
+    }
+    if (!changed)
+      return joined;
+    joined = projectDispatchRequirements(hir, program, types, implementations);
+    if (!joined)
+      return std::nullopt;
+    for (const auto &[id, row] : *joined)
+      trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);
+  }
+}
+
 } // namespace
+
+std::optional<regions::DispatchContracts>
+regions::deriveDispatchRequirements(const HirProgram &hir,
+                                    const MirProgram &program,
+                                    RegionSchemeProvider &schemes) {
+  return ProgramCheck(hir, program, schemes, false).deriveDispatch();
+}
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
                                RegionSchemeProvider &schemes, bool digests) {

@@ -68,6 +68,13 @@ compareOverride(const MirProgram &program, TypeTable &types,
     const HirProgram &hir, const MirProgram &program, TypeTable &types,
     const DispatchContracts &verifiedBodies);
 
+// Given matching HIR, MIR and schemes from one frontend inspection, derive
+// implementation requirements from a complete source dependency closure.
+// Comparison only. The map neither authorizes calls nor replaces a saved row.
+[[nodiscard]] std::optional<DispatchContracts>
+deriveDispatchRequirements(const HirProgram &hir, const MirProgram &program,
+                           RegionSchemeProvider &schemes);
+
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`
 // count on. Nobody calls it with more than that says.

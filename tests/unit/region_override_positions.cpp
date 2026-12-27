@@ -1063,3 +1063,281 @@ int main() { Left left{}; Right right{}; Passive passive{}; int value=1;
           "one verified generic hierarchy fixture");
   return static_cast<int>(failures);
 }
+
+namespace {
+int checkDerivedErased(const std::string &source,
+    const lang::regions::InferredRelations &expected, bool unresolved,
+    bool removeLambda, unsigned families=1, bool checkHelper=false) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures=0, inspected=0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << why << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &d) { return d.code == "GTI-S2017"; };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++inspected;
+    const auto addresses = enumerateMirBodyAddresses(mir);
+    std::vector<std::optional<RegionRelations>> before;
+    for (const auto address : addresses) {
+      const auto *row = mir.regionRelations(address);
+      before.push_back(row ? std::optional<RegionRelations>(*row)
+                           : std::nullopt);
+    }
+    const auto unchanged = [&] {
+      for (std::size_t i = 0; i < addresses.size(); ++i) {
+        const auto *row = mir.regionRelations(addresses[i]);
+        require((row ? std::optional<RegionRelations>(*row) : std::nullopt) ==
+                    before[i],
+                "derivation must neither publish nor modify any MIR row");
+      }
+    };
+    const auto cold = deriveDispatchRequirements(hir, mir, schemes);
+    unchanged();
+    const auto warm = deriveDispatchRequirements(hir, mir, schemes);
+    unchanged();
+    require(cold == warm, "cold and provider-warm derivation agree");
+    if (unresolved) {
+      require(!cold && !warm, "captured receiver binder remains unproved");
+      return;
+    }
+    require(cold.has_value(), "complete ordinary erased derivation exists");
+    if (!cold)
+      return;
+    unsigned concrete = 0, pure = 0;
+    for (const auto &method : hir.functionInstances()) {
+      if (!method.source || method.source->name().lexeme != "invoke")
+        continue;
+      const auto *actual = mir.findFunctionInstance(method.id);
+      if (!actual || !actual->virtualMethod)
+        continue;
+      actual->pureVirtual ? ++pure : ++concrete;
+      const auto found = cold->find(actual->id);
+      require(found != cold->end() && !found->second.empty() &&
+                  found->second == expected,
+              "each concrete and pure invoke has the exact zero-based needs");
+    }
+    require(concrete == families && pure == families,
+            "checked real concrete and pure invoke rows");
+    if (removeLambda && families == 1) {
+      auto omitted = hir;
+      unsigned foreign = 0;
+      for (const auto &instance : omitted.functionInstances())
+        if (instance.source && instance.source->name().lexeme == "free" &&
+            instance.linkage == LanguageLinkage::C) {
+          ++foreign;
+          const_cast<HirFunctionInstance &>(instance).bodyOmitted = true;
+        }
+      require(foreign == 1, "one transitive foreign declaration");
+      require(!deriveDispatchRequirements(omitted, mir, schemes),
+              "a hidden C definition cannot stand for a foreign declaration");
+    }
+    if (checkHelper) {
+      unsigned helpers = 0;
+      for (const auto &instance : hir.functionInstances()) {
+        if (!instance.source || instance.source->name().lexeme != "relay")
+          continue;
+        ++helpers;
+        auto incomplete = hir;
+        auto *origin = const_cast<HirFunctionInstance *>(
+            incomplete.findFunctionInstance(instance.id));
+        origin->bodyOmitted = true;
+        require(
+            !deriveDispatchRequirements(incomplete, mir, schemes),
+            "a MIR helper whose source body was omitted is not a certificate");
+        auto missing = mir;
+        auto *helper = const_cast<MirFunctionInstance *>(
+            missing.findFunctionInstance(instance.id));
+        if (!helper) {
+          require(false, "helper exists");
+          continue;
+        }
+        TypeTable types(missing, schemes);
+        const auto *shape = types.signature(
+            {SchemeOwner::Kind::Function, helper->declaration},
+            MirBodyKind::Function, helper->id, nullptr, helper->typeArguments,
+            helper->parameterTypes, &helper->returnType);
+        require(shape != nullptr, "ordinary helper signature");
+        if (!shape)
+          continue;
+        helper->body.blocks.clear();
+        helper->definitionKind = MirDefinitionKind::Declaration;
+        const MirBodyAddress address{MirBodyKind::Function, helper->id};
+        missing.recordRegionRelations(
+            address, determinedRegionRelations(numbering(*shape), {}));
+        require(regionRelationsForCall(missing.regionRelations(address),
+                                       numbering(*shape),
+                                       shape->unwritten.size())
+                    .has_value(),
+                "ordinary helper row is compatible");
+        require(
+            !deriveDispatchRequirements(hir, missing, schemes),
+            "ordinary helper's stored row cannot hide missing dependencies");
+        unchanged();
+      }
+      require(helpers == 1, "one transitive helper");
+    }
+    if (removeLambda) {
+      unsigned removed = 0;
+      for (const auto &lambda : mir.lambdaInstances()) {
+        if (lambda.parameterTypes.size() != 2 || !lambda.captureTypes.empty())
+          continue;
+        auto missing = mir;
+        auto *target =
+            const_cast<MirLambdaInstance *>(missing.findLambda(lambda.id));
+        target->body.blocks.clear();
+        ++removed;
+        require(!deriveDispatchRequirements(hir, missing, schemes),
+                "missing reachable lambda cannot certify dispatch");
+        TypeTable types(missing, schemes);
+        const auto *shape = types.signature(*target);
+        require(shape != nullptr, "omitted lambda has a real signature");
+        if (!shape)
+          continue;
+        const MirBodyAddress address{MirBodyKind::Lambda, lambda.id};
+        missing.recordRegionRelations(
+            address, determinedRegionRelations(numbering(*shape), {}));
+        require(regionRelationsForCall(missing.regionRelations(address),
+                                       numbering(*shape),
+                                       shape->unwritten.size())
+                    .has_value(),
+                "control has a compatible stored row");
+        require(!deriveDispatchRequirements(hir, missing, schemes),
+                "numbering alone cannot attest to an omitted lambda's "
+                "dependencies");
+        unchanged();
+      }
+      require(removed == families, "omit each reachable lambda separately");
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "derive-erased-dispatch.gti", source,
+      {root / "prelude.gti"}, {}, {root});
+  // The ordinary checker refuses each erased call. Inspect its separate
+  // diagnostic lowering without accepting or executing the program.
+  require(inspected == 1, "one diagnostic MIR inspection");
+  unsigned errors = 0;
+  for (const auto &d : result.diagnostics)
+    if (d.severity == DiagnosticSeverity::Error) {
+      ++errors;
+      if (d.code != "GTI-S2017")
+        std::cerr << d.code << " " << d.message << '\n';
+      require(d.code == "GTI-S2017", "only original erased-call refusals");
+    }
+  require(errors == (unresolved ? 2u : families),
+          "retain every ordinary refusal");
+  return static_cast<int>(failures);
+}
+} // namespace
+
+GTI_UNIT_TEST(region_check_derive_erased_swap_requirements) {
+  return checkDerivedErased(R"fixture(
+// #1092: The owner outlives both lists.
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}
+)fixture",
+                            {{2, 4}, {4, 2}}, false, true);
+}
+
+GTI_UNIT_TEST(region_check_derive_erased_push_requirements) {
+  return checkDerivedErased(R"fixture(
+// #1092: The owner outlives both lists.
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+void relay(mut List& a,mut List& b) { a.push_back(b[0u64]); }
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { relay(a,b); unsafe { free(nullptr); } }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}
+)fixture",
+                            {{4, 2}}, false, false, 1, true);
+}
+
+GTI_UNIT_TEST(region_check_derive_nested_dispatch_requirements) {
+  return checkDerivedErased(R"fixture(
+// Two distinct erased signatures. The outer obligation needs the inner join.
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { mut std::move_only_function<int(mut List&,mut List&) mut> inner{
+            [](mut List& x,mut List& y)->int {
+              x.push_back(y[0u64]); unsafe { free(nullptr); } return 1;
+            }};
+        int done = inner(a,b); }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}
+)fixture",
+                            {{4, 2}}, false, true, 2);
+}
+
+GTI_UNIT_TEST(region_check_derive_erased_captured_requirements) {
+  return checkDerivedErased(R"fixture(
+// #1092: The owner outlives both lists.
+import std.functional;
+import std.string;
+import std.utility;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  std::function<int(mut List&, mut List&)> first{[](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }};
+  mut std::move_only_function<int(mut List&, mut List&) mut> call{[first = std::move(first)](mut List& a, mut List& b) -> int { return first(a, b); }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    int done = call(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}
+)fixture",
+                            {}, true, false);
+}
