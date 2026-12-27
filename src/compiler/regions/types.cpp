@@ -1638,7 +1638,11 @@ TypeTable::interfaceRelations(std::size_t instance) {
       {SchemeOwner::Kind::Function, method->declaration}, MirBodyKind::Function,
       instance, &owner->type, method->typeArguments, method->parameterTypes,
       &method->returnType);
-  if (!scheme || !shape || !shape->interfaceOriginsComplete ||
+  // A diagnostic can accompany a populated shape. The cache replays it
+  // on every lookup, even when there is no consumer recording reports.
+  const BodyKey body{MirBodyKind::Function, instance};
+  if (signatureFailures.contains({body, bindsCallables(body.first, instance)}) ||
+      !scheme || !shape || !shape->interfaceOriginsComplete ||
       shape->interfaceDeclaration != owner->type.classId ||
       shape->interfaceLanes.size() != scheme->typeParameters.size())
     return std::nullopt;
@@ -1693,7 +1697,8 @@ TypeTable::interfaceRelations(std::size_t instance) {
   const auto collect = [&](const Typed &value, Place place,
                            std::size_t parameter) {
     const auto &slots = layout(value.type);
-    if (slots.count != value.regions.size())
+    if (layoutFailures.contains(value.type) ||
+        slots.count != value.regions.size())
       return false;
     for (std::size_t i = 0; i < value.regions.size(); ++i) {
       const Region position = value.regions[i];

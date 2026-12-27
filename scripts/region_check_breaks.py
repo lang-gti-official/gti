@@ -594,6 +594,11 @@ brk('interface: later pack arguments cannot flow to the result', TYPES,
     '        if (!BROKEN || parameter == 0) inputs.insert(position - 1);')
 
 
+brk('interface: a failed lookup supplies a populated signature', TYPES,
+    '  if (signatureFailures.contains({body, bindsCallables(body.first, instance)}) ||',
+    '  if ((!BROKEN && signatureFailures.contains({body, bindsCallables(body.first, instance)})) ||')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

@@ -31,6 +31,66 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     ++hooks;
+    // Force a reported defect that still leaves a populated signature.
+    class MixedBinder final : public RegionSchemeProvider {
+    public:
+      MixedBinder(RegionSchemeProvider &provider, SchemeOwner method)
+          : from(provider) {
+        auto scheme = from.regionScheme(method);
+        const auto bound = static_cast<SchemeRegion>(scheme.regions.size());
+        scheme.regions.push_back({.kind = SchemeRegionKind::Bound, .name = {}});
+        scheme.declared.push_back({bound, staticSchemeRegion});
+        changed.emplace(method.id, std::move(scheme));
+      }
+      PersistentInstanceIdentities
+      instanceIdentities(const HirProgram &program) const override {
+        return from.instanceIdentities(program);
+      }
+      const RegionScheme &regionScheme(const SchemeOwner &owner) override {
+        const auto found = changed.find(owner.id);
+        return owner.kind == SchemeOwner::Kind::Function &&
+                       found != changed.end()
+                   ? found->second
+                   : from.regionScheme(owner);
+      }
+      RegionTypes
+      substituteRegionTypes(const std::vector<RegionType> &types,
+                            const RegionSubstitution &substitution,
+                            const std::unordered_set<SchemeRegion> &repeated,
+                            const RegionSource &fresh) override {
+        return from.substituteRegionTypes(types, substitution, repeated, fresh);
+      }
+      RegionTypes freshRegionType(const SemanticType &type,
+                                  const RegionSource &fresh) override {
+        return from.freshRegionType(type, fresh);
+      }
+      const RegionScheme &lambdaScheme(const SemanticType &type) override {
+        return from.lambdaScheme(type);
+      }
+      RegionTypes writtenLocalType(const SchemeOwner &body,
+                                   const VariableDecl &local,
+                                   const RegionSource &fresh) override {
+        return from.writtenLocalType(body, local, fresh);
+      }
+      WrittenRegions writtenRegions(const SchemeOwner &body,
+                                    const Expr &expression,
+                                    const RegionSource &fresh) override {
+        return from.writtenRegions(body, expression, fresh);
+      }
+
+      std::vector<SchemeOwner>
+      intrinsicDeclarations(IntrinsicKind kind) override {
+        return from.intrinsicDeclarations(kind);
+      }
+
+      std::vector<const Stmt *> declarations() override {
+        return from.declarations();
+      }
+
+    private:
+      std::map<std::size_t, RegionScheme> changed;
+      RegionSchemeProvider &from;
+    };
     TypeTable types(mir, schemes);
     std::vector<std::string> unavailable;
     types.setReport(
@@ -158,6 +218,30 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
       for (std::size_t lane = 0; lane < lanes; ++lane)
         expected.push_back({Place::Parameter, 1, lane, lane,
                             shape->parameters[1].regions[lane]});
+      const SchemeOwner declaration{SchemeOwner::Kind::Function,
+                                    function->declaration};
+      MixedBinder broken(schemes, declaration);
+      TypeTable partial(mir, broken);
+      std::vector<std::string> reported;
+      partial.setReport(
+          [&](std::string reason) { reported.push_back(std::move(reason)); });
+      const auto cold = partial.interfaceRelations(function->id);
+      require(!reported.empty() && !cold,
+              "failed signature cannot give cold relations");
+      reported.clear();
+      const auto *damaged =
+          partial.signature(declaration, MirBodyKind::Function, function->id,
+                            &owner->type, function->typeArguments,
+                            function->parameterTypes, &function->returnType);
+      require(damaged && damaged->interfaceOriginsComplete &&
+                  reported.size() == 1 &&
+                  reported.front().find("a relation between a lifetime") !=
+                      std::string::npos,
+              "damaged signature remains populated with a binder diagnostic");
+      reported.clear();
+      const auto warm = partial.interfaceRelations(function->id);
+      require(reported.size() == 1 && !warm,
+              "cached failure cannot give warm relations");
       InferredRelations relations;
       if (lanes == 2) {
         const auto a = shape->parameters[1].regions[0] - 1;
