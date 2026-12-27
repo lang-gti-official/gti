@@ -6,6 +6,7 @@
 // grow and a signature has finitely many slots, so this ends at the least
 // fixed point.
 
+#include "../mir_verification_support.h"
 #include "body.h"
 #include "override.h"
 #include "written.h"
@@ -127,6 +128,7 @@ public:
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
+    uncovered = uncoveredDispatch();
   }
 
   RegionCheckReport run() {
@@ -370,6 +372,102 @@ private:
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
+
+  std::set<Key> uncovered;
+  // Empty source definitions are valid. An omitted concrete method is a
+  // different case: neither its declaration nor a package storage summary
+  // proves the override's lifetime obligations. Keep the exact root instance
+  // and walk the dynamic owner's bases for calls through intermediate methods.
+  std::set<Key> uncoveredDispatch() const {
+    std::set<Key> missing;
+    const auto omit = [&](HirFunctionInstanceId id) {
+      missing.emplace(MirBodyKind::Function, id);
+    };
+    const auto available = [&](HirFunctionInstanceId id) {
+      const auto *method = program.findFunctionInstance(id);
+      const auto *source = hir.findFunctionInstance(id);
+      return method && source && method->id == id && source->id == id &&
+             !source->bodyOmitted && method->owner == source->owner &&
+             method->declaration == source->declaration &&
+             method->pureVirtual == source->pureVirtual &&
+             method->virtualRoots == source->virtualRoots &&
+             (method->pureVirtual ||
+              (method->definitionKind == MirDefinitionKind::Source &&
+               !method->body.blocks.empty() &&
+               !incomplete.contains(&method->body)));
+    };
+    const auto members = mir_detail::indexVirtualMembers(program);
+    std::unordered_map<HirClassInstanceId, const HirClassInstance *> sources;
+    std::unordered_map<HirClassInstanceId, std::vector<HirFunctionInstanceId>>
+        declared;
+    for (const auto &method : hir.functionInstances())
+      if (method.virtualMethod || method.overrideMethod) {
+        if (method.owner)
+          declared[*method.owner].push_back(method.id);
+        if (!available(method.id))
+          omit(method.id);
+      }
+    for (const auto &source : hir.classInstances())
+      if (!source.virtualDispatch.empty() || !source.bases.empty() ||
+          declared.contains(source.id))
+        sources.emplace(source.id, &source);
+
+    // On inconsistent inspection input neither hierarchy alone suffices.
+    // For a broken inventory even the missing root may be unknown.
+    const auto doubt = [&](HirClassInstanceId owner,
+                           std::optional<HirFunctionInstanceId> root) {
+      std::set<HirClassInstanceId> seen;
+      std::vector<HirClassInstanceId> pending{owner};
+      const auto visit = [&](const auto &base) {
+        for (const auto &selection : base.virtualDispatch)
+          if (!root || selection.root == *root) {
+            omit(selection.root);
+            omit(selection.target);
+          }
+        for (const auto &parent : base.bases)
+          pending.push_back(parent.instance);
+      };
+      while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        if (!seen.insert(id).second)
+          continue;
+        if (!root) {
+          if (const auto it = members.find(id); it != members.end())
+            for (const auto *method : it->second)
+              omit(method->id);
+          if (const auto it = declared.find(id); it != declared.end())
+            for (const auto method : it->second)
+              omit(method);
+        }
+        if (const auto *base = program.findClassInstance(id))
+          visit(*base);
+        if (const auto it = sources.find(id); it != sources.end())
+          visit(*it->second);
+      }
+    };
+    for (const auto &owner : program.classInstances()) {
+      const auto it = sources.find(owner.id);
+      if (it == sources.end() && owner.virtualDispatch.empty() &&
+          owner.bases.empty() && !members.contains(owner.id))
+        continue;
+      MirVerificationResult checked;
+      mir_detail::verifyDispatch(program, members, owner, checked);
+      if (it == sources.end() || !checked.errors.empty() ||
+          owner.bases != it->second->bases ||
+          owner.virtualDispatch != it->second->virtualDispatch) {
+        doubt(owner.id, std::nullopt);
+        continue;
+      }
+      for (const auto &row : owner.virtualDispatch)
+        if (!available(row.root) || !available(row.target))
+          doubt(owner.id, row.root);
+    }
+    for (const auto &[id, source] : sources)
+      if (!program.findClassInstance(id))
+        doubt(id, std::nullopt);
+    return missing;
+  }
 
   // A signature leaves relations between its unwritten lifetimes to its body.
   // Those of an unsupported body are not known, so a caller without errors is
@@ -884,6 +982,12 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    if (!uncovered.empty() &&
+        std::ranges::any_of(callees.at(key), [&](const Key &callee) {
+          return uncovered.contains(callee);
+        }))
+      ++report
+            .unsupported["virtual dispatch without a verified implementation"];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {

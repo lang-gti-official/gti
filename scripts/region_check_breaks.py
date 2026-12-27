@@ -562,6 +562,14 @@ brk('override: invalid receiver positions count as proved', OVERRIDE,
     '      return BROKEN ? void() : fail(\n          "an override without ordinary receiver and relation positions");')
 
 
+brk('dispatch: trust an omitted concrete target', CHECKED,
+    '        if (!available(row.root) || !available(row.target))',
+    '        if (!available(row.root) || (!BROKEN && !available(row.target)))')
+brk('dispatch: trust an incomplete target inventory', CHECKED,
+    '        doubt(owner.id, std::nullopt);',
+    '        if (!BROKEN) doubt(owner.id, std::nullopt);')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

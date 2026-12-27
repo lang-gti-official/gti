@@ -221,3 +221,90 @@ int main() { Impl value{}; return send(value); }
   require(hooks == 1 && compared == 1, "one actual inherited method compared");
   return static_cast<int>(failures);
 }
+
+// A concrete implementation hidden behind a declaration needs body evidence.
+GTI_UNIT_TEST(region_check_override_omitted_target) {
+  using namespace lang;
+  unsigned failures = 0, targets = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    const auto expect = [&](const HirProgram &source, const MirProgram &program,
+                            RegionVerdict expected) {
+      const auto report = checkRegions(source, program, schemes);
+      unsigned found = 0;
+      for (const auto &body : report.bodies) {
+        if (body.name != "send" && body.name != "middle" &&
+            body.name != "sibling")
+          continue;
+        ++found;
+        const auto want =
+            body.name == "sibling" ? RegionVerdict::Accepted : expected;
+        if (body.verdict != want || body.verification ||
+            (want == RegionVerdict::Unsupported &&
+             !body.unsupported.contains(
+                 "virtual dispatch without a verified implementation"))) {
+          std::cerr << body.name << " unexpected dispatch verdict "
+                    << int(body.verdict) << " expected " << int(want) << '\n';
+          ++failures;
+        }
+      }
+      if (found != 3) {
+        std::cerr << "expected three callers, got " << found << '\n';
+        ++failures;
+      }
+    };
+    expect(hir, mir, RegionVerdict::Accepted);
+    for (const auto &instance : hir.classInstances()) {
+      if (!instance.source || instance.source->name().lexeme != "Leaf")
+        continue;
+      for (const auto &row : instance.virtualDispatch) {
+        ++targets;
+        auto other = mir;
+        auto *target = const_cast<MirFunctionInstance *>(
+            other.findFunctionInstance(row.target));
+        target->body = {};
+        target->definitionKind = MirDefinitionKind::Declaration;
+        expect(hir, other, RegionVerdict::Unsupported);
+
+        auto omitted = hir;
+        auto *source = const_cast<HirFunctionInstance *>(
+            omitted.findFunctionInstance(row.target));
+        source->bodyOmitted = true;
+        expect(omitted, mir, RegionVerdict::Unsupported);
+
+        auto partial = mir;
+        auto *owner = const_cast<MirClassInstance *>(
+            partial.findClassInstance(instance.id));
+        owner->virtualDispatch.clear();
+        owner->bases.clear();
+        expect(hir, partial, RegionVerdict::Unsupported);
+
+        auto lost = hir;
+        for (auto &item :
+             const_cast<std::vector<HirClassInstance> &>(lost.classInstances()))
+          if (item.id == instance.id)
+            item.virtualDispatch.clear();
+        expect(lost, mir, RegionVerdict::Unsupported);
+        owner->bases = instance.bases;
+        expect(lost, partial, RegionVerdict::Unsupported);
+      }
+    }
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "override-omitted-target.gti",
+      R"(
+interface Base { int get(int& value); };
+struct Impl : public Base { Impl() = default; int get(int& value) override { return value; } };
+struct Leaf : public Impl { Leaf() = default; int get(int& value) override { return value + 1; } };
+struct Other : public Base { Other() = default; int get(int& value) override { return value; } };
+int send(Base& value, int& x) { return value.get(x); }
+int middle(Impl& value, int& x) { return value.get(x); }
+int sibling(Other& value, int& x) { return value.get(x); }
+int main() { Leaf value{}; Other other{}; int x = 2; return send(value, x) + middle(value, x) + sibling(other, x); }
+)");
+  for (const auto &d : result.diagnostics)
+    if (d.severity == DiagnosticSeverity::Error)
+      ++failures;
+  return static_cast<int>(failures + (targets != 1));
+}

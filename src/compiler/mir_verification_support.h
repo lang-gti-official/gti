@@ -11,6 +11,17 @@
 
 namespace lang::mir_detail {
 
+// The comparison checker also runs on inspection MIR, before whole-program
+// verification. Both consumers need the same concrete dispatch inventory.
+using VirtualMembers =
+    std::unordered_map<HirClassInstanceId,
+                       std::vector<const MirFunctionInstance *>>;
+VirtualMembers indexVirtualMembers(const MirProgram &program);
+void verifyDispatch(const MirProgram &program,
+                    const VirtualMembers &virtualMembers,
+                    const MirClassInstance &instance,
+                    MirVerificationResult &result);
+
 // Consume an exact cached proof, or verify the original input in full on a
 // miss. Retire the thread's old snapshots before optimization allocates its
 // mutable working copy. The caller keeps the actual input as source authority.

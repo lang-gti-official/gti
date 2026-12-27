@@ -69,6 +69,13 @@ inherited method unchecked. The ordinary comparison reports unsupported
 when receiver storage requires a quantified binder. It cannot use that
 binder as a numbered lifetime or assume that the receiver outlives it.
 
+A virtual call needs evidence for its concrete implementations. The comparison
+checker follows the instantiated dispatch root through each implementation's
+base classes, including intermediate overrides. A declaration alone suffices
+for a pure virtual method. An omitted implementation or a difference between
+HIR and MIR dispatch tables leaves affected calls unsupported. A package's
+storage summary alone cannot establish this proof.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
