@@ -8320,11 +8320,9 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     // outlived by what the initializer supplies for it.
     const auto beforeBinding = diagnostics.size();
     validateBoundRegions(stmt);
-    writtenRegions.failedBinding =
-        std::any_of(diagnostics.begin() + beforeBinding, diagnostics.end(),
-                    [](const auto &diagnostic) {
-                      return diagnostic.code == "GTI-S2127";
-                    });
+    writtenRegions.failedBinding = std::any_of(
+        diagnostics.begin() + beforeBinding, diagnostics.end(),
+        [](const auto &diagnostic) { return diagnostic.code == "GTI-S2127"; });
   }
 
   const ExpressionInfo *initializerInfo =
