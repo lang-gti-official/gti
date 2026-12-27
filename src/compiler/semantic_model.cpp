@@ -2432,6 +2432,7 @@ void SemanticModel::clear() {
   foreignStorage_.clear();
   analyzedFunctionBodies.clear();
   preambleRecoveryLocals.clear();
+  projectedStores_.rows.clear();
   expressions.clear();
   statementFullExpressions.clear();
   constructorFullExpressions.clear();

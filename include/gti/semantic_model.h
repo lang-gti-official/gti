@@ -2766,8 +2766,34 @@ struct SemanticSourceDebugModelTables {
   std::vector<SemanticSourceDebugBody> bodies;
 };
 
+// Private comparison evidence for one freshly analyzed assignment. These are
+// exact source places, not a borrow permission, a region scheme, or a durable
+// HIR/MIR contract. Canonical region mapping is a separate post-analysis
+// inspection through the actual RegionSchemeProvider.
+struct ProjectedStorePlace {
+  // The receiver would be zero. This first collector requires a parameter.
+  std::size_t parameter = 0;
+  std::vector<const VariableDecl *> fields;
+  std::vector<SemanticType> fieldOwners;
+  SemanticType type = SemanticType::Unknown;
+};
+// Descriptive even for a rejected operation; never an acceptance proof.
+struct ProjectedStoreObservation {
+  const FunctionDecl *owner = nullptr;
+  const Expr *assignment = nullptr;
+  const Expr *value = nullptr;
+  ProjectedStorePlace destination;
+  std::optional<ProjectedStorePlace> source;
+};
+
 class SemanticModel {
 public:
+  // Own observations only: never inherit a base model's evidence for an AST
+  // reused in another instance. Not serialized or consumed for acceptance.
+  [[nodiscard]] const auto &projectedStoreObservations() const {
+    return projectedStores_.rows;
+  }
+
   // General constant layout queries describe native GTI storage. Preserve
   // this requirement even when constant evaluation erases the expression.
   [[nodiscard]] bool requiresNativeObjectLayout() const {
@@ -3762,6 +3788,20 @@ private:
     }
   };
 
+  // Only the visitor that observed an assignment owns its AST evidence.
+  // Worker copies and preamble copies must start with no observations.
+  struct RequestStores {
+    std::unordered_map<const Expr *, ProjectedStoreObservation> rows;
+    RequestStores() = default;
+    RequestStores(const RequestStores &) {}
+    RequestStores &operator=(const RequestStores &other) {
+      if (this != &other)
+        rows.clear();
+      return *this;
+    }
+    RequestStores(RequestStores &&) = default;
+    RequestStores &operator=(RequestStores &&) = default;
+  } projectedStores_;
   ExpressionFacts<ExpressionInfo> expressions;
   std::unordered_map<const Stmt *, std::vector<SemanticFullExpression>>
       statementFullExpressions;

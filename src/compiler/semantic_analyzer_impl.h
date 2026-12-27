@@ -394,6 +394,11 @@ public:
   bool reuseConstantEvaluations = true;
   // Whether specializedLambdaCalls is filled.
   bool recordsLambdaSchemes = false;
+  bool recordsProjectedStores = false;
+  void setProjectedStoreRecording(bool record) {
+    recordsProjectedStores = record;
+    semanticModel.projectedStores_.rows.clear();
+  }
   // Workers share the request's StagedConstantResults, which carries it.
   std::shared_ptr<HirConstantInstances> constantInstances;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const {
@@ -3872,6 +3877,8 @@ private:
   // A written region a value holds must outlive the written region of the
   // place it flows into: a constructor, method or function parameter, a
   // field it is assigned to, a declared local or the result (GTI-S2127).
+  // Passive comparison data only; a mismatch/unknown never becomes permission.
+  void observeProjectedStore(const Expr &expression);
   void validateWrittenRegionFlow(const Expr &expression);
   void validateWrittenDeclarationRegions(const VariableDecl &declaration);
   void validateWrittenReturnRegions(const ExprPtr &value);

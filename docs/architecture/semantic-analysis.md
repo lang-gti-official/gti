@@ -4496,6 +4496,15 @@ a `this`-region result, lives in the carrier's own storage: the reference's
 region for a carrier reference (GTI-S2127 unless it outlives the result),
 and, for a by-value parameter, storage that MIR reports escaping.
 
+For checker comparisons, `FrontendOptions::recordProjectedStores` records
+direct assignments through mutable reference parameters in free functions.
+`mapProjectedStoreRegions` follows each resolved field declaration from its
+parameter through the current analysis's region schemes. This distinguishes
+siblings even when they have the same erased type. An absent observation or
+an unresolved source leaves the mapping unknown. The observations belong to
+one semantic snapshot. They neither discharge a lifetime obligation nor
+replace the conservative whole-parameter retention contract used by callers.
+
 A function may return a fresh value that holds one of its by-value text
 formals in a direct text field. Its `publishedTextFields` lists
 each such (formal, field) relay; it is a callee fact, not a return-borrow
