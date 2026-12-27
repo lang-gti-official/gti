@@ -595,7 +595,7 @@ brk('interface: later pack arguments cannot flow to the result', TYPES,
 
 
 brk('interface: a failed lookup supplies a populated signature', TYPES,
-    '  if (signatureFailures.contains({body, bindsCallables(body.first, instance)}) ||',
+    '  if (signatureFailures.contains(\n          {body, bindsCallables(body.first, instance)}) ||',
     '  if ((!BROKEN && signatureFailures.contains({body, bindsCallables(body.first, instance)})) ||')
 
 

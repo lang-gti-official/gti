@@ -59,15 +59,17 @@ compareOverride(const MirProgram &program, TypeTable &types,
 // Derive the additional obligations visible at each inherited method for a
 // single implementation. The caller must supply a verified body contract.
 // This neither establishes completeness of dispatch nor changes a declaration.
-[[nodiscard]] std::optional<DispatchContracts> projectOverrideRequirements(
-    const MirProgram &program, TypeTable &types,
-    const MirFunctionInstance &function, const InferredRelations &required);
+[[nodiscard]] std::optional<DispatchContracts>
+projectOverrideRequirements(const MirProgram &program, TypeTable &types,
+                            const MirFunctionInstance &function,
+                            const InferredRelations &required);
 
 // Join verified concrete requirements across a complete inspection program.
 // Comparison only. No result permits a missing implementation proof.
-[[nodiscard]] std::optional<DispatchContracts> projectDispatchRequirements(
-    const HirProgram &hir, const MirProgram &program, TypeTable &types,
-    const DispatchContracts &verifiedBodies);
+[[nodiscard]] std::optional<DispatchContracts>
+projectDispatchRequirements(const HirProgram &hir, const MirProgram &program,
+                            TypeTable &types,
+                            const DispatchContracts &verifiedBodies);
 
 // Given matching HIR, MIR and schemes from one frontend inspection, derive
 // implementation requirements from a complete source dependency closure.

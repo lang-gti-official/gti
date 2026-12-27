@@ -329,13 +329,13 @@ brk('signature occurrence in a specialization pattern is lost',
 
 
 brk('callable: elided positions become written',
-    '  contentsOf(result.binder).written = contentsOf(result.binder).regions.size();',
+    '  contentsOf(result.binder).written =\n        contentsOf(result.binder).regions.size();',
     '  contentsOf(result.binder).written = contentsOf(result.binder).regions.size() + (BROKEN ? 1 : 0);')
 brk('callable: substitution drops the written positions',
     '  contentsOf(result.binder).written = contentsOf(type.binder).written;',
     '  if (!BROKEN) contentsOf(result.binder).written = contentsOf(type.binder).written;')
 brk('callable: matching forgets which positions were written',
-    '      leftWritten != rightWritten || leftWritten.value_or(0) > leftBinds.size() ||',
+    '      leftWritten != rightWritten ||\n      leftWritten.value_or(0) > leftBinds.size() ||',
     '      (!BROKEN && leftWritten != rightWritten) || leftWritten.value_or(0) > leftBinds.size() ||')
 
 

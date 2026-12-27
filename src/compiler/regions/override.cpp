@@ -279,10 +279,11 @@ OverrideResult compareOverrideShapes(TypeTable &types,
   return result;
 }
 
-static OverrideResult compareHierarchy(
-    const MirProgram &program, TypeTable &types,
-    const MirFunctionInstance &function, const DispatchContracts *contracts,
-    DispatchContracts *projection) {
+static OverrideResult compareHierarchy(const MirProgram &program,
+                                       TypeTable &types,
+                                       const MirFunctionInstance &function,
+                                       const DispatchContracts *contracts,
+                                       DispatchContracts *projection) {
   OverrideResult result;
   const std::set<FunctionId> roots(function.virtualRoots.begin(),
                                    function.virtualRoots.end());
@@ -323,7 +324,8 @@ static OverrideResult compareHierarchy(
         const auto declaring = program.findClassByType(inner.type);
         if (declaring == program.classInstances().end()) {
           if (projection)
-            result.unsupported.push_back("an unavailable base during projection");
+            result.unsupported.push_back(
+                "an unavailable base during projection");
           continue;
         }
         // Every overridden method counts, not only the first one: a call can
@@ -501,9 +503,8 @@ projectDispatchRequirements(const HirProgram &hir, const MirProgram &program,
         source.pureVirtual != method->pureVirtual ||
         source.virtualRoots != method->virtualRoots ||
         source.parameterTypes != method->parameterTypes ||
-        source.returnType != method->returnType ||
-        source.staticMember || method->staticMember ||
-        source.linkage != method->linkage ||
+        source.returnType != method->returnType || source.staticMember ||
+        method->staticMember || source.linkage != method->linkage ||
         source.overloadedOperator != method->overloadedOperator ||
         source.returnBorrowOrigin != method->returnBorrowOrigin ||
         source.returnBorrowAccess != method->returnBorrowAccess ||

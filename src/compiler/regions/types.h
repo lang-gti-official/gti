@@ -165,7 +165,7 @@ struct SignatureShape {
     std::size_t parameter = 0; // zero-based; meaningful for Parameter only
     std::size_t slot = 0;
     std::size_t origin = 0; // index into interfaceArguments; aliases stay rows
-    Region position = 0;   // final occurrence position, possibly boundRegion
+    Region position = 0;    // final occurrence position, possibly boundRegion
     friend bool operator==(const InterfaceOccurrence &,
                            const InterfaceOccurrence &) = default;
   };

@@ -1790,7 +1790,8 @@ TypeTable::interfaceRelations(std::size_t instance) {
   // A diagnostic can accompany a populated shape. The cache replays it
   // on every lookup, even when there is no consumer recording reports.
   const BodyKey body{MirBodyKind::Function, instance};
-  if (signatureFailures.contains({body, bindsCallables(body.first, instance)}) ||
+  if (signatureFailures.contains(
+          {body, bindsCallables(body.first, instance)}) ||
       !scheme || !shape || !shape->interfaceOriginsComplete ||
       shape->interfaceDeclaration != owner->type.classId ||
       shape->interfaceLanes.size() != scheme->typeParameters.size())
@@ -1938,9 +1939,8 @@ TypeTable::boundCallable(const RegionType &source) {
     return std::nullopt;
   }
   std::set<std::string> reasons;
-  const Report outer = std::exchange(report, [&](std::string reason) {
-    reasons.insert(std::move(reason));
-  });
+  const Report outer = std::exchange(
+      report, [&](std::string reason) { reasons.insert(std::move(reason)); });
   auto shape = projectCallable(source);
   report = outer;
   for (const auto &reason : reasons)

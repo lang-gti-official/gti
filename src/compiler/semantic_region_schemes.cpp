@@ -195,12 +195,14 @@ pairSlots(const RegionType &left, const RegionType &right,
           std::unordered_map<SchemeRegion, SchemeRegion> bound,
           RegionPairs &differing) {
   const auto &[leftBinds, leftBounds, leftWritten] = contentsOf(left.binder);
-  const auto &[rightBinds, rightBounds, rightWritten] = contentsOf(right.binder);
+  const auto &[rightBinds, rightBounds, rightWritten] =
+      contentsOf(right.binder);
   if (left.erased.kind != right.erased.kind ||
       left.erased.classId != right.erased.classId ||
       left.regions.size() != right.regions.size() ||
       left.arguments.size() != right.arguments.size() ||
-      leftWritten != rightWritten || leftWritten.value_or(0) > leftBinds.size() ||
+      leftWritten != rightWritten ||
+      leftWritten.value_or(0) > leftBinds.size() ||
       leftBinds.size() != rightBinds.size() ||
       leftBounds.size() != rightBounds.size())
     return false;
@@ -808,7 +810,8 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
     for (const auto &parameter : type.lifetimeBinder->parameters)
       inner.names[parameter.name.lexeme] = bind(parameter.name.lexeme);
   if (!frame.pattern)
-    contentsOf(result.binder).written = contentsOf(result.binder).regions.size();
+    contentsOf(result.binder).written =
+        contentsOf(result.binder).regions.size();
   if (frame.pattern) {
     // The names of a callable pattern belong to the signature it matches.
     inner.pattern = false;

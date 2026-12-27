@@ -1570,8 +1570,8 @@ int main() { return 0; }
         const auto &named = scheme.parameters.at(1).arguments.at(0);
         const auto &plain = scheme.parameters.at(2).arguments.at(0);
         std::vector<std::pair<SchemeRegion, SchemeRegion>> differences;
-        failures += !pairRegions(alias, named, differences) ||
-                    !differences.empty();
+        failures +=
+            !pairRegions(alias, named, differences) || !differences.empty();
         failures += pairRegions(named, plain, differences);
         failures += plain.binder.printable().written != 0;
         SchemeRegion id = 200;
