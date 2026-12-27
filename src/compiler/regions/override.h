@@ -31,16 +31,29 @@ struct OverrideResult {
 // Whether a body needs something of the lifetime with this number.
 [[nodiscard]] bool isNeeded(const InferredRelations *needs, Region number);
 
+// Both sets are zero-based in their own signature. The implementation
+// must prove its requirements from each independently selected promise.
+struct OverrideRelations {
+  const InferredRelations &required;
+  const InferredRelations &promised;
+};
+
 // One shape comparison, also used by controlled malformed-input tests. This
 // alone proves neither a body nor membership in a real override hierarchy.
 [[nodiscard]] OverrideResult
 compareOverrideShapes(TypeTable &types, const SignatureShape &own,
                       const SignatureShape &base, const Typed &baseInOwn,
-                      HirFunctionInstanceId method = 0);
+                      HirFunctionInstanceId method = 0,
+                      const OverrideRelations *relations = nullptr);
+
+// Contracts used at calls, by concrete declaration instance. When comparing
+// them, missing information cannot stand for an empty obligation set.
+using DispatchContracts = std::map<HirFunctionInstanceId, InferredRelations>;
 
 [[nodiscard]] OverrideResult
 compareOverride(const MirProgram &program, TypeTable &types,
-                const MirFunctionInstance &function);
+                const MirFunctionInstance &function,
+                const DispatchContracts *contracts = nullptr);
 
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`

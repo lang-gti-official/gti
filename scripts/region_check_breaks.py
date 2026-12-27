@@ -599,6 +599,24 @@ brk('interface: a failed lookup supplies a populated signature', TYPES,
     '  if ((!BROKEN && signatureFailures.contains({body, bindsCallables(body.first, instance)})) ||')
 
 
+brk('override: an implementation need becomes an assumption', OVERRIDE,
+    '                    [&](Region from, Region to) { flow(from, to); }))',
+    '                    [&](Region from, Region to) { if (BROKEN) problem.known.emplace_back(from, to); else flow(from, to); }))')
+brk('override: a promise points the other way', OVERRIDE,
+    '                      problem.known.emplace_back(from, to);',
+    '                      if (BROKEN) problem.known.emplace_back(to, from); else problem.known.emplace_back(from, to);')
+
+
+brk('override: skip comparison of independently supplied body needs', OVERRIDE,
+    '                                      obligations ? &*obligations : nullptr);',
+    '                                      !BROKEN && obligations ? &*obligations : nullptr);')
+
+
+brk('dispatch: ignore the selected declaration on a cache hit', TYPES,
+    '        owner.id != method->declaration || *object != declaring->type ||',
+    '        (!BROKEN && owner.id != method->declaration) || *object != declaring->type ||')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

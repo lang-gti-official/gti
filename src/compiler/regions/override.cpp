@@ -26,7 +26,7 @@ public:
 
   // `inner` is the base as the object of the override's class has it, with
   // that object's positions.
-  void run(const Typed &inner) {
+  void run(const Typed &inner, const OverrideRelations *relations) {
     if (!own.receiver || !base.receiver ||
         own.receiver->type.kind != base.receiver->type.kind ||
         own.parameters.size() != base.parameters.size() ||
@@ -111,6 +111,31 @@ public:
       problem.known.emplace_back(theirs[longer], theirs[shorter]);
     for (const auto &[longer, shorter] : own.declared)
       flow(mine[longer], mine[shorter]);
+    if (relations) {
+      // Remap only after the receiver projection and the independent
+      // caller and implementation positions have all been assigned.
+      const auto mapNeeds = [](const InferredRelations &needs,
+                               const std::vector<Region> &positions,
+                               const auto &apply) {
+        for (const auto &[longer, shorter] : needs) {
+          if (longer >= positions.size() - 1 ||
+              (shorter != staticSlotPosition &&
+               shorter >= positions.size() - 1))
+            return false;
+          apply(positions[longer + 1], shorter == staticSlotPosition
+                                           ? staticRegion
+                                           : positions[shorter + 1]);
+        }
+        return true;
+      };
+      if (!mapNeeds(relations->promised, theirs,
+                    [&](Region from, Region to) {
+                      problem.known.emplace_back(from, to);
+                    }) ||
+          !mapNeeds(relations->required, mine,
+                    [&](Region from, Region to) { flow(from, to); }))
+        return fail("an override relation outside its signature");
+    }
     for (std::size_t i = 0; i < own.parameters.size(); ++i)
       relate(renamed(base.parameters[i], numbers(theirs)),
              renamed(own.parameters[i], numbers()));
@@ -190,14 +215,16 @@ OverrideResult compareOverrideShapes(TypeTable &types,
                                      const SignatureShape &own,
                                      const SignatureShape &base,
                                      const Typed &baseInOwn,
-                                     HirFunctionInstanceId method) {
+                                     HirFunctionInstanceId method,
+                                     const OverrideRelations *relations) {
   OverrideResult result;
-  Comparison(types, own, base, method, result).run(baseInOwn);
+  Comparison(types, own, base, method, result).run(baseInOwn, relations);
   return result;
 }
 
 OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
-                               const MirFunctionInstance &function) {
+                               const MirFunctionInstance &function,
+                               const DispatchContracts *contracts) {
   OverrideResult result;
   const std::set<FunctionId> roots(function.virtualRoots.begin(),
                                    function.virtualRoots.end());
@@ -251,8 +278,22 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
             open.erase(method.declaration);
             for (const FunctionId root : method.virtualRoots)
               open.erase(root);
+            std::optional<OverrideRelations> obligations;
+            if (contracts) {
+              const auto required = contracts->find(function.id);
+              const auto promised = contracts->find(method.id);
+              if (required == contracts->end() ||
+                  promised == contracts->end()) {
+                result.unsupported.push_back(
+                    "an override without both dispatch contracts");
+                continue;
+              }
+              obligations.emplace(
+                  OverrideRelations{required->second, promised->second});
+            }
             auto compared =
-                compareOverrideShapes(types, *own, *base, inner, method.id);
+                compareOverrideShapes(types, *own, *base, inner, method.id,
+                                      obligations ? &*obligations : nullptr);
             result.missing.insert(result.missing.end(),
                                   compared.missing.begin(),
                                   compared.missing.end());

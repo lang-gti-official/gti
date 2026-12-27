@@ -1,5 +1,6 @@
 // Live interface signatures retain argument origins without inventing origins
 // for implementations.
+#include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
@@ -13,6 +14,66 @@
 #include <set>
 #include <string>
 #include <vector>
+
+namespace {
+using namespace lang;
+
+// Supply one intentionally incomplete or inconsistent declaration without
+// changing the MIR instance identity or any other provider operation.
+class ChangedMethod final : public RegionSchemeProvider {
+public:
+  ChangedMethod(RegionSchemeProvider &provider, SchemeOwner method)
+      : from(provider) {
+    changed.emplace(method.id, from.regionScheme(method));
+  }
+  RegionScheme &replacement() { return changed.begin()->second; }
+  PersistentInstanceIdentities
+  instanceIdentities(const HirProgram &program) const override {
+    return from.instanceIdentities(program);
+  }
+  const RegionScheme &regionScheme(const SchemeOwner &owner) override {
+    const auto found = changed.find(owner.id);
+    return owner.kind == SchemeOwner::Kind::Function && found != changed.end()
+               ? found->second
+               : from.regionScheme(owner);
+  }
+  RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh) override {
+    return from.substituteRegionTypes(types, substitution, repeated, fresh);
+  }
+  RegionTypes freshRegionType(const SemanticType &type,
+                              const RegionSource &fresh) override {
+    return from.freshRegionType(type, fresh);
+  }
+  const RegionScheme &lambdaScheme(const SemanticType &type) override {
+    return from.lambdaScheme(type);
+  }
+  RegionTypes writtenLocalType(const SchemeOwner &body,
+                               const VariableDecl &local,
+                               const RegionSource &fresh) override {
+    return from.writtenLocalType(body, local, fresh);
+  }
+  WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
+                                const RegionSource &fresh) override {
+    return from.writtenRegions(body, expression, fresh);
+  }
+
+  std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind) override {
+    return from.intrinsicDeclarations(kind);
+  }
+
+  std::vector<const Stmt *> declarations() override {
+    return from.declarations();
+  }
+
+private:
+  std::map<std::size_t, RegionScheme> changed;
+  RegionSchemeProvider &from;
+};
+} // namespace
 
 GTI_UNIT_TEST(region_check_interface_origin_live) {
   using namespace lang;
@@ -31,66 +92,6 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     ++hooks;
-    // Force a reported defect that still leaves a populated signature.
-    class MixedBinder final : public RegionSchemeProvider {
-    public:
-      MixedBinder(RegionSchemeProvider &provider, SchemeOwner method)
-          : from(provider) {
-        auto scheme = from.regionScheme(method);
-        const auto bound = static_cast<SchemeRegion>(scheme.regions.size());
-        scheme.regions.push_back({.kind = SchemeRegionKind::Bound, .name = {}});
-        scheme.declared.push_back({bound, staticSchemeRegion});
-        changed.emplace(method.id, std::move(scheme));
-      }
-      PersistentInstanceIdentities
-      instanceIdentities(const HirProgram &program) const override {
-        return from.instanceIdentities(program);
-      }
-      const RegionScheme &regionScheme(const SchemeOwner &owner) override {
-        const auto found = changed.find(owner.id);
-        return owner.kind == SchemeOwner::Kind::Function &&
-                       found != changed.end()
-                   ? found->second
-                   : from.regionScheme(owner);
-      }
-      RegionTypes
-      substituteRegionTypes(const std::vector<RegionType> &types,
-                            const RegionSubstitution &substitution,
-                            const std::unordered_set<SchemeRegion> &repeated,
-                            const RegionSource &fresh) override {
-        return from.substituteRegionTypes(types, substitution, repeated, fresh);
-      }
-      RegionTypes freshRegionType(const SemanticType &type,
-                                  const RegionSource &fresh) override {
-        return from.freshRegionType(type, fresh);
-      }
-      const RegionScheme &lambdaScheme(const SemanticType &type) override {
-        return from.lambdaScheme(type);
-      }
-      RegionTypes writtenLocalType(const SchemeOwner &body,
-                                   const VariableDecl &local,
-                                   const RegionSource &fresh) override {
-        return from.writtenLocalType(body, local, fresh);
-      }
-      WrittenRegions writtenRegions(const SchemeOwner &body,
-                                    const Expr &expression,
-                                    const RegionSource &fresh) override {
-        return from.writtenRegions(body, expression, fresh);
-      }
-
-      std::vector<SchemeOwner>
-      intrinsicDeclarations(IntrinsicKind kind) override {
-        return from.intrinsicDeclarations(kind);
-      }
-
-      std::vector<const Stmt *> declarations() override {
-        return from.declarations();
-      }
-
-    private:
-      std::map<std::size_t, RegionScheme> changed;
-      RegionSchemeProvider &from;
-    };
     TypeTable types(mir, schemes);
     std::vector<std::string> unavailable;
     types.setReport(
@@ -220,7 +221,11 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
                             shape->parameters[1].regions[lane]});
       const SchemeOwner declaration{SchemeOwner::Kind::Function,
                                     function->declaration};
-      MixedBinder broken(schemes, declaration);
+      ChangedMethod broken(schemes, declaration);
+      auto &scheme = broken.replacement();
+      const auto bound = static_cast<SchemeRegion>(scheme.regions.size());
+      scheme.regions.push_back({.kind = SchemeRegionKind::Bound, .name = {}});
+      scheme.declared.push_back({bound, staticSchemeRegion});
       TypeTable partial(mir, broken);
       std::vector<std::string> reported;
       partial.setReport(
@@ -262,6 +267,54 @@ GTI_UNIT_TEST(region_check_interface_origin_live) {
           "cached concrete signature retains the same inventory");
     }
     require(unavailable.empty(), "no hidden signature extraction failure");
+
+    // Exercise the real receiver-to-base projection. Each body requirement
+    // below is expressed in Both's numbering, never the base's numbering.
+    DispatchContracts contracts;
+    for (const auto &method : mir.functionInstances())
+      if (auto projected = types.interfaceRelations(method.id))
+        contracts.emplace(method.id, std::move(*projected));
+    unsigned compared = 0;
+    for (const auto &method : mir.functionInstances()) {
+      if (!method.overrideMethod || !method.owner)
+        continue;
+      const auto *owner = mir.findClassInstance(*method.owner);
+      if (!owner)
+        continue;
+      const auto *own = types.signature(
+          {SchemeOwner::Kind::Function, method.declaration},
+          MirBodyKind::Function, method.id, &owner->type, method.typeArguments,
+          method.parameterTypes, &method.returnType);
+      if (!own || own->parameters.size() != 3 ||
+          own->parameters[1].regions.size() != 2)
+        continue;
+      ++compared;
+      require(
+          !compareOverride(mir, types, method, &contracts).unsupported.empty(),
+          "a missing implementation contract is not empty");
+      const auto &slots = own->parameters[1].regions;
+      contracts[method.id] = {{slots[0] - 1, slots[1] - 1}};
+      const auto proved = compareOverride(mir, types, method, &contracts);
+      require(proved.missing.empty() && proved.unsupported.empty() &&
+                  !proved.verification,
+              "the exact PairView interface permits this body requirement");
+      for (auto &[id, relations] : contracts)
+        if (id != method.id)
+          relations.clear();
+      const auto denied = compareOverride(mir, types, method, &contracts);
+      require(
+          !denied.missing.empty() && denied.unsupported.empty() &&
+              !denied.verification,
+          "the other interface and the body cannot supply a missing premise");
+      if (denied.missing.empty())
+        continue;
+      require(contracts.erase(denied.missing.front().method) == 1,
+              "missing relation identifies the inherited method");
+      require(
+          !compareOverride(mir, types, method, &contracts).unsupported.empty(),
+          "a missing inherited contract is not empty");
+    }
+    require(compared == 1, "the two-slot implementation was compared once");
     for (const auto &reason : unavailable)
       std::cerr << "  " << reason << '\n';
   };
@@ -487,4 +540,82 @@ int main() {
       std::cerr << d.message << '\n';
     }
   return static_cast<int>(failures + (roots != 2));
+}
+
+// A resolved virtual root is discharged only after its signature is available.
+GTI_UNIT_TEST(region_check_override_missing_base_signature) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, hooks = 0, compared = 0;
+  const auto require = [&](bool ok, const char *what) {
+    if (!ok) {
+      ++failures;
+      std::cerr << "OVERRIDE ROOT FAIL " << what << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    ++hooks;
+    for (const auto &own : mir.functionInstances()) {
+      if (!own.overrideMethod)
+        continue;
+      for (const auto &base : mir.functionInstances()) {
+        if (base.declaration == own.declaration ||
+            std::ranges::find(own.virtualRoots, base.declaration) ==
+                own.virtualRoots.end())
+          continue;
+        ++compared;
+        const auto *owner =
+            base.owner ? mir.findClassInstance(*base.owner) : nullptr;
+        require(owner && base.parameterTypes.size() == 1,
+                "actual base owner and one parameter are available");
+        if (!owner || base.parameterTypes.size() != 1)
+          continue;
+        TypeTable healthy(mir, schemes);
+        const auto ordinary = compareOverride(mir, healthy, own);
+        require(ordinary.missing.empty() && ordinary.unsupported.empty() &&
+                    !ordinary.verification,
+                "healthy hierarchy comparison remains compatible");
+        ChangedMethod missing(schemes,
+                              {SchemeOwner::Kind::Function, base.declaration});
+        missing.replacement().incomplete = "missing base signature";
+        TypeTable incomplete(mir, missing);
+        // Prime with a real extraction failure for the canonical request.
+        const auto *absent = incomplete.signature(
+            {SchemeOwner::Kind::Function, base.declaration},
+            MirBodyKind::Function, base.id, &owner->type, base.typeArguments,
+            base.parameterTypes, &base.returnType);
+        require(!absent, "malformed base row is genuinely unavailable");
+        if (absent)
+          continue;
+        const auto unavailable = compareOverride(mir, incomplete, own);
+        require(
+            !unavailable.verification &&
+                std::ranges::find(
+                    unavailable.unsupported,
+                    "an override without the signature of its base method") !=
+                    unavailable.unsupported.end(),
+            "missing base signature is explicitly unavailable");
+        require(
+            std::ranges::find(unavailable.unsupported,
+                              "an override without the method it overrides") !=
+                unavailable.unsupported.end(),
+            "missing base signature does not discharge virtual roots");
+      }
+    }
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "override-missing-base-signature.gti",
+      R"(
+interface Base { int get(int value); };
+struct Impl : public Base { Impl() = default; int get(int value) override { return value; } };
+int send(Base& value) { return value.get(2); }
+int main() { Impl value{}; return send(value); }
+)");
+  for (const auto &d : result.diagnostics)
+    require(d.severity != DiagnosticSeverity::Error,
+            "well-formed hierarchy frontend");
+  require(hooks == 1 && compared == 1, "one actual inherited method compared");
+  return static_cast<int>(failures);
 }

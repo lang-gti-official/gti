@@ -86,6 +86,11 @@ the checker can project ordinary argument slots onto result slots and
 invariant parameter slots of the same interface instance. Invariance is
 only an estimate of where a write might occur. This projection supplies
 no assumptions to implementations and imposes no obligations on callers.
+The comparison solver can check a candidate implementation contract against
+each inherited method separately. It treats the inherited requirements as
+caller guarantees and the implementation's requirements as proof obligations.
+A missing contract or failed signature lookup makes the comparison unavailable.
+This comparison is still exercised separately from ordinary dispatch checking.
 
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A

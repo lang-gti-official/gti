@@ -45,6 +45,29 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
             "ordinary receiver and declared relation preserved");
     auto weaker = shape;
     weaker.declared.clear();
+    const auto compare = [&](const InferredRelations &required,
+                             const InferredRelations &promised) {
+      const OverrideRelations relations{required, promised};
+      return compareOverrideShapes(types, weaker, weaker, inner, 7, &relations);
+    };
+    const InferredRelations needs{{1, 0}};
+    const auto absent = compare(needs, {});
+    require(!absent.missing.empty() && absent.missing.front().method == 7 &&
+                absent.unsupported.empty() && !absent.verification,
+            "body obligations are proof goals even without declared bounds");
+    require(good(compare(needs, needs)) && good(compare({}, needs)) &&
+                !compare(needs, {{0, 1}}).missing.empty() &&
+                !compare(needs, {}).missing.empty(),
+            "each base must independently imply the requirement in order");
+    require(!compare({{1, staticSlotPosition}}, needs).missing.empty(),
+            "ordinary promises do not guarantee static storage");
+    for (const auto bad : {std::size_t{2}, staticSlotPosition}) {
+      require(refused(compare({{bad, 0}}, {})) &&
+                  refused(compare({}, {{bad, 0}})),
+              "invalid source index cannot supply an override relation");
+    }
+    require(refused(compare({{0, 2}}, {})) && refused(compare({}, {{0, 2}})),
+            "invalid destination index cannot supply an override relation");
     const auto stronger = compareOverrideShapes(types, shape, weaker, inner);
     require(!stronger.missing.empty() && stronger.unsupported.empty() &&
                 !stronger.verification,
@@ -146,82 +169,6 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
   return static_cast<int>(failures);
 }
 
-// A resolved virtual root is discharged only after its signature is available.
-GTI_UNIT_TEST(region_check_override_missing_base_signature) {
-  using namespace lang;
-  using namespace lang::regions;
-  unsigned failures = 0, hooks = 0, compared = 0;
-  const auto require = [&](bool ok, const char *what) {
-    if (!ok) {
-      ++failures;
-      std::cerr << "OVERRIDE ROOT FAIL " << what << '\n';
-    }
-  };
-  FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
-                           const MirProgram &mir) {
-    ++hooks;
-    for (const auto &own : mir.functionInstances()) {
-      if (!own.overrideMethod)
-        continue;
-      for (const auto &base : mir.functionInstances()) {
-        if (base.declaration == own.declaration ||
-            std::ranges::find(own.virtualRoots, base.declaration) ==
-                own.virtualRoots.end())
-          continue;
-        ++compared;
-        const auto *owner =
-            base.owner ? mir.findClassInstance(*base.owner) : nullptr;
-        require(owner && base.parameterTypes.size() == 1,
-                "actual base owner and one parameter are available");
-        if (!owner || base.parameterTypes.size() != 1)
-          continue;
-        TypeTable healthy(mir, schemes);
-        const auto ordinary = compareOverride(mir, healthy, own);
-        require(ordinary.missing.empty() && ordinary.unsupported.empty() &&
-                    !ordinary.verification,
-                "healthy hierarchy comparison remains compatible");
-        TypeTable incomplete(mir, schemes);
-        // Deliberately cache an unavailable signature with malformed parameter
-        // inventory, then exercise the actual hierarchy lookup of that row.
-        const auto *absent = incomplete.signature(
-            {SchemeOwner::Kind::Function, base.declaration},
-            MirBodyKind::Function, base.id, &owner->type, base.typeArguments,
-            {}, &base.returnType);
-        require(!absent, "malformed base row is genuinely unavailable");
-        if (absent)
-          continue;
-        const auto unavailable = compareOverride(mir, incomplete, own);
-        require(
-            !unavailable.verification &&
-                std::ranges::find(
-                    unavailable.unsupported,
-                    "an override without the signature of its base method") !=
-                    unavailable.unsupported.end(),
-            "missing base signature is explicitly unavailable");
-        require(
-            std::ranges::find(unavailable.unsupported,
-                              "an override without the method it overrides") !=
-                unavailable.unsupported.end(),
-            "missing base signature does not discharge virtual roots");
-      }
-    }
-  };
-  const auto result = Frontend(options).analyze(
-      std::filesystem::current_path() / "override-missing-base-signature.gti",
-      R"(
-interface Base { int get(int value); };
-struct Impl : public Base { Impl() = default; int get(int value) override { return value; } };
-int send(Base& value) { return value.get(2); }
-int main() { Impl value{}; return send(value); }
-)");
-  for (const auto &d : result.diagnostics)
-    require(d.severity != DiagnosticSeverity::Error,
-            "well-formed hierarchy frontend");
-  require(hooks == 1 && compared == 1, "one actual inherited method compared");
-  return static_cast<int>(failures);
-}
-
 // A concrete implementation hidden behind a declaration needs body evidence.
 GTI_UNIT_TEST(region_check_override_omitted_target) {
   using namespace lang;
@@ -307,4 +254,145 @@ int main() { Leaf value{}; Other other{}; int x = 2; return send(value, x) + mid
     if (d.severity == DiagnosticSeverity::Error)
       ++failures;
   return static_cast<int>(failures + (targets != 1));
+}
+
+// A shared override must satisfy each root even if the other permits its need.
+GTI_UNIT_TEST(region_check_override_independent_promises) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, compared = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      std::cerr << why << '\n';
+      ++failures;
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    TypeTable types(mir, schemes);
+    DispatchContracts contracts;
+    for (const auto &base : mir.functionInstances())
+      if (auto row = types.interfaceRelations(base.id))
+        contracts.emplace(base.id, std::move(*row));
+    require(contracts.size() == 2,
+            "expected two instantiated interface methods");
+    if (contracts.size() != 2)
+      return;
+    const auto *left = mir.findFunctionInstance(contracts.begin()->first);
+    const auto *right = mir.findFunctionInstance(contracts.rbegin()->first);
+    if (!left || !right || !right->owner || !left->owner)
+      return;
+    const auto *receiver = mir.findClassInstance(*right->owner);
+    if (!receiver)
+      return;
+    // The two methods have the same parameter list but distinct schemes.
+    // In particular a cache keyed by body must never accept a sibling's
+    // declaration under this instance, even when the owner type is right.
+    require(left->declaration != right->declaration &&
+                left->parameterTypes == right->parameterTypes,
+            "two erased-identical signatures come from distinct declarations");
+    TypeTable mismatched(mir, schemes);
+    require(
+        !mismatched.signature({SchemeOwner::Kind::Function, left->declaration},
+                              MirBodyKind::Function, right->id, &receiver->type,
+                              right->typeArguments, right->parameterTypes,
+                              &right->returnType),
+        "a mismatched cold lookup cannot seed a dispatch proof");
+    require(mismatched.interfaceRelations(right->id) == contracts.at(right->id),
+            "a rejected cold request must leave the canonical lookup available");
+    TypeTable cached(mir, schemes);
+    require(cached.interfaceRelations(right->id).has_value(),
+            "ordinary projection primes this exact instance");
+    require(!cached.signature({SchemeOwner::Kind::Function, left->declaration},
+                              MirBodyKind::Function, right->id, &receiver->type,
+                              right->typeArguments, right->parameterTypes,
+                              &right->returnType),
+            "a mismatched warm lookup cannot reuse a dispatch proof");
+    const auto *other = mir.findClassInstance(*left->owner);
+    if (!other)
+      return;
+    const auto lookup = [&](const SemanticType &object,
+                            const std::vector<SemanticType> &arguments,
+                            const std::vector<SemanticType> &parameters,
+                            const SemanticType &result) {
+      return cached.signature({SchemeOwner::Kind::Function, right->declaration},
+                              MirBodyKind::Function, right->id, &object,
+                              arguments, parameters, &result);
+    };
+    require(!lookup(other->type, right->typeArguments, right->parameterTypes,
+                    right->returnType) &&
+                !lookup(receiver->type, {SemanticType::Int32},
+                        right->parameterTypes, right->returnType) &&
+                !lookup(receiver->type, right->typeArguments, {},
+                        right->returnType) &&
+                !lookup(receiver->type, right->typeArguments,
+                        right->parameterTypes, SemanticType::Int32),
+            "a cached dispatch row requires the original instance inputs");
+    require(cached.interfaceRelations(right->id) == contracts.at(right->id),
+            "a rejected sibling lookup cannot damage the original projection");
+    for (const auto &impl : mir.functionInstances()) {
+      if (!impl.overrideMethod || impl.virtualRoots.size() != 2 || !impl.owner)
+        continue;
+      const auto *owner = mir.findClassInstance(*impl.owner);
+      if (!owner)
+        continue;
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, impl.declaration},
+          MirBodyKind::Function, impl.id, &owner->type, impl.typeArguments,
+          impl.parameterTypes, &impl.returnType);
+      if (!shape || shape->parameters.size() != 2 ||
+          shape->parameters[1].regions.size() != 2)
+        continue;
+      ++compared;
+      const auto &slots = shape->parameters[1].regions;
+      contracts[impl.id] = {{slots[0] - 1, slots[1] - 1}};
+      const auto proved = compareOverride(mir, types, impl, &contracts);
+      require(proved.missing.empty() && proved.unsupported.empty() &&
+                  !proved.verification,
+              "both independent promises suffice");
+      for (const auto &[id, row] : contracts) {
+        if (id == impl.id)
+          continue;
+        auto weaker = contracts;
+        weaker.at(id).clear();
+        const auto denial = compareOverride(mir, types, impl, &weaker);
+        require(denial.unsupported.empty() && !denial.verification &&
+                    denial.missing.size() == 1 &&
+                    denial.missing.front().method == id,
+                "only the weakened interface must lack the obligation");
+        weaker.erase(id);
+        require(!compareOverride(mir, types, impl, &weaker).unsupported.empty(),
+                "one root cannot discharge a missing sibling");
+      }
+    }
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "override-two-roots.gti", R"(
+class Pair {
+  int& first;
+  int& second;
+public:
+  Pair(int& a, int& b) : first(a), second(b) {}
+};
+interface Left<T> { void put(mut T& out, T input) mut; };
+interface Right<T> { void put(mut T& out, T input) mut; };
+class Both<T> : public Left<T>, public Right<T> {
+public:
+  Both() = default;
+  void put(mut T& out, T input) mut override {}
+};
+int main() {
+  int seed = 1;
+  mut Pair p{seed, seed};
+  mut Both<Pair> both{};
+  { mut Left<Pair>& left = both; left.put(p, Pair(seed, seed)); }
+  { mut Right<Pair>& right = both; right.put(p, Pair(seed, seed)); }
+  return 0;
+}
+)");
+  for (const auto &d : result.diagnostics)
+    require(d.severity != DiagnosticSeverity::Error, d.message.c_str());
+  require(compared == 1, "expected one override implementing both roots");
+  return static_cast<int>(failures);
 }

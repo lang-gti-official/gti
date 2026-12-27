@@ -843,6 +843,27 @@ const SignatureShape *TypeTable::signature(
     SchemeOwner owner, MirBodyKind kind, std::size_t instance,
     const SemanticType *object, const std::vector<SemanticType> &typeArguments,
     const std::vector<SemanticType> &parameters, const SemanticType *result) {
+  // A dispatch cache entry belongs to one concrete MIR method. Validate
+  // the request even on a hit: sibling declarations can have identical
+  // erased parameters and different lifetime obligations.
+  const auto *method = kind == MirBodyKind::Function
+                           ? program.findFunctionInstance(instance)
+                           : nullptr;
+  if (method && (method->virtualMethod || method->pureVirtual ||
+                 method->overrideMethod)) {
+    const auto *declaring =
+        method->owner ? program.findClassInstance(*method->owner) : nullptr;
+    if (method->id != instance || !declaring ||
+        declaring->id != *method->owner || !object || !result ||
+        owner.kind != SchemeOwner::Kind::Function ||
+        owner.id != method->declaration || *object != declaring->type ||
+        typeArguments != method->typeArguments ||
+        parameters != method->parameterTypes || *result != method->returnType) {
+      // Invalid requests are not extraction failures for the real method.
+      fail("a dispatch signature for a different method");
+      return nullptr;
+    }
+  }
   return signature({kind, instance}, [&] {
     const RegionScheme *found = scheme(owner.kind, owner.id);
     return found ? makeSignature(*found, object, typeArguments, parameters,
