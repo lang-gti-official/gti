@@ -402,10 +402,13 @@ private:
     return input && input->kind == MirInstructionKind::CallInput &&
            mutates(input->callInputKind);
   }
+  static bool hasMultipleInputs(const MirInstruction &instruction) {
+    return instruction.operands.size() +
+               static_cast<std::size_t>(instruction.receiver.has_value()) >=
+           2;
+  }
   Point stagedOperands(const MirInstruction &instruction) const {
-    if (instruction.operands.size() +
-            static_cast<std::size_t>(instruction.receiver.has_value()) <
-        2)
+    if (!hasMultipleInputs(instruction))
       return 0;
     return static_cast<Point>(
         std::ranges::count_if(instruction.operands, [&](const auto &operand) {
@@ -2184,7 +2187,7 @@ private:
     evaluation = 0;
     owe(value);
     if (staged) {
-      value = park(std::move(value), stagedAt++, at);
+      value = park(std::move(value), stagedAt++, at, &operand);
       owe(value);
     }
     return value;
@@ -2318,12 +2321,23 @@ private:
   }
 
   // Keeps an operand from one point to the next.
-  Typed park(Typed value, Point at, Point until) {
+  Typed park(Typed value, Point at, Point until,
+             const MirOperand *operand = nullptr) {
     if (value.regions.empty())
       return value;
     const std::uint32_t storage =
         addStorage(Root::Scratch, storages.size(), value.type, false);
+    const auto first = output.problem.flows.size();
+    const auto firstCallable = callableFlows.size();
     relate(at, value, storages[storage].typed, "a value");
+    if (trackingInputs && operand && operand->kind == MirOperandKind::Value) {
+      auto [record, fresh] = parkedInputs.emplace(
+          operand->value,
+          ParkedInput{storage, first, output.problem.flows.size(),
+                      firstCallable, callableFlows.size()});
+      if (!fresh)
+        record->second.unique = false;
+    }
     define(storage, at);
     use(storage, until);
     return storages[storage].typed;
@@ -3498,7 +3512,21 @@ private:
     return convert(signature, {MirBodyKind::Lambda, target->id}, callable, at);
   }
 
+  // A mutable CallInput can be parked between its own point and the call.
+  // Index that scratch storage by the original MIR value, independently
+  // of the order in which arguments are selected for the formals.
+  struct ParkedInput {
+    std::uint32_t storage;
+    std::size_t first, end;
+    std::size_t firstCallable, endCallable;
+    bool unique = true;
+  };
+  std::map<MirValueId, ParkedInput> parkedInputs;
+  bool trackingInputs = false;
+
   void call(const MirInstruction &instruction, Point at) {
+    parkedInputs.clear();
+    trackingInputs = rankCalls && !rankCalls->needs.empty();
     const MirLoan *made =
         instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
     std::optional<Reservation> reservation;
@@ -3511,6 +3539,7 @@ private:
     std::vector<Typed> values =
         arguments(instruction, at, twoPhase ? &reservation : nullptr,
                   callee ? &callee->parameterTypes : nullptr);
+    trackingInputs = false;
     if (instruction.intrinsic != IntrinsicKind::None) {
       intrinsic(instruction, values, at);
       return;
@@ -3863,6 +3892,105 @@ private:
     return found;
   }
 
+  // Replay the type table's transport against both streams of constraints
+  // before callable decisions are made. No transfer can borrow a sibling's
+  // edges, or rely on a scratch value whose lifetime ends before this call.
+  bool verifiesPark(const ParkedInput &record, const Typed &original, Point at,
+                    Point until) {
+    if (!record.unique || record.storage >= storages.size() ||
+        record.first > record.end || record.end > output.problem.flows.size() ||
+        record.end > output.flows.size() ||
+        record.firstCallable > record.endCallable ||
+        record.endCallable > callableFlows.size())
+      return false;
+    const Storage &scratch = storages[record.storage];
+    if (scratch.root != Root::Scratch || original.type != scratch.typed.type ||
+        scratch.variable >= output.problem.variables.size())
+      return false;
+    const auto &live = output.problem.variables[scratch.variable];
+    if (live.regions != scratch.typed.regions)
+      return false;
+    for (const auto region : live.regions)
+      if (region >= output.problem.regions.size() ||
+          output.problem.regions[region].universal ||
+          output.problem.regions[region].variable != scratch.variable)
+        return false;
+    if (live.definitions.size() != 1 || live.definitions.front() != at ||
+        live.uses.size() != 1 || live.uses.front() != until ||
+        !live.moves.empty() || !live.drops.empty())
+      return false;
+    auto material = record.first;
+    auto deferred = record.firstCallable;
+    bool valid = true;
+    const auto join = [&](Region from, Region to, SlotKind kind) {
+      if (from == to)
+        return;
+      if (deferred == record.endCallable) {
+        valid = false;
+        return;
+      }
+      const auto &edge = callableFlows[deferred++];
+      valid &= edge.at == at && edge.from == from && edge.to == to &&
+               edge.kind == kind && edge.instruction == current;
+    };
+    const auto check = [&](Region longer, Region shorter) {
+      if (isCallable(longer) || isCallable(shorter))
+        return join(longer, shorter, SlotKind::Callable);
+      if (longer == shorter || longer == staticRegion)
+        return;
+      if (material == record.end) {
+        valid = false;
+        return;
+      }
+      const auto &origin = output.flows[material];
+      const auto &edge = output.problem.flows[material++];
+      valid &= edge.at == at && edge.longer == longer &&
+               edge.shorter == shorter && origin.instruction == current &&
+               origin.role == FlowRole::Ordinary;
+    };
+    return types.flows(original, scratch.typed, check, join) && valid &&
+           material == record.end && deferred == record.endCallable;
+  }
+
+  // Check the argument at the boundary before pass() borrows a temporary,
+  // reads a referent or projects a base. Equal types need not share storage.
+  bool matchesArgument(const MirInstruction &call, std::size_t input,
+                       const MirOperand &operand, const Typed &argument,
+                       Point &cursor, Point at) {
+    if (input == 0) {
+      if (!call.receiver || &operand != &*call.receiver)
+        return false;
+    } else if (input > call.operands.size() ||
+               &operand != &call.operands[input - 1]) {
+      return false;
+    }
+    if (operand.kind != MirOperandKind::Value)
+      return false;
+    const auto original = storageIndex.find({Root::Value, operand.value});
+    if (original == storageIndex.end())
+      return false;
+    auto storage = original->second;
+    const bool staged =
+        input != 0 && hasMultipleInputs(call) && needsOperandPoint(operand);
+    const auto point = cursor;
+    if (staged) {
+      if (cursor >= at)
+        return false;
+      ++cursor;
+    }
+    const auto parked = parkedInputs.find(operand.value);
+    if (staged && !storages[storage].typed.regions.empty()) {
+      if (parked == parkedInputs.end() ||
+          !verifiesPark(parked->second, storages[storage].typed, point, at))
+        return false;
+      storage = parked->second.storage;
+    } else if (parked != parkedInputs.end()) {
+      return false;
+    }
+    const auto &source = storages[storage].typed;
+    return source.type == argument.type && source.regions == argument.regions;
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -3882,20 +4010,33 @@ private:
                .second)
         unsupported("duplicate contextual call inputs");
     }
+    const auto steps = needsStore ? stagedOperands(instruction) : 0;
+    if (steps > at) {
+      unsupported("a contextual call before its argument stages");
+      return false;
+    }
+    Point cursor = at - steps;
+    std::size_t nextFormal = signature.receiver ? 0 : 1;
     const auto passInput = [&](std::size_t input, const Typed &parameter,
                                const Typed &argument,
                                const MirOperand &operand) {
       if (needsStore) {
+        if (input != nextFormal++ ||
+            !matchesArgument(instruction, input, operand, argument, cursor, at))
+          return unsupported("a contextual input without its own MIR storage");
         const Typed *formal =
             input == 0 ? (signature.receiver ? &*signature.receiver : nullptr)
                        : &signature.parameters.at(input - 1);
-        if (!formal || formal->regions.size() != parameter.regions.size())
+        if (!formal || formal->type != parameter.type ||
+            formal->regions.size() != parameter.regions.size())
           return unsupported("a contextual input without its formal slots");
         for (std::size_t i = 0; i < formal->regions.size(); ++i) {
           const auto slot = formal->regions[i];
-          if (slot != staticRegion && slot != boundRegion &&
-              (slot > signature.unwritten.size() ||
-               parameter.regions[i] != base + slot - 1))
+          if (slot == staticRegion || slot == boundRegion) {
+            if (parameter.regions[i] != slot)
+              return unsupported("a contextual input with a changed binder");
+          } else if (slot > signature.unwritten.size() ||
+                     parameter.regions[i] != base + slot - 1)
             return unsupported(
                 "a contextual input without its own call position");
         }
@@ -3971,6 +4112,9 @@ private:
     for (std::size_t i = 0; i < signature.parameters.size(); ++i)
       passInput(i + 1, renamed(signature.parameters[i], positions),
                 values[next + i], instruction.operands[i]);
+    if (needsStore &&
+        (nextFormal != signature.parameters.size() + 1 || cursor != at))
+      unsupported("a contextual call missing formal inputs");
     if (!signature.result) {
       if (types.slots(returned) != 0)
         unsupported("a call whose result its scheme does not describe");

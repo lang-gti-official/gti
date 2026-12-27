@@ -254,7 +254,13 @@ the point and region allocation span around each such instruction. These
 spans must be disjoint in generation order. Each mapping must use exactly
 the signature allocator's subrange within its instruction, excluding operand
 and result temporaries. The probe also checks each edge's typed role
-independently of its label.
+independently of its label. Before argument conversion, each contextual
+input must match its own staged MIR value or the scratch storage that holds
+that value until the call. A same-typed sibling cannot supply its slots.
+For parked inputs, replay the type table's slot transfers against immediate
+and deferred constraints and check the scratch definition and use points.
+This covers staging only. Conversion and the final resolution of deferred
+constraints still need independent verification.
 
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make

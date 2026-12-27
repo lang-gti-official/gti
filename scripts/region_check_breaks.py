@@ -785,6 +785,30 @@ brk('dispatch: skip the signature allocation end', CHECK,
     '(!BROKEN && call.base + call.count != span.formalEnd))')
 
 
+brk('dispatch: duplicate an equal-typed argument without changing their MIR inputs', BODY,
+    'values[next + i], instruction.operands[i]);',
+    '''values[next + i + (BROKEN && needsStore && i + 1 < signature.parameters.size() &&
+                       values[next+i].type == values[next+i+1].type &&
+                       values[next+i].regions != values[next+i+1].regions ? 1 : 0)],
+                instruction.operands[i]);''')
+
+
+brk('dispatch: omit a parked input record', BODY,
+    'trackingInputs && operand && operand->kind', 'trackingInputs && !BROKEN && operand && operand->kind')
+brk('dispatch: omit the transport into parked storage', BODY,
+    '    relate(at, value, storages[storage].typed, "a value");\n    if (trackingInputs',
+    '    if (!BROKEN || !trackingInputs) { relate(at, value, storages[storage].typed, "a value"); }\n    if (trackingInputs')
+brk('dispatch: end a parked input before the call', BODY,
+    '    use(storage, until);\n    return storages[storage].typed;',
+    '    use(storage, BROKEN && trackingInputs ? at : until);\n    return storages[storage].typed;')
+brk('dispatch: replace the source slots of a parked input', BODY,
+    '    const auto first = output.problem.flows.size();\n    const auto firstCallable',
+    '    if (BROKEN && trackingInputs) value.regions.front() = staticRegion;\n    const auto first = output.problem.flows.size();\n    const auto firstCallable')
+brk('dispatch: detach a parked region from its scratch storage', BODY,
+    '      auto [record, fresh] = parkedInputs.emplace(',
+    '      if (BROKEN) output.problem.regions[storages[storage].typed.regions.front()].variable = noVariable;\n      auto [record, fresh] = parkedInputs.emplace(')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
