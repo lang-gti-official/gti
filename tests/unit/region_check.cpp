@@ -1,6 +1,7 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/region_binder_contents.h"
 #include "../../src/compiler/regions/body.h"
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
@@ -9395,6 +9396,88 @@ int main() { return 0; }
         if (failures)
           std::cerr << "callable member places, unsupplied result or material "
                        "slot lost its contract\n";
+        return failures;
+      });
+}
+
+// Erasure must not decide whether two mutable arguments share their contents.
+GTI_UNIT_TEST(region_check_callable_lexical_binding) {
+  return askTypes(
+      R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+void shared(std::function_ptr<for<lifetime a> void(mut V<a>&, mut V<a>&)> f) {}
+void split(std::function_ptr<for<lifetime a, lifetime b> void(mut V<a>&, mut V<b>&)> f) {}
+void outside<lifetime a>(std::function_ptr<void(mut V<a>&, mut V<a>&)> f) {}
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        std::optional<regions::SignatureShape> shared;
+        int failures = 0;
+        for (const auto name : {"shared", "split", "outside", "shared"}) {
+          const auto *scheme = types.scheme(SchemeOwner::Kind::Function,
+                                            named(name).declaration);
+          if (!scheme || scheme->parameters.size() != 1 ||
+              scheme->parameters[0].arguments.size() != 1)
+            return 1;
+          const auto &signature = scheme->parameters[0].arguments.front();
+          const auto shape = types.boundCallable(signature);
+          if (std::string_view(name) == "outside") {
+            failures += shape.has_value();
+            continue;
+          }
+          if (!shape || shape->parameters.size() != 2 ||
+              shape->parameters[0].regions.size() != 2 ||
+              shape->parameters[1].regions.size() != 2)
+            return 1;
+          const auto &a = shape->parameters[0].regions;
+          const auto &b = shape->parameters[1].regions;
+          failures += a[0] == b[0] || a[0] == a[1] || b[0] == b[1];
+          failures += (a[1] == b[1]) != (std::string_view(name) == "shared");
+          if (std::string_view(name) == "shared") {
+            shared = shape;
+            continue;
+          }
+          if (!shared)
+            return 1;
+          const auto compare = [&](const auto &target, const auto &promise,
+                                   const regions::InferredRelations *needs =
+                                       nullptr) {
+            return regions::compareCallable(types, target, needs, promise);
+          };
+          const auto proven = [](const auto &proof) {
+            return !proof.verification && proof.unsupported.empty() &&
+                   proof.needs.empty();
+          };
+          failures += !proven(compare(*shared, *shared));
+          failures += !proven(compare(*shape, *shared));
+          failures += compare(*shared, *shape).needs.empty();
+          auto damaged = signature;
+          damaged.arguments.at(1).arguments.at(0).regions.at(0) =
+              regions::boundRegion;
+          failures += types.boundCallable(damaged).has_value();
+          damaged = signature;
+          auto &ids = contentsOf(damaged.binder).regions;
+          ids.at(1) = ids.at(0);
+          failures += types.boundCallable(damaged).has_value();
+          auto target = *shape;
+          target.declared.emplace_back(a[1], b[1]);
+          failures += !proven(compare(target, target));
+          auto reverse = *shape;
+          reverse.declared.emplace_back(b[1], a[1]);
+          failures += compare(target, reverse).needs.empty();
+          auto invalid = target;
+          invalid.generic = {0};
+          failures += compare(invalid, target).unsupported.empty();
+          invalid = target;
+          invalid.parameters[0].regions[0] = 99;
+          failures += compare(target, invalid).unsupported.empty();
+          invalid = target;
+          invalid.declared.emplace_back(regions::boundRegion, b[1]);
+          failures += compare(invalid, target).unsupported.empty();
+          const regions::InferredRelations bad{{0, target.unwritten.size()}};
+          failures += compare(target, target, &bad).unsupported.empty();
+        }
         return failures;
       });
 }

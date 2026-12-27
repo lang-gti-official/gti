@@ -63,6 +63,14 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
+A callable comparison numbers the lifetimes of a closed binder once, so two
+mutable inputs can share a contents lifetime while their outer borrows remain
+independent. The lexical projection uses the declaration because the erased
+type loses that distinction. It is comparison evidence only. It still uses
+the plain callable conventions for unwritten slots and unlent results.
+Construction and invocation through wrappers must carry the same contract
+before a related binder can authorize a call.
+
 An override comparison needs both method signatures and a base projection
 whose positions belong to the receiver. A missing signature leaves the
 inherited method unchecked. The ordinary comparison reports unsupported

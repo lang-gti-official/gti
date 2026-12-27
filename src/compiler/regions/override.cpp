@@ -328,6 +328,38 @@ OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
     fail("a conversion to a callable whose signature has another form");
     return result;
   }
+  // A signature uses one-based numbers. An inferred requirement uses
+  // zero-based slots. Neither can name a nested binder in a declaration.
+  const auto valid = [](const SignatureShape &shape) {
+    const auto ordinary = [&](Region number) {
+      return number != boundRegion && number <= shape.unwritten.size();
+    };
+    const auto typed = [&](const Typed &value) {
+      return std::ranges::all_of(value.regions, [&](Region number) {
+        return number == boundRegion || ordinary(number);
+      });
+    };
+    return (!shape.receiver || typed(*shape.receiver)) &&
+           (!shape.result || typed(*shape.result)) &&
+           std::ranges::all_of(shape.parameters, typed) &&
+           std::ranges::all_of(shape.generic,
+                               [&](Region number) {
+                                 return number != staticRegion &&
+                                        ordinary(number);
+                               }) &&
+           std::ranges::all_of(shape.declared, [&](const auto &relation) {
+             return ordinary(relation.first) && ordinary(relation.second);
+           });
+  };
+  if (!valid(target) || !valid(promised) ||
+      (needs && !std::ranges::all_of(*needs, [&](const auto &relation) {
+         return relation.first < target.unwritten.size() &&
+                (relation.second == staticSlotPosition ||
+                 relation.second < target.unwritten.size());
+       }))) {
+    fail("a callable without complete lifetime positions");
+    return result;
+  }
   Problem problem;
   problem.regions.push_back({.universal = true});
   problem.blocks.push_back({.first = 0, .last = 1, .successors = {}});

@@ -394,6 +394,14 @@ public:
   // `declared` is what the signature says about them.
   [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
 
+  // Closed binder projection from a producer-checked declaration, for shape
+  // comparison only. This keeps the plain callable conventions for unwritten
+  // flags and unlent results; it cannot authorize inference or a body call.
+  // Never key this by erased type:
+  // equal parameter types can bind different sets of lifetimes.
+  [[nodiscard]] std::optional<SignatureShape>
+  boundCallable(const RegionType &signature);
+
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
   [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
@@ -469,6 +477,8 @@ private:
   std::map<std::pair<BodyKey, bool>, std::set<std::string>> signatureFailures;
   [[nodiscard]] std::optional<SignatureShape>
   makeCallable(const SemanticType &signature);
+  [[nodiscard]] std::optional<SignatureShape>
+  projectCallable(const RegionType &source);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;

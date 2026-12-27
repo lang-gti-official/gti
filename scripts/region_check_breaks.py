@@ -617,6 +617,17 @@ brk('dispatch: ignore the selected declaration on a cache hit', TYPES,
     '        (!BROKEN && owner.id != method->declaration) || *object != declaring->type ||')
 
 
+brk('callable: a lexical signature is reconstructed from erased types', TYPES,
+    '  auto shape = projectCallable(source);',
+    '  auto shape = BROKEN ? makeCallable(source.erased) : projectCallable(source);')
+brk('callable: malformed positions discharge the comparison', OVERRIDE,
+    '    fail("a callable without complete lifetime positions");',
+    '    if (!BROKEN) fail("a callable without complete lifetime positions");')
+brk('callable: an ordinary slot can pretend to be nested', TYPES,
+    '    if (std::ranges::find(part.regions, boundRegion) != part.regions.end() ||',
+    '    if ((!BROKEN && std::ranges::find(part.regions, boundRegion) != part.regions.end()) ||')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

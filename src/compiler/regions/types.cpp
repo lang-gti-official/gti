@@ -1784,21 +1784,70 @@ TypeTable::makeCallable(const SemanticType &signature) {
          (made.incomplete ? ": " + *made.incomplete : std::string()));
     return std::nullopt;
   }
+  return projectCallable(made.types.front());
+}
+
+std::optional<SignatureShape>
+TypeTable::boundCallable(const RegionType &source) {
+  // Only flatten introduces boundRegion, for a slot inside another binder.
+  // It is never a scheme ID, even if it would fit in a SchemeRegion.
+  const auto wellFormed = [&](auto &&visit, const RegionType &part) -> bool {
+    if (std::ranges::find(part.regions, boundRegion) != part.regions.end() ||
+        part.arguments.size() != part.erased.arguments.size())
+      return false;
+    for (std::size_t i = 0; i < part.arguments.size(); ++i)
+      if (part.arguments[i].erased != part.erased.arguments[i] ||
+          !visit(visit, part.arguments[i]))
+        return false;
+    return true;
+  };
+  if (!wellFormed(wellFormed, source)) {
+    fail("a callable with an invalid lexical slot or argument");
+    return std::nullopt;
+  }
+  std::set<std::string> reasons;
+  const Report outer = std::exchange(report, [&](std::string reason) {
+    reasons.insert(std::move(reason));
+  });
+  auto shape = projectCallable(source);
+  report = outer;
+  for (const auto &reason : reasons)
+    fail(reason);
+  if (!reasons.empty())
+    return std::nullopt;
+  return shape;
+}
+
+std::optional<SignatureShape>
+TypeTable::projectCallable(const RegionType &source) {
+  const SemanticType &signature = source.erased;
+  if (signature.kind != Kind::FunctionSignature ||
+      signature.arguments.empty() || !source.regions.empty() ||
+      signature.arguments.size() != source.arguments.size()) {
+    fail("a callable without its complete signature");
+    return std::nullopt;
+  }
   SignatureShape shape;
   std::unordered_map<Region, Region> numbers{{staticRegion, staticRegion}};
   std::vector<SchemeOutlives> required;
+  bool complete = true;
+  // Keep scheme IDs until flattening so a free region cannot accidentally
+  // coincide with a freshly allocated position. Number only this binder.
   const RegionType one = instantiateSignature(
-      made.types.front(),
-      [&](SchemeRegion) {
+      source,
+      [&](SchemeRegion id) {
         shape.unwritten.push_back(true);
-        numbers.emplace(++next, static_cast<Region>(shape.unwritten.size()));
-        return next;
+        if (id == boundRegion ||
+            !numbers.emplace(id, static_cast<Region>(shape.unwritten.size()))
+                 .second)
+          complete = false;
+        return id;
       },
       required);
   const auto numbered = [&](Region region) {
     const auto found = numbers.find(region);
     if (found == numbers.end()) {
-      defect("a signature with a lifetime that it does not bind");
+      complete = false;
       return staticRegion;
     }
     return found->second;
@@ -1834,8 +1883,11 @@ TypeTable::makeCallable(const SemanticType &signature) {
     // What the types themselves imply, for the call and for the target.
     Typed part = value;
     while (part.type.kind == Kind::Reference) {
+      // A nested call binds its own slots at invocation. Only the
+      // referent's stored lifetimes have to outlive the outer reference.
       for (std::size_t j = 1; j < part.regions.size(); ++j)
-        shape.declared.emplace_back(part.regions[j], part.regions.front());
+        if (part.regions[j] != boundRegion)
+          shape.declared.emplace_back(part.regions[j], part.regions.front());
       part = referent(part);
     }
     for (const auto &bound : bounds(part))
@@ -1853,6 +1905,10 @@ TypeTable::makeCallable(const SemanticType &signature) {
       return std::nullopt;
     }
     shape.declared.emplace_back(numbered(*longer), numbered(relation.shorter));
+  }
+  if (!complete) {
+    fail("a signature without distinct bindings for its local lifetimes");
+    return std::nullopt;
   }
   return shape;
 }
