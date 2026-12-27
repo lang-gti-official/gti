@@ -4806,7 +4806,11 @@ Concrete parameter-pack elements retain separate identities in carrier flow
 and formal effect summaries. An entry origin may name one checked pack-element
 projection; mapping back to an actual argument verifies the concrete pack,
 expanded signature and element index. It never treats an entire pack as one
-argument. Focused MIR checks cover constructed borrowed-record reads and
+argument. For a copied pack element with one shared reference field,
+call-result lowering matches the normalized operand place, entry loan and
+source field before relaying the dependency. The pack expression alone
+cannot identify that owner. Return and cleanup checks still apply.
+Focused MIR checks cover constructed borrowed-record reads and
 independent pack-element retention. Concrete reference and text pack elements
 receive entry loans independently of whether the wrapper returns a borrow;
 body and program verification check their exact access and element identity.
