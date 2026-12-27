@@ -49,8 +49,14 @@ struct RankCallRequest {
   std::optional<std::vector<bool>> actual;
 };
 
+enum class FlowRole : std::uint8_t { Ordinary, ContextualStore };
 struct FlowOrigin {
+  FlowOrigin() = default;
+  FlowOrigin(MirInstructionId id, std::string_view description,
+             FlowRole flowRole = FlowRole::Ordinary)
+      : instruction(id), role(flowRole), what(description) {}
   MirInstructionId instruction = 0;
+  FlowRole role = FlowRole::Ordinary;
   std::string_view what;
 };
 
@@ -78,7 +84,15 @@ struct StoreInputs {
   std::size_t base;
   std::size_t count;
 };
+// Observed by the outer MIR scheduler, before and after instruction
+// generation. Intervals are half-open and include operand temporaries.
+struct InstructionSpan {
+  Point point;
+  std::size_t first;
+  std::size_t end;
+};
 struct GeneratedBody {
+  std::map<MirInstructionId, InstructionSpan> storeSpans;
   std::map<MirInstructionId, StoreInputs> storeInputs;
   [[nodiscard]] bool coversStoreOrigins() const;
   std::map<MirInstructionId, StoreSite> stores;

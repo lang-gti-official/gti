@@ -2179,6 +2179,8 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
   const InferredRelations needs{{0, 1}, {1, staticSlotPosition}};
   body.problem.regions.resize(5);
   body.problem.pointCount = 6;
+  body.storeSpans.emplace(7, InstructionSpan{3, 1, 3});
+  body.storeSpans.emplace(9, InstructionSpan{5, 3, 5});
   body.storeInputs.emplace(7, StoreInputs{3, 1, 2});
   body.storeInputs.emplace(9, StoreInputs{5, 3, 2});
   body.stores.emplace(7, StoreSite{3, {1, 2}, 0, 2});
@@ -2186,7 +2188,8 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
   body.problem.flows = {
       {3, 1, 2}, {3, 2, staticRegion}, {5, 3, 4}, {5, 4, staticRegion}};
   for (MirInstructionId id : {7u, 7u, 9u, 9u})
-    body.flows.push_back({id, "a store in the contextual callee"});
+    body.flows.push_back(
+        {id, "a store in the contextual callee", FlowRole::ContextualStore});
   if (!body.verifiesStore(7, needs) || !body.verifiesStore(9, needs) ||
       body.verifiesStore(8, needs) || body.verifiesStore(9, {{0, 1}}) ||
       body.verifiesStore(9, {{0, 3}, {1, staticSlotPosition}}))
@@ -2202,9 +2205,21 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
     ++failures;
   auto extra = body;
   extra.problem.flows.push_back({5, 3, 4});
-  extra.flows.push_back({9, "a store in the contextual callee"});
+  extra.flows.push_back(
+      {9, "a store in the contextual callee", FlowRole::ContextualStore});
   if (extra.coversStoreOrigins())
     ++failures;
+  auto overlap = body;
+  overlap.storeSpans.at(9).first = 2;
+  if (overlap.coversStoreOrigins())
+    ++failures;
+  auto duplicate = body;
+  duplicate.storeSpans.at(9).point = 3;
+  if (duplicate.coversStoreOrigins())
+    ++failures;
+  damage([](auto &b) { b.storeSpans.erase(9); });
+  damage([](auto &b) { b.storeSpans.at(9).end = 4; });
+  damage([](auto &b) { b.flows[2].role = FlowRole::Ordinary; });
   damage([](auto &b) { b.storeInputs.erase(9); });
   damage([](auto &b) { b.problem.regions[3].universal = true; });
   damage([](auto &b) { b.stores.at(9) = b.stores.at(7); });
@@ -2216,6 +2231,18 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
     b.problem.flows[2].at = b.problem.flows[3].at = 3;
   });
   damage([](auto &b) {
+    b.stores.at(9).positions = {1, 2};
+    b.problem.flows[2].longer = 1;
+    b.problem.flows[2].shorter = b.problem.flows[3].longer = 2;
+  });
+  // Copy the generator's inputs too. The outer MIR scheduler must still
+  // place this instruction at its own point and in its own allocation span.
+  damage([](auto &b) {
+    b.storeInputs.at(9).point = b.stores.at(9).point = 3;
+    b.problem.flows[2].at = b.problem.flows[3].at = 3;
+  });
+  damage([](auto &b) {
+    b.storeInputs.at(9).base = 1;
     b.stores.at(9).positions = {1, 2};
     b.problem.flows[2].longer = 1;
     b.problem.flows[2].shorter = b.problem.flows[3].longer = 2;

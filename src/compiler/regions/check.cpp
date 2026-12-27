@@ -32,12 +32,28 @@
 
 namespace lang {
 bool regions::GeneratedBody::coversStoreOrigins() const {
-  if (stores.size() != storeInputs.size() ||
+  if (stores.size() != storeSpans.size() ||
+      stores.size() != storeInputs.size() ||
       flows.size() != problem.flows.size())
     return false;
+  std::map<Point, InstructionSpan> ordered;
+  for (const auto &[id, span] : storeSpans)
+    if (!stores.contains(id) || span.first > span.end ||
+        span.end > problem.regions.size() ||
+        !ordered.emplace(span.point, span).second)
+      return false;
+  std::size_t end = 0;
+  for (const auto &[point, span] : ordered) {
+    if (span.first < end || point >= problem.pointCount)
+      return false;
+    end = span.end;
+  }
   for (std::size_t i = 0; i < flows.size(); ++i) {
     const auto &origin = flows[i];
-    if (origin.what != "a store in the contextual callee")
+    if ((origin.role == FlowRole::ContextualStore) !=
+        (origin.what == "a store in the contextual callee"))
+      return false;
+    if (origin.role != FlowRole::ContextualStore)
       continue;
     const auto site = stores.find(origin.instruction);
     if (site == stores.end() || i < site->second.first || i >= site->second.end)
@@ -56,6 +72,13 @@ bool regions::GeneratedBody::verifiesStore(
   if (input == storeInputs.end())
     return false;
   const auto &call = input->second;
+  const auto scheduled = storeSpans.find(instruction);
+  if (scheduled == storeSpans.end())
+    return false;
+  const auto &span = scheduled->second;
+  if (span.point != call.point || call.base < span.first ||
+      call.base > span.end || call.count > span.end - call.base)
+    return false;
   if (call.point != point || point >= problem.pointCount || !call.base ||
       call.count != positions.size() || call.base > problem.regions.size() ||
       call.count > problem.regions.size() - call.base)
@@ -74,6 +97,7 @@ bool regions::GeneratedBody::verifiesStore(
       return false;
     const auto &edge = problem.flows[index];
     if (flows[index].instruction != instruction ||
+        flows[index].role != FlowRole::ContextualStore ||
         flows[index].what != "a store in the contextual callee" ||
         edge.at != point || edge.longer != positions[longer] ||
         edge.shorter !=

@@ -766,6 +766,17 @@ brk('dispatch: ignore an unclaimed contextual edge', CHECK,
     'i >= site->second.end)', '(!BROKEN && i >= site->second.end))')
 
 
+brk('dispatch: skip the scheduled call point', CHECK,
+    'span.point != call.point ||', '(!BROKEN && span.point != call.point) ||')
+brk('dispatch: allow allocation in an earlier call', CHECK,
+    'call.base < span.first ||', '(!BROKEN && call.base < span.first) ||')
+brk('dispatch: skip the typed flow role', CHECK,
+    'flows[index].role != FlowRole::ContextualStore ||',
+    '(!BROKEN && flows[index].role != FlowRole::ContextualStore) ||')
+brk('dispatch: allow overlapping allocation spans', CHECK,
+    'span.first < end ||', '(!BROKEN && span.first < end) ||')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

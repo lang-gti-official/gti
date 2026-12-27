@@ -249,7 +249,10 @@ ordinary contracts retain those ordinary rows.
 The dispatch comparison probe checks each inferred store against the call's
 staged point and its fresh region range, recorded separately from the solver
 edges. Argument slots must match that range. Every contextual store edge must
-belong to its own instruction's recorded interval.
+belong to its own instruction's recorded interval. The MIR scheduler records
+the point and region allocation span around each such instruction. These
+spans must be disjoint in execution-point order. The probe checks each store
+against its span and checks the edge's typed role independently of its label.
 
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make

@@ -145,7 +145,13 @@ public:
           stagedEnd = at;
           receiverOperand =
               instruction.receiver ? &*instruction.receiver : nullptr;
+          const auto firstRegion = output.problem.regions.size();
           generate(instruction, at);
+          if (rankCalls && !rankCalls->needs.empty() &&
+              output.storeInputs.contains(instruction.id))
+            output.storeSpans.emplace(
+                instruction.id, InstructionSpan{at, firstRegion,
+                                                output.problem.regions.size()});
           stagedAt = stagedEnd;
           makesLoan = false;
           if (instruction.result) {
@@ -611,10 +617,13 @@ private:
     settle("a block end");
   }
 
-  void flow(Point at, Region longer, Region shorter, std::string_view what) {
+  void flow(Point at, Region longer, Region shorter, std::string_view what,
+            FlowRole role = FlowRole::Ordinary) {
     relates(longer);
     relates(shorter);
     if (isCallable(longer) || isCallable(shorter)) {
+      if (role == FlowRole::ContextualStore)
+        return unsupported("a contextual store with undecided positions");
       joinCallables(at, longer, shorter, SlotKind::Callable, what);
       return;
     }
@@ -622,7 +631,7 @@ private:
     if (longer == shorter || longer == staticRegion)
       return;
     output.problem.flows.push_back({at, longer, shorter});
-    output.flows.push_back({current, what});
+    output.flows.emplace_back(current, what, role);
   }
 
   // ---- Callables ----
@@ -3378,7 +3387,7 @@ private:
           flow(at, positions[longer],
                shorter == staticSlotPosition ? staticRegion
                                              : positions[shorter],
-               "a store in the contextual callee");
+               "a store in the contextual callee", FlowRole::ContextualStore);
         }
         if (!output.stores
                  .emplace(current, StoreSite{at, positions, first,
