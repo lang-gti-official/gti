@@ -721,8 +721,8 @@ brk('dispatch: overlook an indirect invocation path', CHECK,
     '        if (indirect)\n          return false;',
     '        if (indirect && !BROKEN)\n          return false;')
 brk('dispatch: skip the forwarding edge when a direct call exists', CHECK,
-    '        if (!invocationRoutes.contains(callee))',
-    '        if (!invocationRoutes.contains(callee) || (BROKEN && found != signatures.end() && found->second && found->second->invocationInputs.empty()))')
+    '        if (!terminal && !invocationRoutes.contains(callee))',
+    '        if ((!terminal && !invocationRoutes.contains(callee)) || (BROKEN && found != signatures.end() && found->second && found->second->invocationInputs.empty()))')
 brk('dispatch: trust a mismatched written argument place', CHECK,
     '*expression->place == *place->key &&',
     '(BROKEN || *expression->place == *place->key) &&')
@@ -737,6 +737,13 @@ brk('dispatch: force ordinary inference on caller-specific helpers', CHECK,
 brk('dispatch: omit concrete forwarding calls with no rank inputs', BODY,
     '(rankCalls->forwarders && rankCalls->forwarders->contains(key))',
     '(!BROKEN && rankCalls->forwarders && rankCalls->forwarders->contains(key))')
+
+brk('dispatch: trust permuted terminal argument stages', CHECK,
+    'if (!staged(instruction.operands[i], MirCallInputRole::Argument, i))',
+    'if (!(BROKEN && terminal) && !staged(instruction.operands[i], MirCallInputRole::Argument, i))')
+brk('dispatch: omit the terminal projection witness', BODY,
+    'if (!output.forwardedInvocations',
+    'if (!BROKEN && !output.forwardedInvocations')
 
 
 def broken_sources():

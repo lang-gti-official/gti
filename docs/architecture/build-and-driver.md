@@ -141,7 +141,10 @@ keeps argument positions ordinary and checks each implementation again
 with independent receiver storage lifetimes. A forwarding method must
 trace every accessor return to a checked borrow of the same ordered
 storage lifetimes. The final call plan must prove each invocation with
-the actual staged arguments. Incomplete evidence yields no judgment.
+the actual staged arguments. Each terminal virtual call must match its
+own receiver projection by instruction and target. The checker walks
+the original MIR to verify the complete set of sites and argument order.
+Incomplete evidence yields no judgment.
 The probe follows direct function and method calls through forwarding helpers.
 When a concrete signature has no rank choices and no generic lifetime
 positions, the call still needs a proof for its single empty pattern.

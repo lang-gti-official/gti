@@ -3901,7 +3901,10 @@ private:
             unsupported("a dispatch omitting invocation storage");
             return false;
           }
-          output.forwardedInvocation = true;
+          if (!output.forwardedInvocations
+                   .emplace(instruction.id, callee.second)
+                   .second)
+            unsupported("a duplicate terminal invocation");
         }
         passInput(0, target, values[0], *instruction.receiver);
       }

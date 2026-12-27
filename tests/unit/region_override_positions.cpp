@@ -1823,8 +1823,39 @@ int checkForwardingCaller(const std::string &source, bool member, bool expired,
                 "lost the conflict at the borrowed owner");
         continue;
       }
-      if (independentStore)
+      if (independentStore) {
+        // Only change the terminal virtual call, leaving both calls from
+        // main and their intermediate forwarding edges intact.
+        for (bool indirect : {false, true}) {
+          auto damaged = mir;
+          unsigned changes = 0;
+          for (const auto &fn : hir.functionInstances()) {
+            auto *copy = const_cast<MirFunctionInstance *>(
+                damaged.findFunctionInstance(fn.id));
+            if (!copy)
+              continue;
+            for (auto &block : copy->body.blocks)
+              for (auto &call : block.instructions) {
+                if (call.tombstone || call.kind != MirInstructionKind::Call ||
+                    !call.functionTarget || call.operands.size() != 2)
+                  continue;
+                const auto *target =
+                    mir.findFunctionInstance(*call.functionTarget);
+                if (!target || !target->pureVirtual)
+                  continue;
+                if (indirect)
+                  call.functionPointerFunctionTarget = call.functionTarget;
+                else
+                  std::swap(call.operands[0], call.operands[1]);
+                ++changes;
+              }
+          }
+          require(changes == 1, "one terminal dispatch must be changed");
+          require(!inspectDispatchCaller(hir, damaged, schemes, main.id),
+                  "damaged terminal dispatch certified a caller");
+        }
         continue;
+      }
       for (const std::string_view name : {"main", "run", "outer", "forward"}) {
         if (direct && name == "outer")
           continue;

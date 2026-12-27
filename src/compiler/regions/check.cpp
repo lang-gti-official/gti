@@ -342,13 +342,16 @@ private:
         if (!op.tombstone && !stages.emplace(op.id, &op).second)
           return false;
     bool witnessed = false;
+    std::size_t terminals = 0;
     for (const auto &block : body->blocks)
       for (const auto &instruction : block.instructions) {
         if (instruction.tombstone)
           continue;
         bool indirect = false;
         indirectCallees(instruction, [&](MirBodyKind kind, std::size_t id) {
-          indirect |= invocationRoutes.contains({kind, id});
+          indirect |= invocationRoutes.contains({kind, id}) ||
+                      (kind == MirBodyKind::Function &&
+                       independentTargets.contains(id));
         });
         if (indirect)
           return false;
@@ -356,10 +359,21 @@ private:
           continue;
         const Key callee{MirBodyKind::Function, *instruction.functionTarget};
         const auto found = signatures.find(callee);
-        if (!invocationRoutes.contains(callee))
+        const bool terminal = independentTargets.contains(callee.second);
+        if (!terminal && !invocationRoutes.contains(callee))
           continue;
-        if (found == signatures.end() || !found->second ||
-            instruction.kind != MirInstructionKind::Call)
+        if (instruction.kind != MirInstructionKind::Call)
+          return false;
+        // A pure virtual declaration has no body signature in the proof
+        // cache. Its authenticated declaration supplies the input shape.
+        if (terminal) {
+          const auto *method = program.findFunctionInstance(callee.second);
+          if (!method || !method->pureVirtual || !instruction.receiver ||
+              instruction.operands.size() != method->parameterTypes.size())
+            return false;
+        } else if (found == signatures.end() || !found->second ||
+                   instruction.receiver.has_value() !=
+                       found->second->receiver.has_value())
           return false;
         // Final MIR operands must still be staged at this site in their
         // original roles. Source-level permutation is fine: it produces a
@@ -380,14 +394,21 @@ private:
                  op.callInputRole == role && op.callInputIndex == index &&
                  op.result == arg.value;
         };
-        if (instruction.receiver.has_value() !=
-                found->second->receiver.has_value() ||
-            (instruction.receiver &&
-             !staged(*instruction.receiver, MirCallInputRole::Receiver, 0)))
+        if (instruction.receiver &&
+            !staged(*instruction.receiver, MirCallInputRole::Receiver, 0))
           return false;
         for (std::size_t i = 0; i < instruction.operands.size(); ++i)
           if (!staged(instruction.operands[i], MirCallInputRole::Argument, i))
             return false;
+        if (terminal) {
+          const auto evidence =
+              generated.forwardedInvocations.find(instruction.id);
+          if (evidence == generated.forwardedInvocations.end() ||
+              evidence->second != callee.second)
+            return false;
+          ++terminals;
+          continue;
+        }
         const auto call = generated.rankCalls.find(instruction.id);
         if (call == generated.rankCalls.end() ||
             call->second.callee != callee || !call->second.actual ||
@@ -398,10 +419,12 @@ private:
           return false;
         witnessed = true;
       }
+    if (terminals != generated.forwardedInvocations.size())
+      return false;
     if (root)
       return witnessed;
     if (!generated.signature->invocationInputs.empty())
-      return generated.forwardedInvocation;
+      return terminals != 0;
     return witnessed || !invocationRoutes.contains(key);
   }
 
@@ -501,8 +524,6 @@ private:
     if (!generated.signature || !generated.unsupported.empty() ||
         (!independentTargets.empty() &&
          !completeInvocations(key.first, generated, false)) ||
-        (!context->shape.invocationInputs.empty() &&
-         !generated.forwardedInvocation) ||
         !generated.withoutNeeds.empty() || generated.problem.blocks.empty() ||
         (lending.contains(key.first) && !generated.lends))
       return remember(false);
